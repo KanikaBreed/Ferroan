@@ -429,6 +429,11 @@ const PRIM_MAX_FRICTION: f32 = crate::materials::MAX_FRICTION;
 /// `JoltPrim.JoltShapeDensity`: Jolt's default convex shape density, which a
 /// welded linkset's part densities are relative to (`JoltPrim.cs` 2061).
 const JOLT_SHAPE_DENSITY: f32 = 1000.0;
+/// `JoltPrim.OwnDensityMargin` (`JoltPrim.cs` 381): under this much difference
+/// between what a concave prim weighs and its cells' volume, its place in a
+/// linkset's compound is the same to the eye as with the shared shape's
+/// default density, so it may share that shape.
+const OWN_DENSITY_MARGIN: f32 = 0.02;
 const LINEAR_DAMPING: f32 = 0.02;
 const ANGULAR_DAMPING: f32 = 0.05;
 const MAX_LINEAR_SPEED: f32 = 500.0;
@@ -635,9 +640,10 @@ struct HeldPrim {
     /// The welded compound the body holds (`_compoundShape`), or null.
     compound: *mut JPH_Shape,
     /// `JoltBodyRecord.Mass`, the mass `GetBodyMass` returns: what the body
-    /// was created with, or the `LinksetMass` a rebuild wrote over it
-    /// (`JoltPhysicsBackend.cs` 2113–2123, 2405–2425). Zero for a body that
-    /// is not dynamic, and for a part that has none.
+    /// was created with, or the `LinksetMass` a rebuild wrote over it, or the
+    /// `LoneMass` a re-cook of a lone part wrote over it
+    /// (`JoltPhysicsBackend.cs` 2113–2123, 2413, 2405–2425 and 2610). Zero for
+    /// a body that is not dynamic, and for a part that has none.
     body_mass: f32,
     /// The welded children in link order (`_linkChildren`). Each left
     /// `prims` when it was welded and has no body of its own.
@@ -767,6 +773,16 @@ struct WeldPart {
     prim_rotation: [f32; 4],
     /// `_axisCorrection`: a cylinder's turn onto Jolt's Y axis, else identity.
     axis: [f32; 4],
+    /// The correction the current body pose was created with: what
+    /// `CreateBodyInternal` (572) and `RebuildCompoundNow` (2096) baked into
+    /// the body's rotation when it was made. The rebuild unwraps the old body
+    /// into the prim rotation with *this* copy — the pin's `_orientation` is
+    /// still the value the previous drain wrote, with the correction that was
+    /// in effect then, and a re-cook that changed the correction has replaced
+    /// `axis` with the one the new body will carry. A part with no body of its
+    /// own keeps the value from when it was placed; a delink sets it to the
+    /// correction its new body is created with.
+    body_axis: [f32; 4],
     /// `BodyOrientationOf(_orientation)`.
     body_rotation: [f32; 4],
     /// `_velocity` and `_rotationalVelocity`, which `CreateBodyInternal`
@@ -778,6 +794,20 @@ struct WeldPart {
     /// `_massVolume` (`JoltPrim.cs` 369), the `double` the actor keeps,
     /// 0 when the cook gave none.
     mass_volume: f64,
+    /// `_pbs`'s shape fields and `_size`, for the one re-cook that reads them:
+    /// `MakeShapePrivate` (389–397) re-cooks a part that may not share its
+    /// shape through `CookOwnShape` (409–427), which cooks from the profile at
+    /// the part's own size. `None` for an analytic part, whose shape is not a
+    /// profile cook and never takes that re-cook.
+    profile: Option<ProfilePrim>,
+    /// Whether the part's shape is a scaled record over the unit cells
+    /// compound, which is a shape registered in its own right
+    /// (`ScaledFromBase`, `JoltScene.cs` 1512–1531, registers the scaled record
+    /// over the basis the cook already registered). The live shape count is
+    /// those registrations, so such a part costs two. False for every other
+    /// cook, and for an analytic part: only a cells cook scales, and a cells
+    /// cook is a physical part's, which always has a `WeldPart`.
+    scaled_base: bool,
     /// `_friction` and `_restitution`.
     friction: f32,
     restitution: f32,
@@ -2128,19 +2158,7 @@ impl RegionScene {
         // [`Self::drain_dirty_links`] runs on the heartbeat: a part placed
         // here as a child of a welded root is still a part with its own body
         // until then.
-        for root in dirty {
-            let linked: Vec<u32> = place
-                .iter()
-                .filter(|prim| prim.link_root == root && prim.local != root)
-                .map(|prim| prim.local)
-                .filter(|local| {
-                    self.prims.get(local).is_some_and(|held| {
-                        held.weld.is_some() && held.link_root == root && held.children.is_empty()
-                    })
-                })
-                .collect();
-            self.mark_dirty(root, linked);
-        }
+        self.mark_dirty_links(&dirty, place);
         // `CheckComplexity` where a count can grow (`JoltPrim.cs` 306–309):
         // a part made physical, a part linked in, a shape or size changed, a
         // mesh arriving, the end of building. A re-place is this scene's
@@ -2175,6 +2193,27 @@ impl RegionScene {
             self.check_complexity_with(root, members.as_ref());
         }
         placed
+    }
+
+    /// The roots `dirty` names, in the order they were first marked, each
+    /// marked for the next drain with the parts `place` lists as newly linked
+    /// to it (`MarkLinksetDirty`, `JoltScene.cs` 2743–2746). A part already
+    /// welded into the root is not in that list: it is in the root's own child
+    /// list, which [`Self::rebuild`] carries whether or not this call named it.
+    fn mark_dirty_links(&mut self, dirty: &[u32], place: &[ScenePrim]) {
+        for &root in dirty {
+            let linked: Vec<u32> = place
+                .iter()
+                .filter(|prim| prim.link_root == root && prim.local != root)
+                .map(|prim| prim.local)
+                .filter(|local| {
+                    self.prims.get(local).is_some_and(|held| {
+                        held.weld.is_some() && held.link_root == root && held.children.is_empty()
+                    })
+                })
+                .collect();
+            self.mark_dirty(root, linked);
+        }
     }
 
     /// `MarkLinksetDirty` (`JoltScene.cs` 2743–2746): the root waits for the
@@ -2261,8 +2300,16 @@ impl RegionScene {
             // Bounds: the id is one this system issued, not an index.
             let (position, body, linear, angular) = unsafe { body_state(self.bodies, old_id) };
             root_part.position = position;
+            // The prim rotation the pin holds here is its `_orientation`, the
+            // value the previous drain wrote with the correction then in
+            // effect — which is the one the old body's pose was created with,
+            // `body_axis`, and not necessarily `axis`: a re-cook between the
+            // drain and this rebuild has already replaced `axis` with the
+            // correction the new body will carry. Unwrapping with `body_axis`
+            // recovers the pin's `_orientation`; composing the new pose with
+            // `axis` is `BodyOrientationOf(_orientation)` (236–237, 2096).
             root_part.prim_rotation =
-                crate::physical_limits::quaternion_mul(conjugate(root_part.axis), body);
+                crate::physical_limits::quaternion_mul(conjugate(root_part.body_axis), body);
             root_part.body_rotation =
                 crate::physical_limits::quaternion_mul(root_part.axis, root_part.prim_rotation);
             root_part.linear = linear;
@@ -2350,6 +2397,103 @@ impl RegionScene {
                 hull_count: held.hull_count,
                 shape_none: held.shape_none,
             });
+        }
+        // `MakeShapePrivate` for the root (`JoltPrim.cs` 2092), before the
+        // densities are written (2106), and only when this weld has a child to
+        // carry: the pin's call sits inside the `else` of
+        // `children == null || children.Count == 0` (2081–2094), and
+        // `MayShareShape`'s root arm is `!NeedsOwnDensity || _linkChildren ==
+        // null || _linkChildren.Count == 0` (378–380), so a root the drain
+        // leaves without a child — the last one `delink`ed, or a `MarkLinksetDirty`
+        // over a part that turned out not to weld — is not re-cooked. The count is
+        // only known after the drain re-checks each part, which is why the re-cook
+        // is here and not before it: the pin's `_linkChildren` already holds the
+        // parts its rebuild will weld, and this one takes them out of `prims` as
+        // it goes. A root with children may share the shape it holds only while
+        // its mass factor is within `OwnDensityMargin` of one (378–380): a concave
+        // root that weighs less than its cells' volume is given a density of its
+        // own in the linkset, and a density has to land on hulls that carry it.
+        let root_shape = if children.is_empty() {
+            // No child, so no density has to land on hulls and the pin's 2092
+            // call is not made: the shape the part was placed with stays.
+            root_shape
+        } else {
+            // SAFETY:
+            // Ownership: the re-cook destroys the root's own shape exactly once,
+            // after the cells compound replaces it, and the compound the weld
+            // builds takes its own reference to each hull. The root's body is
+            // still live here — this function destroys it further down, at the
+            // `RemoveAndDestroyBody` below, as `RebuildCompoundNow` orders 2092
+            // before 2130 — but Jolt's body holds its shape by count
+            // (`Body::mShape` is a `RefConst<Shape>`,
+            // `Jolt/Physics/Body/Body.h` 451, counted by `Core/Reference.h`), so
+            // releasing the scene's reference leaves the shape alive until that
+            // destroy and frees nothing the body reads. Each child's body is
+            // already destroyed above, the order the pin's 2089 before 2094 gives.
+            // Lifetime: `root_shape` is the pointer the entry held and `bodies`,
+            // `system` and `prims` live until `Drop`. Both borrows of `root_part`
+            // end with the call, before the two writes below.
+            // Threading: `_guard` holds `system_lock` on the physics thread,
+            // outside `Update2`, and no step runs against these shapes.
+            // Bounds: the re-cook's cells are bounded by `MAX_CELLS` and each
+            // cell's points by the ring generator, every one finite; the size is
+            // the part's own, checked finite and positive at placement.
+            let (shape, mass, scaled) = unsafe {
+                let may_share = !needs_own_density(root_shape, root_part.mass_volume);
+                make_shape_private(
+                    root_shape,
+                    root_part.mass_volume,
+                    root_part.scaled_base,
+                    may_share,
+                    root_part.profile.as_ref(),
+                )
+            };
+            root_part.mass_volume = mass;
+            root_part.scaled_base = scaled;
+            shape
+        };
+        // The root is in `prims` here: the lookup at the top of this function
+        // found it, and nothing between removes it — `link_prim` refuses a part
+        // as its own child, so the weld list never names the root, and the drain
+        // above removes only the parts `linked` names.
+        if let Some(held) = self.prims.get_mut(&root) {
+            held.shape = root_shape;
+        }
+        // `MakeShapePrivate` for each child (`JoltPrim.cs` 2093–2095), in the
+        // order the weld list holds them, before the densities are written
+        // (2125). A part may share its root's shape only while its own density
+        // is the root's and its mass factor is within `OwnDensityMargin` of one
+        // (378–380). The recorded case differs in density; a concave part that
+        // weighs less than its cells' volume differs in the factor.
+        for child in &mut children {
+            // SAFETY:
+            // Ownership: each re-cook destroys that child's own shape exactly once,
+            // and the new one becomes the `WeldedChild`'s, whose `remove_prim` and
+            // `Drop` are its one destroy — the child left `prims` above, so nothing
+            // else holds either. Its body is already destroyed.
+            // Lifetime: `children` lives until the entry is written back or
+            // `destroy_held_shapes` runs; `bodies` and `system` live until `Drop`.
+            // Both borrows of `child.part` end with the call, before the three
+            // writes below.
+            // Threading: `_guard` holds `system_lock` on the physics thread, outside
+            // `Update2`.
+            // Bounds: as for the root's re-cook above — the cells are bounded by
+            // `MAX_CELLS`, each point by the ring generator, and the size is the
+            // part's own, checked finite and positive at placement.
+            let (shape, mass, scaled) = unsafe {
+                let may_share = child.part.density == root_part.density
+                    && !needs_own_density(child.shape, child.part.mass_volume);
+                make_shape_private(
+                    child.shape,
+                    child.part.mass_volume,
+                    child.part.scaled_base,
+                    may_share,
+                    child.part.profile.as_ref(),
+                )
+            };
+            child.shape = shape;
+            child.part.mass_volume = mass;
+            child.part.scaled_base = scaled;
         }
         let pose = PosedStatic {
             position: vec3_of(root_part.position),
@@ -2515,6 +2659,12 @@ impl RegionScene {
             );
         }
         let count = children.len();
+        // The new body above was created with `root_part.body_rotation` =
+        // `axis × prim_rotation`, so the correction it carries is `axis` from
+        // now on: the next rebuild unwraps this body with it, as the pin's
+        // drain would have written the cache with the correction then in
+        // effect.
+        root_part.body_axis = root_part.axis;
         if let Some(held) = self.prims.get_mut(&root) {
             held.id = id;
             held.compound = compound;
@@ -2529,12 +2679,12 @@ impl RegionScene {
         ));
     }
 
-    /// One restored prim at its world pose. An analytic part's cooked shape
-    /// is `CookPrimShape`'s, as in [`Self::add_analytic_static`]. A profile
-    /// part goes through the mesher cook, and the bounding box when that
-    /// gives nothing usable (`JoltScene.cs` 1262–1275).
-    fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
-        let (kind, size, rotation, axis_correction) = match prim.shape {
+    /// The cook and pose inputs a restored part gives
+    /// (`JoltScene.cs` 1217–1290, `JoltPrim.cs` 226–247): the analytic kind or
+    /// `None` for a profile part, the size the cook and the pose take, the body
+    /// rotation and the axis correction a cylinder's body carries.
+    fn cook_inputs(prim: &ScenePrim) -> (Option<AnalyticKind>, [f32; 3], [f32; 4], [f32; 4]) {
+        match prim.shape {
             ScenePrimShape::Analytic(crate::AnalyticShape::Box { half })
             | ScenePrimShape::Bounds { half } => (
                 Some(AnalyticKind::Box),
@@ -2561,7 +2711,76 @@ impl RegionScene {
             ScenePrimShape::Profile(profile) => {
                 (None, profile.size, prim.rotation, IDENTITY_ROTATION)
             }
+        }
+    }
+
+    /// The shape `CookPrimShape` cooks for a part (`JoltScene.cs` 1217–1290)
+    /// and what the cook leaves on the actor: `_massVolume` (`JoltPrim.cs` 369,
+    /// 421–424) and `HullCount` (266, 422). The analytic fast path, or the
+    /// mesher's profile cook under `CookAsHull` and `UseHullList`
+    /// (`JoltPrim.cs` 253–262), with the bounding box when the profile cook
+    /// gives nothing usable. A profile part is never a mesh asset. The shape
+    /// carries one reference the caller owns.
+    fn cook_shape(
+        &self,
+        prim: &ScenePrim,
+    ) -> Result<(*mut JPH_Shape, Option<f64>, u32), NativeError> {
+        let (kind, size, _, _) = Self::cook_inputs(prim);
+        let shape_type = if prim.convex { "convex" } else { "prim" };
+        let cook = if crate::cook_select::use_hull_list(prim.physical, shape_type) {
+            ellipsoid::ProfileCook::Cells
+        } else if crate::cook_select::cook_as_hull(prim.physical, shape_type, false, false) {
+            ellipsoid::ProfileCook::Hull
+        } else {
+            ellipsoid::ProfileCook::Mesh {
+                two_sided: self.settings.two_sided_meshes,
+            }
         };
+        let Some(kind) = kind else {
+            let ScenePrimShape::Profile(profile) = prim.shape else {
+                return Err(NativeError::Cook);
+            };
+            return Ok(match ellipsoid::cook_profile(&profile, cook) {
+                Some((shape, cost)) => (shape, cost.mass_volume, cost.count),
+                // `CookPrimShape` 1271–1275: the bounding box, one hull and no
+                // mass volume.
+                // SAFETY:
+                // Ownership: an analytic cook creates one shape and retains
+                // nothing else, so the reference returned is the caller's one
+                // reference: `place_prim` and `recook_prim` each destroy it,
+                // and a body that is not created leaves it owned here.
+                // Lifetime: the half extents are copied out of `prim` onto the
+                // stack, and `bodies` and `system` live until `Drop`.
+                // Threading: the caller is the physics thread holding
+                // `system_lock`, outside `Update2`, as every other cook here is.
+                // Bounds: the size is finite and positive — every caller checks
+                // it before this runs — so the half extents and the clamped
+                // convex radius are too.
+                None => (
+                    unsafe { cook_analytic(AnalyticKind::Box, size) }?.0,
+                    None,
+                    1,
+                ),
+            });
+        };
+        // SAFETY:
+        // Ownership: as the branch above — one analytic cook, one reference the
+        // caller destroys, and nothing retained.
+        // Lifetime: the half extents are stack copies, and `system` lives until
+        // `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the size is finite and positive, checked by every caller, so
+        // a cylinder's clamped radius is positive and a box's convex radius
+        // stays inside the half extent.
+        Ok((unsafe { cook_analytic(kind, size) }?.0, None, 1))
+    }
+
+    /// One restored prim at its world pose. An analytic part's cooked shape
+    /// is `CookPrimShape`'s, as in [`Self::add_analytic_static`]. A profile
+    /// part goes through the mesher cook, and the bounding box when that
+    /// gives nothing usable (`JoltScene.cs` 1262–1275).
+    fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
+        let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !prim.position.iter().all(|v| v.is_finite())
             || !rotation.iter().all(|v| v.is_finite())
@@ -2579,17 +2798,12 @@ impl RegionScene {
         } else {
             LAYER_STATIC
         };
-        // `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262). A profile
-        // part is never a mesh asset.
-        let shape_type = if prim.convex { "convex" } else { "prim" };
-        let cook = if crate::cook_select::use_hull_list(prim.physical, shape_type) {
-            ellipsoid::ProfileCook::Cells
-        } else if crate::cook_select::cook_as_hull(prim.physical, shape_type, false, false) {
-            ellipsoid::ProfileCook::Hull
-        } else {
-            ellipsoid::ProfileCook::Mesh {
-                two_sided: self.settings.two_sided_meshes,
-            }
+        // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389–397). An analytic part has no
+        // profile and never takes it.
+        let profile = match prim.shape {
+            ScenePrimShape::Profile(profile) => Some(profile),
+            _ => None,
         };
         let gravity_z = self.settings.gravity_z;
         let (friction, restitution) = prim.material();
@@ -2647,19 +2861,17 @@ impl RegionScene {
             // `_massVolume`: the real volume a concave part cooked as cells
             // weighs (`JoltScene.cs` 1214–1222); 0 for any other cook.
             // `_hullCount` (`JoltPrim.cs` 422): the cells of a cells cook,
-            // 1 for every other cook this scene makes.
-            let (shape, mass_volume, hull_count) = match kind {
-                Some(kind) => (cook_analytic(kind, size)?.0, None, 1),
-                None => {
-                    let ScenePrimShape::Profile(profile) = prim.shape else {
-                        return Err(NativeError::Cook);
-                    };
-                    match ellipsoid::cook_profile(&profile, cook) {
-                        Some(cooked) => cooked,
-                        None => (cook_analytic(AnalyticKind::Box, size)?.0, None, 1),
-                    }
-                }
-            };
+            // 1 for every other cook this scene makes, which the entry keeps
+            // for the complexity count.
+            let (shape, mass_volume, hull_count) = self.cook_shape(prim)?;
+            // A decorated shape is the scaled record the cells cook builds over
+            // the unit cells compound, and that compound is a shape registered
+            // in its own right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), so
+            // the part costs two live shapes and not one. The read takes no
+            // reference and the shape is the one just cooked, held here until
+            // the entry exists or the cook below destroys it.
+            let scaled_base =
+                oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated;
             let pose = PosedStatic {
                 position: JPH_Vec3 {
                     x: prim.position[0],
@@ -2696,11 +2908,17 @@ impl RegionScene {
                         position: prim.position,
                         prim_rotation: prim.rotation,
                         axis: axis_correction,
+                        // The body below is created with `rotation` =
+                        // `BodyOrientationOf(prim.rotation)`, so the correction
+                        // it was created with is this one.
+                        body_axis: axis_correction,
                         body_rotation: rotation,
                         linear: [0.0; 3],
                         angular: [0.0; 3],
                         density,
                         mass_volume: mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0),
+                        profile,
+                        scaled_base,
                         friction,
                         restitution,
                         gravity_factor,
@@ -2769,6 +2987,312 @@ impl RegionScene {
             prim.dynamics.is_some()
         ));
         Ok(())
+    }
+
+    /// `PhysicsActor.Size` and `Shape` for the parts the frame changed
+    /// (`JoltPrim.cs` 1141–1168). Each re-cooks where it is, so a part the
+    /// scene holds keeps what holds it: a lone part's body and its handle
+    /// (`Rebuild` 962–984), a welded part's place in its root's compound
+    /// (`RecookLinkedShape` 494–509). A part the scene does not hold is placed
+    /// as [`Self::sync_prims`] places it, which is `Rebuild`'s
+    /// `if (!_body.IsValid) Build()` branch (967–968). Returns how many were
+    /// applied, so a caller can see a part the guard refused: the count is the
+    /// only readout the channel gives, and each refusal is also noted in the
+    /// call trace beside the parts that were applied. A welded part's new shape
+    /// reaches its root's compound at the next [`Self::drain_dirty_links`], as
+    /// `RecookLinkedShape`'s `MarkLinksetDirty` does: the root is marked here
+    /// and rebuilt on the next heartbeat, before that heartbeat's rays and
+    /// steps.
+    pub(crate) fn recook_prims(&mut self, place: &[ScenePrim]) -> usize {
+        let mut dirty: Vec<u32> = Vec::new();
+        let mut applied = 0;
+        for prim in place {
+            match self.recook_prim(prim, &mut dirty) {
+                Ok(true) => applied += 1,
+                // `NonFiniteGuard.Rejected` returns before the assignment, so a
+                // refused part keeps its body, its shape and its pose. The
+                // refusal is noted as the placement refusals are and left out of
+                // the applied count, which is what the caller compares. The
+                // size and the variant are both written: `Bounds` is the
+                // guard's existing error and its message names a region bound,
+                // which is not always what was refused.
+                Err(error) => {
+                    let (_, size, _, _) = Self::cook_inputs(prim);
+                    self.note(format!(
+                        "RecookRejected prim={:X} size={} reason={error:?}",
+                        prim.local,
+                        fmt3(size)
+                    ));
+                }
+                // No body and no weld: `Rebuild` builds one.
+                Ok(false) => {
+                    self.remove_prim(prim.local, &mut dirty);
+                    if self.admit_body().is_ok() && self.place_prim(prim).is_ok() {
+                        applied += 1;
+                        let root = prim.link_root;
+                        // `SceneObjectPart.AddToPhysics` links a physical
+                        // child's new actor to its root's
+                        // (`SceneObjectPart.cs` 5123–5133).
+                        if prim.dynamics.is_some()
+                            && root != prim.local
+                            && self
+                                .prims
+                                .get(&root)
+                                .is_some_and(|held| held.weld.is_some())
+                            && !dirty.contains(&root)
+                        {
+                            dirty.push(root);
+                        }
+                    }
+                }
+            }
+        }
+        self.mark_dirty_links(&dirty, place);
+        applied
+    }
+
+    /// `JoltPrim.Size` and `Shape` on one part the scene holds
+    /// (`JoltPrim.cs` 1141–1168, 960–984, 494–509).
+    ///
+    /// A non-finite or non-positive size, or a non-finite pose, is refused and
+    /// leaves the part exactly as it was, as `NonFiniteGuard.OkSize` does
+    /// before the assignment (1146). The cook runs first, so a cook that gives
+    /// nothing also leaves the part alone.
+    ///
+    /// A lone part keeps its body: `Rebuild` swaps the new shape on with
+    /// `recomputeMass: false`, so the body stays at its current transform
+    /// (974), writes the mass its new shape gives a physical part
+    /// (`SetLoneBodyMass` 1326–1332, whose `OwnVolume` 1320 weighs the cells'
+    /// real volume when there is one), and releases the old handle (979–980).
+    /// The old shape's contacts go with the swap: the engine drops a body's
+    /// manifolds when its shape changes, so what the old geometry was touching
+    /// is no longer reported.
+    ///
+    /// A compound root and a welded part take `RecookLinkedShape` (497–509):
+    /// their own shape is re-cooked and the old handle released — the compound
+    /// holds its own reference until the rebuild releases it — and the root is
+    /// marked for [`Self::drain_dirty_links`], which replaces the root's body
+    /// at the top of the next heartbeat.
+    ///
+    /// The re-cook carries the new axis correction where the part is held, as
+    /// the pin carries it on the actor: `Rebuild` (972) and `RecookLinkedShape`
+    /// (502) both run `_shape = CookOwnShape(out _axisCorrection,
+    /// out _shapeKind)`, the next `RebuildCompoundNow` places a child with
+    /// `c.BodyOrientationOf(c._orientation)` (2119) and `CreateBodyInternal`
+    /// gives the root's body `BodyOrientationOf(_orientation)` (572), and the
+    /// drain undoes the same correction (693). A stale one would turn a part
+    /// re-cooked to or from a cylinder a quarter turn off the pin, so the
+    /// welded child's `part.axis`, the entry's `axis` and, for a part with a
+    /// weld, its `WeldPart.axis` all take the correction this cook returned.
+    /// The rebuild that follows composes a new root body from the prim rotation
+    /// the pin's drain last wrote: [`Self::rebuild`] recovers it by unwrapping
+    /// the old body with the correction then in effect — `WeldPart.body_axis`,
+    /// the one the current body's pose was created with — and not with `axis`,
+    /// which this re-cook has already replaced, and composes the new pose with
+    /// the new one, which is `BodyOrientationOf(_orientation)` (236–237,
+    /// 2096). A root that skipped this would stand its re-cooked cylinder on
+    /// the old body's pose, a quarter turn off, and the recorded `cylroot`
+    /// case witnesses it.
+    ///
+    /// The stored weld pair the rebuild's re-cook reads follows the swap too:
+    /// `WeldPart.profile` is the part's own `_pbs` fields and `_size`
+    /// (`MakeShapePrivate`, `JoltPrim.cs` 389–397) and `WeldPart.scaled_base`
+    /// says whether its shape is the scaled record over the unit cells
+    /// compound. The pin's `Size` setter leaves the new `_size` before
+    /// `Rebuild` (1141–1153) and `CookOwnShape` (409–427) cooks a part that
+    /// may not share from the part's live fields, so a resize that kept the
+    /// stored pair would have the next `RebuildCompoundNow` re-cook that
+    /// part's cells at the old size; all three branches carry the pair the
+    /// new cook produced.
+    ///
+    /// `Ok(true)` is an applied change, `Ok(false)` is a part the scene does not
+    /// hold, and `Err` is a refusal.
+    fn recook_prim(&mut self, prim: &ScenePrim, dirty: &mut Vec<u32>) -> Result<bool, NativeError> {
+        let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
+        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !prim.position.iter().all(|v| v.is_finite())
+            || !rotation.iter().all(|v| v.is_finite())
+        {
+            return Err(NativeError::Bounds);
+        }
+        // The half extents the pin's `Size` setter leaves on `_size` before
+        // `Rebuild` (`JoltPrim.cs` 1141–1151), so the `WakeWhatRestsOn`
+        // query (1129–1137) a later `SetContactMaterial` (1431) runs reads
+        // the resized box. Every branch below carries the new size onto the
+        // wake box its part holds, and a refused re-cook leaves the old one,
+        // as the pin's refusal before the assignment leaves `_size` old.
+        let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
+        let welded_root = self.linked_to.get(&prim.local).copied();
+        let entry = self.prims.get(&prim.local).map(|held| held.compound);
+        if entry.is_none() && welded_root.is_none() {
+            return Ok(false);
+        }
+        // A compound root is the part whose own entry holds a compound; a lone
+        // part's entry does not.
+        let compound_root = entry.is_some_and(|compound| !compound.is_null());
+        let _guard = system_lock();
+        let (shape, mass_volume, hulls) = self.cook_shape(prim)?;
+        // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389–397), after this resize: the
+        // pin's `Size` setter leaves the new `_size` on the actor before
+        // `Rebuild` (1141–1153), so the next `RebuildCompoundNow` re-cooks a
+        // part that may not share at its new size (`CookOwnShape` 409–427).
+        // An analytic part has no profile and never takes it.
+        let profile = match prim.shape {
+            ScenePrimShape::Profile(profile) => Some(profile),
+            _ => None,
+        };
+        // The scaled-record flag for the shape this re-cook just produced, as
+        // the placement reads it for the shape it cooks (`ScaledFromBase`,
+        // `JoltScene.cs` 1512–1531): the entry stores it beside the profile so
+        // the rebuild's budget count and its re-cook read the shape the part
+        // holds now.
+        // SAFETY:
+        // Ownership: the shape is the one `cook_shape` returned and this method
+        // owns; the type read takes no reference and destroys nothing, and the
+        // shape is held here until the entry or the body takes it below.
+        // Lifetime: `bodies` and `system` live until `Drop`, and `_guard` is
+        // held across every call below.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the shape is one this system cooked in this call; the type
+        // read indexes nothing.
+        let scaled_base = unsafe {
+            oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated
+        };
+        // SAFETY:
+        // Ownership: the cooked shape carries one reference this method owns.
+        // `SetShape` retains the body's own before the old handle is destroyed,
+        // and a compound created later retains the part's shape the same way, so
+        // the one destroy here is the last reference the scene holds outside the
+        // engine. The body id is one an entry of `prims` holds; it is not taken
+        // or freed.
+        // Lifetime: `bodies` and `system` live until `Drop`, and `_guard` is
+        // held across every call below.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index. The mass is a
+        // finite positive volume times a finite positive density, floored like
+        // `LoneMass` (1322); a non-finite or negative volume is refused instead
+        // of written.
+        unsafe {
+            if let Some(root) = welded_root {
+                // A welded part: its shape lives in its root's child list.
+                let Some(held) = self.prims.get_mut(&root) else {
+                    JPH_Shape_Destroy(shape);
+                    return Err(NativeError::Bounds);
+                };
+                let Some(child) = held.children.iter_mut().find(|c| c.local == prim.local) else {
+                    JPH_Shape_Destroy(shape);
+                    return Err(NativeError::Bounds);
+                };
+                let previous = std::mem::replace(&mut child.shape, shape);
+                // `_axisCorrection` on the child's actor, which the next
+                // `RebuildCompoundNow` places it with (2119).
+                child.part.axis = axis_correction;
+                child.part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                // The stored pair the next rebuild's re-cook reads follows the
+                // swap, as the pin's live `_pbs` and `_size` do.
+                child.part.profile = profile;
+                child.part.scaled_base = scaled_base;
+                // The wake box a delink carries onto the part's new entry
+                // follows the new size too.
+                child.place.half = half;
+                if !previous.is_null() {
+                    JPH_Shape_Destroy(previous);
+                }
+                if !dirty.contains(&root) {
+                    dirty.push(root);
+                }
+                self.note(format!(
+                    "RecookLinkedShape root={root:X} part={:X}",
+                    prim.local
+                ));
+                return Ok(true);
+            }
+            let Some(held) = self.prims.get_mut(&prim.local) else {
+                JPH_Shape_Destroy(shape);
+                return Err(NativeError::Bounds);
+            };
+            if compound_root {
+                // A compound root: `RecookLinkedShape` on the root's own shape.
+                let previous = std::mem::replace(&mut held.shape, shape);
+                // The entry's copy for the readout and the `weld`'s for the
+                // rebuild, which gives the root's new body
+                // `BodyOrientationOf(_orientation)` (572).
+                held.axis = axis_correction;
+                held.place.half = half;
+                if let Some(part) = held.weld.as_mut() {
+                    part.axis = axis_correction;
+                    part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                    // As the welded child's: the rebuild re-cooks the root's
+                    // cells from these when it may not share.
+                    part.profile = profile;
+                    part.scaled_base = scaled_base;
+                }
+                if !previous.is_null() {
+                    JPH_Shape_Destroy(previous);
+                }
+                if !dirty.contains(&prim.local) {
+                    dirty.push(prim.local);
+                }
+                self.note(format!("RecookLinkedShape root={:X}", prim.local));
+                return Ok(true);
+            }
+            // A lone part: the body stays and takes the new shape.
+            let id = held.id;
+            let density = held.weld.map(|part| part.density);
+            // `Rebuild` 974 swaps the shape on first, with `recomputeMass:
+            // false`, so the body keeps its transform; the mass of a physical
+            // part follows (977-978, `SetLoneBodyMass` 1326-1332).
+            JPH_BodyInterface_SetShape(self.bodies, id, shape, false, JPH_Activation_DontActivate);
+            if let Some(density) = density {
+                // `SetLoneBodyMass`: a part with a mass volume weighs that
+                // volume times its density, floored as `LoneMass` (1322) is;
+                // any other volume is the cooked shape's own. A body the engine
+                // does not move keeps the mass it was created with, as
+                // `SetBodyDensity` does when the motion type is not dynamic.
+                if JPH_BodyInterface_GetMotionType(self.bodies, id) == JPH_MotionType_Dynamic {
+                    let volume = match mass_volume {
+                        Some(volume) if volume > 0.0 => volume as f32,
+                        _ => JPH_Shape_GetVolume(shape),
+                    };
+                    if volume.is_finite() && volume >= 0.0 {
+                        let mass = (volume * density).max(MIN_DYNAMIC_MASS);
+                        write_body_mass(self.system, id, shape, mass);
+                        // `JoltBodyRecord.Mass`: the backend records what it
+                        // wrote, on both paths `SetLoneBodyMass` takes —
+                        // `SetBodyMass` (`JoltPhysicsBackend.cs` 2413) and
+                        // `SetBodyDensity` (2610) — and `GetBodyMass` (2520–2523)
+                        // reads the record, not the engine. The mass this entry
+                        // caches therefore follows the swap and not the create,
+                        // as a rebuild's `LinksetMass` follows it too.
+                        held.body_mass = mass;
+                    }
+                }
+            }
+            // The body keeps its transform, so the correction moves no body
+            // here; the readout undoes it as the pin's drain does (693), from
+            // the entry's copy and from the weld's, which `with_body` writes
+            // the prim rotation back with.
+            held.axis = axis_correction;
+            held.place.half = half;
+            if let Some(part) = held.weld.as_mut() {
+                part.axis = axis_correction;
+                part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                // As the welded child's: the pair the rebuild's re-cook reads.
+                part.profile = profile;
+                part.scaled_base = scaled_base;
+            }
+            let previous = std::mem::replace(&mut held.shape, shape);
+            if !previous.is_null() {
+                JPH_Shape_Destroy(previous);
+            }
+        }
+        self.note(format!(
+            "Rebuild prim user={:X} hulls={hulls} size={}",
+            prim.local,
+            fmt3(size)
+        ));
+        Ok(true)
     }
 
     /// `SetContactMaterial` for a placed part whose friction or restitution
@@ -3507,6 +4031,9 @@ impl RegionScene {
         moved.position = position;
         moved.prim_rotation = prim_rotation;
         moved.body_rotation = crate::physical_limits::quaternion_mul(part.axis, prim_rotation);
+        // The body below is created with `moved.body_rotation`, so the
+        // correction it carries is the part's own.
+        moved.body_axis = moved.axis;
         moved.linear = linear;
         moved.angular = root_part.angular;
         let pose = PosedStatic {
@@ -4367,16 +4894,78 @@ impl RegionScene {
         }
     }
 
+    /// `GetShapeDensity` (`JoltPhysicsBackend.cs` 2744–2756) for the shape
+    /// one part holds: a hull compound answers the density of its first
+    /// hull — the pin reads `HullHandles[0]`, and the weld wrote every hull
+    /// of a hull compound the one density (`JoltPrim.cs` 2125 through
+    /// `JoltPhysicsBackend.cs` 2728–2735) — a convex shape answers its own,
+    /// and every other shape answers zero, as the pin answers a record that
+    /// is neither. A welded child answers the shape the weld holds for it.
+    /// None for a local the scene does not hold; the pin answers `0f` for a
+    /// record it does not know.
+    ///
+    /// The two lookups cannot disagree about a part the scene holds. A part
+    /// `link` has recorded but the drain has not welded yet is *not* in
+    /// `linked_to` — `link_prim` sets the part's own `link_root` and marks the
+    /// root (`JoltPrim.cs` 1993–1996, 2028–2042), and `linked_to` is written
+    /// only by [`Self::rebuild`], in the one iteration that also pushes the
+    /// part into that root's `children`, under `&mut self` and the system lock.
+    /// So a pending part answers through `prims` with the shape the cook left
+    /// it, which is what the pin answers too: its `GetShapeDensity` reads the
+    /// part's own `_shape`, and nothing re-cooks one until
+    /// `RebuildCompoundNow` (2092–2095) runs. The replay reads both parts at
+    /// that beat against the recording's beat-0 numbers
+    /// (`a_cells_linkset_keeps_its_hole_densities_and_identities`), and a part
+    /// that left the scene — removed through `UnlinkChild` (1003–1005,
+    /// 2044–2055) or never placed — answers none.
+    pub(crate) fn shape_density(&self, local: u32) -> Option<f32> {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read takes no reference and frees nothing. Each
+        // pointer is one an entry of `prims` or a `WeldedChild` holds until
+        // `Drop`.
+        // Lifetime: the shapes live until `Drop`; the out values are stack
+        // locals Jolt fills before the call returns.
+        // Threading: the physics thread holds `system_lock`, outside
+        // `Update2`, so no step, weld or destroy runs during the reads.
+        // Bounds: a shape pointer is one this scene cooked; a compound's
+        // sub-shape count is its own and the read takes index zero only
+        // when the count is above zero.
+        unsafe {
+            let shape = if let Some(root) = self.linked_to.get(&local).copied() {
+                let held = self.prims.get(&root)?;
+                let child = held.children.iter().find(|child| child.local == local)?;
+                child.shape
+            } else {
+                let held = self.prims.get(&local)?;
+                held.shape
+            };
+            Some(shape_density_of(shape))
+        }
+    }
+
     /// The two live counts `Run.Capacity` reports
     /// (`JoltPhysicsBackend.cs` 4995–4996). The terrain is one body and one
     /// registered shape once a heightfield is installed. A welded child's
     /// shape stays registered while it is welded, and its root's compound is
     /// one more, so a linkset of two parts costs four shapes and two bodies.
+    /// A part whose shape is a scaled record costs one more: the unit cells
+    /// compound it is scaled over is a shape the cook registered in its own
+    /// right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), which is why the
+    /// recording's lone counts at two metres are four shapes and not three.
     pub(crate) fn scene_counts(&self) -> SceneCounts {
         let terrain = usize::from(self.terrain_body != INVALID_BODY);
         let mut shapes = terrain + self.more_shapes.len();
         for held in self.prims.values() {
-            shapes += 1 + usize::from(!held.compound.is_null()) + held.children.len();
+            shapes += 1
+                + usize::from(held.weld.is_some_and(|part| part.scaled_base))
+                + usize::from(!held.compound.is_null())
+                + held.children.len()
+                + held
+                    .children
+                    .iter()
+                    .filter(|child| child.part.scaled_base)
+                    .count();
         }
         SceneCounts {
             bodies: terrain + self.prims.len() + self.more_bodies.len(),
@@ -5158,11 +5747,19 @@ fn quat_of(q: [f32; 4]) -> JPH_Quat {
     }
 }
 
-/// `SetShapeDensity` (`JoltPhysicsBackend.cs` 2721–2745) for the shapes the
+/// `SetShapeDensity` (`JoltPhysicsBackend.cs` 2721–2742) for the shapes the
 /// region scene cooks: a convex shape (a box, sphere, cylinder or one hull)
-/// takes the density. Any other shape is left at Jolt's default: Pin9 sets a
-/// hull list's hulls, which a prim never cooks, and leaves a decorated or
-/// compound shape alone.
+/// takes the density, and a hull compound — the cells compound the pin's
+/// `HullHandles` record names, and what a welded cut child's cells are
+/// re-cooked into at the weld (`JoltPrim.cs` 2092–2125, `CookPrimCellsCopy`
+/// `JoltScene.cs` 1463–1495) — gives every hull the density, as the pin's
+/// hull-list path does. Any other shape is left at Jolt's default: the pin
+/// leaves a scaled record, a decorated shape or a mesh shape alone, and a
+/// scaled cells compound lands in the same no-op arm here. A part's own
+/// shape is all this sees: the weld writes the parts' densities before it
+/// builds the linkset's compound (2106, 2125, 2127), and that compound — the
+/// one that carries the child user data — is the one the pin leaves alone
+/// too (no hull list, and its type is not convex).
 ///
 /// # Safety
 /// The caller holds `system_lock` on the physics thread and owns a
@@ -5171,12 +5768,118 @@ unsafe fn set_shape_density(shape: *mut JPH_Shape, density: f32) {
     if !density.is_finite() || density <= 0.0 {
         return;
     }
-    if oxijolt_sys::JPH_Shape_GetType(shape) != oxijolt_sys::JPH_ShapeType_Convex {
-        return;
+    match oxijolt_sys::JPH_Shape_GetType(shape) {
+        oxijolt_sys::JPH_ShapeType_Convex => set_convex_density(shape, density),
+        oxijolt_sys::JPH_ShapeType_Compound => {
+            // SAFETY:
+            // Ownership: the compound is a hull compound this scene cooked
+            // and the part's entry holds until `Drop`. The walk takes no
+            // reference and frees nothing; each sub-shape pointer belongs
+            // to the compound and lives exactly as long as it does.
+            // Lifetime: `shape` outlives the loop, and the out values are
+            // stack locals Jolt fills before each call returns.
+            // Threading: the caller holds `system_lock`, outside `Update2`,
+            // so no step runs against these shapes.
+            // Bounds: the count is the compound's own — one hull per cell,
+            // which the cook bounded — and every index stays below it.
+            let compound = shape.cast::<oxijolt_sys::JPH_CompoundShape>();
+            let count = oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(compound) as usize;
+            for index in 0..count {
+                let mut sub: *const JPH_Shape = std::ptr::null();
+                let mut position = oxijolt_sys::JPH_Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                let mut rotation = oxijolt_sys::JPH_Quat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 0.0,
+                };
+                let mut user_data = 0u32;
+                oxijolt_sys::JPH_CompoundShape_GetSubShape(
+                    compound,
+                    index as u32,
+                    &mut sub,
+                    &mut position,
+                    &mut rotation,
+                    &mut user_data,
+                );
+                if !sub.is_null()
+                    && oxijolt_sys::JPH_Shape_GetType(sub) == oxijolt_sys::JPH_ShapeType_Convex
+                {
+                    // The hulls are the compound's own: writing through the
+                    // pointer it handed out sets the same densities the
+                    // pin's `HullHandles` loop writes (2728–2735).
+                    set_convex_density(sub.cast_mut(), density);
+                }
+            }
+        }
+        _ => {}
     }
+}
+
+/// `JPH_ConvexShape_SetDensity` behind the read-then-write guard the pin's
+/// backend uses (`JoltPhysicsBackend.cs` 2731–2740).
+///
+/// # Safety
+/// As for [`set_shape_density`], and `shape` is a live convex shape.
+unsafe fn set_convex_density(shape: *mut JPH_Shape, density: f32) {
     let convex = shape.cast::<oxijolt_sys::JPH_ConvexShape>();
     if oxijolt_sys::JPH_ConvexShape_GetDensity(convex) != density {
         oxijolt_sys::JPH_ConvexShape_SetDensity(convex, density);
+    }
+}
+
+/// The density read behind [`RegionScene::shape_density`]
+/// (`JoltPhysicsBackend.cs` 2744–2756): a hull compound answers its first
+/// hull — the pin reads `HullHandles[0]`, and every hull of a hull compound
+/// carries the density the weld wrote — a convex shape its own, and any
+/// other shape zero, as the pin answers a record that is neither.
+///
+/// # Safety
+/// As for [`set_shape_density`], and `shape` is a shape this scene holds.
+unsafe fn shape_density_of(shape: *mut JPH_Shape) -> f32 {
+    match oxijolt_sys::JPH_Shape_GetType(shape) {
+        oxijolt_sys::JPH_ShapeType_Convex => {
+            oxijolt_sys::JPH_ConvexShape_GetDensity(shape.cast::<oxijolt_sys::JPH_ConvexShape>())
+        }
+        oxijolt_sys::JPH_ShapeType_Compound => {
+            let compound = shape.cast::<oxijolt_sys::JPH_CompoundShape>();
+            if oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(compound) == 0 {
+                return 0.0;
+            }
+            let mut sub: *const JPH_Shape = std::ptr::null();
+            let mut position = oxijolt_sys::JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            let mut rotation = oxijolt_sys::JPH_Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            };
+            let mut user_data = 0u32;
+            oxijolt_sys::JPH_CompoundShape_GetSubShape(
+                compound,
+                0,
+                &mut sub,
+                &mut position,
+                &mut rotation,
+                &mut user_data,
+            );
+            if !sub.is_null()
+                && oxijolt_sys::JPH_Shape_GetType(sub) == oxijolt_sys::JPH_ShapeType_Convex
+            {
+                oxijolt_sys::JPH_ConvexShape_GetDensity(sub.cast::<oxijolt_sys::JPH_ConvexShape>())
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
     }
 }
 
@@ -5197,6 +5900,90 @@ unsafe fn mass_factor(shape: *mut JPH_Shape, mass_volume: f64) -> f32 {
     } else {
         1.0
     }
+}
+
+/// `NeedsOwnDensity` (`JoltPrim.cs` 382–385): a concave prim that weighs more
+/// than [`OWN_DENSITY_MARGIN`] from its cells' volume is given a density of its
+/// own in a linkset (`ShapeMassFactor`, 1334–1338), so in a linkset it takes a
+/// shape of its own too. `_massFactor` is the cook's own reading of the shape
+/// it left (`CookOwnShape`, 424), which is this: the weight over the shape's
+/// volume, one when the cook weighed nothing.
+///
+/// # Safety
+/// As for [`set_shape_density`].
+unsafe fn needs_own_density(shape: *mut JPH_Shape, mass_volume: f64) -> bool {
+    (mass_factor(shape, mass_volume) - 1.0).abs() > OWN_DENSITY_MARGIN
+}
+
+/// `MakeShapePrivate` (`JoltPrim.cs` 389–397), the weld's re-cook: a part that
+/// may not share the shape the scene holds takes cells of its own at its own
+/// size before its density is written into them (`RebuildCompoundNow` 2092–2095,
+/// then 2106 and 2125).
+///
+/// The pin's first guard is `_module.IsSharedShape(_shape)`
+/// (`JoltScene.cs` 1842–1846): only a shape its cache holds is given back and
+/// re-cooked, because the density write would otherwise land on a record other
+/// prims share. The port keeps no shared-shape cache — every part cooks its own
+/// shape, which is the premise `docs/found/Q143.md` records — so the record a
+/// shared cook leaves a part is the one that can only be this part's: the
+/// scaled shape over the unit cells, a decorated type. Anything else (the unit
+/// compound at one metre, the one hull a cook fell back to, a box, a mesh) is
+/// already the part's own, and a density write on it is what the pin's
+/// `HullHandles` and convex paths do anyway.
+///
+/// `may_share` is the caller's `MayShareShape` (378–380) for this part: a root
+/// with children is `!NeedsOwnDensity`, a child is its own density equal to the
+/// root's and `!NeedsOwnDensity`. The third guard is `!_shape.IsValid`, which
+/// the caller's own shape always is.
+///
+/// Returns the part's shape, its `_massVolume`, and whether the shape it comes
+/// back with is a scaled record over a unit compound (the part then costs two
+/// live shapes, as [`WeldPart::scaled_base`] says). A part that may share, or
+/// whose shape is not the shared cook's, comes back unchanged. A re-cook that
+/// gives nothing — the rings, the split search or a hull failed — leaves the
+/// part on the shape it has, as the pin's own `catch` around the rebuild leaves
+/// the prim alone; the density write then lands on whatever the shape takes,
+/// which for a decorated record is nothing.
+///
+/// # Safety
+/// The caller holds `system_lock` on the physics thread, owns `shape`, and no
+/// body holds it: the weld drops every part's body before it re-cooks
+/// (`RebuildCompoundNow` 2088–2095). The re-cook destroys `shape` exactly once,
+/// after the new one exists, and the new compound takes its own reference to
+/// each hull it is built from; the unit compound the destroyed scaled record
+/// held goes with it, the scaled record holding the only reference left.
+/// `profile` is the part's own `_pbs` fields and `_size`; the cook bounds the
+/// cells by [`crate::hull_cells::MAX_CELLS`] and every point by the ring
+/// generator, and each is finite and positive.
+unsafe fn make_shape_private(
+    shape: *mut JPH_Shape,
+    mass_volume: f64,
+    scaled_base: bool,
+    may_share: bool,
+    profile: Option<&ProfilePrim>,
+) -> (*mut JPH_Shape, f64, bool) {
+    if may_share {
+        return (shape, mass_volume, scaled_base);
+    }
+    if oxijolt_sys::JPH_Shape_GetType(shape) != oxijolt_sys::JPH_ShapeType_Decorated {
+        return (shape, mass_volume, scaled_base);
+    }
+    let Some(profile) = profile else {
+        return (shape, mass_volume, scaled_base);
+    };
+    // `CookOwnShape` (409–427) with `share: MayShareShape`, which the caller
+    // has just said is false: the cells copy at the part's own size. Its weight
+    // is the basis's unit weight times the size's product (1493), the same
+    // value the shared entry was registered with (1445), so a part that takes
+    // this keeps its cook's identity; an untrusted mesh weighs nothing either
+    // way, which is the `0` the actor stores.
+    let Some((own, mass)) = ellipsoid::cook_cells_copy(profile, profile.size) else {
+        return (shape, mass_volume, scaled_base);
+    };
+    JPH_Shape_Destroy(shape);
+    // The cells copy is a compound of hulls at the part's own size, never a
+    // scaled record, so the part now costs one live shape.
+    (own, mass.unwrap_or(0.0), false)
 }
 
 /// `OwnVolume` (`JoltPrim.cs` 1320): the `double` `_massVolume` cast to
@@ -14301,6 +15088,3467 @@ mod tests {
             assert!(ray.span, "{}: the recording carries a span line", ray.name);
             assert_eq!(ray.hits.len(), ray.want, "{}", ray.name);
         }
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            4
+        );
+        // The harness casts once the first step has run; buoyancy 1 leaves
+        // every body where it was placed.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        for ray in &rays {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            assert_eq!(hits.len(), ray.want, "{}: span", ray.name);
+            for (hit, want) in hits.iter().zip(&ray.hits) {
+                assert_eq!(hit.body, want.body, "{}: body handle", ray.name);
+                assert_eq!(hit.user_data, want.user_data, "{}: user data", ray.name);
+                assert_eq!(
+                    hit.child_user_data, want.child_user_data,
+                    "{}: child user data",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.distance.to_bits(),
+                    want.distance_bits,
+                    "{}: distance",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.point.map(f32::to_bits),
+                    want.point,
+                    "{}: point",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.normal.map(f32::to_bits),
+                    want.normal,
+                    "{}: normal",
+                    ray.name
+                );
+            }
+        }
+    }
+
+    /// One ray of the resize recording: what it was cast as and what it
+    /// answered.
+    #[derive(Clone)]
+    struct ResizeRay {
+        name: String,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        limit: usize,
+        want: usize,
+        hits: Vec<ResizeHit>,
+    }
+
+    /// One answer of a resize ray, in the bits the recording wrote. The body and
+    /// the two user data words are the ids and the parent this channel names
+    /// exact; the distance, the point and the normal are the cast's.
+    #[derive(Clone, Copy)]
+    struct ResizeHit {
+        body: u32,
+        user_data: u64,
+        child_user_data: u32,
+        distance_bits: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+    }
+
+    /// One part of one case at one phase: the handle, the cook and the pose the
+    /// harness read back from the actor and the backend.
+    #[derive(Default)]
+    struct ResizeRead {
+        handle: u32,
+        size: [f32; 3],
+        pos: [f32; 3],
+        vel: [f32; 3],
+        hulls: u32,
+        volume_bits: u64,
+        factor_bits: u32,
+        cost_bits: u32,
+        mass_bits: u32,
+        kind: String,
+    }
+
+    /// What one case touched at one phase, as the actor's collision updates
+    /// derived them: the land, and the colliders' local ids.
+    #[derive(Default)]
+    struct ResizeTouch {
+        land: bool,
+        ids: Vec<u32>,
+    }
+
+    /// The resize recording walked into the parts each case places, one read per
+    /// (case, phase, part), one touch per (case, phase), the rays per
+    /// (case, phase, ray) and the collision events the watch logged.
+    struct ResizeFixture {
+        parts: Vec<(String, String, ScenePrim)>,
+        reads: Vec<((String, String, String), ResizeRead)>,
+        touches: Vec<((String, String), ResizeTouch)>,
+        rays: Vec<((String, String, String), ResizeRay)>,
+        events: Vec<(String, String)>,
+    }
+
+    impl ResizeFixture {
+        /// The read a (case, phase, part) names, starting a new one when the
+        /// recording has not met it.
+        fn read(&mut self, case: &str, phase: &str, which: &str) -> &mut ResizeRead {
+            let key = (case.to_owned(), phase.to_owned(), which.to_owned());
+            let index = match self
+                .reads
+                .iter()
+                .position(|(found, _)| found.0 == key.0 && found.1 == key.1 && found.2 == key.2)
+            {
+                Some(index) => index,
+                None => {
+                    self.reads.push((key, ResizeRead::default()));
+                    self.reads.len() - 1
+                }
+            };
+            &mut self.reads[index].1
+        }
+
+        /// What a case touched at a phase, starting a new read when the
+        /// recording has not met it.
+        fn touch(&mut self, case: &str, phase: &str) -> &mut ResizeTouch {
+            let key = (case.to_owned(), phase.to_owned());
+            let index = match self
+                .touches
+                .iter()
+                .position(|(found, _)| found.0 == key.0 && found.1 == key.1)
+            {
+                Some(index) => index,
+                None => {
+                    self.touches.push((key, ResizeTouch::default()));
+                    self.touches.len() - 1
+                }
+            };
+            &mut self.touches[index].1
+        }
+
+        /// The read a (case, phase, part) names, when the recording has it.
+        fn find(&self, case: &str, phase: &str, which: &str) -> Option<&ResizeRead> {
+            self.reads
+                .iter()
+                .find(|((c, p, w), _)| {
+                    c.as_str() == case && p.as_str() == phase && w.as_str() == which
+                })
+                .map(|(_, read)| read)
+        }
+
+        /// What a case touched at a phase, when the recording has it.
+        fn found_touch(&self, case: &str, phase: &str) -> Option<&ResizeTouch> {
+            self.touches
+                .iter()
+                .find(|((c, p), _)| c.as_str() == case && p.as_str() == phase)
+                .map(|(_, touch)| touch)
+        }
+
+        /// The part a case places as `which`: `hollow` and `root` as placed,
+        /// `resize` as read back after the size change and `reshape` as read
+        /// back after the shape change.
+        fn part(&self, case: &str, which: &str) -> Option<ScenePrim> {
+            self.parts
+                .iter()
+                .find(|(c, w, _)| c.as_str() == case && w.as_str() == which)
+                .map(|(_, _, prim)| *prim)
+        }
+
+        /// The parts a case places, in the order the harness gave them and
+        /// without the changes: `resize` and `reshape` for the first three
+        /// cases, `reshape` and `boxback` for the cylinder case's two.
+        fn placed(&self, case: &str) -> Vec<ScenePrim> {
+            self.parts
+                .iter()
+                .filter(|(c, w, _)| {
+                    c.as_str() == case && !["resize", "reshape", "boxback"].contains(&w.as_str())
+                })
+                .map(|(_, _, prim)| *prim)
+                .collect()
+        }
+
+        /// The rays a case cast at a phase, in the order the recording wrote
+        /// them.
+        fn rays(&self, case: &str, phase: &str) -> Vec<&ResizeRay> {
+            self.rays
+                .iter()
+                .filter(|((c, p, _), _)| c.as_str() == case && p.as_str() == phase)
+                .map(|(_, ray)| ray)
+                .collect()
+        }
+    }
+
+    /// Walk the resize recording. The `part` lines are the inputs, in the order
+    /// the harness gave them; the `state`, `cook`, `touch` and `capacity` lines
+    /// are what it read back; the `ray`, `span` and `hit` lines are the casts;
+    /// and the `watch` lines are the collision events the actor raised.
+    fn resize_fixture(recording: &str) -> ResizeFixture {
+        let hex = |text: &str| u32::from_str_radix(text, 16).expect("bits");
+        let mut fixture = ResizeFixture {
+            parts: Vec::new(),
+            reads: Vec::new(),
+            touches: Vec::new(),
+            rays: Vec::new(),
+            events: Vec::new(),
+        };
+        let mut current: Option<usize> = None;
+        for line in recording.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.is_empty() {
+                continue;
+            }
+            let at = |name: &str| words.iter().position(|w| *w == name).expect(name) + 1;
+            let real = |name: &str| f32::from_bits(hex(words[at(name)]));
+            let triple = |name: &str| {
+                let start = at(name);
+                [
+                    f32::from_bits(hex(words[start])),
+                    f32::from_bits(hex(words[start + 1])),
+                    f32::from_bits(hex(words[start + 2])),
+                ]
+            };
+            match words[0] {
+                // part <case> <which> local <n> profile <n> path <n> begin <n>
+                // end <n> hollow <n> physical 1 buoyancy 1 convex 0 scale <nx>
+                // <ny> size <3> pos <3> density <f> friction <f> restitution
+                // <f> gravity <f> rot <4>
+                "part" => {
+                    // Past the part's own name at index 2, which is the word
+                    // "hollow" for the part these lines are about and would
+                    // otherwise be read as the profile's hollow.
+                    let after =
+                        |name: &str| words.iter().skip(3).position(|w| *w == name).expect(name) + 4;
+                    let u16_at = |name: &str| words[after(name)].parse::<u16>().expect(name);
+                    let u8_at = |name: &str| words[at(name)].parse::<u8>().expect(name);
+                    let which = words[2];
+                    assert_eq!(words[at("physical")], "1", "{which} is physical");
+                    assert_eq!(words[at("buoyancy")], "1", "{which} holds its place");
+                    let local: u32 = words[at("local")].parse().expect("local");
+                    let size = triple("size");
+                    // The classification `CookPrimShape`'s fast path makes
+                    // (`JoltScene.cs` 1229–1260), as the region scene makes it
+                    // before the hand-off: the uncut box, sphere or cylinder of
+                    // the fast path, and the mesher's extrusion otherwise. The
+                    // cylinder case's child reads back a Circle profile on a
+                    // straight extrusion, which is the fast path's cylinder and
+                    // the one shape the cook gives an axis correction.
+                    let shape = match crate::analytic_shape(
+                        u8_at("profile") & 0x0F,
+                        u8_at("path"),
+                        crate::PrimCuts {
+                            profile_begin: u16_at("begin"),
+                            profile_end: u16_at("end"),
+                            profile_hollow: u16_at("hollow"),
+                            path_twist: 0,
+                            path_twist_begin: 0,
+                            path_begin: 0,
+                            path_end: 0,
+                            path_taper_x: 0,
+                            path_taper_y: 0,
+                            path_scale_x: u8_at("scale"),
+                            path_scale_y: words[at("scale") + 1].parse().expect("scale y"),
+                            path_shear_x: 0,
+                            path_shear_y: 0,
+                        },
+                        size,
+                    ) {
+                        Some(analytic) => ScenePrimShape::Analytic(analytic),
+                        None => ScenePrimShape::Profile(ProfilePrim {
+                            profile_begin: u16_at("begin"),
+                            profile_end: u16_at("end"),
+                            path_begin: 0,
+                            path_end: 0,
+                            profile_curve: u8_at("profile"),
+                            path_curve: u8_at("path"),
+                            profile_hollow: u16_at("hollow"),
+                            path_scale_x: u8_at("scale"),
+                            path_scale_y: words[at("scale") + 1].parse().expect("scale y"),
+                            path_shear_x: 0,
+                            path_shear_y: 0,
+                            path_twist: 0,
+                            path_twist_begin: 0,
+                            path_taper_x: 0,
+                            path_taper_y: 0,
+                            path_skew: 0,
+                            path_radius_offset: 0,
+                            path_revolutions: 0,
+                            size,
+                        }),
+                    };
+                    fixture.parts.push((
+                        words[1].to_owned(),
+                        which.to_owned(),
+                        ScenePrim {
+                            local,
+                            shape,
+                            position: triple("pos"),
+                            rotation: [
+                                f32::from_bits(hex(words[at("rot")])),
+                                f32::from_bits(hex(words[at("rot") + 1])),
+                                f32::from_bits(hex(words[at("rot") + 2])),
+                                f32::from_bits(hex(words[at("rot") + 3])),
+                            ],
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex: words[at("convex")] == "1",
+                            // Buoyancy 1 is asserted above: the body feels
+                            // (1 - buoyancy) of the region's gravity
+                            // (`JoltPrim.cs` 1614, 1818), so it holds the place
+                            // it was placed at and the rays read a pose the step
+                            // does not move.
+                            dynamics: Some(PrimDynamics {
+                                density: real("density"),
+                                gravity_modifier: real("gravity"),
+                                buoyancy: 1.0,
+                            }),
+                            link_root: local,
+                            friction: real("friction"),
+                            restitution: real("restitution"),
+                        },
+                    ));
+                }
+                "state" => {
+                    let read = fixture.read(words[1], words[2], words[3]);
+                    read.handle = words[at("handle")].parse().expect("handle");
+                    read.size = triple("size");
+                    read.pos = triple("pos");
+                    read.vel = triple("vel");
+                }
+                "cook" => {
+                    let read = fixture.read(words[1], words[2], words[3]);
+                    read.hulls = words[at("hulls")].parse().expect("hulls");
+                    read.volume_bits =
+                        u64::from_str_radix(words[at("volume")], 16).expect("volume");
+                    read.factor_bits = hex(words[at("factor")]);
+                    read.cost_bits = hex(words[at("cost")]);
+                    read.mass_bits = hex(words[at("mass")]);
+                    // The label runs to the end of the line and holds a space
+                    // ("hulls(prim x4)"), as it does in `prim-cells.txt`.
+                    read.kind = words[at("kind")..].join(" ");
+                }
+                "touch" => {
+                    let touch = fixture.touch(words[1], words[2]);
+                    touch.land = words[at("land")] == "1";
+                    let ids = words[at("ids")];
+                    if ids != "none" {
+                        touch.ids = ids.split(',').map(|id| id.parse().expect("id")).collect();
+                    }
+                }
+                // ray <case> <phase> <name> origin <3> dir <3> len <f>
+                "ray" => {
+                    fixture.rays.push((
+                        (
+                            words[1].to_owned(),
+                            words[2].to_owned(),
+                            words[3].to_owned(),
+                        ),
+                        ResizeRay {
+                            name: words[3].to_owned(),
+                            origin: triple("origin"),
+                            direction: triple("dir"),
+                            length: real("len"),
+                            limit: 0,
+                            want: 0,
+                            hits: Vec::new(),
+                        },
+                    ));
+                    current = Some(fixture.rays.len() - 1);
+                }
+                "span" => {
+                    let index = current.expect("a span follows its ray");
+                    let ray = &mut fixture.rays[index].1;
+                    assert_eq!(ray.name, words[3], "a span follows its ray");
+                    ray.limit = words[4].parse().expect("span limit");
+                    ray.want = words[5].parse().expect("span count");
+                }
+                // hit <case> <phase> <name> <body> <user data> <child user data>
+                // <distance> <point 3> <normal 3>
+                "hit" => {
+                    let index = current.expect("a hit follows its ray");
+                    let ray = &mut fixture.rays[index].1;
+                    assert_eq!(ray.name, words[3], "a hit follows its ray");
+                    ray.hits.push(ResizeHit {
+                        body: words[4].parse().expect("body"),
+                        user_data: words[5].parse().expect("user data"),
+                        child_user_data: words[6].parse().expect("child user data"),
+                        distance_bits: hex(words[7]),
+                        point: [hex(words[8]), hex(words[9]), hex(words[10])],
+                        normal: [hex(words[11]), hex(words[12]), hex(words[13])],
+                    });
+                }
+                // watch <case> local <id> t <f> <event> <id>, the event "start",
+                // "end", "update", "land start" or "land end".
+                "watch" => {
+                    let time = words.iter().position(|w| *w == "t").expect("t");
+                    fixture.events.push((
+                        words[1].to_owned(),
+                        words[time + 2..words.len() - 1].join(" "),
+                    ));
+                }
+                "format" | "channel" | "scenario" | "baseline" | "rate_hz" | "physics_rate_hz"
+                | "reads" | "heartbeat" | "beats" | "terrain" | "filter" | "ray_span"
+                | "source_size" | "source_shape" | "source_rebuild" | "source_linked"
+                | "source_compound" | "source_mass" | "source_count" | "source_cells"
+                | "source_guard" => {}
+                other => panic!("unknown resize record {other}"),
+            }
+        }
+        // The link a case gives: a case that places a `root` welds the rest of its
+        // parts as that root's children, so every part of it answers to the root's
+        // local id, and the root answers to itself.
+        for case in ["link", "linkroot", "cyl", "cylroot"] {
+            let Some(root) = fixture
+                .parts
+                .iter()
+                .find(|(found, which, _)| found == case && which == "root")
+                .map(|(_, _, prim)| prim.local)
+            else {
+                // A case the recording does not carry is skipped rather than
+                // panicked on: the test that reads it fails on its own assert
+                // that the case is there, with the case's name in it.
+                continue;
+            };
+            for (found, _, prim) in fixture.parts.iter_mut() {
+                if found == case {
+                    prim.link_root = root;
+                }
+            }
+        }
+        for (_, ray) in &fixture.rays {
+            assert_eq!(
+                ray.hits.len(),
+                ray.want,
+                "{}: the recording answers {} of a span of {}",
+                ray.name,
+                ray.hits.len(),
+                ray.limit
+            );
+            assert!(
+                ray.limit > 0,
+                "{}: the recording casts it at a span of 0",
+                ray.name
+            );
+        }
+        fixture
+    }
+
+    /// The pose the recording read back at every phase of one case: buoyancy 1
+    /// leaves the body at the place it was placed at, and `Rebuild` swaps the new
+    /// shape on with `recomputeMass: false`, so the body keeps its transform and
+    /// its velocity. Both sides of this compare are the parsed recording — one
+    /// case and part's state words at every phase must be the same words — so it
+    /// checks the recording's own stability claim and the fixture parser, not
+    /// the port: it fires if a re-recording moves a body or drifts between
+    /// phases, and no change to `recook_prim` can turn it red. The scene's own
+    /// pose evidence for these cases is `compare_resize_rays` below, which
+    /// compares every hit point bit for bit (the stated linkset allowance
+    /// apart) and every distance within `RESIZE_WELDED_ULPS` at each phase, so
+    /// a body the port moved fails there; and the axis and cook tests read the
+    /// scene's pose directly through `Physics::scene_prim_state` (`thread.rs`:
+    /// the pose, velocity and spin the part's `JoltPrim` cache holds).
+    fn compare_resize_pose(fixture: &ResizeFixture, case: &str, which: &str) {
+        let mut placed: Option<([u32; 3], [u32; 3])> = None;
+        for (key, read) in &fixture.reads {
+            if key.0 != case || key.2 != which {
+                continue;
+            }
+            let pose = (read.pos.map(f32::to_bits), read.vel.map(f32::to_bits));
+            match placed {
+                None => placed = Some(pose),
+                Some(was) => assert_eq!(
+                    was, pose,
+                    "{} {}: the body moved or was given a velocity",
+                    case, key.1
+                ),
+            }
+        }
+        assert!(
+            placed.is_some(),
+            "{case} {which}: the recording read no pose"
+        );
+    }
+
+    /// The allowance the welded compound's hit depth and normal get: four ULPs
+    /// of depth and `1e-5` of one normal component, plus `1e-5` of one hit-point
+    /// component on `linkroot` alone. The recording's welded side hits read one
+    /// and two ULPs off at `resting` and `shrunk` and one component of the first
+    /// hit's normal is `1.8e-7` off; the third case's sibling hit on the
+    /// untouched east child's top face reads one ULP under `26.0`. The smallest
+    /// feature these rays resolve is the `0.1` m and `0.35` m offsets of the
+    /// notch ray, four orders of magnitude above the allowance, so no geometry
+    /// difference reaches it. `lone` gets none of it — its cells compound matches
+    /// bit for bit — and `link` gets none of the point allowance either, because
+    /// every point it recorded matched the scene's exactly.
+    const RESIZE_WELDED_ULPS: u32 = 4;
+    const RESIZE_WELDED_NORMAL: f32 = 1e-5;
+    const RESIZE_WELDED_POINT: f32 = 1e-5;
+
+    /// Compare one phase of one case: every ray the recording cast there against
+    /// the scene's own answer, bit for bit, and return the body handles the
+    /// scene answered on in the order the rays came.
+    ///
+    /// The span, the body handle, the body's user data, the struck child and the
+    /// hit point are compared bit for bit on both cases. `depth` adds the hit's
+    /// distance and its normal, which the lone case matches bit for bit and the
+    /// welded one does not: on the welded compound the recording's first side hit
+    /// at `resting` reads distance `3FBFFFE2` and normal `BF800000 00000000
+    /// 00000000` where the scene's reads `3FBFFFE3` and `BF800000 B43FFFFD
+    /// 00000000`, and at `shrunk` its second reads two ULPs over `40600003` — on
+    /// the same point, the same span, the same body, the same user data and the
+    /// same struck child. That is the engine's own round trip through a compound
+    /// child, not another hit: the plan's section 3 puts hit or miss on the
+    /// linkset channel as exact and leaves the winning pair, the mass bits and
+    /// the timing to the matched build, and the row puts exact geometry with the
+    /// mesher compare. So the welded cases allow what `RESIZE_WELDED_ULPS` and
+    /// `RESIZE_WELDED_NORMAL` state, the lone case allows nothing, and the hit
+    /// point is exact on `lone` and `link` — whose recorded points match bit for
+    /// bit — and carries `RESIZE_WELDED_POINT` on `linkroot` alone.
+    fn compare_resize_rays(
+        physics: &crate::Physics,
+        fixture: &ResizeFixture,
+        case: &str,
+        phase: &str,
+        filter: u32,
+        depth: bool,
+    ) -> Vec<u32> {
+        // Which of the recording's hit points are exact. `linkroot`'s sibling hit
+        // on the untouched east child's top face is one ULP under 26.0 in the
+        // recording and exact in the scene, the same class of engine round trip
+        // as the depth ULPs above; every other case's point matched bit for bit
+        // and keeps an exact compare.
+        let point_exact = case != "linkroot";
+        let mut seen: Vec<u32> = Vec::new();
+        for ray in fixture.rays(case, phase) {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            assert_eq!(hits.len(), ray.want, "{}: span", ray.name);
+            for (hit, want) in hits.iter().zip(&ray.hits) {
+                assert_eq!(hit.body, want.body, "{}: body handle", ray.name);
+                if !seen.contains(&hit.body) {
+                    seen.push(hit.body);
+                }
+                assert_eq!(hit.user_data, want.user_data, "{}: user data", ray.name);
+                assert_eq!(
+                    hit.child_user_data, want.child_user_data,
+                    "{}: struck child (body {:X} sub shape {:X})",
+                    ray.name, hit.body, hit.sub_shape
+                );
+                if depth {
+                    assert_eq!(
+                        hit.point.map(f32::to_bits),
+                        want.point,
+                        "{}: point {:X?} against {:X?}",
+                        ray.name,
+                        hit.point.map(f32::to_bits),
+                        want.point
+                    );
+                    assert_eq!(
+                        hit.distance.to_bits(),
+                        want.distance_bits,
+                        "{}: distance",
+                        ray.name
+                    );
+                    assert_eq!(
+                        hit.normal.map(f32::to_bits),
+                        want.normal,
+                        "{}: normal",
+                        ray.name
+                    );
+                } else {
+                    // The welded compound's round trip through a child puts the
+                    // hit depth a ULP or two off. The point is exact on `link`,
+                    // whose recorded points match bit for bit, and carries
+                    // `RESIZE_WELDED_POINT` only on `linkroot`, where the
+                    // recording's sibling hit on the untouched east child's top
+                    // face reads `41CFFFFF` and the scene reads `41D00000`, one
+                    // ULP at 26. Loosening it everywhere would have given up an
+                    // exact check that was passing to let one case through.
+                    if point_exact {
+                        assert_eq!(
+                            hit.point.map(f32::to_bits),
+                            want.point,
+                            "{}: point {:X?} against {:X?}",
+                            ray.name,
+                            hit.point.map(f32::to_bits),
+                            want.point
+                        );
+                    } else {
+                        for (actual, recorded) in hit.point.iter().zip(want.point) {
+                            assert!(
+                                (*actual - f32::from_bits(recorded)).abs() <= RESIZE_WELDED_POINT,
+                                "{}: point {:X?} against {:X?}",
+                                ray.name,
+                                hit.point.map(f32::to_bits),
+                                want.point
+                            );
+                        }
+                    }
+                    let got = hit.distance.to_bits();
+                    assert!(
+                        got.abs_diff(want.distance_bits) <= RESIZE_WELDED_ULPS,
+                        "{}: distance {:X} against {:X}",
+                        ray.name,
+                        got,
+                        want.distance_bits
+                    );
+                    for (actual, recorded) in hit.normal.iter().zip(want.normal) {
+                        assert!(
+                            (*actual - f32::from_bits(recorded)).abs() <= RESIZE_WELDED_NORMAL,
+                            "{}: normal {:X?} against {:X?}",
+                            ray.name,
+                            hit.normal.map(f32::to_bits),
+                            want.normal
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            !fixture.rays(case, phase).is_empty(),
+            "{case} {phase}: the recording cast no rays there"
+        );
+        seen
+    }
+
+    /// The scene's own first-hit distance for every named ray of one phase, in
+    /// the recording's ray order. These must be captured while the scene stands
+    /// in that phase: a later phase's cast answers the geometry the rebuilds
+    /// already replaced, and the recording's words are not a substitute for the
+    /// scene's — a relation between two phases' distances is a claim about what
+    /// the port answers, not about what the recording read. The cast is the one
+    /// `compare_resize_rays` makes, with the recording's own ray parameters, so
+    /// the two see the same answer.
+    fn scene_first_distances(
+        physics: &crate::Physics,
+        fixture: &ResizeFixture,
+        case: &str,
+        phase: &str,
+        filter: u32,
+    ) -> Vec<(String, f32)> {
+        fixture
+            .rays(case, phase)
+            .iter()
+            .map(|ray| {
+                let hits = physics
+                    .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                    .expect("rays");
+                (ray.name.clone(), hits.first().expect("a hit").distance)
+            })
+            .collect()
+    }
+
+    /// Every scene hit's struck child for one phase's rays, captured while the
+    /// scene stands in that phase, in the recording's ray and hit order. As
+    /// above, the cast is `compare_resize_rays`' own, which compares every hit's
+    /// struck child against the recording bit for bit.
+    fn scene_struck_children(
+        physics: &crate::Physics,
+        fixture: &ResizeFixture,
+        case: &str,
+        phase: &str,
+        filter: u32,
+    ) -> Vec<u32> {
+        let mut struck = Vec::new();
+        for ray in fixture.rays(case, phase) {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            struck.extend(hits.iter().map(|hit| hit.child_user_data));
+        }
+        struck
+    }
+
+    /// Q137 (P3.41b): a size change and a shape change on a hollow prim whose
+    /// cells rebuild, on the linkset channel — "rest, terrain, mesh, casts and
+    /// linksets" in the plan's section 3, where ids, parent, filter, hit or miss
+    /// and removal are exact and the exact winning pair, the mass bits and the
+    /// timing stay matched-build evidence.
+    ///
+    /// The recording places a hollow box (`ProfileHollow` 25000), physical with
+    /// buoyancy 1 so it holds the place it was placed at over flat 25 m terrain,
+    /// changes its `Size` from 1 x 1 x 1 to 1 x 1 x 0.5 and then its `Shape` to a
+    /// cut box (`ProfileBegin` 9375), and reads every phase back from the actor
+    /// and the backend. `Rebuild` (`JoltPrim.cs` 960–984) keeps the body of a
+    /// part that is neither a welded child nor a compound root: it cooks the new
+    /// shape, swaps it on with `SetBodyShape(..., recomputeMass: false)` so the
+    /// body stays at its transform, writes the mass the new shape gives and
+    /// releases the old handle. So the handle is the same at all four phases,
+    /// the backend's live body count does not grow, and every ray is compared
+    /// bit for bit against the geometry the swap left behind.
+    ///
+    /// "Old collisions disappear" is the watch losing the land: the part rests on
+    /// the terrain from the first step and the shrink lifts its bottom 0.25 m off
+    /// it, which the scene's own contact reports show in the same namespace as
+    /// the handles. The cook's hull count, weight and factor are the recording's
+    /// measured numbers for this row and are not compared as bits: the winning
+    /// pair is matched-build evidence.
+    #[test]
+    fn a_resized_hollow_keeps_its_body_and_answers_the_recorded_rays() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed_parts = fixture.placed("lone");
+        assert_eq!(placed_parts.len(), 1, "the lone case places one part");
+        let local = placed_parts[0].local;
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), placed_parts)
+                .expect("sync"),
+            1
+        );
+        let placed = fixture.find("lone", "placed", "hollow").expect("a read");
+        let handle = placed.handle;
+
+        // The harness reads a phase before the step that follows it
+        // (`Harness.cs` 1908–1919): `placed` before the first simulate,
+        // `resting` after one, `shrunk` after the step that ran with the new
+        // size and `notched` after the step that ran with the new shape.
+        compare_resize_rays(&physics, &fixture, "lone", "placed", filter, true);
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        compare_resize_rays(&physics, &fixture, "lone", "resting", filter, true);
+        compare_resize_pose(&fixture, "lone", "hollow");
+        let resting = fixture
+            .found_touch("lone", "resting")
+            .expect("a touch line");
+        assert!(
+            resting.land || !resting.ids.is_empty(),
+            "the recording touched nothing after the first step"
+        );
+        let touched = physics.scene_contacts().expect("contacts");
+        assert!(
+            touched
+                .iter()
+                .any(|report| report.a == handle || report.b == handle),
+            "the part reported no contact after the first step"
+        );
+
+        // The mass the worker caches for the part, read the way the pin reads
+        // its body record: `SetLoneBodyMass` goes through `SetBodyMass` or
+        // `SetBodyDensity`, both of which write `JoltBodyRecord.Mass`
+        // (`JoltPhysicsBackend.cs` 2413 and 2610), and `GetBodyMass` (2520–2523)
+        // reads that record and not the engine. The recording's own `Mass`
+        // column carries the direction — `40F0000A` at `placed` and `resting`,
+        // `4070000A` at `shrunk`, `40820005` at `notched` — and the bits the
+        // scene writes stay matched-build evidence, so only the direction is
+        // compared here.
+        let rested = physics
+            .scene_prim_state(local)
+            .expect("state")
+            .expect("the scene holds the part");
+
+        let resized = fixture.part("lone", "resize").expect("the resize input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![resized]).expect("recook"),
+            1,
+            "the scene holds the part"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        compare_resize_rays(&physics, &fixture, "lone", "shrunk", filter, true);
+        let shrunk = fixture.find("lone", "shrunk", "hollow").expect("a read");
+        assert_eq!(shrunk.handle, handle, "the size change replaced the body");
+        let shrunk_state = physics
+            .scene_prim_state(local)
+            .expect("state")
+            .expect("the scene holds the part");
+        assert!(
+            shrunk_state.body_mass < rested.body_mass,
+            "the re-cook left the body record's mass at the mass the part was created with: {} then {}",
+            rested.body_mass,
+            shrunk_state.body_mass
+        );
+        assert!(
+            shrunk_state.mass < rested.mass,
+            "the re-cook left the part's mass at the mass it was created with: {} then {}",
+            rested.mass,
+            shrunk_state.mass
+        );
+        let lifted = physics.scene_contacts().expect("contacts");
+        assert!(
+            !lifted
+                .iter()
+                .any(|report| report.a == handle || report.b == handle),
+            "the shrink kept the contact the old geometry had"
+        );
+
+        let reshaped = fixture.part("lone", "reshape").expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the part"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        compare_resize_rays(&physics, &fixture, "lone", "notched", filter, true);
+        let notched = fixture.find("lone", "notched", "hollow").expect("a read");
+        assert_eq!(notched.handle, handle, "the shape change replaced the body");
+        let notched_state = physics
+            .scene_prim_state(local)
+            .expect("state")
+            .expect("the scene holds the part");
+        assert!(
+            notched_state.body_mass > shrunk_state.body_mass,
+            "the shape change did not move the body record's mass the way the recording's does: {} then {}",
+            shrunk_state.body_mass,
+            notched_state.body_mass
+        );
+        // The measured numbers the row asks for, read as the discrete facts they
+        // are: the size change re-cooks the unit shape and scales it, so the
+        // weight and the mass follow the size while the hull count and the
+        // complexity do not move, and the shape change replaces the cells, so
+        // all three do. The bits themselves are matched-build evidence.
+        assert!(
+            shrunk.volume_bits < placed.volume_bits,
+            "the smaller part did not weigh less"
+        );
+        assert!(
+            f32::from_bits(shrunk.mass_bits) < f32::from_bits(placed.mass_bits),
+            "the smaller part did not weigh less"
+        );
+        assert_eq!(
+            shrunk.hulls, placed.hulls,
+            "the size change moved the hull count"
+        );
+        assert_eq!(
+            shrunk.cost_bits, placed.cost_bits,
+            "the size change moved the complexity"
+        );
+        assert_eq!(
+            shrunk.factor_bits, placed.factor_bits,
+            "the size change moved the mass factor"
+        );
+        assert_eq!(
+            shrunk.size[2],
+            placed.size[2] / 2.0,
+            "the recorded size is not the size the harness set"
+        );
+        assert_ne!(notched.hulls, placed.hulls, "the cells did not rebuild");
+        assert_ne!(notched.kind, placed.kind, "the cook label did not move");
+        assert_ne!(
+            notched.factor_bits, placed.factor_bits,
+            "the shape change did not move the mass factor"
+        );
+        // The watch is the recording's collision record, and the touch lines are
+        // what the actor's collision updates derived from it: the land starts at
+        // the first step and the shrink lifts the part off it, so the two phases
+        // read differently — the same fact the scene's own contact reports above
+        // carry in the namespace of the handles.
+        let events: Vec<&str> = fixture
+            .events
+            .iter()
+            .filter(|(case, _)| case == "lone")
+            .map(|(_, event)| event.as_str())
+            .collect();
+        assert!(
+            events.contains(&"land start"),
+            "the watch logged no land start: {events:?}"
+        );
+        let shrunk_touch = fixture.found_touch("lone", "shrunk").expect("a touch line");
+        assert_ne!(
+            (resting.land, &resting.ids),
+            (shrunk_touch.land, &shrunk_touch.ids),
+            "the shrink did not change what the part touches"
+        );
+    }
+
+    /// Q137: `JoltPrim.Size`'s refusal. `NonFiniteGuard.OkSize`
+    /// (`NonFiniteGuard.cs` 53) is finite and strictly positive on every axis,
+    /// and `Size` returns before the assignment when it refuses (`JoltPrim.cs`
+    /// 1146), so a refused size leaves the body, the shape and the pose alone.
+    /// `recook_prim` carries the same three-part guard `sync_prims` already makes
+    /// on placement and refuses before it cooks, so a refused part is reported as
+    /// not applied and the body still answers every ray on the geometry it had.
+    /// `Shape` runs no such guard, so the refusal is the size's alone.
+    #[test]
+    fn a_refused_size_leaves_the_placed_part_alone() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("lone");
+        assert_eq!(placed.len(), 1, "the lone case places one part");
+        let parts = placed.clone();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            1
+        );
+        compare_resize_rays(&physics, &fixture, "lone", "placed", filter, true);
+
+        // A non-finite axis, a zero one and a negative one, which `OkSize` refuses
+        // all three, and a non-finite pose with them.
+        for bad in [[f32::NAN, 1.0, 1.0], [1.0, 0.0, 1.0], [-1.0, 1.0, 1.0]] {
+            let mut prim = parts[0];
+            if let ScenePrimShape::Profile(profile) = &mut prim.shape {
+                profile.size = bad;
+            } else {
+                panic!("the fixture's part is a profile");
+            }
+            assert_eq!(
+                physics.recook_scene_prims(vec![prim]).expect("recook"),
+                0,
+                "a size of {bad:?} was applied"
+            );
+        }
+        let mut prim = parts[0];
+        prim.position = [f32::NAN, 0.0, 0.0];
+        assert_eq!(
+            physics.recook_scene_prims(vec![prim]).expect("recook"),
+            0,
+            "a non-finite pose was applied"
+        );
+
+        // The part is exactly what it was: no body was replaced, no shape was
+        // swapped, and every ray still answers on the placed geometry bit for bit,
+        // on the same handle and the same points.
+        compare_resize_rays(&physics, &fixture, "lone", "placed", filter, true);
+    }
+
+    /// Q137: a refused re-cook leaves a readout and is left out of the applied
+    /// count. `JoltPrim.Size`'s guard (`NonFiniteGuard.cs` 53) refuses before the
+    /// assignment, so the part keeps the geometry the scene placed it with — and
+    /// the frame that asked has already written the new shape into
+    /// `physics_placed`, so nothing else would say the two now differ. The
+    /// applied count is what the frame compares and warns on, and each refusal is
+    /// noted in the call trace beside the parts that were applied, so a silent
+    /// `Err(_) => {}` would leave neither.
+    #[test]
+    fn a_refused_recook_is_noted_and_left_out_of_the_applied_count() {
+        let _hold = hold_jolt();
+        let (calls, applied, refused) = run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let part = |size: [f32; 3]| ScenePrim {
+                local: 7701,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [size[0] / 2.0, size[1] / 2.0, size[2] / 2.0],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 7701,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part([1.0; 3])]), 1);
+            // A legal size and then the non-finite axis the guard refuses.
+            let applied = scene.recook_prims(&[part([1.0, 1.0, 0.5])]);
+            let refused = scene.recook_prims(&[part([f32::NAN, 1.0, 1.0])]);
+            Ok((scene.calls.clone(), applied, refused))
+        });
+        assert_eq!(applied, 1, "the legal size was not applied");
+        assert_eq!(refused, 0, "the non-finite axis was applied");
+        // 7701 is `1E15`: the trace writes a local id in hex, as it writes every
+        // other one.
+        assert!(
+            calls
+                .iter()
+                .any(|line| line.starts_with("Rebuild prim user=1E15")),
+            "the applied part was not noted\n{}",
+            calls.join("\n")
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|line| line.starts_with("RecookRejected prim=1E15 size=7FC00000")),
+            "the refusal left no readout\n{}",
+            calls.join("\n")
+        );
+    }
+
+    /// Q137 review: a re-cook carries the new size onto the part's wake box.
+    /// The pin's `Size` setter (`JoltPrim.cs` 1141–1151) writes `_size` before
+    /// `Rebuild`, so the `WakeWhatRestsOn` query (1129–1137) that the next
+    /// `SetContactMaterial` (1431) runs for a non-physical part reads the
+    /// resized `_size * 0.5`. Q154 stores that box per part as `place` at the
+    /// placement size, and `set_contact_material` queries it; before this row
+    /// a scale edit went through remove and place, which rebuilt the box, but
+    /// `shape_only` now routes it to `recook_prim`, which has to carry the new
+    /// half extents onto it.
+    ///
+    /// The witness is a dynamic box asleep on the terrain 1.5 m east of a
+    /// static 1 m platform's centre: a material set while the platform is
+    /// still 1 m leaves it asleep — the placement box misses it, as the pin's
+    /// would before `Size` changes — and the same set after a re-cook to 4 m
+    /// wakes it, because the query box now reaches. Without the carry the
+    /// post-resize half stays 0.5 and the witness stays asleep. The witness is
+    /// a box and not the review's ball because a sphere on the terrain keeps
+    /// rolling on its impact spin — Jolt has no rolling resistance — and never
+    /// sleeps; the boxes at rest in the recordings do.
+    #[test]
+    fn a_resized_static_part_wakes_around_its_new_box() {
+        let _hold = hold_jolt();
+        let (control_active, asleep_after_recook, resized_active, stored_friction) =
+            run_scene(|scene| {
+                scene.set_height_map(&level_map(25.0))?;
+                let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+                let platform = |size: [f32; 3]| ScenePrim {
+                    local: 7701,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [size[0] / 2.0, size[1] / 2.0, size[2] / 2.0],
+                    }),
+                    position: [64.5, 64.5, 26.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: false,
+                    convex: false,
+                    dynamics: None,
+                    link_root: 7701,
+                    friction: 0.6,
+                    restitution: 0.5,
+                };
+                // A half-metre dynamic box, its bottom exactly on the terrain
+                // as the resize recording places its parts, 1.5 m east of the
+                // platform's centre: inside the 4 m box's reach, a whole metre
+                // outside the 1 m one.
+                let witness = ScenePrim {
+                    local: 7702,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.25, 0.25, 0.25],
+                    }),
+                    position: [66.0, 64.5, 25.25],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: 7702,
+                    friction: 0.6,
+                    restitution: 0.5,
+                };
+                assert_eq!(scene.sync_prims(&[], &[platform([1.0; 3]), witness]), 2);
+                // The box settles and falls asleep, as a body at rest does;
+                // the loop fails loudly rather than testing nothing if it
+                // never does.
+                let mut slept = false;
+                for _ in 0..300 {
+                    scene.activate_more();
+                    scene.update(heartbeat, 6).expect("step");
+                    if !scene.prim_read(7702).expect("the witness read").active {
+                        slept = true;
+                        break;
+                    }
+                }
+                assert!(slept, "the witness box never slept on the terrain");
+                // The control: at the placement size the wake box is the one
+                // the part was placed with, and it does not reach the witness.
+                assert_eq!(scene.set_prim_friction(7701, 0.9), PrimSet::Applied);
+                let control_active = scene.prim_read(7702).expect("the witness read").active;
+                // The resize: the re-cook swaps the 4 m shape onto the
+                // platform's body and carries the new half extents onto its
+                // wake box. The re-cook itself wakes nothing — the shape swap
+                // is `DontActivate` — and the witness is still asleep here, so
+                // the set below is the only thing that can wake it.
+                assert_eq!(scene.recook_prims(&[platform([4.0; 3])]), 1);
+                let asleep_after_recook = scene.prim_read(7702).expect("the witness read").active;
+                // The pin wakes the witness here: `SetContactMaterial` runs
+                // `WakeWhatRestsOn` around the new `_size * 0.5` (1129–1137,
+                // 1431), and the query box now covers it.
+                assert_eq!(scene.set_prim_friction(7701, 0.8), PrimSet::Applied);
+                let resized_active = scene.prim_read(7702).expect("the witness read").active;
+                let stored_friction = scene.prim_read(7701).expect("the platform read").friction;
+                Ok((
+                    control_active,
+                    asleep_after_recook,
+                    resized_active,
+                    stored_friction,
+                ))
+            });
+        assert!(
+            !control_active,
+            "the 1 m box woke the witness 1.5 m from its centre"
+        );
+        assert!(!asleep_after_recook, "the re-cook itself woke the witness");
+        assert!(
+            resized_active,
+            "the 4 m box did not wake the witness it now covers"
+        );
+        assert_eq!(
+            stored_friction, 0.8,
+            "the stored friction did not follow the set"
+        );
+    }
+
+    /// Q137: a re-cook of one child rebuilds the root's compound from every part
+    /// the root holds, not from the part that changed. A viewer that resizes one
+    /// child of a three-part linkset hands the worker that child alone —
+    /// `sync_prim_bodies` sends back only the parts whose shape changed — and
+    /// `RebuildCompoundNow` (`JoltPrim.cs` 2070–2142) then replaces the root's
+    /// body with one compound of the root and all of its children. `RecookLinkedShape`
+    /// (494–509) never removes a sibling, so the unchanged parts are the witness:
+    /// a ray across the linkset must still name each of them as its struck child
+    /// after the re-cook, on the one body that answers for all three.
+    #[test]
+    fn a_recooking_one_child_keeps_its_siblings_in_the_compound() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // Static | Dynamic, as the resize recording casts: the terrain stays out,
+        // so a ray answers on the linkset and not on the ground under it.
+        let filter: u32 = QUERY_STATIC | QUERY_DYNAMIC;
+        let root = 7801;
+        let west = 7802;
+        let east = 7803;
+        let part = |local: u32, link: u32, x: f32, half: [f32; 3]| ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+            position: [x, 64.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            // Buoyancy 1 leaves each part at the place it was placed at, so the
+            // ray reads the geometry and not a fall.
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 1.0,
+            }),
+            link_root: link,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(root, root, 64.5, [0.5; 3]),
+                        part(west, root, 66.5, [0.5; 3]),
+                        part(east, root, 68.5, [0.5; 3]),
+                    ],
+                )
+                .expect("sync"),
+            3,
+            "the linkset's three parts were not all placed"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let named = |hits: &[crate::SceneRayHit]| {
+            let mut ids: Vec<u32> = hits.iter().map(|hit| hit.child_user_data).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        let cast = || {
+            physics
+                .scene_rays([62.5, 64.5, 40.0], [1.0, 0.0, 0.0], 10.0, filter, 8)
+                .expect("rays")
+        };
+        let before = cast();
+        assert_eq!(
+            named(&before),
+            vec![root, west, east],
+            "the placed linkset did not answer for all three parts"
+        );
+
+        // The west child alone is resized a quarter metre narrower in X, which is
+        // what the frame hands back: only the parts whose shape changed.
+        let resized = part(west, root, 66.5, [0.25, 0.5, 0.5]);
+        assert_eq!(
+            physics.recook_scene_prims(vec![resized]).expect("recook"),
+            1,
+            "the resized child was not re-cooked"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let after = cast();
+        assert_eq!(
+            named(&after),
+            vec![root, west, east],
+            "the re-cook of one child dropped a sibling out of the compound: {:?}",
+            after
+                .iter()
+                .map(|hit| (hit.child_user_data, hit.distance))
+                .collect::<Vec<_>>()
+        );
+        let first = after
+            .first()
+            .expect("the rebuilt compound answered nothing");
+        assert!(
+            after.iter().all(|hit| hit.body == first.body),
+            "the rebuilt compound is not one body: {:?}",
+            after.iter().map(|hit| hit.body).collect::<Vec<_>>()
+        );
+        // The resized part is the one that changed and the sibling is the one that
+        // did not: the face the engine answers for the west child moves east by
+        // the quarter metre the input took off its X half, and the face it answers
+        // for the untouched east child is the same one before and after, so neither
+        // dropped out of the compound nor moved in it.
+        //
+        // Every value below is what the scene reported for a ray the scene cast.
+        // The one number the test brings is the quarter metre the input asked for,
+        // which is the claim under test rather than a position read back out of
+        // the geometry it placed; the absolute faces an earlier draft asserted are
+        // gone with it, because they only restated that placement. What the
+        // recording witnesses is the same claim with both children pinned: in
+        // `linkroot` the side ray names the root and its west child and the sibling
+        // ray names the east one, at all four phases across two rebuilds.
+        let face = |hits: &[crate::SceneRayHit], id: u32| {
+            hits.iter()
+                .find(|hit| hit.child_user_data == id)
+                .map(|hit| hit.point[0])
+        };
+        let west_before = face(&before, west).expect("the placed west child was not answered");
+        let west_after = face(&after, west).expect("the re-cooked west child was not answered");
+        assert!(
+            (west_after - west_before - 0.25).abs() < 1e-4,
+            "the re-cook did not swap the smaller shape onto the child: {west_before} then {west_after}"
+        );
+        let east_before = face(&before, east).expect("the placed east child was not answered");
+        let east_after =
+            face(&after, east).expect("the east child was not answered after the re-cook");
+        assert_eq!(
+            east_before, east_after,
+            "the untouched sibling moved in the compound"
+        );
+    }
+
+    /// Q137: a part the worker does not hold is placed again, not refused.
+    /// `Rebuild` (`JoltPrim.cs` 962–984) answers `if (!_body.IsValid) Build()`,
+    /// and `recook_prims`'s `Ok(false)` fallback is that branch: it removes any
+    /// stale entry, admits a body and places the part, and — when it is a physical
+    /// child of a root the scene holds as welded — marks that root for `rebuild`
+    /// (`SceneObjectPart.AddToPhysics`, `SceneObjectPart.cs` 5123–5133), relying on
+    /// `place_prim` to register the child in the root's `children`. The frame does
+    /// not reach it, because it re-cooks only the parts it placed and a place the
+    /// worker refused is reported by `sync_scene_prims`'s applied count and warned
+    /// rather than re-cooked, so the branch is driven from the worker's own state
+    /// here: a child is taken out of the scene, which unlinks it from its root's
+    /// compound, and then handed back as if the frame had sent it to a re-cook.
+    /// What the branch has to get right is that the child comes back *into* the
+    /// compound rather than beside it, on the one body that answers for the set.
+    #[test]
+    fn a_part_the_worker_does_not_hold_is_placed_back_into_its_compound() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // Static | Dynamic, as the resize recording casts: the terrain stays out.
+        let filter: u32 = QUERY_STATIC | QUERY_DYNAMIC;
+        let root = 7811;
+        let west = 7812;
+        let east = 7813;
+        let part = |local: u32, link: u32, x: f32| ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [x, 64.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            // Buoyancy 1 leaves each part at the place it was placed at.
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 1.0,
+            }),
+            link_root: link,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(root, root, 64.5),
+                        part(west, root, 66.5),
+                        part(east, root, 68.5),
+                    ],
+                )
+                .expect("sync"),
+            3
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cast = || {
+            let hits = physics
+                .scene_rays([62.5, 64.5, 40.0], [1.0, 0.0, 0.0], 10.0, filter, 8)
+                .expect("rays");
+            let mut names: Vec<u32> = hits.iter().map(|hit| hit.child_user_data).collect();
+            names.sort_unstable();
+            names.dedup();
+            (names, hits)
+        };
+        let (names, before) = cast();
+        assert_eq!(
+            names,
+            vec![root, west, east],
+            "the placed linkset is not three parts on one body"
+        );
+
+        // The child leaves the scene, which unlinks it from its root's compound:
+        // `UnlinkChild` (`JoltPrim.cs` 1003–1005) takes it out of the root's list
+        // and marks the root, and `RebuildCompoundNow` (2070–2142) rebuilds without
+        // it. The worker no longer holds it, so the next re-cook of it is the
+        // `!_body.IsValid` case.
+        assert_eq!(
+            physics
+                .sync_scene_prims(vec![west], Vec::new())
+                .expect("sync"),
+            0,
+            "removing the child placed something"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let (names, _) = cast();
+        assert_eq!(
+            names,
+            vec![root, east],
+            "the removed child was still in its root's compound"
+        );
+
+        // The frame hands it back as a re-cook: the fallback places it and marks
+        // its root, which welds it into the compound again.
+        assert_eq!(
+            physics
+                .recook_scene_prims(vec![part(west, root, 66.5)])
+                .expect("recook"),
+            1,
+            "the part the worker does not hold was not placed"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let (names, after) = cast();
+        assert_eq!(
+            names,
+            vec![root, west, east],
+            "the re-placed child did not come back into its root's compound"
+        );
+        let first = after.first().expect("the compound answered nothing");
+        assert!(
+            after.iter().all(|hit| hit.body == first.body),
+            "the re-placed child is not on the one compound body: {:?}",
+            after.iter().map(|hit| hit.body).collect::<Vec<_>>()
+        );
+        // It comes back where it was placed and not somewhere else: the face the
+        // engine answers for it is the face it answered before it left, which is
+        // the engine's own answer on both sides and not a position the test put
+        // there and read back.
+        let face = |hits: &[crate::SceneRayHit], id: u32| {
+            hits.iter()
+                .find(|hit| hit.child_user_data == id)
+                .map(|hit| hit.point[0])
+        };
+        assert_eq!(
+            face(&before, west),
+            face(&after, west),
+            "the re-placed child came back at a different place: {:?} then {:?}",
+            face(&before, west),
+            face(&after, west)
+        );
+        assert!(
+            face(&after, west).is_some(),
+            "the re-placed child was not answered at all"
+        );
+    }
+
+    /// Q137 (P3.41b) on the linkset channel: the same two changes on a hollow box
+    /// welded as a child of a plain box root. A welded part takes
+    /// `RecookLinkedShape` (`JoltPrim.cs` 494–509) instead of `Rebuild`: its own
+    /// shape is re-cooked, the old handle released — the compound holds its own
+    /// reference until the rebuild releases it — and the root is marked, so
+    /// `RebuildCompoundNow` (2070–2142) replaces the root's body at the top of
+    /// the next simulate. The root therefore does not keep the handle it rested
+    /// with, and the old body's manifolds go with it.
+    ///
+    /// The scene welds at the top of the next heartbeat's drain, where C# welds
+    /// at the top of the first simulate (`JoltScene.DrainDirtyLinksets`
+    /// 2768–2783, which runs before that heartbeat's rays and its steps), so the
+    /// link case reads from `resting`: after the first heartbeat both sides hold
+    /// the same compound and the same body. The parent is what the rays name —
+    /// the root's local id as the body's user data and the welded child's as
+    /// the struck child's — which is exact on this channel, and the old body's
+    /// contacts are gone from the scene's own reports by the time the rebuild
+    /// has run.
+    ///
+    /// The scene's handle at each of those phases is the number the recording
+    /// read — `33554434`, `33554433`, `50331650` — so each rebuild's body lands
+    /// where Pin9's does. What the welded compound does not reproduce bit for
+    /// bit is the hit's depth and one component of its normal, which
+    /// `compare_resize_rays` allows within `RESIZE_WELDED_ULPS` and
+    /// `RESIZE_WELDED_NORMAL` and which the row leaves to the mesher compare.
+    #[test]
+    fn a_welded_hollow_rebuilds_its_root_and_answers_the_recorded_rays() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("link");
+        assert_eq!(placed.len(), 2, "the link case places a root and a child");
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body =
+            compare_resize_rays(&physics, &fixture, "link", "resting", filter, false);
+        compare_resize_pose(&fixture, "link", "root");
+        let resting = fixture.find("link", "resting", "root").expect("a read");
+        let root = resting.handle;
+        let touched = fixture
+            .found_touch("link", "notched")
+            .expect("a touch line");
+        assert!(
+            touched.land || !touched.ids.is_empty(),
+            "the recording touched nothing once the compound had collided"
+        );
+
+        let resized = fixture.part("link", "resize").expect("the resize input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![resized]).expect("recook"),
+            1,
+            "the scene holds the child"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let shrunk_body = compare_resize_rays(&physics, &fixture, "link", "shrunk", filter, false);
+        let shrunk = fixture.find("link", "shrunk", "root").expect("a read");
+        assert_ne!(shrunk.handle, root, "the compound was not rebuilt");
+        let gone = physics.scene_contacts().expect("contacts");
+        // Both sides of the disappearance, as the lone case carries them. The
+        // recording reads this linkset touching from `shrunk` on — a body Jolt
+        // has just created does not collide until the step after it — so the
+        // scene must name the body that is there now; without that, the
+        // negative assertion below would pass on an empty set and prove nothing
+        // about the old body's manifolds.
+        assert!(
+            gone.iter()
+                .any(|report| report.a == shrunk.handle || report.b == shrunk.handle),
+            "the scene reported no contact for the rebuilt compound, so the old body's absence proves nothing: {gone:?}"
+        );
+        assert!(
+            !gone
+                .iter()
+                .any(|report| report.a == root || report.b == root),
+            "the rebuilt compound kept the old body's contact"
+        );
+
+        let reshaped = fixture.part("link", "reshape").expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the child"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let notched_body =
+            compare_resize_rays(&physics, &fixture, "link", "notched", filter, false);
+        let notched = fixture.find("link", "notched", "root").expect("a read");
+        assert_ne!(
+            notched.handle, shrunk.handle,
+            "the shape change did not rebuild the compound again"
+        );
+        // One compound body answers every ray at a phase, and each change
+        // replaces it — on both sides, and at every phase the scene's handle is
+        // the recorded one, which `compare_resize_rays` compares as a number.
+        // What is left here is that one body answers all of a phase's rays and
+        // that no two phases share it.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("shrunk", &shrunk_body),
+            ("notched", &notched_body),
+        ] {
+            assert_eq!(body.len(), 1, "link {phase}: {body:?}");
+        }
+        assert_ne!(
+            resting_body[0], shrunk_body[0],
+            "the compound was not rebuilt"
+        );
+        assert_ne!(
+            shrunk_body[0], notched_body[0],
+            "the shape change did not rebuild the compound again"
+        );
+        let recorded: std::collections::BTreeSet<u32> = ["resting", "shrunk", "notched"]
+            .iter()
+            .map(|phase| fixture.find("link", phase, "root").expect("a read").handle)
+            .collect();
+        assert_eq!(
+            recorded.len(),
+            3,
+            "the recording kept one handle: {recorded:?}"
+        );
+
+        // The parent: a ray that answers on the compound names the root as its
+        // body and the welded child as its struck child, and no ray may answer
+        // with a child user data of 0 everywhere, or the compare would prove
+        // nothing about the weld.
+        let child_local = fixture.part("link", "hollow").expect("a child").local;
+        let mut struck = 0;
+        for ray in fixture.rays("link", "notched") {
+            for hit in &ray.hits {
+                if hit.child_user_data == child_local {
+                    struck += 1;
+                }
+            }
+        }
+        assert!(
+            struck > 0,
+            "no ray named the welded child as its struck child"
+        );
+        let events: Vec<&str> = fixture
+            .events
+            .iter()
+            .filter(|(case, _)| case == "link")
+            .map(|(_, event)| event.as_str())
+            .collect();
+        assert!(
+            events.contains(&"land start"),
+            "the watch logged no land start: {events:?}"
+        );
+    }
+
+    /// Q137: the compound root is the part that changes. `Rebuild`
+    /// (`JoltPrim.cs` 962–984) sends a compound root to `RecookLinkedShape`
+    /// (494–509) exactly as it sends a welded child, so the root's own shape is
+    /// re-cooked, its old handle released and the root marked, and
+    /// `RebuildCompoundNow` (2070–2142) replaces its body at the top of the next
+    /// simulate with one compound of the root and every part it holds. The
+    /// recording's third case places a hollow root with two plain children and
+    /// changes the *root's* `Size` and then its `Shape`. The children are never
+    /// edited, and the east one answers a ray of its own at all four phases,
+    /// which is what says the rebuild carries both and not only the part that
+    /// changed; the root's own cells are what the middle and notch rays read,
+    /// the middle closing and the notch opening when its `Shape` becomes the cut
+    /// box.
+    #[test]
+    fn a_recooking_the_compound_root_keeps_every_child() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("linkroot");
+        assert_eq!(
+            placed.len(),
+            3,
+            "the linkroot case places a root and two children"
+        );
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            3
+        );
+        // As in the link case the `placed` phase is not comparable: the harness
+        // reads it before its first simulate, while the children still have
+        // bodies of their own, and the scene welds at the next heartbeat's
+        // drain, before that heartbeat's rays.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body =
+            compare_resize_rays(&physics, &fixture, "linkroot", "resting", filter, false);
+        for which in ["root", "west", "east"] {
+            compare_resize_pose(&fixture, "linkroot", which);
+        }
+        let root = fixture
+            .find("linkroot", "resting", "root")
+            .expect("a read")
+            .handle;
+
+        // The root's own size change: `RecookLinkedShape` on the root's shape and
+        // a rebuild of the compound it holds, which replaces the root's body.
+        let resized = fixture
+            .part("linkroot", "resize")
+            .expect("the resize input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![resized]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let shrunk_body =
+            compare_resize_rays(&physics, &fixture, "linkroot", "shrunk", filter, false);
+        let shrunk = fixture
+            .find("linkroot", "shrunk", "root")
+            .expect("a read")
+            .handle;
+        assert_ne!(
+            shrunk, root,
+            "the root's size change did not rebuild the compound"
+        );
+        // No contact assertion here, and the recording's watch log is empty for
+        // the same reason: this linkset is weightless and rests exactly on the
+        // terrain, and the root's resize lifts its bottom off it, so nothing was
+        // reported touching in the four beats and a check that the old body's
+        // contacts are gone would pass on an empty set and prove nothing. The
+        // removal is the witness, as it is the link case's: the handle below is
+        // replaced, which is `RecookLinkedShape` marking the root and
+        // `RebuildCompoundNow` replacing its body.
+
+        // The root's own shape change, which replaces its cells: the recording's
+        // middle ray closes on the cut box and its notch ray misses down the wedge
+        // it removes, and `compare_resize_rays` compares both spans above.
+        let reshaped = fixture
+            .part("linkroot", "reshape")
+            .expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let notched_body =
+            compare_resize_rays(&physics, &fixture, "linkroot", "notched", filter, false);
+        let notched_struck =
+            scene_struck_children(&physics, &fixture, "linkroot", "notched", filter);
+        let notched = fixture
+            .find("linkroot", "notched", "root")
+            .expect("a read")
+            .handle;
+        assert_ne!(
+            notched, shrunk,
+            "the root's shape change did not rebuild the compound again"
+        );
+        // One compound body answers every ray at a phase, and each change
+        // replaces it.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("shrunk", &shrunk_body),
+            ("notched", &notched_body),
+        ] {
+            assert_eq!(body.len(), 1, "linkroot {phase}: {body:?}");
+        }
+        assert_ne!(
+            resting_body[0], shrunk_body[0],
+            "the compound was not rebuilt"
+        );
+        assert_ne!(
+            shrunk_body[0], notched_body[0],
+            "the root's shape change did not rebuild the compound again"
+        );
+
+        // Both children are still in the compound the root's rebuilds make, and
+        // the east one — the part that is never edited — is named as its struck
+        // child on the one body that answers. No hit names a part the linkset
+        // does not hold. The named set is the scene's own struck-child words at
+        // the notched phase, captured above.
+        let east = fixture
+            .part("linkroot", "east")
+            .expect("the east child")
+            .local;
+        let west = fixture
+            .part("linkroot", "west")
+            .expect("the west child")
+            .local;
+        let own = fixture.part("linkroot", "root").expect("the root").local;
+        let mut named = notched_struck;
+        named.sort_unstable();
+        named.dedup();
+        let mut want = vec![own, west, east];
+        want.sort_unstable();
+        assert_eq!(
+            named, want,
+            "the compound the root's rebuilds make does not carry every part"
+        );
+    }
+
+    /// Q137's fix round (review-l2-20261209-154128): a re-cook carries the new
+    /// axis correction. The recording's fourth case welds a plain 1 x 1 x 2 box
+    /// child under a plain box root and changes the child's `Shape` to a
+    /// cylinder and back to a box. The cylinder is the one shape the pin cooks
+    /// with an axis correction (`JoltScene.cs` 1253–1259: +90 degrees about X,
+    /// because Jolt's cylinder axis is Y while an SL cylinder's is Z), and
+    /// `Rebuild` (972) and `RecookLinkedShape` (502) both run
+    /// `CookOwnShape(out _axisCorrection, ...)`: the next `RebuildCompoundNow`
+    /// places the child with `c.BodyOrientationOf(c._orientation)` (2119), and
+    /// the drain undoes the same correction (693). A re-cook that kept the old
+    /// correction would place the cylinder in the compound along Jolt's Y axis,
+    /// a quarter turn off, and the recording witnesses the difference: `cap`
+    /// and `wall` answer at the box top's height for the upright cylinder and
+    /// half a metre and 0.7 metres under it for a lying one, and `flank`
+    /// answers at the cylinder's round shoulder — 0.2 m inside the box's flat
+    /// face — and a whole metre outside the face for a lying one. The scene
+    /// answers the recording's four rays at every welded phase, both changes
+    /// replace the one compound body, and the child's cook label moves box,
+    /// cylinder, box as the recording read it.
+    #[test]
+    fn a_welded_child_recooking_to_a_cylinder_stands_on_its_own_axis() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("cyl");
+        assert_eq!(placed.len(), 2, "the cyl case places a root and a child");
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body = compare_resize_rays(&physics, &fixture, "cyl", "resting", filter, false);
+        let resting_d = scene_first_distances(&physics, &fixture, "cyl", "resting", filter);
+        compare_resize_pose(&fixture, "cyl", "child");
+        let resting = fixture.find("cyl", "resting", "root").expect("a read");
+
+        let reshaped = fixture.part("cyl", "reshape").expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the child"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cyl_body = compare_resize_rays(&physics, &fixture, "cyl", "cyl", filter, false);
+        let cyl_d = scene_first_distances(&physics, &fixture, "cyl", "cyl", filter);
+        let cyl_struck = scene_struck_children(&physics, &fixture, "cyl", "cyl", filter);
+        let cyl = fixture.find("cyl", "cyl", "root").expect("a read");
+        assert_ne!(cyl.handle, resting.handle, "the compound was not rebuilt");
+
+        let back = fixture.part("cyl", "boxback").expect("the change back");
+        assert_eq!(
+            physics.recook_scene_prims(vec![back]).expect("recook"),
+            1,
+            "the scene holds the child"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let boxed_body = compare_resize_rays(&physics, &fixture, "cyl", "boxed", filter, false);
+        let boxed_d = scene_first_distances(&physics, &fixture, "cyl", "boxed", filter);
+        let boxed = fixture.find("cyl", "boxed", "root").expect("a read");
+        assert_ne!(
+            boxed.handle, cyl.handle,
+            "the change back did not rebuild the compound"
+        );
+
+        // One compound body answers every ray at a phase, and each change
+        // replaces it: the scene's handle is the recorded one, which
+        // `compare_resize_rays` compares as a number, and no two phases share
+        // it.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("cyl", &cyl_body),
+            ("boxed", &boxed_body),
+        ] {
+            assert_eq!(body.len(), 1, "cyl {phase}: {body:?}");
+        }
+        assert_ne!(resting_body[0], cyl_body[0], "the compound was not rebuilt");
+        assert_ne!(
+            cyl_body[0], boxed_body[0],
+            "the change back did not rebuild the compound"
+        );
+
+        // The child's own cook moved the way the recording read it: the box,
+        // the cylinder fast path, the box again.
+        assert_eq!(
+            fixture
+                .find("cyl", "resting", "child")
+                .expect("a read")
+                .kind,
+            "box"
+        );
+        assert_eq!(
+            fixture.find("cyl", "cyl", "child").expect("a read").kind,
+            "cylinder"
+        );
+        assert_eq!(
+            fixture.find("cyl", "boxed", "child").expect("a read").kind,
+            "box"
+        );
+
+        // The rays that tell the upright cylinder from a lying one, read off
+        // the scene's own answers: each phase's distances were captured while
+        // the scene stood in that phase, because a later phase's cast reads the
+        // geometry the rebuilds already replaced. `cap` and `wall` answer where
+        // the box's top answered — a cylinder placed without its correction
+        // answers half a metre and 0.7 metres under it — and `flank` answers at
+        // the round shoulder 0.2 m inside the box's face and comes back to the
+        // face with the box. The scene's words carry the compound's own round
+        // trip, as `compare_resize_rays` states above: the recording's box top
+        // answers one ULP under the cylinder's cap (distance `41B80001` and
+        // point `41D7FFFF` where the cap reads `41B80000` and `41D80000`), the
+        // same engine round trip `RESIZE_WELDED_ULPS` states, and the
+        // differences that tell the two placements apart are two to four
+        // orders of magnitude above it.
+        let at = |distances: &[(String, f32)], ray: &str| {
+            distances
+                .iter()
+                .find(|(name, _)| name == ray)
+                .map(|(_, value)| *value)
+                .expect(ray)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-4;
+        assert!(
+            near(at(&resting_d, "cap"), at(&cyl_d, "cap")),
+            "the re-cooked cylinder's cap did not answer where the box's top did"
+        );
+        assert!(
+            near(at(&cyl_d, "cap"), at(&boxed_d, "cap")),
+            "the change back did not restore the box's top"
+        );
+        assert!(
+            near(at(&resting_d, "cap"), at(&cyl_d, "wall")),
+            "the wall ray did not answer the cylinder's cap"
+        );
+        assert!(
+            !near(at(&resting_d, "flank"), at(&cyl_d, "flank")),
+            "the flank ray did not read the cylinder's round shoulder"
+        );
+        assert!(
+            near(at(&resting_d, "flank"), at(&boxed_d, "flank")),
+            "the change back did not restore the box's face"
+        );
+
+        // From `resting` on the compound answers for the child, and each of the
+        // child's three rays names it as the struck child of the one body — the
+        // scene's own struck-child words, captured at the `cyl` phase above.
+        let child_local = fixture.part("cyl", "child").expect("a child").local;
+        let struck = cyl_struck
+            .iter()
+            .filter(|named| **named == child_local)
+            .count();
+        assert_eq!(
+            struck, 3,
+            "the child's rays did not all name it as the struck child"
+        );
+    }
+
+    /// Q137 fix round: the compound root's branch of the same fix. The case
+    /// above re-cooks a welded child; this one re-cooks the compound root
+    /// itself, whose re-cook is `RecookLinkedShape` on the root's own shape
+    /// (`JoltPrim.cs` 962-984, 494-509) and whose new body
+    /// `CreateBodyInternal` gives `BodyOrientationOf(_orientation)` (572).
+    /// The rebuild's geometry is the only observable there: the readout answers
+    /// the prim rotation whether the correction is new or stale, because the
+    /// rebuild bakes the correction into the body it creates and the drain
+    /// undoes it (693) either way. The recording's root is the same 1 x 1 x 2
+    /// box as the welded case's child, so the same three readings tell the
+    /// upright cylinder from a lying one, and the sibling ray names the
+    /// untouched child the rebuilt compound carries.
+    #[test]
+    fn a_recooking_a_compound_root_to_a_cylinder_stands_it_on_its_own_axis() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("cylroot");
+        assert_eq!(
+            placed.len(),
+            2,
+            "the cylroot case places a root and a child"
+        );
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body =
+            compare_resize_rays(&physics, &fixture, "cylroot", "resting", filter, false);
+        let resting_d = scene_first_distances(&physics, &fixture, "cylroot", "resting", filter);
+        compare_resize_pose(&fixture, "cylroot", "root");
+        compare_resize_pose(&fixture, "cylroot", "child");
+        let resting = fixture.find("cylroot", "resting", "root").expect("a read");
+
+        let reshaped = fixture
+            .part("cylroot", "reshape")
+            .expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cyl_body = compare_resize_rays(&physics, &fixture, "cylroot", "cyl", filter, false);
+        let cyl_d = scene_first_distances(&physics, &fixture, "cylroot", "cyl", filter);
+        let cyl_struck = scene_struck_children(&physics, &fixture, "cylroot", "cyl", filter);
+        let cyl = fixture.find("cylroot", "cyl", "root").expect("a read");
+        assert_ne!(cyl.handle, resting.handle, "the compound was not rebuilt");
+
+        let back = fixture.part("cylroot", "boxback").expect("the change back");
+        assert_eq!(
+            physics.recook_scene_prims(vec![back]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let boxed_body = compare_resize_rays(&physics, &fixture, "cylroot", "boxed", filter, false);
+        let boxed_d = scene_first_distances(&physics, &fixture, "cylroot", "boxed", filter);
+        let boxed = fixture.find("cylroot", "boxed", "root").expect("a read");
+        assert_ne!(
+            boxed.handle, cyl.handle,
+            "the change back did not rebuild the compound"
+        );
+
+        // One compound body answers every ray at a phase, and each change
+        // replaces it, as in the welded case.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("cyl", &cyl_body),
+            ("boxed", &boxed_body),
+        ] {
+            assert_eq!(body.len(), 1, "cylroot {phase}: {body:?}");
+        }
+        assert_ne!(resting_body[0], cyl_body[0], "the compound was not rebuilt");
+        assert_ne!(
+            cyl_body[0], boxed_body[0],
+            "the change back did not rebuild the compound"
+        );
+
+        // The root's own cook moved the way the recording read it, and the
+        // witness child's never did.
+        assert_eq!(
+            fixture
+                .find("cylroot", "resting", "root")
+                .expect("a read")
+                .kind,
+            "box"
+        );
+        assert_eq!(
+            fixture.find("cylroot", "cyl", "root").expect("a read").kind,
+            "cylinder"
+        );
+        assert_eq!(
+            fixture
+                .find("cylroot", "boxed", "root")
+                .expect("a read")
+                .kind,
+            "box"
+        );
+        for phase in ["placed", "resting", "cyl", "boxed"] {
+            assert_eq!(
+                fixture
+                    .find("cylroot", phase, "child")
+                    .expect("a read")
+                    .kind,
+                "box",
+                "cylroot {phase}: the witness child's cook moved"
+            );
+        }
+
+        // The same readings as the welded case, on the scene's own numbers,
+        // captured while the scene stood in each phase: `cap` and `wall` answer
+        // where the box's top answered, `flank` reads the cylinder's round
+        // shoulder 0.2 m inside the box's face and comes back to it, and the
+        // compound's own round trip — one ULP, the band `RESIZE_WELDED_ULPS`
+        // states — stays two orders of magnitude under the differences that
+        // tell the placements apart.
+        let at = |distances: &[(String, f32)], ray: &str| {
+            distances
+                .iter()
+                .find(|(name, _)| name == ray)
+                .map(|(_, value)| *value)
+                .expect(ray)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-4;
+        assert!(
+            near(at(&resting_d, "cap"), at(&cyl_d, "cap")),
+            "the re-cooked root's cylinder did not answer where the box's top did"
+        );
+        assert!(
+            near(at(&cyl_d, "cap"), at(&boxed_d, "cap")),
+            "the change back did not restore the box's top"
+        );
+        assert!(
+            near(at(&resting_d, "cap"), at(&cyl_d, "wall")),
+            "the wall ray did not answer the cylinder's cap"
+        );
+        assert!(
+            !near(at(&resting_d, "flank"), at(&cyl_d, "flank")),
+            "the flank ray did not read the cylinder's round shoulder"
+        );
+        assert!(
+            near(at(&resting_d, "flank"), at(&boxed_d, "flank")),
+            "the change back did not restore the box's face"
+        );
+
+        // From `resting` on the compound answers for the root's geometry, and
+        // each of its three rays names the root as the struck child; the
+        // sibling ray names the untouched child instead — the scene's own
+        // struck-child words, captured at the `cyl` phase above.
+        let root_local = fixture.part("cylroot", "root").expect("a root").local;
+        let child_local = fixture.part("cylroot", "child").expect("a child").local;
+        let struck = cyl_struck
+            .iter()
+            .filter(|named| **named == root_local)
+            .count();
+        let sibling = cyl_struck
+            .iter()
+            .filter(|named| **named == child_local)
+            .count();
+        assert_eq!(
+            (struck, sibling),
+            (3, 1),
+            "the root's rays did not name it as the struck child and the sibling did not name the child"
+        );
+    }
+
+    /// Q137 fix round: the lone part's branch of the fix. `Rebuild`'s lone
+    /// branch (972-978) swaps the shape on the body with `recomputeMass:
+    /// false`, so the body keeps its transform and the correction moves no
+    /// body here — but the pin's drain then writes
+    /// `_orientation = Conjugate(_axisCorrection) × s.Orientation` (693) from
+    /// the NEW `_axisCorrection`, and the readout undoes it from the entry's
+    /// copy. The recording's state lines carry no rotation, so this witness is
+    /// the pin's own formula on the pin's own bits: the correction
+    /// `CookPrimShape` (1253-1259) stores for a cylinder is
+    /// `3F3504F3 00000000 00000000 3F3504F3` — the word `linkset-cyl.txt`
+    /// records on a placed cylinder's actor — and undoing it from the identity
+    /// body rotation an unwelded box leaves answers
+    /// `BF3504F3 00000000 00000000 3F3504F3`, a quarter turn off the identity
+    /// a stale correction reads. The entry's weld copy carries the same
+    /// correction for the pending readout and the delink carry; the recording's
+    /// cylinder case witnesses the weld path's geometry on a welded part.
+    #[test]
+    fn a_lone_part_recooking_to_a_cylinder_reads_the_correction_undone() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+
+        let part = |shape: crate::AnalyticShape| ScenePrim {
+            local: 7702,
+            shape: crate::ScenePrimShape::Analytic(shape),
+            position: [64.5, 64.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 7702,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(crate::AnalyticShape::Box {
+                        half: [0.5, 0.5, 0.5]
+                    })]
+                )
+                .expect("sync"),
+            1
+        );
+        // One heartbeat activates the body, so the readout answers the body's
+        // own state with the correction undone, as the drain leaves it: the
+        // identity the box was created with.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let before = physics.scene_prim_state(7702).expect("read").expect("held");
+        assert_eq!(
+            before.rotation,
+            [0.0, 0.0, 0.0, 1.0],
+            "the placed box's readout was not the identity it was created with"
+        );
+
+        // The cylinder's own correction: the bits the pin's `CookPrimShape`
+        // (1253-1259) stores and the `linkset-cyl` recording carries.
+        let s = f32::from_bits(0x3F35_04F3);
+        assert_eq!(
+            physics
+                .recook_scene_prims(vec![part(crate::AnalyticShape::Cylinder {
+                    half_height: 0.5,
+                    radius: 0.5,
+                    axis: [s, 0.0, 0.0, s],
+                })])
+                .expect("recook"),
+            1,
+            "the lone part was not re-cooked"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let after = physics.scene_prim_state(7702).expect("read").expect("held");
+        // The body kept its transform, so the readout is the correction undone
+        // on the identity: a quarter turn about X. A stale correction reads
+        // the identity back, seven tenths away on every telling component.
+        assert!(
+            (after.rotation[0] + s).abs() <= 1e-6
+                && after.rotation[1].abs() <= 1e-6
+                && after.rotation[2].abs() <= 1e-6
+                && (after.rotation[3] - s).abs() <= 1e-6,
+            "the lone part's readout did not undo the cylinder's correction: {:?}",
+            after.rotation
+        );
+    }
+
+    /// Q137 merge round: a resized welded child's next rebuild re-cooks at the
+    /// new size, not the stored one. The geometry is both recordings' own:
+    /// `fixtures/jolt-record/linkset-cells.txt` places a 1 m uncut box of
+    /// density 1000 at (64.5, 176.5, 40) and a 2 m cut box (ProfileBegin
+    /// 9375) of density 500 at (67, 176.5, 40), and `fixtures/jolt-record/
+    /// resize-cells.txt`'s notched case cooks the same cut box at 1 m × 1 m ×
+    /// 0.5 m as two hulls with its side ray answering on the west face at the
+    /// centre height. The flow is the production one: placed, welded by the
+    /// first drain, resized through `recook_scene_prims`, rebuilt by the
+    /// second drain, and read by a ray.
+    ///
+    /// The child's density differs from the root's, so the weld's re-cook
+    /// gives it its own cells (`MakeShapePrivate` 372–397, `CookOwnShape`
+    /// 409–427) — the path that cooks from the stored `WeldPart.profile` at
+    /// the stored size. The resize's re-cook swaps the child's shape for the
+    /// new scaled record and carries the new profile with it, as the pin's
+    /// `Size` setter leaves the new `_size` before `Rebuild` (`JoltPrim.cs`
+    /// 1141–1153); a stored pair that kept the old size would have this
+    /// rebuild re-cook the child's cells at 2 m and put the west face back
+    /// where the resize took it from, which is what the last assertion reads.
+    /// The root is the analytic fast path and never takes the re-cook, so its
+    /// face is the control that moved nothing else.
+    #[test]
+    fn a_resized_welded_child_is_rebuilt_at_its_new_size() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // Static | Dynamic, as both recordings cast: the terrain stays out, so
+        // a ray answers on the linkset and not on the ground under it.
+        let filter: u32 = QUERY_STATIC | QUERY_DYNAMIC;
+        let root = 7811;
+        let child = 7812;
+        // The recording's cut box: the profile its `shape` line carries, at
+        // the size given, at the recording's child place.
+        let cut_box = |size: [f32; 3]| ScenePrim {
+            local: child,
+            shape: crate::ScenePrimShape::Profile(crate::ProfilePrim {
+                profile_begin: 9375,
+                profile_end: 0,
+                path_begin: 0,
+                path_end: 0,
+                profile_curve: 1,
+                path_curve: 16,
+                profile_hollow: 0,
+                path_scale_x: 100,
+                path_scale_y: 100,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                size,
+            }),
+            position: [67.0, 176.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            // Buoyancy 1 leaves each part at the place it was placed at, so
+            // the ray reads the geometry and not a fall.
+            dynamics: Some(crate::PrimDynamics {
+                density: 500.0,
+                gravity_modifier: 0.0,
+                buoyancy: 1.0,
+            }),
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        ScenePrim {
+                            local: root,
+                            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                                half: [0.5; 3],
+                            }),
+                            position: [64.5, 176.5, 40.0],
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex: false,
+                            dynamics: Some(crate::PrimDynamics {
+                                density: 1000.0,
+                                gravity_modifier: 0.0,
+                                buoyancy: 1.0,
+                            }),
+                            link_root: root,
+                            friction: 0.6,
+                            restitution: 0.5,
+                        },
+                        cut_box([2.0; 3]),
+                    ],
+                )
+                .expect("sync"),
+            2,
+            "the linkset's two parts were not all placed"
+        );
+        // The first drain welds the child: the rebuild's re-cook gives the
+        // child its own cells at 2 m, it may not share the root's density.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cast = || {
+            physics
+                .scene_rays([62.0, 176.5, 40.0], [1.0, 0.0, 0.0], 8.0, filter, 8)
+                .expect("rays")
+        };
+        let west_face = |hits: &[crate::SceneRayHit], id: u32| {
+            hits.iter()
+                .find(|hit| hit.child_user_data == id)
+                .map(|hit| hit.point[0])
+        };
+        let before = cast();
+        let child_before = west_face(&before, child).expect("the placed child was not answered");
+        let root_before = west_face(&before, root).expect("the placed root was not answered");
+
+        // The child alone is shrunk to the resize recording's cut-box size,
+        // which is what the frame hands back: only the part whose shape
+        // changed.
+        assert_eq!(
+            physics
+                .recook_scene_prims(vec![cut_box([1.0, 1.0, 0.5])])
+                .expect("recook"),
+            1,
+            "the resized child was not re-cooked"
+        );
+        // The second drain rebuilds the dirty root, and the rebuild's re-cook
+        // reads the child's stored profile at the size the resize left.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let after = cast();
+        let child_after = west_face(&after, child).expect("the re-cooked child was not answered");
+        let root_after =
+            west_face(&after, root).expect("the root was not answered after the rebuild");
+        assert_eq!(
+            root_before, root_after,
+            "the resize moved the root's face in the compound"
+        );
+        // Every value below is what the scene reported for a ray the scene
+        // cast. The one number the test brings is the half metre the input
+        // took off the child's X half, which is the claim under test rather
+        // than a position read back out of the geometry it placed.
+        assert!(
+            (child_after - child_before - 0.5).abs() < 1e-4,
+            "the rebuild after the resize did not re-cook the child at its new size: {child_before} then {child_after}"
+        );
+    }
+
+    /// Q143 (P3.12b): cells in a compound. The recording
+    /// (`fixtures/jolt-record/linkset-cells.txt`) places a 1 m uncut box of
+    /// density 1000 at (64.5, 176.5, 40) and a 2 m cut box (ProfileBegin
+    /// 9375) of density 500 at (67, 176.5, 40), both physical with buoyancy
+    /// 1 on the rate-0 harness, links the child to the root in Setup, and
+    /// reads at the two heartbeats: the lone parts' states, counts, mass
+    /// lines and shape densities before the weld, and after the first
+    /// simulate's drain has welded them the welded states and counts, the
+    /// shape densities the weld wrote, and five backend `RayCastAll` casts
+    /// on the Static|Dynamic filter with the terrain out.
+    ///
+    /// Every state, count, shape density and hit is compared bit for bit,
+    /// and the row's three closes are asserted on the numbers the Rust side
+    /// read:
+    /// - cells inside the compound: the welded counts (two bodies, four
+    ///   shapes — the child's own shape stays registered inside the
+    ///   compound), the child's shape density no longer the cook's default
+    ///   and the root's still it;
+    /// - scalar mass as distinct from whether the cut hole still
+    ///   obstructs: the root's BodyMass is the two parts' own masses added
+    ///   exactly (MassReadoutTests.cs 99-137) and more than the root's own,
+    ///   while the ray down the child's notch and the gap ray between the
+    ///   parts miss everything — the cells still leave the hole open inside
+    ///   the compound;
+    /// - parent and child identity: every hit names the root as the body's
+    ///   user data, the root's own sub-shape answers the root as its child,
+    ///   the child's cells answer the child, and the side ray crosses both
+    ///   parts on one query with the distances increasing.
+    ///
+    /// A weld that skipped the density write leaves the child's shape
+    /// density at the default and fails the shapedensity lines and the
+    /// rule; one that hull-filled the notch fails the notch span and the
+    /// rule; one that answered the body's user data for every struck child
+    /// fails the identity lines; a compound that lost the child's cells
+    /// fails the child-ne hit, the counts and the side ray.
+    ///
+    /// It also reads the two beats the recording names no line at: the
+    /// deferred-link one, between the `link` and the drain, where both parts
+    /// answer the shape the cook left them against beat 0's recorded
+    /// densities and counts, and the `None` arm, on a local the scene never
+    /// placed and one it removed through `UnlinkChild` (`JoltPrim.cs`
+    /// 1003–1005, 2044–2055).
+    ///
+    /// The mass bits
+    /// (`hulls`, `volume`, `factor`, `shapevol`) are the cook's own and are
+    /// compared in `linkset_cells_mass_bits_match_the_recording` in
+    /// `native/ellipsoid.rs`; the recording's `kind` labels are Pin9's own
+    /// and are not reproduced.
+    #[test]
+    fn a_cells_linkset_keeps_its_hole_densities_and_identities() {
+        let _hold = hold_jolt();
+        let text = include_str!("../../../fixtures/jolt-record/linkset-cells.txt");
+
+        /// One part's placement, as its `shape` line gives it.
+        struct Placement {
+            local: u32,
+            prim: ScenePrim,
+        }
+        /// One part's actor readout at one beat.
+        struct State {
+            beat: usize,
+            name: String,
+            local: u32,
+            body: bool,
+            welded: bool,
+            position: [f32; 3],
+            rotation: [f32; 4],
+            velocity: [f32; 3],
+            angular: [f32; 3],
+            mass: f32,
+            body_mass: f32,
+            center: [f32; 3],
+        }
+        /// One beat's `counts` line.
+        struct Count {
+            bodies: usize,
+            shapes: usize,
+        }
+        /// One `shapedensity` readout: `GetShapeDensity` of the part's own
+        /// shape at a beat.
+        struct Density {
+            local: u32,
+            bits: u32,
+        }
+        /// One recorded hit.
+        struct Hit {
+            body: u32,
+            user_data: u64,
+            child_user_data: u32,
+            distance_bits: u32,
+            point: [u32; 3],
+            normal: [u32; 3],
+        }
+        /// One ray and the answer the recording carries.
+        struct Ray {
+            name: String,
+            origin: [f32; 3],
+            direction: [f32; 3],
+            length: f32,
+            limit: usize,
+            want: usize,
+            hits: Vec<Hit>,
+        }
+        /// What a beat asked the scene to do, in the order it asked.
+        enum Beat {
+            State(State),
+            Count(Count),
+            Density(Density),
+            Link { child: u32, root: u32 },
+        }
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let bits = |value: f32| value.to_bits();
+        let words: Vec<Vec<&str>> = text.lines().map(|line| line.split(' ').collect()).collect();
+        let field = |line: &[&str], name: &str| -> usize {
+            line.iter()
+                .position(|word| *word == name)
+                .map(|index| index + 1)
+                .unwrap_or_else(|| panic!("the line has no {name}: {line:?}"))
+        };
+        let triple = |line: &[&str], name: &str| -> [f32; 3] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        let quad = |line: &[&str], name: &str| -> [f32; 4] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        let value = |key: &str| -> String {
+            words
+                .iter()
+                .find(|line| line.first().copied() == Some(key))
+                .map(|line| line[1].to_owned())
+                .unwrap_or_else(|| panic!("no {key} line"))
+        };
+
+        assert_eq!(value("format"), "1");
+        assert_eq!(value("scenario"), "linkset-cells");
+        assert_eq!(value("baseline"), "det-886e0886-linux-x64");
+        let rate_hz: usize = value("rate_hz").parse().expect("rate");
+        assert_eq!(rate_hz, 11);
+        assert_eq!(value("physics_rate_hz"), "0");
+        let heartbeats: usize = value("heartbeats").parse().expect("heartbeats");
+        assert_eq!(heartbeats, 2);
+        let terrain = f32::from_bits(hex(&value("terrain")));
+        let filter: u32 = value("filter").parse().expect("filter");
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+
+        let mut placements: Vec<Placement> = Vec::new();
+        let mut beats: Vec<Vec<Beat>> = (0..heartbeats).map(|_| Vec::new()).collect();
+        let mut rays: Vec<Ray> = Vec::new();
+        let mut mass_lines = 0usize;
+        for line in &words {
+            match line.first().copied() {
+                Some("shape") => {
+                    // The kind decides the cook, as the pin's dispatch does
+                    // (`CookPrimShape` 1228-1237, 1293-1310): the uncut box
+                    // is the analytic fast path, the cut box the cells path.
+                    let kind = line[field(line, "kind")];
+                    let local: u32 = line[1].parse().expect("local");
+                    let size = triple(line, "size");
+                    let begin: u16 = line[field(line, "begin")].parse().expect("begin");
+                    let end: u16 = line[field(line, "end")].parse().expect("end");
+                    let hollow: u16 = line[field(line, "hollow")].parse().expect("hollow");
+                    let shape = if kind == "box" {
+                        assert_eq!((begin, end, hollow), (0, 0, 0), "the box is uncut");
+                        ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],
+                        })
+                    } else {
+                        assert_eq!(kind, "cut-box", "the only other part is the cut box");
+                        assert_eq!(begin, 9375, "the Q191 fixture's wedge");
+                        ScenePrimShape::Profile(ProfilePrim {
+                            profile_begin: begin,
+                            profile_end: end,
+                            path_begin: 0,
+                            path_end: 0,
+                            profile_curve: line[field(line, "profile")].parse().expect("profile"),
+                            path_curve: line[field(line, "path")].parse().expect("path"),
+                            profile_hollow: hollow,
+                            path_scale_x: line[field(line, "scale")].parse().expect("scale x"),
+                            path_scale_y: line[field(line, "scale") + 1].parse().expect("scale y"),
+                            path_shear_x: 0,
+                            path_shear_y: 0,
+                            path_twist: 0,
+                            path_twist_begin: 0,
+                            path_taper_x: 0,
+                            path_taper_y: 0,
+                            path_skew: 0,
+                            path_radius_offset: 0,
+                            path_revolutions: 0,
+                            size,
+                        })
+                    };
+                    assert_eq!(line[field(line, "physical")], "1", "{local} is physical");
+                    assert_eq!(
+                        line[field(line, "buoyancy")],
+                        "1",
+                        "{local} holds its place"
+                    );
+                    placements.push(Placement {
+                        local,
+                        prim: ScenePrim {
+                            local,
+                            shape,
+                            position: triple(line, "pos"),
+                            rotation: quad(line, "rot"),
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex: line[field(line, "convex")] == "1",
+                            // The material the recording read back from the
+                            // harness's actor after its add.
+                            dynamics: Some(PrimDynamics {
+                                density: f32::from_bits(hex(line[field(line, "density")])),
+                                gravity_modifier: f32::from_bits(hex(line[field(line, "gravity")])),
+                                buoyancy: 1.0,
+                            }),
+                            // Each part is its own root until the `link`
+                            // line joins them.
+                            link_root: local,
+                            friction: f32::from_bits(hex(line[field(line, "friction")])),
+                            restitution: f32::from_bits(hex(line[field(line, "restitution")])),
+                        },
+                    });
+                }
+                Some("state") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::State(State {
+                        beat,
+                        name: line[2].to_owned(),
+                        local: line[3].parse().expect("local"),
+                        body: line[5] == "1",
+                        welded: line[7] == "1",
+                        position: triple(line, "pos"),
+                        rotation: quad(line, "rot"),
+                        velocity: triple(line, "vel"),
+                        angular: triple(line, "ang"),
+                        mass: f32::from_bits(hex(line[field(line, "mass")])),
+                        body_mass: f32::from_bits(hex(line[field(line, "bodymass")])),
+                        center: triple(line, "com"),
+                    }));
+                }
+                Some("counts") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Count(Count {
+                        bodies: line[field(line, "bodies")].parse().expect("bodies"),
+                        shapes: line[field(line, "shapes")].parse().expect("shapes"),
+                    }));
+                }
+                // The cook's own bits: compared in the ellipsoid test above.
+                Some("mass") => mass_lines += 1,
+                Some("shapedensity") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Density(Density {
+                        local: line[2].parse().expect("local"),
+                        bits: hex(line[3]),
+                    }));
+                }
+                Some("link") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Link {
+                        child: line[2].parse().expect("child"),
+                        root: line[3].parse().expect("root"),
+                    });
+                }
+                Some("ray") => {
+                    // ray <name> origin <3> dir <3> len <1>
+                    rays.push(Ray {
+                        name: line[1].to_owned(),
+                        origin: triple(line, "origin"),
+                        direction: triple(line, "dir"),
+                        length: f32::from_bits(hex(line[11])),
+                        limit: 0,
+                        want: 0,
+                        hits: Vec::new(),
+                    });
+                }
+                Some("span") => {
+                    let ray = rays.last_mut().expect("a span follows its ray");
+                    ray.limit = line[1].parse().expect("span limit");
+                    ray.want = line[2].parse().expect("span count");
+                }
+                Some("hit") => {
+                    let ray = rays.last_mut().expect("a hit follows its ray");
+                    ray.hits.push(Hit {
+                        body: line[1].parse().expect("body"),
+                        user_data: line[2].parse().expect("user data"),
+                        child_user_data: line[3].parse().expect("child user data"),
+                        distance_bits: hex(line[4]),
+                        point: [hex(line[5]), hex(line[6]), hex(line[7])],
+                        normal: [hex(line[8]), hex(line[9]), hex(line[10])],
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(placements.len(), 2, "the recording places two parts");
+        assert_eq!(mass_lines, 4, "two mass lines per part, before and after");
+        assert_eq!(rays.len(), 5, "the recording casts five rays");
+        for ray in &rays {
+            assert_eq!(
+                ray.hits.len(),
+                ray.want,
+                "{}: the span and its hits agree",
+                ray.name
+            );
+        }
+        let root = placements[0].local;
+        let child = placements[1].local;
+        assert_ne!(root, child);
+
+        let dt = 1.0 / rate_hz as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+        let placed: Vec<ScenePrim> = placements.iter().map(|part| part.prim).collect();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+
+        // Every mismatch is collected and reported once, so one run says all
+        // of them (as the Q142 replay does).
+        let mut wrong: Vec<String> = Vec::new();
+        macro_rules! note {
+            ($($arg:tt)*) => { wrong.push(format!($($arg)*)) };
+        }
+        // Component by component, on the bits: `!=` on an `f32` reports +0.0
+        // and -0.0 equal, and this replay compares every number bit for bit.
+        macro_rules! same {
+            ($label:expr, $got:expr, $want:expr) => {{
+                let got: [f32; 3] = $got;
+                let want: [f32; 3] = $want;
+                if [bits(got[0]), bits(got[1]), bits(got[2])]
+                    != [bits(want[0]), bits(want[1]), bits(want[2])]
+                {
+                    note!(
+                        "{}: got {:08X},{:08X},{:08X} want {:08X},{:08X},{:08X}",
+                        $label,
+                        bits(got[0]),
+                        bits(got[1]),
+                        bits(got[2]),
+                        bits(want[0]),
+                        bits(want[1]),
+                        bits(want[2])
+                    );
+                }
+            }};
+        }
+
+        // As `note!` and `same!`: a macro, not a closure, so the comparisons
+        // borrow `wrong` as they go.
+        macro_rules! check_state {
+            ($recorded:expr) => {{
+                let recorded = $recorded;
+                let Some(state) = physics.scene_prim_state(recorded.local).expect("read") else {
+                    note!(
+                        "beat {} {}: local {} is not in the scene",
+                        recorded.beat,
+                        recorded.name,
+                        recorded.local
+                    );
+                    continue;
+                };
+            let label = format!("beat {} {}", recorded.beat, recorded.name);
+            if state.body != recorded.body {
+                note!("{label} body: got {} want {}", state.body, recorded.body);
+            }
+            if state.welded != recorded.welded {
+                note!("{label} welded: got {} want {}", state.welded, recorded.welded);
+            }
+            same!(format!("{label} pos"), state.position, recorded.position);
+            if [
+                bits(state.rotation[0]),
+                bits(state.rotation[1]),
+                bits(state.rotation[2]),
+                bits(state.rotation[3]),
+            ] != [
+                bits(recorded.rotation[0]),
+                bits(recorded.rotation[1]),
+                bits(recorded.rotation[2]),
+                bits(recorded.rotation[3]),
+            ] {
+                note!(
+                    "{label} rot: got {:08X},{:08X},{:08X},{:08X} want {:08X},{:08X},{:08X},{:08X}",
+                    bits(state.rotation[0]),
+                    bits(state.rotation[1]),
+                    bits(state.rotation[2]),
+                    bits(state.rotation[3]),
+                    bits(recorded.rotation[0]),
+                    bits(recorded.rotation[1]),
+                    bits(recorded.rotation[2]),
+                    bits(recorded.rotation[3])
+                );
+            }
+            same!(format!("{label} vel"), state.velocity, recorded.velocity);
+            same!(format!("{label} ang"), state.angular, recorded.angular);
+            if bits(state.mass) != bits(recorded.mass) {
+                note!(
+                    "{label} mass: got {:08X} ({}) want {:08X} ({})",
+                    bits(state.mass),
+                    state.mass,
+                    bits(recorded.mass),
+                    recorded.mass
+                );
+            }
+            if bits(state.body_mass) != bits(recorded.body_mass) {
+                note!(
+                    "{label} bodymass: got {:08X} ({}) want {:08X} ({})",
+                    bits(state.body_mass),
+                    state.body_mass,
+                    bits(recorded.body_mass),
+                    recorded.body_mass
+                );
+            }
+            same!(format!("{label} com"), state.center_of_mass, recorded.center);
+            }};
+        }
+
+        // Setup placed the parts and read beat 0 before any simulate; the
+        // `link` line is the membership change the first simulate's drain
+        // answers with the weld.
+        for event in &beats[0] {
+            match event {
+                Beat::State(recorded) => check_state!(recorded),
+                Beat::Count(recorded) => {
+                    let counts = physics.scene_counts().expect("counts");
+                    if counts.bodies != recorded.bodies || counts.shapes != recorded.shapes {
+                        note!(
+                            "beat 0 counts: got bodies {} shapes {} want bodies {} shapes {}",
+                            counts.bodies,
+                            counts.shapes,
+                            recorded.bodies,
+                            recorded.shapes
+                        );
+                    }
+                }
+                Beat::Density(recorded) => {
+                    let got = physics
+                        .scene_shape_density(recorded.local)
+                        .expect("density");
+                    match got {
+                        Some(density) if bits(density) == recorded.bits => {}
+                        other => note!(
+                            "beat 0 shapedensity {}: got {:08X} ({:?}) want {:08X}",
+                            recorded.local,
+                            other.map(bits).unwrap_or(0),
+                            other,
+                            recorded.bits
+                        ),
+                    }
+                }
+                Beat::Link { child, root } => {
+                    if !physics.link_scene_prim(*child, *root).expect("link") {
+                        note!("beat 0: the link was refused");
+                    }
+                }
+            }
+        }
+        // The deferred-link beat, which the recording reads no line at. The
+        // `link` just applied is `JoltPrim.link` (1993-1996) and `LinkChild`
+        // (2028-2042): it records the membership and marks the root, and the
+        // weld waits for the drain, so until then the child is still the part
+        // it was placed as, with the body, the pose and the velocity it has.
+        // Its shape is the one the cook left, so `GetShapeDensity`
+        // (`JoltPhysicsBackend.cs` 2744-2756) answers what the recording read
+        // for it at beat 0 — a scaled record over the unit cells takes no
+        // density at all — the root's is still its one hull at the default,
+        // and the live counts are still beat 0's, because the compound does
+        // not exist yet. Every value below is a number the recording carries
+        // at the beat either side of the window; what the window adds is the
+        // accessor's own half of the contract, that a local the scene holds
+        // answers some density rather than none.
+        let density_at = |beat: usize, local: u32| -> Option<u32> {
+            beats[beat].iter().find_map(|event| match event {
+                Beat::Density(recorded) if recorded.local == local => Some(recorded.bits),
+                _ => None,
+            })
+        };
+        let counts_at = |beat: usize| -> Option<(usize, usize)> {
+            beats[beat].iter().find_map(|event| match event {
+                Beat::Count(recorded) => Some((recorded.bodies, recorded.shapes)),
+                _ => None,
+            })
+        };
+        for local in [root, child] {
+            let Some(want) = density_at(0, local) else {
+                note!("beat 0 recorded no shape density for {local}");
+                continue;
+            };
+            let got = physics.scene_shape_density(local).expect("density");
+            match got {
+                Some(density) if bits(density) == want => {}
+                other => note!(
+                    "the deferred-link beat: {local} density got {:08X} ({other:?}) want {want:08X}",
+                    other.map(bits).unwrap_or(0)
+                ),
+            }
+        }
+        if let Some((bodies, shapes)) = counts_at(0) {
+            let counts = physics.scene_counts().expect("counts");
+            if counts.bodies != bodies || counts.shapes != shapes {
+                note!(
+                    "the deferred-link beat counts: got bodies {} shapes {} want bodies {} shapes {}",
+                    counts.bodies,
+                    counts.shapes,
+                    bodies,
+                    shapes
+                );
+            }
+        }
+        // The first simulate: its drain welds the linkset and its step runs
+        // (rate 0, buoyancy 1, so nothing moves).
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+
+        // The recording read beat 1 in that simulate's input, after the
+        // drain and the step, and cast its rays there.
+        for event in &beats[1] {
+            match event {
+                Beat::State(recorded) => check_state!(recorded),
+                Beat::Count(recorded) => {
+                    let counts = physics.scene_counts().expect("counts");
+                    if counts.bodies != recorded.bodies || counts.shapes != recorded.shapes {
+                        note!(
+                            "beat 1 counts: got bodies {} shapes {} want bodies {} shapes {}",
+                            counts.bodies,
+                            counts.shapes,
+                            recorded.bodies,
+                            recorded.shapes
+                        );
+                    }
+                }
+                Beat::Density(recorded) => {
+                    let got = physics
+                        .scene_shape_density(recorded.local)
+                        .expect("density");
+                    match got {
+                        Some(density) if bits(density) == recorded.bits => {}
+                        other => note!(
+                            "beat 1 shapedensity {}: got {:08X} ({:?}) want {:08X}",
+                            recorded.local,
+                            other.map(bits).unwrap_or(0),
+                            other,
+                            recorded.bits
+                        ),
+                    }
+                }
+                Beat::Link { .. } => note!("beat 1: a second link was never asked for"),
+            }
+        }
+        let mut live: Vec<(String, Vec<SceneRayHit>)> = Vec::new();
+        for ray in &rays {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            if hits.len() != ray.want {
+                note!("{}: span got {} want {}", ray.name, hits.len(), ray.want);
+            }
+            for (hit, want) in hits.iter().zip(&ray.hits) {
+                if hit.body != want.body {
+                    note!(
+                        "{}: body handle {:08X} want {:08X}",
+                        ray.name,
+                        hit.body,
+                        want.body
+                    );
+                }
+                if hit.user_data != want.user_data {
+                    note!(
+                        "{}: user data {} want {}",
+                        ray.name,
+                        hit.user_data,
+                        want.user_data
+                    );
+                }
+                if hit.child_user_data != want.child_user_data {
+                    note!(
+                        "{}: child user data {} want {}",
+                        ray.name,
+                        hit.child_user_data,
+                        want.child_user_data
+                    );
+                }
+                if hit.distance.to_bits() != want.distance_bits {
+                    note!(
+                        "{}: distance {:08X} want {:08X}",
+                        ray.name,
+                        hit.distance.to_bits(),
+                        want.distance_bits
+                    );
+                }
+                if hit.point.map(f32::to_bits) != want.point {
+                    note!("{name}: point", name = ray.name);
+                }
+                if hit.normal.map(f32::to_bits) != want.normal {
+                    note!("{name}: normal", name = ray.name);
+                }
+            }
+            live.push((ray.name.clone(), hits));
+        }
+        // The second simulate: the rate-0 scene is static, and the recording
+        // ran it.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+
+        // The row's rules, on the numbers the Rust side read after the weld.
+        let root_state = physics
+            .scene_prim_state(root)
+            .expect("read")
+            .expect("the root is in the scene");
+        let child_state = physics
+            .scene_prim_state(child)
+            .expect("read")
+            .expect("the child is in the scene");
+        // Scalar mass: the LinksetMass sum exactly (MassReadoutTests.cs
+        // 99-137) and more than the root's own — the cut child's volume
+        // entered it. The sum says nothing about whether its hole
+        // obstructs; the rays below answer that.
+        if bits(root_state.body_mass) != bits(root_state.mass + child_state.mass) {
+            note!(
+                "the root's BodyMass {:08X} is not the parts' sum {:08X}",
+                bits(root_state.body_mass),
+                bits(root_state.mass + child_state.mass)
+            );
+        }
+        if root_state.body_mass <= root_state.mass {
+            note!(
+                "the weld's mass {:08X} is not more than the root's own {:08X}",
+                bits(root_state.body_mass),
+                bits(root_state.mass)
+            );
+        }
+        // Cells inside the compound: the weld wrote the child's shape
+        // density and left the root's at the cook's default.
+        let root_density = physics.scene_shape_density(root).expect("density");
+        let child_density = physics.scene_shape_density(child).expect("density");
+        if child_density == Some(JOLT_SHAPE_DENSITY) {
+            note!("the weld wrote no density onto the child's cells");
+        }
+        // A scaled record over the unit cells takes no density at all
+        // (`GetShapeDensity`, `JoltPhysicsBackend.cs` 2744-2756), so a weld that
+        // kept the shape it placed answers 0 here however the write went. The
+        // part that may not share has to cook cells of its own first
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389-397).
+        if child_density == Some(0.0) {
+            note!("the child is still a scaled record, which takes no density");
+        }
+        if root_density != Some(JOLT_SHAPE_DENSITY) {
+            note!("the root's shape density moved at the weld ({root_density:?})");
+        }
+        // Identity and obstruction, per ray.
+        for (name, hits) in &live {
+            for hit in hits {
+                if hit.user_data != u64::from(root) {
+                    note!(
+                        "{name}: hit names body user data {}, want the root",
+                        hit.user_data
+                    );
+                }
+            }
+            match name.as_str() {
+                "root-top" => {
+                    if hits.len() != 1 || hits[0].child_user_data != root {
+                        note!(
+                            "root-top: {} hits, child {:?}",
+                            hits.len(),
+                            hits.iter()
+                                .map(|hit| hit.child_user_data)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                "child-ne" => {
+                    if hits.len() != 1 || hits[0].child_user_data != child {
+                        note!(
+                            "child-ne: {} hits, child {:?}",
+                            hits.len(),
+                            hits.iter()
+                                .map(|hit| hit.child_user_data)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                "child-notch" | "gap" => {
+                    if !hits.is_empty() {
+                        note!(
+                            "{name}: {} hits; the hole must stay open inside the compound",
+                            hits.len()
+                        );
+                    }
+                }
+                "side" => {
+                    if hits.len() < 2 {
+                        note!("side: {} hits", hits.len());
+                    } else {
+                        if hits[0].child_user_data != root {
+                            note!(
+                                "side's first hit names {}, want the root",
+                                hits[0].child_user_data
+                            );
+                        }
+                        for pair in hits.windows(2) {
+                            if pair[1].child_user_data != child {
+                                note!("side hit names {}, want the child", pair[1].child_user_data);
+                            }
+                            if pair[1].distance <= pair[0].distance {
+                                note!("side hits are not in increasing distance order");
+                            }
+                        }
+                    }
+                }
+                other => note!("unknown ray {other}"),
+            }
+        }
+        // The accessor's other arm, through the real removal path.
+        // `RemovePrim` on a welded child is `UnlinkChild` (`JoltPrim.cs`
+        // 1003-1005 and 2044-2055): the part leaves its root's list, its shape
+        // is released and the root is marked for a rebuild without it, so the
+        // local then names nothing the scene holds. A local the scene never
+        // placed names nothing either. Both must answer none rather than a
+        // density, and neither may panic: the doc's "None for a local the
+        // scene does not hold" is the whole of the accessor's contract, and the
+        // re-cook the weld ran is what leaves the part it replaced behind.
+        let never = physics.scene_shape_density(u32::MAX).expect("read");
+        if never.is_some() {
+            note!("a local the scene never placed answered a shape density");
+        }
+        physics
+            .sync_scene_prims(vec![child], Vec::new())
+            .expect("remove");
+        let gone = physics.scene_shape_density(child).expect("read");
+        if gone.is_some() {
+            note!("a part the scene removed still answered a shape density");
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Q192 (P3.72): one part of the `hull-fallback` recording — the scene
+    /// prim the replay places, and the facts Pin9 read off its live actor
+    /// after the add (`HullFallbackOracle.cs`): the `Build` verdict the
+    /// mesher's rings give, the mass bits, factor, hull count and kind the
+    /// actor carries, and the volume and created mass of the shape the
+    /// backend cooked.
+    struct FallbackPart {
+        prim: ScenePrim,
+        name: String,
+        build_success: bool,
+        build_cells: usize,
+        hulls: u32,
+        mass_volume_bits: u64,
+        factor_bits: u32,
+        kind: String,
+        cook_points: usize,
+        cook_volume_bits: u32,
+        cook_mass_bits: u32,
+    }
+
+    /// Q192 (P3.72): one recorded ray and the answer Pin9's backend gave it.
+    struct FallbackRay {
+        name: String,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        limit: usize,
+        want: usize,
+        /// Set when the recording answers the ray with a `span` line; a ray
+        /// without one would cast at limit 0 and pass vacuously.
+        span: bool,
+        hits: Vec<FallbackHit>,
+    }
+
+    /// Q192 (P3.72): one recorded hit, field for field as the recording
+    /// carries it.
+    struct FallbackHit {
+        body: u32,
+        user_data: u64,
+        child_user_data: u32,
+        distance_bits: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+    }
+
+    /// The `hull-fallback` recording's four parts and twenty-nine rays. The
+    /// parse refuses a part whose build, mass or cook line is missing and a
+    /// ray without a span line, so a truncated recording fails here instead
+    /// of comparing a shorter set vacuously.
+    fn hull_fallback_recording() -> (Vec<FallbackPart>, Vec<FallbackRay>) {
+        let recording = include_str!("../../../fixtures/jolt-record/hull-fallback.txt");
+        let hex = |text: &str| u32::from_str_radix(text, 16).expect("hex bits");
+        let mut parts: Vec<FallbackPart> = Vec::new();
+        let mut rays: Vec<FallbackRay> = Vec::new();
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let u8_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let u16_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let i8_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                let triple = |name: &str| {
+                    [
+                        f32::from_bits(hex(tokens[at(name)])),
+                        f32::from_bits(hex(tokens[at(name) + 1])),
+                        f32::from_bits(hex(tokens[at(name) + 2])),
+                    ]
+                };
+                let local: u32 = tokens[0].parse().expect("local");
+                assert_eq!(tokens[at("physical")], "1", "{local} is physical");
+                assert_eq!(tokens[at("buoyancy")], "1", "{local} holds its place");
+                assert_eq!(
+                    tokens[at("convex")],
+                    "0",
+                    "{local} is of shape type PRIM, the cells route"
+                );
+                parts.push(FallbackPart {
+                    prim: ScenePrim {
+                        local,
+                        shape: ScenePrimShape::Profile(ProfilePrim {
+                            profile_begin: u16_at("begin"),
+                            profile_end: u16_at("end"),
+                            path_begin: u16_at("path_begin"),
+                            path_end: u16_at("path_end"),
+                            profile_curve: u8_at("profile"),
+                            path_curve: u8_at("path"),
+                            profile_hollow: u16_at("hollow"),
+                            path_scale_x: u8_at("scale"),
+                            path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                            path_shear_x: u8_at("shear"),
+                            path_shear_y: tokens[at("shear") + 1].parse().expect("shear y"),
+                            path_twist: i8_at("twist"),
+                            path_twist_begin: tokens[at("twist") + 1].parse().expect("twist begin"),
+                            path_taper_x: i8_at("taper"),
+                            path_taper_y: tokens[at("taper") + 1].parse().expect("taper y"),
+                            path_skew: i8_at("skew"),
+                            path_radius_offset: i8_at("radius"),
+                            path_revolutions: u8_at("rev"),
+                            size: triple("size"),
+                        }),
+                        position: triple("pos"),
+                        rotation: [
+                            f32::from_bits(hex(tokens[at("rot")])),
+                            f32::from_bits(hex(tokens[at("rot") + 1])),
+                            f32::from_bits(hex(tokens[at("rot") + 2])),
+                            f32::from_bits(hex(tokens[at("rot") + 3])),
+                        ],
+                        sensor: false,
+                        phantom: false,
+                        physical: true,
+                        convex: false,
+                        // The material and the rotation the recording read
+                        // back from the harness's own actor after its add
+                        // (`JoltPrim.cs` 1292, 1382, 1392, 1436; the
+                        // Orientation property at 1066); buoyancy 1 is
+                        // asserted above.
+                        dynamics: Some(PrimDynamics {
+                            density: real("density"),
+                            gravity_modifier: real("gravity"),
+                            buoyancy: 1.0,
+                        }),
+                        link_root: local,
+                        friction: real("friction"),
+                        restitution: real("restitution"),
+                    },
+                    name: tokens[at("kind")].to_owned(),
+                    build_success: false,
+                    build_cells: 0,
+                    hulls: 0,
+                    mass_volume_bits: 0,
+                    factor_bits: 0,
+                    kind: String::new(),
+                    cook_points: 0,
+                    cook_volume_bits: 0,
+                    cook_mass_bits: 0,
+                });
+            } else if let Some(rest) = line.strip_prefix("build ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let part = parts
+                    .iter_mut()
+                    .find(|part| part.prim.local == local)
+                    .expect("a shape line precedes the build");
+                let success = tokens
+                    .iter()
+                    .position(|w| *w == "success")
+                    .expect("success")
+                    + 1;
+                part.build_success = tokens[success] == "1";
+                // The winning candidate's cells: the `cells` token after
+                // `winner`, not the `cells_volume` that follows it.
+                let winner = tokens.iter().position(|w| *w == "winner").expect("winner");
+                part.build_cells = tokens[winner..]
+                    .iter()
+                    .position(|w| *w == "cells")
+                    .map(|offset| tokens[winner + offset + 1].parse().expect("cells"))
+                    .expect("the winning candidate carries its cells");
+            } else if let Some(rest) = line.strip_prefix("mass ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let part = parts
+                    .iter_mut()
+                    .find(|part| part.prim.local == local)
+                    .expect("a shape line precedes the mass");
+                assert_eq!(tokens[1], "hulls");
+                assert_eq!(tokens[3], "volume");
+                assert_eq!(tokens[5], "factor");
+                assert_eq!(tokens[7], "kind");
+                part.hulls = tokens[2].parse().expect("hulls");
+                part.mass_volume_bits = u64::from_str_radix(tokens[4], 16).expect("volume bits");
+                part.factor_bits = hex(tokens[6]);
+                part.kind = tokens[8..].join(" ");
+            } else if let Some(rest) = line.strip_prefix("cook ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let part = parts
+                    .iter_mut()
+                    .find(|part| part.prim.local == local)
+                    .expect("a shape line precedes the cook");
+                assert_eq!(tokens[1], "points");
+                assert_eq!(tokens[3], "volume");
+                assert_eq!(tokens[5], "mass");
+                part.cook_points = tokens[2].parse().expect("points");
+                part.cook_volume_bits = hex(tokens[4]);
+                part.cook_mass_bits = hex(tokens[6]);
+            } else if let Some(rest) = line.strip_prefix("ray ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let triple = |at: usize| {
+                    [
+                        f32::from_bits(hex(tokens[at])),
+                        f32::from_bits(hex(tokens[at + 1])),
+                        f32::from_bits(hex(tokens[at + 2])),
+                    ]
+                };
+                // ray <name> origin <3 words> dir <3 words> len <word>
+                rays.push(FallbackRay {
+                    name: tokens[0].to_owned(),
+                    origin: triple(2),
+                    direction: triple(6),
+                    length: f32::from_bits(hex(tokens[10])),
+                    limit: 0,
+                    want: 0,
+                    span: false,
+                    hits: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("span ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let ray = rays.last_mut().expect("a span follows its ray");
+                ray.limit = tokens[0].parse().expect("span limit");
+                ray.want = tokens[1].parse().expect("span count");
+                ray.span = true;
+            } else if let Some(rest) = line.strip_prefix("hit ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let ray = rays.last_mut().expect("a hit follows its ray");
+                ray.hits.push(FallbackHit {
+                    body: tokens[0].parse().expect("body"),
+                    user_data: tokens[1].parse().expect("user data"),
+                    child_user_data: tokens[2].parse().expect("child user data"),
+                    distance_bits: hex(tokens[3]),
+                    point: [hex(tokens[4]), hex(tokens[5]), hex(tokens[6])],
+                    normal: [hex(tokens[7]), hex(tokens[8]), hex(tokens[9])],
+                });
+            }
+        }
+        assert_eq!(parts.len(), 4, "the recording has four parts");
+        assert_eq!(rays.len(), 29, "the recording has twenty-nine rays");
+        for part in &parts {
+            assert!(
+                part.build_success,
+                "{}: the recorded build succeeded",
+                part.name
+            );
+            assert!(part.build_cells > 0, "{}: the recorded cells", part.name);
+            assert!(!part.kind.is_empty(), "{}: the recorded kind", part.name);
+            assert!(part.cook_points > 0, "{}: the recorded points", part.name);
+        }
+        for ray in &rays {
+            assert!(ray.span, "{}: the recording carries a span line", ray.name);
+            assert_eq!(ray.hits.len(), ray.want, "{}: the recorded hits", ray.name);
+        }
+        (parts, rays)
+    }
+
+    /// Q192 (P3.72): the single hull a physical PRIM part keeps when its
+    /// cells cook fails, and the cells control beside it — the scene's own
+    /// cook, read back through the test-only [`RegionScene::prim_cook`]: the
+    /// cooked shape's volume and the body's created mass, the joltc subtype
+    /// and the hull count, the mirrors of `GetShapeVolume`, `GetBodyMass`,
+    /// `ShapeKind` and `HullCount`. The recording
+    /// (`HullFallbackOracle.cs`, hull-fallback.txt) places three one-metre
+    /// convex prims whose `Build` wins one cell — the prism, the path-scaled
+    /// box and the sheared box — and `CookPrimCells` refuses the one-cell
+    /// set (`JoltScene.cs` 1907–1908), so each falls to the single hull of
+    /// 1709–1712: kind "hull(mesher)", one hull, `_massVolume` 0; and the cut
+    /// box, whose two cells cook, beside them as the cells route's control.
+    /// The scene's cell counter moved once and no hull notice fired: the
+    /// refusal is silent, as the recording's `cooked` and `notices` lines
+    /// carry. A bounding-box fallback, a triangle mesh, an accepted one-cell
+    /// "compound" or a skipped cells attempt each answer different bits
+    /// here.
+    #[test]
+    fn the_fallback_hull_and_the_cells_control_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/hull-fallback.txt");
+        assert_eq!(fixture_word(recording, "scenario"), "hull-fallback");
+        assert_eq!(
+            fixture_word(recording, "physics_rate_hz"),
+            "0",
+            "the rate-0 harness the rays were cast on"
+        );
+        assert_eq!(fixture_word(recording, "lod"), "32", "the scene's MeshLod");
+        assert_eq!(
+            fixture_word(recording, "cooked"),
+            "1",
+            "only the cut box cooked cells"
+        );
+        assert_eq!(
+            fixture_word(recording, "notices"),
+            "0",
+            "the one-cell refusal is silent"
+        );
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        let (parts, _rays) = hull_fallback_recording();
+        // The recording's own tripwires: the three fallback parts are the
+        // refused one-cell route, the cut box the cells route beside them.
+        for part in &parts {
+            if part.name == "cut-box" {
+                assert_eq!(
+                    part.build_cells, 2,
+                    "{}: the control cooked cells",
+                    part.name
+                );
+                assert_eq!(part.kind, "hulls(prim x2)", "{}: the cells kind", part.name);
+                assert_eq!(part.hulls, 2, "{}: the hull count", part.name);
+                assert_ne!(
+                    part.mass_volume_bits, 0,
+                    "{}: the cells weigh their mesh",
+                    part.name
+                );
+            } else {
+                assert_eq!(part.build_cells, 1, "{}: the build won one cell", part.name);
+                assert_eq!(
+                    part.kind, "hull(mesher)",
+                    "{}: the fallback kind",
+                    part.name
+                );
+                assert_eq!(part.hulls, 1, "{}: the one hull", part.name);
+                assert_eq!(
+                    part.mass_volume_bits, 0,
+                    "{}: the fallback weighs nothing",
+                    part.name
+                );
+                assert_eq!(
+                    part.factor_bits, 0x3F800000,
+                    "{}: the factor a zero weight leaves",
+                    part.name
+                );
+            }
+        }
+        let prims: Vec<ScenePrim> = parts.iter().map(|part| part.prim).collect();
+        let cooked = run_scene(move |scene| {
+            scene.set_height_map(&level_map(terrain))?;
+            assert_eq!(
+                scene.sync_prims(&[], &prims),
+                prims.len(),
+                "every part is placed"
+            );
+            let mut out = Vec::new();
+            for part in &prims {
+                let cook = scene.prim_cook(part.local).expect("the placed part");
+                out.push((part.local, cook));
+            }
+            Ok(out)
+        });
+        for (local, cook) in cooked {
+            let part = parts
+                .iter()
+                .find(|part| part.prim.local == local)
+                .expect("a recorded part");
+            assert_eq!(
+                cook.volume.to_bits(),
+                part.cook_volume_bits,
+                "{}: the cooked shape's volume",
+                part.name
+            );
+            assert_eq!(
+                cook.mass.to_bits(),
+                part.cook_mass_bits,
+                "{}: the mass the body was created with",
+                part.name
+            );
+            assert_eq!(cook.hulls, part.hulls, "{}: the hull count", part.name);
+            let want = if part.build_cells > 1 {
+                oxijolt_sys::JPH_ShapeSubType_StaticCompound
+            } else {
+                oxijolt_sys::JPH_ShapeSubType_ConvexHull
+            };
+            assert_eq!(
+                cook.sub_type, want,
+                "{}: the shape Ferroan cooked",
+                part.name
+            );
+        }
+    }
+
+    /// Q192 (P3.72): the fallback hulls' rays through the production worker —
+    /// the same four parts placed through `Physics::sync_scene_prims` and
+    /// answered by `Physics::scene_rays` on the Static | Dynamic filter, the
+    /// worker's own production path, as P3.71's hole test does. The prism's
+    /// four corner rays miss its hull where its bounding box would answer:
+    /// the hull is the geometry the fallback cooked, not the part's box. The
+    /// cut box's notch ray misses its cells, the hole Q191 recorded. Every
+    /// span count and every hit field — the body handle included — is
+    /// compared bit for bit.
+    #[test]
+    fn the_fallback_rays_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/hull-fallback.txt");
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        let filter: u32 = fixture_word(recording, "filter").parse().expect("filter");
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+        let (parts, rays) = hull_fallback_recording();
+        let prims: Vec<ScenePrim> = parts.iter().map(|part| part.prim).collect();
         assert_eq!(
             physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
             4

@@ -375,8 +375,15 @@ pub enum SceneCall {
     PropertiesFamily { object_id: Uuid, request_flags: u32 },
     /// `ObjectSelect`. One post, no answer. A full inbound queue drops it.
     ObjectSelect(Vec<u32>),
-    /// `DeRezObject` with destination Delete. One post, no answer.
-    DeRezDelete(Vec<u32>),
+    /// `DeRezObject` with destination Delete. `destination_id` is the packet's
+    /// `DestinationID`: `CreateItemForObject` reads it for a delete twice
+    /// (794–877), once as the guard on the second Trash lookup at 813–818 and
+    /// once as the folder itself at 869–871 when the type lookup finds nothing.
+    /// One post, no answer.
+    DeRezDelete {
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    },
     /// `DeRezObject` with destination Take or TakeCopy. `take_copy` selects
     /// the action and `destination_id` is the packet's `DestinationID`, the
     /// folder a take uses when it is not zero. One post, no answer.
@@ -1190,6 +1197,9 @@ impl State {
                     reliable: false,
                     ..encode_payload(stats.as_ref())?
                 },
+                // `UpdateCreateInventoryItemPacket`'s constructor sets both
+                // the reliable flag and zero coding, as the template says.
+                AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
             };
             self.pending_task.push_back(payload);
         }
@@ -1935,7 +1945,10 @@ impl State {
                         ids,
                     ) {
                         let call = if action == DEREZ_DELETE {
-                            SceneCall::DeRezDelete(ids)
+                            SceneCall::DeRezDelete {
+                                destination_id: request.agent_block.destination_id,
+                                local_ids: ids,
+                            }
                         } else {
                             SceneCall::DeRezTake {
                                 take_copy: action == DEREZ_TAKE_COPY,
@@ -4634,7 +4647,7 @@ mod tests {
                 | SceneCall::ParcelRequest(_)
                 | SceneCall::PropertiesFamily { .. }
                 | SceneCall::ObjectSelect(_)
-                | SceneCall::DeRezDelete(_)
+                | SceneCall::DeRezDelete { .. }
                 | SceneCall::DeRezTake { .. }
                 | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)

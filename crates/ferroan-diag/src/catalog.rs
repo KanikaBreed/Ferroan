@@ -17,6 +17,7 @@ pub const HTTP_XML_DEPTH: &str = "http.xml-depth";
 pub const HTTP_QUERY_BYTES: &str = "http.query-bytes";
 pub const HTTP_FIELDS: &str = "http.fields";
 pub const HTTP_LIST_ITEMS: &str = "http.list-items";
+pub const HTTP_BUILT_BYTES: &str = "http.built-bytes";
 pub const HTTP_RESPONSE_BODY: &str = "http.response-bytes";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";
@@ -103,6 +104,7 @@ pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
+pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
@@ -136,6 +138,7 @@ pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
+pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
@@ -239,6 +242,8 @@ pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Unique bodies in one `jolt sensortest` overlap query window.
+pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
@@ -287,6 +292,11 @@ pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
+pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
+/// The memory limit one restored payload may carry: the engine default,
+/// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
+pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
 pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
 pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
 pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
@@ -340,3 +350,14 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
+/// Regions held by the Null regions provider per process.
+pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
+
+/// Rows one regions lookup may return.
+pub const REGIONS_RESULTS: &str = "regions.results";
+
+/// Additional fields on one regions row.
+pub const REGIONS_FIELDS: &str = "regions.fields";
+
+/// Bytes in one regions row: its name, ids, field keys and field values.
+pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";

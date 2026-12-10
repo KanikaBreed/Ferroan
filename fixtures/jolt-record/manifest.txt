@@ -33,8 +33,12 @@ scene-contacts
 linkset
 linkset-cyl
 prim-cells
+linkset-cells
 cut-ray
 convex
 materials
+resize-cells
 landing-ray
+rez-ray
+hull-fallback
 complexity

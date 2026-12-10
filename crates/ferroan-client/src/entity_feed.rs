@@ -111,6 +111,11 @@ pub enum AvatarPacket {
     /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
     /// not zero-coded (`LLClientView.cs` 6126–6170).
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
+    /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, the
+    /// packet class reliable and zero-coded. C# writes it on the `Asset`
+    /// throttle category; Ferroan's circuit carries it with the other avatar
+    /// packets on the task outbox (docs/found/Q213.md).
+    CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
