@@ -16838,11 +16838,14 @@ mod tests {
     ///
     /// The replay maps each beat's delivery onto the worker's boundaries. The
     /// recording is module-level: a re-cook keeps the body, and the removal
-    /// takes one part. The worker has no in-place re-cook - the frame path
-    /// that delivers a shape-type edit replaces the changed part's bodies
-    /// (`sync_prim_bodies`' remove-and-place) - so a `recok` removes and
-    /// re-places the part (a lone re-cook the root alone; a welded one the
-    /// group, then re-links, as `AddToPhysics` does), and the cook is read
+    /// takes one part. The worker does re-cook in place (Q137's
+    /// `recook_scene_prims`) for a root whose parts changed only their
+    /// size or shape - a shape-type edit changes the part's convex flag,
+    /// not its shape - so the frame path that delivers one replaces the
+    /// changed part's bodies (`sync_prim_bodies`' remove-and-place), and
+    /// the replay's `recok` removes and re-places the part (a lone
+    /// re-cook the root alone; a welded one the group, then re-links, as
+    /// `AddToPhysics` does), and the cook is read
     /// back through the test-only `prim_cook`: the joltc subtype against the
     /// recorded `kind` - the cells kind is the shared unit cook's scaled
     /// wrapper, which reports `Scaled` and carries no hull count back
