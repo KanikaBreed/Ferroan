@@ -1860,9 +1860,11 @@ impl TerrainFrame {
     }
 
     /// `Scene.m_linksetCapacity`: `[Startup] LinksetPrims`, default 0
-    /// (`Scene.cs` 1048), as `RegionConfig` read it. The region calls this
-    /// once at startup, before logins; zero leaves the D42 hard cap as the
-    /// only bound a link runs into (Q71).
+    /// (`Scene.cs` 1048), replaced by the region's own `LinksetPrims` when
+    /// that reads positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051), as
+    /// `RegionConfig` read it. The region calls this once at startup, before
+    /// logins; zero leaves the D42 hard cap as the only bound a link runs
+    /// into (Q71).
     pub fn set_linkset_capacity(&self, capacity: u32) {
         self.objects.set_linkset_capacity(capacity);
     }

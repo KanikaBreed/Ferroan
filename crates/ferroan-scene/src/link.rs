@@ -284,7 +284,8 @@ impl Sched {
 /// Link the child groups into the parent, as `Scene.Inventory.LinkObjects`
 /// runs `SceneGraph.LinkObjects` after its gates. The frame resolves the
 /// parts, checks the permissions and the owners; `capacity` is the configured
-/// `[Startup] LinksetPrims` (0 for none) and `clients` stands in for
+/// linkset capacity — the region's own `LinksetPrims` over
+/// `[Startup] LinksetPrims` (0 for none) — and `clients` stands in for
 /// `GetNumberOfClients()`.
 pub fn plan_link(
     parent: Vec<ObjectPart>,
@@ -400,9 +401,12 @@ fn link_merge(
     }
 }
 
-/// The bound `LinkPartsToGroup` checks: the configured `[Startup]
-/// LinksetPrims` when it is positive, and the D42 hard cap otherwise. C# reads
-/// no region-info override on this path (docs/found/Q71.md).
+/// The bound `LinkPartsToGroup` checks: the configured linkset capacity when
+/// it is positive, and the D42 hard cap otherwise. The pin's capacity is
+/// `[Startup] LinksetPrims` (`Scene.cs` 1048) replaced by the region's own
+/// `LinksetPrims` from its Regions.ini section when that reads positive
+/// (`RegionInfo.cs` 683, `Scene.cs` 1049–1051); the region config resolves
+/// that override into `capacity` (Q71).
 fn effective_capacity(capacity: u32) -> u64 {
     if capacity > 0 {
         u64::from(capacity)
