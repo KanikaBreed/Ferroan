@@ -696,21 +696,9 @@ mod tests {
     #[test]
     fn each_estate_bit_comes_from_its_own_field() {
         let cases: Vec<EstateCase> = vec![
-            (
-                "allow_voice=false",
-                |e| e.allow_voice = false,
-                0,
-            ),
-            (
-                "allow_landmark=false",
-                |e| e.allow_landmark = false,
-                0,
-            ),
-            (
-                "block_dwell",
-                |e| e.block_dwell = true,
-                bit::BLOCK_DWELL,
-            ),
+            ("allow_voice=false", |e| e.allow_voice = false, 0),
+            ("allow_landmark=false", |e| e.allow_landmark = false, 0),
+            ("block_dwell", |e| e.block_dwell = true, bit::BLOCK_DWELL),
             (
                 "reset_home_on_teleport",
                 |e| e.reset_home_on_teleport = true,
@@ -922,10 +910,12 @@ mod tests {
             ..settings_fixture()
         };
         let model = RegionInfoModel::new("Sun", "", 100, 15_000, Some(&stored), None);
-        assert!(!model
-            .packet(Uuid::nil(), Uuid::nil())
-            .region_info
-            .use_estate_sun);
+        assert!(
+            !model
+                .packet(Uuid::nil(), Uuid::nil())
+                .region_info
+                .use_estate_sun
+        );
         // The same for the sun hour, which is the literal 0 at 1908.
         assert_eq!(
             model.packet(Uuid::nil(), Uuid::nil()).region_info.sun_hour,
@@ -1184,5 +1174,97 @@ mod tests {
             blocked_experiences: Vec::new(),
             bans: Vec::new(),
         }
+    }
+
+    /// The typed `RegionInfo` encoder against the pin's own bytes.
+    ///
+    /// `fixtures/oracle/packet/RegionInfo.bin` was written by
+    /// `cargo xtask oracle generate` from the libopenmetaverse revision named
+    /// in `fixtures/oracle/manifest.json`, and
+    /// `crates/ferroan-protocol/tests/oracle_fixtures.rs`
+    /// `every_packet_matches_openmetaverse` already re-encodes it byte for
+    /// byte through the generic body writer. That test cannot see the typed
+    /// struct this row's builder produces, so this one decodes the capture
+    /// into `msgs::RegionInfo`, encodes it again through the typed
+    /// `encode_body`, and requires the same body bytes: the generated field
+    /// order, the one-byte length prefixes and the empty `RegionInfo3`
+    /// variable block all have to agree with the serializer the pin links.
+    ///
+    /// What it does not prove is which value goes in which field. That is the
+    /// mapping `RegionInfoModel::packet` writes, and the tests above pin it
+    /// per field against the C# lines in this file's header. A capture driven
+    /// by a real `SendRegionInfoToEstateMenu` call would close that too; none
+    /// exists, and [docs/found/Q616a.md](../../../docs/found/Q616a.md) records
+    /// the gap.
+    #[test]
+    fn the_typed_encoder_reproduces_the_pin_built_packet() {
+        use ferroan_protocol::{Msg, MsgId, parse_packet};
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/oracle/packet/RegionInfo.bin"
+        );
+        let bytes = std::fs::read(path).unwrap();
+        let packet = parse_packet(&bytes).unwrap();
+        // The template's own facts, read back off the capture.
+        assert_eq!(packet.id, <msgs::RegionInfo as Msg>::ID);
+        assert_eq!(packet.id, MsgId::Low(142));
+        assert_ne!(
+            packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+            0,
+            "OutPacket on the task category is reliable"
+        );
+        // The capture is plain-coded although the template marks 142
+        // `Zerocoded`. The fixture generator zero-codes only "when the
+        // template says so and the coded form is not larger"
+        // (`fixtures/oracle/README.md`), and this datagram's flags are 64,
+        // `RELIABLE` alone, exactly as `fixtures/oracle/manifest.json`
+        // records. Ferroan codes from the template through `encode_payload`,
+        // as it does for every message, and
+        // `crates/ferroan-protocol/tests/oracle_fixtures.rs`
+        // `every_packet_matches_openmetaverse` is what proves the datagram
+        // byte for byte with the capture's own coding kept. This test
+        // therefore compares the body, which the coding does not touch.
+        assert_eq!(
+            packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+            0,
+            "the generator left this capture plain-coded"
+        );
+        assert_eq!(bytes.len(), 126, "the manifest's recorded length");
+        // The typed decode, then the typed encode of the same message.
+        let decoded = msgs::RegionInfo::decode(&packet.body).unwrap();
+        let mut writer = ferroan_protocol::Writer::new();
+        decoded.encode_body(&mut writer);
+        assert_eq!(writer.buf, packet.body, "the typed body is the capture's");
+        // The capture samples the variable block, so it carries entries; the
+        // builder must not. `SendRegionInfoToEstateMenu` sets
+        // `HasVariableBlocks = true` and `RegionInfo3 =
+        // Array.Empty<RegionInfo3Block>()` (6667, 6674), which the generated
+        // encoder writes as a zero count, and `ProductSKU` is
+        // `Utils.EmptyBytes` (6664).
+        let built = RegionInfoModel::default().packet(Uuid::nil(), Uuid::nil());
+        assert!(
+            built.region_info3.is_empty(),
+            "Array.Empty<RegionInfo3Block>"
+        );
+        assert!(
+            built.region_info2.product_sku.is_empty(),
+            "Utils.EmptyBytes"
+        );
+        assert_eq!(built.omitted_trailing_blocks, 0);
+        let mut built_writer = ferroan_protocol::Writer::new();
+        built.encode_body(&mut built_writer);
+        // Not merely non-empty: the built body reads back as the same message,
+        // and `RegionInfo3` is the trailing block, so the zero count
+        // `Array.Empty` writes is the body's last byte. A builder that left
+        // the field unwritten, or that set `omitted_trailing_blocks`, would
+        // drop that byte and fail here.
+        let reread = msgs::RegionInfo::decode(&built_writer.buf).unwrap();
+        assert_eq!(reread, built, "the built body round-trips");
+        assert!(reread.region_info3.is_empty());
+        assert_eq!(
+            built_writer.buf.last().copied(),
+            Some(0),
+            "the empty variable block writes its zero count last"
+        );
     }
 }

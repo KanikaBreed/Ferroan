@@ -146,8 +146,7 @@ pub async fn open_stored_estate_on(
     region: Uuid,
 ) -> Result<Option<StoredEstate>, EstateError> {
     if kind == ObjectStoreKind::Sqlite {
-        let path =
-            ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
+        let path = ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
         if !path.exists() {
             return Ok(None);
         }
