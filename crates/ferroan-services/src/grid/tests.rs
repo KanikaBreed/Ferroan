@@ -538,7 +538,7 @@ async fn open_refuses_https_main() {
 
 /// `https_main` has no two-section rule to follow. The pin's only read of the
 /// key in the whole tree is `GridHttpServerFactory.cs` 51, over the
-/// `config.Configs["Network"]` it takes at 44 — there is no `[GridService]`
+/// `config.Configs["Network"]` it takes at 41 — there is no `[GridService]`
 /// read and no `Util.GetConfigVarFromSections` call for it — so a section value
 /// is not the pin's and the open must not read it. The refusal itself is this
 /// build's HTTP-only limit, the one the crate's other openers carry, not a
