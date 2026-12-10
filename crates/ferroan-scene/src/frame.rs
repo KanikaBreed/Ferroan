@@ -64,6 +64,7 @@
 //! HTTP stays off this thread.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -73,8 +74,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -95,9 +96,11 @@ use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
-use crate::entity_queue::FULL_UPDATE;
+use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
+use crate::inventory_rez;
+use crate::link;
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -109,11 +112,11 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::StoredScene;
+use crate::stored_scene::{LinkMember, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
-use crate::{ObjectGroup, PhysicsScaleLimits, PrimScaleLimits, walk};
+use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 
 /// `Constants.MinSimulationHeight`.
 const MIN_HEIGHT: f32 = -100.0;
@@ -999,6 +1002,13 @@ enum Request {
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
+    /// Rez from the agent's inventory once the worker has the item and the
+    /// asset. The reply is whether the item is consumed.
+    RezInventory {
+        agent: Uuid,
+        rez: Box<inventory_rez::RezFromInventory>,
+        reply: oneshot::Sender<bool>,
+    },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
         id: u64,
@@ -1152,6 +1162,27 @@ enum Inbound {
     SetInertiaData {
         local_id: u32,
         data: crate::PhysicsInertia,
+    },
+    /// `ObjectLink`. The parent part, then the child parts in packet order.
+    ObjectLink {
+        agent: Uuid,
+        parent: u32,
+        children: Vec<u32>,
+    },
+    /// `ObjectDelink`. The requested part ids in packet order.
+    ObjectDelink {
+        agent: Uuid,
+        local_ids: Vec<u32>,
+    },
+    /// `ObjectDuplicate`. One post carries every block; `group_id` is the
+    /// packet's raw group, folded through the membership cache here as
+    /// `IsGroupMember` does in the client.
+    ObjectDuplicate {
+        agent: Uuid,
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
     },
 }
 
@@ -1350,6 +1381,10 @@ pub const REZ_REQUESTS: usize = 64;
 /// the prims stay.
 pub const TAKE_JOBS: usize = 16;
 
+/// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
+/// rez worker. C# runs each on the packet's own handler thread, unqueued.
+pub const INVENTORY_REZ_JOBS: usize = 16;
+
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
 /// the request or the channel is gone, frees the slot.
 struct RezTicket(Arc<AtomicUsize>);
@@ -1472,6 +1507,10 @@ pub struct TerrainFrame {
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
     cross_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>>>,
+    /// `RezObject` requests for the region's rez worker, bounded by
+    /// [`INVENTORY_REZ_JOBS`].
+    inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
+    inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -1627,6 +1666,7 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
@@ -1719,6 +1759,8 @@ impl TerrainFrame {
             take_rx: Mutex::new(Some(take_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
+            inventory_rez_tx,
+            inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
@@ -1898,6 +1940,28 @@ impl TerrainFrame {
         self.objects.set_physical_prims(enabled);
     }
 
+    /// `Scene.m_linksetCapacity`: `[Startup] LinksetPrims`, default 0
+    /// (`Scene.cs` 1048), replaced by the region's own `LinksetPrims` when
+    /// that reads positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051), as
+    /// `RegionConfig` read it. The region calls this once at startup, before
+    /// logins; zero leaves the D42 hard cap as the only bound a link runs
+    /// into, and a value above the cap is clamped to it where the bound is
+    /// applied (`link.rs`'s `effective_capacity`), because every store-side
+    /// bound refuses a linkset past the cap: the backup's `check_counts`,
+    /// the load's `enforce` and the physics compound cook (Q71).
+    pub fn set_linkset_capacity(&self, capacity: u32) {
+        self.objects.set_linkset_capacity(capacity);
+    }
+
+    /// `Permissions.PropagatePermissions()` for a duplicate's inventory: the
+    /// region's resolved `propagate_permissions` value — the config key under
+    /// enforcement, false under bypass, true without the permissions module
+    /// (`Scene.Permissions.cs` 236–248). The region calls this once at
+    /// startup, before logins (Q71).
+    pub fn set_propagate_permissions(&self, propagate: bool) {
+        self.objects.set_propagate_permissions(propagate);
+    }
+
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
     /// The region calls this once at startup, before logins. Culling stays
     /// off while `SupportViewerObjectsCache` is on.
@@ -2068,6 +2132,60 @@ impl TerrainFrame {
         self.push(Inbound::ObjectAdd { agent, request })
     }
 
+    /// `RezObject` with `FromTaskID` zero. The request goes to the region's
+    /// rez worker, which reads the item and its asset and then calls
+    /// [`Self::rez_from_inventory`]. A full queue refuses and reports
+    /// [`ferroan_diag::REGION_INVENTORY_REZ_JOBS`]; a closed one, with no
+    /// worker, drops the request with a log line. Either way nothing is
+    /// rezzed and the item stays.
+    pub fn rez_object(&self, request: inventory_rez::RezObjectRequest) -> Result<(), TerrainError> {
+        match self.inventory_rez_tx.try_send(request) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_INVENTORY_REZ_JOBS,
+                    Kind::Hard,
+                    INVENTORY_REZ_JOBS as u64,
+                    INVENTORY_REZ_JOBS as u64 + 1,
+                    "inventory rez",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(request)) => {
+                log::warn!(
+                    "ferroan-scene: no rez worker; item {} was not rezzed",
+                    request.item_id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The region's rez worker takes this once.
+    pub fn inventory_rez_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>> {
+        self.inventory_rez_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// Place, check and add what the item's asset holds. The answer is
+    /// whether `DoPostRezWhenFromItem` deletes the item.
+    pub fn rez_from_inventory(
+        &self,
+        agent: Uuid,
+        rez: inventory_rez::RezFromInventory,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezInventory {
+            agent,
+            rez: Box::new(rez),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// `ObjectName`. One inbound slot, no answer.
     pub fn object_name(&self, agent: Uuid, edits: Vec<(u32, String)>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectName { agent, edits })
@@ -2132,6 +2250,43 @@ impl TerrainFrame {
         edits: Vec<crate::PrimFlagEdit>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::PrimPermissions { agent, edits })
+    }
+
+    /// `ObjectLink`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_link(
+        &self,
+        agent: Uuid,
+        parent: u32,
+        children: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectLink {
+            agent,
+            parent,
+            children,
+        })
+    }
+
+    /// `ObjectDelink`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_delink(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDelink { agent, local_ids })
+    }
+
+    /// `ObjectDuplicate`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_duplicate(
+        &self,
+        agent: Uuid,
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDuplicate {
+            agent,
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        })
     }
 
     pub fn has_map(&self) -> bool {
@@ -2968,6 +3123,19 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 ));
             }
         }
+        Inbound::ObjectLink {
+            agent,
+            parent,
+            children,
+        } => scene.link_objects(agent, parent, &children),
+        Inbound::ObjectDelink { agent, local_ids } => scene.delink_objects(agent, &local_ids),
+        Inbound::ObjectDuplicate {
+            agent,
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
     }
 }
 
@@ -3513,6 +3681,10 @@ fn answer(
                 let _ = reply.send(Err(RezError::Exec(ExecError::Open)));
             }
         },
+        Request::RezInventory { agent, rez, reply } => {
+            let consumed = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(consumed);
+        }
         Request::DerezScript { id, reply } => {
             let removed = scene
                 .script_clock
@@ -4681,6 +4853,40 @@ fn run(
     }
 }
 
+/// The scene inputs one inventory rez reads, on the frame thread.
+struct FrameRez<'a> {
+    scene: &'a Scene,
+    agent: Uuid,
+    ray_start: [f32; 3],
+    ray_end: [f32; 3],
+    ray_target: Uuid,
+    ray_end_is_intersection: u8,
+}
+
+impl inventory_rez::RezScene for FrameRez<'_> {
+    fn place(&mut self, scale: [f32; 3]) -> [f32; 3] {
+        self.scene.rez_location(
+            self.ray_start,
+            self.ray_end,
+            self.ray_target,
+            self.ray_end_is_intersection,
+            scale,
+        )
+    }
+
+    fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
+        self.scene.can_rez_at(self.agent, position) && self.scene.objects.room_for_parts(count)
+    }
+
+    fn parcel_name(&self, position: [f32; 3]) -> Option<String> {
+        self.scene
+            .parcels
+            .as_ref()?
+            .at_metres(position[0], position[1])
+            .map(|parcel| parcel.name.clone())
+    }
+}
+
 /// The one rez answer, whichever of the frame or the script thread sends it.
 fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Sender<T>> {
     slot.lock()
@@ -5370,20 +5576,20 @@ impl Scene {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
         };
-        let (selected, live) = self.objects.count_inputs();
+        let (selected, live, shadowed) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
                 position: prim.position,
                 owner: prim.owner,
                 group: prim.group,
-                parts: 1,
+                parts: prim.parts,
                 temporary: prim.temporary,
                 selected: prim.selected,
             })
             .collect();
         let posed = self.objects.posed_root_positions();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed)
+        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed, &shadowed)
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -5988,41 +6194,18 @@ impl Scene {
     /// past `region.objects` both send the alert. The cap is also reported.
     /// The scale is clamped before the block is built.
     fn add_prim(&self, agent: Uuid, request: &RezRequest) {
-        let target_set = !request.ray_target.is_nil();
-        let known = if target_set {
-            self.objects.trace_of(request.ray_target)
-        } else {
-            None
-        };
-        let delta = [
-            request.ray_end[0] - request.ray_start[0],
-            request.ray_end[1] - request.ray_start[1],
-            request.ray_end[2] - request.ray_start[2],
-        ];
-        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-        let traces = if target_set
-            && known.is_none()
-            && request.ray_end_is_intersection != 1
-            && dist_sq != 0.0
-        {
-            self.objects.trace_parts()
-        } else {
-            Vec::new()
-        };
-        let position = rez::rez_position(rez::Placement {
-            ray_start: request.ray_start,
-            ray_end: request.ray_end,
-            ray_end_is_intersection: request.ray_end_is_intersection,
-            target_set,
-            known: known.as_ref(),
-            scene: &traces,
-            water_height: self.water_height,
-        });
+        let position = self.rez_location(
+            request.ray_start,
+            request.ray_end,
+            request.ray_target,
+            request.ray_end_is_intersection,
+            rez::OBJECT_ADD_SCALE,
+        );
         if !self.can_rez_at(agent, position) {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
         }
-        if !self.objects.room_for_rez() {
+        if !self.objects.room_for(1, "rez") {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
         }
@@ -6043,6 +6226,120 @@ impl Scene {
         self.objects
             .insert_runtime(built.part, built.update, FULL_UPDATE, built.selected);
         self.offer_new_prim(id, local_id, placed);
+    }
+
+    /// `GetNewRezLocation` without the physics ray. The scene's parts are
+    /// traced only on the branch that reads them: a target the scene does
+    /// not hold, on a ray that is not an intersection and has a length.
+    fn rez_location(
+        &self,
+        ray_start: [f32; 3],
+        ray_end: [f32; 3],
+        ray_target: Uuid,
+        ray_end_is_intersection: u8,
+        scale: [f32; 3],
+    ) -> [f32; 3] {
+        let target_set = !ray_target.is_nil();
+        let known = if target_set {
+            self.objects.trace_of(ray_target)
+        } else {
+            None
+        };
+        let delta = [
+            ray_end[0] - ray_start[0],
+            ray_end[1] - ray_start[1],
+            ray_end[2] - ray_start[2],
+        ];
+        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        let traces =
+            if target_set && known.is_none() && ray_end_is_intersection != 1 && dist_sq != 0.0 {
+                self.objects.trace_parts()
+            } else {
+                Vec::new()
+            };
+        rez::rez_position(rez::Placement {
+            ray_start,
+            ray_end,
+            ray_end_is_intersection,
+            target_set,
+            known: known.as_ref(),
+            scene: &traces,
+            water_height: self.water_height,
+            scale,
+        })
+    }
+
+    /// `Scene.RezObject` with `fromTaskID` zero (`Scene.Inventory.cs`
+    /// 3278–3285): `InventoryAccessModule.RezObject` once the region's rez
+    /// worker has the item and its asset. The rez group is zeroed unless the
+    /// agent is a member, as `HandlerRezObject` does (`LLClientView.cs`
+    /// 9200–9202). `CanRezObject` is the parcel check `AddNewPrim` uses, with
+    /// the `region.objects` bound folded in as a refusal. The answer is
+    /// whether `DoPostRezWhenFromItem` deletes the item.
+    ///
+    /// The scene holds a post-startup object as one part, so a planned group
+    /// of more than one part — a linked object — is not added: nothing is
+    /// rezzed, the item stays, and the log says so. Scripts in the rezzed
+    /// task inventory do not start (Phase 4), and the refused no-copy item's
+    /// `SendBulkUpdateInventory` has no Ferroan path yet and is logged.
+    fn rez_inventory(&self, agent: Uuid, mut rez: inventory_rez::RezFromInventory) -> bool {
+        if !rez.group.is_nil() && !self.login_groups(agent).contains_key(&rez.group) {
+            rez.group = Uuid::nil();
+        }
+        let mut place = FrameRez {
+            scene: self,
+            agent,
+            ray_start: rez.ray_start,
+            ray_end: rez.ray_end,
+            ray_target: rez.ray_target,
+            ray_end_is_intersection: u8::from(rez.ray_end_is_intersection),
+        };
+        let plan = inventory_rez::plan_rez(&rez, &mut place);
+        if let Some(text) = plan.agent_alert {
+            self.send(&agent, AvatarPacket::AgentAlert(text));
+        }
+        if let Some(text) = plan.alert {
+            self.send(&agent, AvatarPacket::Alert(text));
+        }
+        if plan.bulk_update {
+            log::warn!(
+                "ferroan-scene: rez of no-copy item {} was refused; the bulk inventory update is not sent yet",
+                rez.item.id
+            );
+        }
+        if let Some(linked) = plan
+            .groups
+            .iter()
+            .find(|rezzed| rezzed.group.parts.len() != 1)
+        {
+            log::warn!(
+                "ferroan-scene: item {} holds a linked object of {} parts; the scene cannot add a linkset after startup yet, so nothing was rezzed",
+                rez.item.id,
+                linked.group.parts.len()
+            );
+            return false;
+        }
+        for rezzed in plan.groups {
+            let inventory_rez::RezzedGroup {
+                group, selected, ..
+            } = rezzed;
+            let Some(mut part) = group.parts.into_iter().next() else {
+                continue;
+            };
+            let local_id = self.local_ids.allocate();
+            part.local_id = local_id;
+            part.parent_id = 0;
+            // `AddSceneObject` clamps every part when ClampPrimSize is set.
+            self.objects.clamp_new_part(&mut part);
+            let linkset = LinksetPermissions::from_parts(&part, &[]);
+            let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, selected);
+            let flags = crate::stored_scene::rezzed_update_flags(&part);
+            let id = part.uuid;
+            let position = part.group_position;
+            self.objects.insert_runtime(part, update, flags, selected);
+            self.offer_new_prim(id, local_id, position);
+        }
+        plan.consume
     }
 
     fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
@@ -6393,6 +6690,431 @@ impl Scene {
             self.offer_flag_effect(&effect);
             if effect.properties && effect.root != 0 {
                 self.offer_properties(agent, effect.root);
+            }
+        }
+    }
+
+    /// `HandleObjectLink` → `Scene.Inventory.LinkObjects`. The entry gates run
+    /// here: the parent part, `CanLinkObject` on its group root, the owners
+    /// collected from every listed child part before any permission check, and
+    /// `CanLinkObject` per child. The plan merges the groups and the commit
+    /// moves every part into the runtime linkset; no kill leaves the group —
+    /// C# sends none on link — and the linking client gets the root's
+    /// properties, the deeded refusal included. The physics-cancel alert stays
+    /// on the physics row (D147).
+    fn link_objects(&self, agent: Uuid, parent: u32, children: &[u32]) {
+        if self.objects.view(parent).is_none() {
+            return;
+        }
+        let Some(parent_root) = self.objects.root_local(parent) else {
+            return;
+        };
+        if !self.allows_by_id(agent, parent, ObjectAction::Link) {
+            return;
+        }
+        // The owners and the admitted children, in packet order. C# collects
+        // the owner of every listed part before any permission check.
+        let mut owners: Vec<Uuid> = Vec::new();
+        let mut allowed = 0usize;
+        let mut groups: Vec<Vec<ObjectPart>> = Vec::new();
+        for &child in children {
+            let Some(view) = self.objects.view(child) else {
+                continue;
+            };
+            let child_owner = view.part.owner_id;
+            if !owners.contains(&child_owner) {
+                owners.push(child_owner);
+            }
+            if !self.allows_by_id(agent, child, ObjectAction::Link) {
+                continue;
+            }
+            allowed += 1;
+            // The child's group, resolved once per root. C# collects per part
+            // and would merge a group twice; the plan dedupes
+            // (docs/found/Q71.md).
+            let Some(child_root) = self.objects.root_local(child) else {
+                continue;
+            };
+            if !groups.iter().any(|group| group[0].local_id == child_root)
+                && let Some(parts) = self.live_group_parts(child_root)
+            {
+                groups.push(parts);
+            }
+        }
+        // Must be all one owner.
+        if owners.len() > 1 {
+            return;
+        }
+        // No permitted child part at all.
+        if allowed == 0 {
+            return;
+        }
+        let Some(parent_parts) = self.live_group_parts(parent_root) else {
+            return;
+        };
+        let clients = !self.viewers.is_empty();
+        let plan = link::plan_link(
+            parent_parts,
+            groups,
+            self.objects.linkset_capacity(),
+            clients,
+        );
+        // The merged group keeps the parent's inventory metadata; a refused
+        // child keeps the group object it came in with.
+        let meta = self.objects.group_meta(parent_root);
+        self.commit_parts(&plan.group.parts, &plan.group.schedules, meta);
+        for refused in &plan.refused {
+            let Some(refused_root) = refused.parts.first() else {
+                continue;
+            };
+            let refused_meta = self.objects.group_meta(refused_root.local_id);
+            self.commit_parts(&refused.parts, &refused.schedules, refused_meta);
+        }
+        self.offer_scheduled(&plan.group.parts, &plan.group.schedules);
+        for refused in &plan.refused {
+            self.offer_scheduled(&refused.parts, &refused.schedules);
+        }
+        // `root.SendPropertiesToClient` to the linking client.
+        self.offer_properties(agent, parent_root);
+    }
+
+    /// `HandleObjectDelink` → `Scene.Inventory.DelinkObjects`.
+    /// `CanDelinkObject` per requested part; the ids dedupe here, which the
+    /// C# `break` quirk would otherwise turn into a whole-loop abort
+    /// (docs/found/Q71.md). No kill and no properties leave the operation —
+    /// C# sends neither — and the physics actor work and the LINK events stay
+    /// on their rows (D147, scripts).
+    fn delink_objects(&self, agent: Uuid, local_ids: &[u32]) {
+        let mut inputs: Vec<link::DelinkInput> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        // The id list is the packet's blocks — every id costs wire bytes, so
+        // the list is packet-bounded, and the pin carries no list bound of
+        // its own. Each distinct group root resolves once and shares its
+        // parts across the ids that named it, so one packet naming a whole
+        // linkset clones the group once and pays O(1) per id (Q71).
+        let mut groups: HashMap<u32, Rc<[ObjectPart]>> = HashMap::new();
+        for &local_id in local_ids {
+            if seen.contains(&local_id) {
+                continue;
+            }
+            let Some(view) = self.objects.view(local_id) else {
+                continue;
+            };
+            if !self.allows_by_id(agent, local_id, ObjectAction::Delink) {
+                continue;
+            }
+            let Some(root) = self.objects.root_local(local_id) else {
+                continue;
+            };
+            let group = match groups.get(&root) {
+                Some(group) => Rc::clone(group),
+                None => {
+                    let Some(parts) = self.live_group_parts(root) else {
+                        continue;
+                    };
+                    let group: Rc<[ObjectPart]> = Rc::from(parts);
+                    groups.insert(root, Rc::clone(&group));
+                    group
+                }
+            };
+            seen.insert(local_id);
+            inputs.push(link::DelinkInput {
+                part: view.part.as_ref().clone(),
+                group,
+            });
+        }
+        let clients = !self.viewers.is_empty();
+        let plans = link::plan_delink(&inputs, self.objects.linkset_capacity(), clients);
+        for plan in &plans {
+            // A remainder keeps the original group's inventory metadata; the
+            // new groups a delink made start without any.
+            let meta = if plan.carries_meta {
+                self.objects.group_meta(plan.parts[0].local_id)
+            } else {
+                (Uuid::nil(), None)
+            };
+            self.commit_parts(&plan.parts, &plan.schedules, meta);
+        }
+        for plan in &plans {
+            self.offer_scheduled(&plan.parts, &plan.schedules);
+        }
+    }
+
+    /// `HandleObjectDuplicate` → `Scene.DuplicateObject` →
+    /// `SceneGraph.DuplicateObject`. The packet's group folds through the
+    /// membership cache here, as `IsGroupMember` does in the client. Each
+    /// block runs `CanDuplicateObject` — Copy, Transfer when the agent is not
+    /// the owner, and `CanRezObject` at the source group's position — then the
+    /// copy commits beside the unchanged source and persists, as
+    /// `Copy(true)` attaches it to the backup. The group selection reaches
+    /// only the physics actors and the keyframe, both deferred (D147), but
+    /// `IsSelected` also holds a group back from the viewer cache, so the copy
+    /// takes the selection here. The region's object bound has no C#
+    /// counterpart: a refused duplicate copies nothing and reports through the
+    /// diagnostics, counting the copy's whole prim list against the bound
+    /// (docs/found/Q71.md). The count reads from the group's id list before
+    /// the clone, and one clone per root serves every id that names it, so a
+    /// refused or repeated id allocates nothing beyond the first resolution.
+    fn duplicate_objects(
+        &self,
+        agent: Uuid,
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: &[u32],
+    ) {
+        let membership = self.login_groups(agent);
+        let rez_group = if membership.contains_key(&group_id) {
+            group_id
+        } else {
+            Uuid::nil()
+        };
+        let create_selected = flags & rez::CREATE_SELECTED != 0;
+        let clients = !self.viewers.is_empty();
+        let propagate = self.objects.propagate_permissions();
+        // The bound reads once for the packet: between the per-id checks
+        // only this packet's own commits move the kept count, so the budget
+        // spends as the copies commit (Q71).
+        let mut budget = self.objects.room_budget();
+        // One clone per root per packet, shared across the ids that name it,
+        // as the delink entry does: an admitted copy reads the source and
+        // never owns it, and a refused id pays the count only (Q71).
+        let mut sources: HashMap<u32, Rc<[ObjectPart]>> = HashMap::new();
+        for &local_id in local_ids {
+            let Some(facts) = self.objects.describe(local_id) else {
+                continue;
+            };
+            // CanDuplicateObject reads the parcel at the source group's
+            // position; a missing parcel refuses, as `CanRezObject` does.
+            let Some((_, root)) = self.objects.parts_of(local_id) else {
+                continue;
+            };
+            let position = root.group_position;
+            let parcel = self
+                .parcels
+                .as_ref()
+                .and_then(|parcels| parcels.at_metres(position[0], position[1]));
+            if !self.allows_duplicate(agent, local_id, parcel) {
+                continue;
+            }
+            let root_id = facts.root_local_id;
+            // The copy adds one prim per source part, so the bound counts
+            // the whole group: a duplicate that would pass it is refused
+            // before any local id is drawn and before the group is cloned
+            // (D42, docs/LIMITS.md). The count comes from the id list —
+            // the resolution `live_group_parts` walks, without the clone —
+            // so a refused duplicate allocates nothing; a group whose member
+            // no longer views still resolves to no copy after the spend,
+            // and nothing copies either way. The commit runs per listed id,
+            // so a packet naming several groups checks the updated count
+            // for each: the budget answers from the one read, spending it
+            // per admitted copy.
+            let Some(ids) = self.objects.group_local_ids(root_id) else {
+                continue;
+            };
+            if !budget.take(ids.len() as u64, "duplicate") {
+                continue;
+            }
+            let source = match sources.get(&root_id) {
+                Some(source) => Rc::clone(source),
+                None => {
+                    let Some(parts) = self.live_group_parts(root_id) else {
+                        continue;
+                    };
+                    let source: Rc<[ObjectPart]> = Rc::from(parts);
+                    sources.insert(root_id, Rc::clone(&source));
+                    source
+                }
+            };
+            let plan = link::plan_duplicate(
+                &source,
+                offset,
+                agent,
+                rez_group,
+                create_selected,
+                propagate,
+                false,
+                &mut || Uuid::new_v4(),
+                &mut || self.local_ids.allocate(),
+                clients,
+            );
+            // The copy persists and inherits the source group's inventory
+            // metadata, as the memberwise clone leaves it (Q71).
+            let meta = self.objects.group_meta(facts.root_local_id);
+            self.commit_duplicate(&plan, meta);
+            if plan.selected {
+                // `copy.IsSelected = createSelected`: the group flag the
+                // viewer cache reads. ferroan keeps selection per part, and
+                // `group_selected` reads the root.
+                self.objects.set_selected(plan.parts[0].local_id, true);
+            }
+            self.offer_scheduled(&plan.parts, &plan.schedules);
+        }
+    }
+
+    /// `CanLinkObject` and `CanDelinkObject`: the by-id actions take their
+    /// privileges from the administrator rule and the group services, and
+    /// check the modify mask on the addressed part's group.
+    fn allows_by_id(&self, agent: Uuid, local_id: u32, action: ObjectAction<'_>) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| actor.allows(action, Some(target)))
+            .unwrap_or(false)
+    }
+
+    /// `CanDuplicateObject`: Copy, Transfer when the agent is not the owner,
+    /// and `CanRezObject` at the parcel the caller resolved.
+    fn allows_duplicate(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        parcel: Option<&crate::parcels::Parcel>,
+    ) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::Duplicate(parcel), Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// The live parts of one group, root first, with the text overlays baked
+    /// in: what `GetSceneObjectPart(id).ParentGroup.Parts` reads.
+    fn live_group_parts(&self, root: u32) -> Option<Vec<ObjectPart>> {
+        let ids = self.objects.group_local_ids(root)?;
+        let mut parts = Vec::with_capacity(ids.len());
+        for id in ids {
+            let view = self.objects.view(id)?;
+            parts.push(self.objects.with_text(view.part).as_ref().clone());
+        }
+        if parts.first().map(|part| part.local_id) != Some(root) {
+            return None;
+        }
+        Some(parts)
+    }
+
+    /// Commit one planned group: the parts become the runtime structure with
+    /// their live blocks revised onto the planned state, the wire CRC carrying
+    /// the scheduled steps and the dispatcher word the schedules left.
+    fn commit_parts(
+        &self,
+        parts: &[ObjectPart],
+        schedules: &[link::PartPlan],
+        meta: (Uuid, Option<String>),
+    ) {
+        if parts.is_empty() {
+            return;
+        }
+        let root = parts[0].local_id;
+        let linkset = LinksetPermissions::from_parts(&parts[0], &parts[1..]);
+        let members: Vec<LinkMember> = parts
+            .iter()
+            .zip(schedules)
+            .filter_map(|(part, scheduled)| self.link_member(part, scheduled, &linkset, root))
+            .collect();
+        if members.len() < 2 {
+            let Some(member) = members.into_iter().next() else {
+                return;
+            };
+            self.objects.commit_solo(member, meta);
+            return;
+        }
+        self.objects.commit_link(members, meta);
+    }
+
+    /// Commit one duplicate copy (Q71). Every part is new, so its block is
+    /// built fresh — the raw-tick CRC `CopyRootPart` seeds, revised by the
+    /// steps the copy's schedules took — and installs as a solo or a linkset.
+    /// A part whose block could not be built keeps the error shape every other
+    /// build path reports.
+    fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
+        if plan.parts.is_empty() {
+            return;
+        }
+        let root = plan.parts[0].local_id;
+        let linkset = LinksetPermissions::from_parts(&plan.parts[0], &plan.parts[1..]);
+        let members: Vec<LinkMember> = plan
+            .parts
+            .iter()
+            .zip(&plan.schedules)
+            .map(|(part, scheduled)| {
+                let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
+                    .and_then(|built| built.revise_steps(part, &linkset, root, scheduled.steps))
+                    .map_err(|err| crate::stored_scene::copy_update_error(&err));
+                LinkMember {
+                    part: part.clone(),
+                    update: Arc::new(update),
+                    flags: if scheduled.anim {
+                        FULL_UPDATE_WITH_ANIM
+                    } else {
+                        FULL_UPDATE
+                    },
+                }
+            })
+            .collect();
+        if members.len() < 2 {
+            let Some(member) = members.into_iter().next() else {
+                return;
+            };
+            self.objects.commit_solo(member, meta);
+            return;
+        }
+        self.objects.commit_link(members, meta);
+    }
+
+    /// One planned part as a commit member: the live block revised onto the
+    /// planned state, the CRC carrying the scheduled steps. A part whose block
+    /// could not be built keeps its stored error, as every other revise path
+    /// does.
+    fn link_member(
+        &self,
+        part: &ObjectPart,
+        scheduled: &link::PartPlan,
+        linkset: &LinksetPermissions,
+        root: u32,
+    ) -> Option<LinkMember> {
+        let view = self.objects.view(part.local_id)?;
+        let update = match view.update.as_ref() {
+            Ok(block) => block.revise_steps(part, linkset, root, scheduled.steps),
+            Err(err) => Err(crate::stored_scene::copy_update_error(err)),
+        };
+        Some(LinkMember {
+            part: part.clone(),
+            update: Arc::new(update),
+            flags: if scheduled.anim {
+                FULL_UPDATE_WITH_ANIM
+            } else {
+                FULL_UPDATE
+            },
+        })
+    }
+
+    /// The full updates the plans scheduled: every part whose update word is
+    /// not `None`, offered to every open viewer.
+    fn offer_scheduled(&self, parts: &[ObjectPart], schedules: &[link::PartPlan]) {
+        for (part, scheduled) in parts.iter().zip(schedules) {
+            if scheduled.sent {
+                self.offer_appearance(part.local_id, scheduled.anim);
             }
         }
     }
@@ -9943,6 +10665,7 @@ mod tests {
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
+                | AvatarPacket::AgentAlert(_)
                 | AvatarPacket::SimStats(_) => None,
             })
             .collect()
@@ -15104,6 +15827,766 @@ mod tests {
         assert_eq!(position, [128.0, 130.0, 30.0]);
     }
 
+    /// Q73: the whole `RezObject` path at the frame — the queue slot the
+    /// packet's post fills, the item and asset the worker read handed to
+    /// [`TerrainFrame::rez_from_inventory`], the plan the rez oracle records,
+    /// the scene's add and the viewer's first block. A copyable item stays
+    /// and the answer is false; a no-copy item is consumed and the answer is
+    /// true; a coalesced asset lands both of its groups, each keeping its own
+    /// name.
+    #[test]
+    fn an_inventory_rez_travels_from_the_queue_to_the_viewer() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
+        use crate::rez::CREATE_SELECTED;
+        use crate::xml::{blank_part, to_coalesced_xml, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let item_id = Uuid::from_u128(0x51);
+        let asset_id = Uuid::from_u128(0x52);
+        let stored = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = owner;
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            part
+        };
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored(0x61, "Stored Name")],
+        };
+        let asset = to_original_xml(&group).into_bytes();
+        let rez = |asset: RezAsset, current: u32| RezFromInventory {
+            item: RezItem {
+                id: item_id,
+                asset_id,
+                folder: Uuid::from_u128(0x53),
+                // `RezObject` overwrites the owner with the rezzer (924).
+                owner,
+                name: "Inv Box".into(),
+                description: "from the inventory".into(),
+                current_permissions: current,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: true,
+            group: Uuid::from_u128(0x99),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+
+        // The packet's post fills one queue slot, its fields untouched.
+        frame
+            .rez_object(RezObjectRequest {
+                agent: owner,
+                item_id,
+                group: Uuid::from_u128(0x99),
+                ray_start: [128.0, 128.0, 40.0],
+                ray_end: [128.0, 128.0, 25.0],
+                ray_target: Uuid::from_u128(0xaa),
+                ray_end_is_intersection: true,
+                rez_selected: true,
+            })
+            .unwrap();
+        let mut inbox = frame.inventory_rez_inbox().unwrap();
+        let queued = inbox.try_recv().expect("the request is queued");
+        assert_eq!(queued.item_id, item_id);
+        assert_eq!(queued.group, Uuid::from_u128(0x99));
+        assert_eq!(queued.ray_target, Uuid::from_u128(0xaa));
+        assert!(queued.ray_end_is_intersection);
+
+        // A copyable item rezzes and stays: the rename, the geometric ray
+        // placement, the group a non-member packet loses and the link back to
+        // the item all land on the runtime part, and the viewer's first block
+        // carries the selection.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(RezAsset::Data(asset.clone()), PERM_ALL_AND_EXPORT),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.name, "Inv Box");
+        assert_eq!(part.description, "from the inventory");
+        assert_eq!(part.owner_id, owner);
+        assert_eq!(part.group_position, [128.0, 128.0, 25.25]);
+        assert!(part.group_id.is_nil(), "the frame zeroes a stranger group");
+        assert_eq!(part.from_user_inventory_item_id, item_id);
+        let first = full_flags(&owner_feed, owner);
+        assert_eq!(first.len(), 1, "the viewer gets one full block");
+        assert_ne!(first[0] & CREATE_SELECTED, 0, "the rez arrives selected");
+
+        // A no-copy item is consumed: the answer tells the worker to delete
+        // it, and the object still lands.
+        let second_id = {
+            let consumed = frame
+                .rez_from_inventory(
+                    owner,
+                    rez(
+                        RezAsset::Data(asset.clone()),
+                        PERM_ALL_AND_EXPORT & !PERM_COPY,
+                    ),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert!(consumed, "the no-copy item is consumed");
+            wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+            frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|id| *id != local_id)
+                .expect("the second prim")
+        };
+
+        // A coalesced asset lands both of its groups. The placement subtracts
+        // half the bounding box, and the coalesced members keep their own
+        // names: only a lone rez takes the item's.
+        let pair = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored(0x62, "Box Two")],
+        };
+        let coalesced = to_coalesced_xml(&[group, pair]).expect("two groups coalesce");
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(RezAsset::Data(coalesced.into_bytes()), PERM_ALL_AND_EXPORT),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 4);
+        let coalesced_parts: Vec<_> = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .filter(|id| *id != local_id && *id != second_id)
+            .map(|id| {
+                let part = frame.objects.view(id).unwrap().part;
+                (part.name.clone(), part.group_position)
+            })
+            .collect();
+        // The coalesced offsets measure from the bounding box's lower corner
+        // and the placement subtracts half the box, so both members land on
+        // the ray's point like a lone rez does.
+        assert_eq!(
+            coalesced_parts,
+            vec![
+                ("Stored Name".to_owned(), [128.0, 128.0, 25.25]),
+                ("Box Two".to_owned(), [128.0, 128.0, 25.25]),
+            ]
+        );
+    }
+
+    /// Q73: the refusal paths answer false and rezz nothing. The asset the
+    /// service lacks sends the pin's agent alert; a zero asset id is silent,
+    /// as `assetID.IsZero()` (950) answers before the fetch; the object cap
+    /// refuses through `region.objects` with no alert, the module-level
+    /// refusal being the silent one whose no-copy bulk update has no Ferroan
+    /// path yet and is logged; and a linked group the runtime scene cannot
+    /// hold yet is refused before anything lands.
+    #[test]
+    fn an_inventory_rez_refusal_rezzes_nothing_and_answers_false() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::objects::MAX_REGION_OBJECTS;
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(79);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let asset_id = Uuid::from_u128(0x52);
+        let mut simple = blank_part();
+        simple.uuid = Uuid::from_u128(0x64);
+        simple.name = "Simple".into();
+        simple.owner_id = owner;
+        simple.shape.pcode = 9;
+        simple.shape.scale = [0.5; 3];
+        let simple_asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![simple],
+        })
+        .into_bytes();
+        let mut root = blank_part();
+        root.uuid = Uuid::from_u128(0x61);
+        root.name = "Root".into();
+        root.owner_id = owner;
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5; 3];
+        root.link_num = 1;
+        let mut child = blank_part();
+        child.uuid = Uuid::from_u128(0x63);
+        child.name = "Child".into();
+        child.owner_id = owner;
+        child.shape.pcode = 9;
+        child.shape.scale = [0.25; 3];
+        child.link_num = 2;
+        child.offset = [0.0, 0.0, 1.0];
+        let linked = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        };
+        let linked_asset = to_original_xml(&linked).into_bytes();
+        let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
+            item,
+            asset,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let item = |asset_id: Uuid, current: u32| RezItem {
+            id: Uuid::from_u128(0x51),
+            asset_id,
+            folder: Uuid::from_u128(0x53),
+            owner,
+            name: "Inv Box".into(),
+            description: String::new(),
+            current_permissions: current,
+            base_permissions: PERM_ALL_AND_EXPORT,
+            next_permissions: PERM_MOVE | PERM_TRANSFER,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let agent_alerts = || {
+            owner_feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The asset the service lacks: the pin's agent alert, verbatim.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(item(asset_id, PERM_ALL_AND_EXPORT), RezAsset::Missing),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        assert_eq!(
+            agent_alerts(),
+            [format!(
+                "Unable to rez: could not find asset {asset_id} for item Inv Box"
+            )]
+        );
+
+        // A zero asset id is silent, before the fetch.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(item(Uuid::nil(), PERM_ALL_AND_EXPORT), RezAsset::Missing),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        assert!(agent_alerts().is_empty(), "a zero asset says nothing");
+
+        // The object cap: the module-level refusal is silent, the bound is
+        // reported, and the no-copy item's bulk update is only logged.
+        frame.objects.set_object_cap(0);
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(
+                    item(asset_id, PERM_ALL_AND_EXPORT & !PERM_COPY),
+                    RezAsset::Data(simple_asset.clone()),
+                ),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let after = crate::parcels::limit_hits("region.objects", "refuse");
+        drop(_limits);
+        assert!(!consumed);
+        assert!(after > before, "the cap refusal is reported");
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+
+        // A linked group: the runtime scene holds no linkset after startup
+        // yet, so nothing is rezzed and the item stays.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(
+                    item(asset_id, PERM_ALL_AND_EXPORT),
+                    RezAsset::Data(linked_asset),
+                ),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "the scene cannot add a linkset yet");
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(agent_alerts().is_empty(), "a refusal sends no alert");
+    }
+
+    /// Q73: the rez queue is the Ferroan bound (`region.inventory-rez-jobs`):
+    /// sixteen requests ride, the seventeenth refuses at the queue and
+    /// reports the bound before the item is read, and the sixteen that rode
+    /// are exactly the first sixteen in order. A closed queue — the worker's
+    /// receiver gone — is not this bound: the request drops with its own log
+    /// line and no report. C# has no queue at all; the packet handler runs
+    /// the rez to completion on its own thread.
+    #[test]
+    fn the_inventory_rez_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_rez::RezObjectRequest;
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs
+        // for `region.inventory-rez-jobs`, and both crate READMEs point at
+        // that row. The fills below run from the literal so a constant that
+        // drifts off the documented sixteen fails here and in the queue.
+        assert_eq!(INVENTORY_REZ_JOBS, 16, "docs/LIMITS.md documents sixteen");
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let request = |item: u128| RezObjectRequest {
+            agent: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(item),
+            group: Uuid::nil(),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+        };
+        let before = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
+        for item in 1..=16u128 {
+            frame.rez_object(request(item)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame.rez_object(request(17)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        let mut inbox = frame.inventory_rez_inbox().unwrap();
+        for item in 1..=16u128 {
+            let queued = inbox.try_recv().expect("the request is queued");
+            assert_eq!(queued.item_id, Uuid::from_u128(item));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the request drops
+        // with its own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
+        frame.rez_object(request(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
+    }
+
+    /// Q73 review: both halves of the rez group's membership check
+    /// (`HandlerRezObject`, `LLClientView.cs` 9200–9202): an agent rezzing
+    /// with a group they hold keeps it on the rezzed part and its task items,
+    /// as `SceneObjectGroup.SetGroup` (6597–6617) stamps them, and a group
+    /// they do not hold zeroes both.
+    #[test]
+    fn the_rez_group_survives_for_a_member_and_zeroes_for_a_stranger() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let owner = Uuid::from_u128(0x71);
+        let held = Uuid::from_u128(0x99);
+        let stranger = Uuid::from_u128(0x9A);
+        let stored_group = Uuid::from_u128(0x9B);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        // The login membership map carries the held group, the way
+        // `IsGroupMember` answers it.
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(held, 1);
+        frame.set_delete_rights(owner, rights).unwrap();
+        wait_frames(&frame, 2);
+
+        let item_id = Uuid::from_u128(0x72);
+        let asset_id = Uuid::from_u128(0x73);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x74);
+        part.name = "Stored".into();
+        part.owner_id = owner;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        // A task item whose stored group differs from both rezzed groups:
+        // `set_group` stamps it last, so either branch moves it.
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = Uuid::from_u128(0x75);
+        item.name = "task".into();
+        item.group_id = stored_group;
+        part.items.push(item);
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let asset = to_original_xml(&group).into_bytes();
+        let rez = |with: Uuid| RezFromInventory {
+            item: RezItem {
+                id: item_id,
+                asset_id,
+                folder: Uuid::from_u128(0x76),
+                // `RezObject` overwrites the owner with the rezzer (924).
+                owner,
+                name: "Inv Box".into(),
+                description: "from the inventory".into(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(asset.clone()),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: with,
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+
+        // The member's group survives on the part and its task items.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(held))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let first = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(first).unwrap().part;
+        assert_eq!(part.group_id, held, "the member's group survives the rez");
+        assert_eq!(part.items.len(), 1, "the task item rode along");
+        assert_eq!(part.items[0].group_id, held, "SetGroup stamps the items");
+
+        // The stranger's group zeroes on the part and its task items.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(stranger))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "the copyable item stays for the second rez too");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let second = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .find(|id| *id != first)
+            .expect("the second prim");
+        let part = frame.objects.view(second).unwrap().part;
+        assert!(part.group_id.is_nil(), "a stranger's group zeroes");
+        assert_eq!(part.items.len(), 1);
+        assert!(
+            part.items[0].group_id.is_nil(),
+            "the items zero with the part"
+        );
+    }
+
+    /// Q73 self-review: the corners of the rezzed root's queue flags word.
+    /// `ScheduleGroupForUpdate` (`SceneObjectGroup.cs` 4096–4115) strips the
+    /// Animations bit unless the root's shape carries the mesh-flags entry, so
+    /// an animated root without the entry keeps the plain word. The
+    /// material-override bit is Ferroan's gate for a non-empty override list
+    /// without a probe: a part with a reflection probe keeps the probe, not
+    /// the override bit.
+    #[test]
+    fn the_rezzed_flag_corners_follow_the_pin() {
+        use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+        use crate::payloads::{MaterialOverride, ObjectAnimation, RenderMaterials};
+        use crate::stored_scene::rezzed_update_flags;
+        use crate::xml::blank_part;
+
+        // One mesh-flags entry: a count byte, then kind, a zero, the u32
+        // length and the payload — the form `push_entry` writes.
+        let mesh_flags = vec![1u8, 0x70, 0x00, 0x04, 0, 0, 0, 0x01, 0, 0, 0];
+        // The same entry plus a full nine-byte probe entry.
+        let mut probed = mesh_flags.clone();
+        probed[0] = 2;
+        probed.extend_from_slice(&[0x90, 0x00, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let animated = || {
+            let mut part = blank_part();
+            part.animations = Some(vec![ObjectAnimation {
+                id: Uuid::from_u128(0x81),
+                name: "walk".into(),
+                sequence: 1,
+            }]);
+            part
+        };
+        let overrides = || RenderMaterials {
+            overrides: Some(vec![MaterialOverride {
+                te_index: 0,
+                data: "material".into(),
+            }]),
+        };
+
+        // The animated root with the entry and the overrides: both bits.
+        let mut rich = animated();
+        rich.shape.extra_params = mesh_flags;
+        rich.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&rich),
+            FULL_UPDATE_WITH_ANIM | MATERIAL_OVR
+        );
+        // The animations without the entry: the pin strips the bit, and the
+        // overrides still carry their own.
+        let mut no_entry = animated();
+        no_entry.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&no_entry),
+            FULL_UPDATE | MATERIAL_OVR,
+            "the animation bit needs the mesh-flags entry"
+        );
+        // The probe suppresses the override bit; the animation bit stays.
+        let mut with_probe = animated();
+        with_probe.shape.extra_params = probed;
+        with_probe.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&with_probe),
+            FULL_UPDATE_WITH_ANIM,
+            "a probe keeps the probe, not the override bit"
+        );
+        // A plain box: neither bit.
+        assert_eq!(rezzed_update_flags(&blank_part()), FULL_UPDATE);
+    }
+
+    /// Q73 self-review: the flags word a rez leaves on the part. C# rezzes
+    /// with `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)`
+    /// (`InventoryAccessModule.cs` 1117); Ferroan computes the same word when
+    /// it admits the part, from the asset the service fetched — so the
+    /// animation, extra-params and material fields must survive the XML round
+    /// trip into the stored part. A plain box carries neither bit.
+    #[test]
+    fn a_rezzed_root_carries_the_anim_and_material_override_flags() {
+        use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::payloads::{MaterialOverride, ObjectAnimation, RenderMaterials};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let stored = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = owner;
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            part
+        };
+        let mut rich = stored(0x61, "Rich");
+        rich.animations = Some(vec![ObjectAnimation {
+            id: Uuid::from_u128(0x81),
+            name: "walk".into(),
+            sequence: 1,
+        }]);
+        rich.shape.extra_params = vec![1u8, 0x70, 0x00, 0x04, 0, 0, 0, 0x01, 0, 0, 0];
+        rich.shape.materials = Some(RenderMaterials {
+            overrides: Some(vec![MaterialOverride {
+                te_index: 0,
+                data: "material".into(),
+            }]),
+        });
+        let plain = stored(0x62, "Plain");
+
+        let group = |part: crate::ObjectPart| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        // A lone rez renames the root to the item's, so the parts are found
+        // by their item names.
+        let rez = |name: &str, asset: Vec<u8>| RezFromInventory {
+            item: RezItem {
+                id: Uuid::from_u128(0x51),
+                asset_id: Uuid::from_u128(0x52),
+                folder: Uuid::from_u128(0x53),
+                owner,
+                name: name.into(),
+                description: String::new(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(asset),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let flags_of = |name: &str| {
+            frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|id| frame.objects.view(*id).unwrap().part.name == name)
+                .map(|id| frame.objects.runtime_flags(id).expect("a runtime part"))
+                .unwrap_or_else(|| panic!("no rezzed part named {name}"))
+        };
+
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez("Rich Box", to_original_xml(&group(rich)).into_bytes()),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        assert_eq!(
+            flags_of("Rich Box"),
+            FULL_UPDATE_WITH_ANIM | MATERIAL_OVR,
+            "the animated root with overrides carries both bits"
+        );
+
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez("Plain Box", to_original_xml(&group(plain)).into_bytes()),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        assert_eq!(
+            flags_of("Plain Box"),
+            FULL_UPDATE,
+            "a plain box carries neither bit"
+        );
+    }
+
     /// Q114: the region's terrain and water inputs reach the worker.
     /// `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122) sets the region
     /// field and the water on the physics scene at startup, and the frame's
@@ -16198,6 +17681,47 @@ mod tests {
         quat
     }
 
+    /// A link-capable part at `position`, owned by `owner` with the full
+    /// permission set.
+    fn link_part(uuid: u128, owner: Uuid, position: [f32; 3]) -> crate::ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.owner_id = owner;
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        part.group_position = position;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part
+    }
+
+    /// The estate flags with CreateObjects: the owner rezzes, and a stranger
+    /// holding transferable copy can duplicate.
+    fn link_parcels(owner: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 6) | (1 << 13) | (1 << 27) | (1 << 29),
+        )
+    }
+
+    fn link_test_frame(
+        parcels: crate::parcels::ParcelMap,
+        groups: Vec<crate::ObjectGroup>,
+    ) -> TerrainFrame {
+        TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap()
+    }
+
     /// The 64-byte default bake `SetTextureEntries` converts onto: the default
     /// avatar texture, no faces, and the two unit floats a viewer's bake entry
     /// carries. `TextureEntry::from_bytes` accepts it, so it stands in for the
@@ -17183,6 +18707,43 @@ mod tests {
         .unwrap()
     }
 
+    /// One drain pass: the full updates as `(local id, queue flags)` pairs and
+    /// the killed ids. Everything else the pass drops.
+    fn wire_fulls_and_kills(feed: &ViewerFeed) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut batch: (Vec<(u32, u32)>, Vec<u32>) = (Vec::new(), Vec::new());
+        feed.drain_pass(
+            false,
+            &mut batch,
+            |_: &(Vec<(u32, u32)>, Vec<u32>), _| true,
+            |batch, update| match update {
+                ViewerUpdate::Full { part, queued, .. } => {
+                    batch.0.push((part.local_id, queued.flags))
+                }
+                ViewerUpdate::Kill { local_id } => batch.1.push(local_id),
+                _ => {}
+            },
+        );
+        batch
+    }
+
+    /// Wait until the drain holds at least `expected` full updates and return
+    /// them, with no kill among them.
+    fn wait_fulls(feed: &ViewerFeed, expected: usize) -> Vec<(u32, u32)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (fulls, kills) = wire_fulls_and_kills(feed);
+            assert!(kills.is_empty(), "a kill arrived: {kills:?}");
+            if fulls.len() >= expected {
+                return fulls;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation did not queue its updates"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn crossing_frame(owner: Uuid, die_at_edge: bool) -> TerrainFrame {
         crossing_frames(owner, 1, die_at_edge)
     }
@@ -17216,6 +18777,2037 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The full updates one link operation offers, as sorted local ids.
+    fn sorted_full_ids(fulls: &[(u32, u32)]) -> Vec<u32> {
+        let mut ids: Vec<u32> = fulls.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Two solo groups link over the runtime layer: the merged structure, the
+    /// numbering and the absorbed transforms, the sale the collection resets,
+    /// the metadata the merge keeps, a full update per part — the animations
+    /// bit on the absorbed root under the mesh root — the root's properties to
+    /// the linking client only, and no kill for either viewer.
+    #[test]
+    fn linking_two_groups_merges_them_over_the_runtime_layer() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let observer = Uuid::from_u128(91);
+        let mut parent = link_part(11, owner, [120.0, 128.0, 30.0]);
+        // The mesh-flags entry on the parent root makes the merge schedule the
+        // animations word for a child that carries animations.
+        parent.shape.extra_params = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+        let mut child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        child.animations = Some(Vec::new());
+        // The sale the collection resets before the merge.
+        child.sale_type = 2;
+        child.sale_price = 777;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xA1),
+                    rez_parameter: Some("param".to_owned()),
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_observer_id, observer_feed, _) = attach(&frame, observer);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, observer, pose_at([126.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        // `SendInitialData` never runs here — no handshake reply, no seeds —
+        // so the operations' offers are all the queues hold. Clear anything
+        // the logins themselves left.
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&observer_feed);
+
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+
+        // The merged structure: the parent's root, the child absorbed under it.
+        let facts = frame.objects.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, parent_id);
+        assert!(!facts.is_root);
+        let live = frame.objects.live_linkset(parent_id).expect("live linkset");
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+        assert_eq!(frame.objects.live_prim_count(), 2);
+        // The merge keeps the parent's inventory metadata.
+        assert_eq!(
+            frame.objects.group_meta(parent_id),
+            (Uuid::from_u128(0xA1), Some("param".to_owned()))
+        );
+
+        // The numbering and the absorbed transforms: C# numbers a merged root
+        // 1 and the first absorbed root 2; the absorbed root takes the
+        // parent's group position and frame, keeping its world pose.
+        let root_part = frame.objects.view(parent_id).expect("root").part;
+        let child_part = frame.objects.view(child_id).expect("child").part;
+        assert_eq!(root_part.link_num, 1);
+        assert_eq!(child_part.link_num, 2);
+        assert_eq!(child_part.parent_id, parent_id);
+        assert_eq!(child_part.group_position, [120.0, 128.0, 30.0]);
+        assert_eq!(child_part.offset, [10.0, 0.0, 0.0]);
+        // The collection reset the child's sale before the merge.
+        assert_eq!(child_part.sale_type, 0);
+        assert_eq!(child_part.sale_price, 10);
+
+        // A full update per viewer, the animations bit on the absorbed root
+        // that carries animations under the mesh root and none on the parent.
+        let owner_offers = wait_fulls(&owner_feed, 2);
+        assert_eq!(sorted_full_ids(&owner_offers), vec![parent_id, child_id]);
+        let child_flags = owner_offers
+            .iter()
+            .find(|(id, _)| *id == child_id)
+            .map(|(_, flags)| *flags)
+            .expect("the absorbed root's update");
+        assert_ne!(child_flags & crate::ANIMATIONS, 0);
+        let parent_flags = owner_offers
+            .iter()
+            .find(|(id, _)| *id == parent_id)
+            .map(|(_, flags)| *flags)
+            .expect("the root's update");
+        assert_eq!(parent_flags & crate::ANIMATIONS, 0);
+        let observer_offers = wait_fulls(&observer_feed, 2);
+        assert_eq!(sorted_full_ids(&observer_offers), vec![parent_id, child_id]);
+        // No kill leaves the group for either viewer.
+        let (_, owner_kills) = wire_fulls_and_kills(&owner_feed);
+        let (_, observer_kills) = wire_fulls_and_kills(&observer_feed);
+        assert!(owner_kills.is_empty());
+        assert!(observer_kills.is_empty());
+        // The linking client gets the merged root's properties; the observer
+        // gets none.
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+        assert_eq!(observer_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// An edit on one runtime-linkset member revises the whole linkset: the
+    /// position edit reaches `apply_change`, whose `gather_edit` resolves the
+    /// member through the runtime set's link order root first and hands back
+    /// `EditBack::Linkset`; `store_edit`'s arm rebuilds every member's block
+    /// with the live members' flags, so each wire CRC steps by one, the child's
+    /// included, and `stamp_changed` restarts the linkset's root clock rather
+    /// than the edited member's. The wire carries the edited member's terse
+    /// update at the edited position.
+    #[test]
+    fn editing_a_runtime_linkset_member_revises_the_whole_linkset() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(94);
+        let parent = link_part(31, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(32, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        // `SendInitialData` never runs here, so the operations' offers are all
+        // the queues hold. Clear anything the logins and the link left.
+        let _ = wire_fulls_and_kills(&owner_feed);
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let crc = |id: u32| {
+            let view = frame.objects.view(id).expect("the member is viewable");
+            match &*view.update {
+                Ok(update) => update.wire_crc(),
+                Err(err) => panic!("the member's update is an error: {err:?}"),
+            }
+        };
+        let root_crc = crc(parent_id);
+        let child_crc = crc(child_id);
+        let ticks_before = frame.objects.changed_ticks_for_test(parent_id);
+
+        // A position edit on a linkset child lands on the child's offset from
+        // the root, not on a group position of its own.
+        let moved = [11.0, 0.0, 0.0];
+        frame
+            .object_change(owner, vec![prim_edit(child_id, 1, moved)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(child_id).unwrap().part.offset == moved
+        });
+        // The part changes before the offers; one answered request waits them out.
+        let _ = frames(&frame);
+
+        // The whole linkset was revised: every member's wire CRC stepped by
+        // one, and the linkset's root carries the restarted clock.
+        assert_eq!(
+            crc(parent_id),
+            root_crc.wrapping_add(1),
+            "the root's block was revised"
+        );
+        assert_eq!(
+            crc(child_id),
+            child_crc.wrapping_add(1),
+            "the edited member's block was revised"
+        );
+        assert!(
+            frame.objects.changed_ticks_for_test(parent_id) > ticks_before,
+            "the linkset root's clock restarted"
+        );
+        // The wire carries the edited member's update at its new pose.
+        let owner_move = prim_terses(&owner_feed);
+        assert_eq!(owner_move.len(), 1);
+        assert_eq!(terse_position(&owner_move[0]), moved);
+    }
+
+    /// A deeded parent refuses the link before the lock: the children are never
+    /// collected, nothing schedules, and the linking client still gets the
+    /// root's properties.
+    #[test]
+    fn a_deeded_parent_refuses_the_link_and_still_answers_the_client() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        // The deeded root: owner and group are the same id, the agent's own.
+        let mut deeded = link_part(11, owner, [120.0, 128.0, 30.0]);
+        deeded.group_id = owner;
+        let child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![deeded],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let deeded_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame.object_link(owner, deeded_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+
+        // The refusal commits the parent as it came in and leaves the child
+        // admitted and untouched.
+        assert_eq!(frame.objects.runtime_ids(), vec![deeded_id]);
+        let facts = frame.objects.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, child_id);
+        assert!(facts.is_root);
+        let (fulls, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(
+            fulls.is_empty(),
+            "the deeded refusal scheduled nothing: {fulls:?}"
+        );
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+    }
+
+    /// The frame collects every listed child's owner before any check: two
+    /// children of different owners refuse the whole operation, and the
+    /// administrator rule lets the permission gate pass so the owner gate is
+    /// the one that answers.
+    #[test]
+    fn a_link_of_two_owners_refuses_before_any_check() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let stranger = Uuid::from_u128(91);
+        let admin = Uuid::from_u128(92);
+        let parent = link_part(11, owner, [120.0, 128.0, 30.0]);
+        let first_child = link_part(12, owner, [126.0, 128.0, 30.0]);
+        let second_child = link_part(13, stranger, [132.0, 128.0, 30.0]);
+        let parcels = link_parcels(owner);
+        parcels.set_administrator(Arc::new(move |agent: Uuid| agent == admin));
+        let frame = link_test_frame(
+            parcels,
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first_child],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second_child],
+                },
+            ],
+        );
+        let (_admin_id, admin_feed, _) = attach(&frame, admin);
+        login(&frame, admin, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let first_id = frame.stored_groups()[1].parts[0].local_id;
+        let second_id = frame.stored_groups()[2].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&admin_feed);
+
+        frame
+            .object_link(admin, parent_id, vec![first_id, second_id])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        // Nothing committed, nothing scheduled, no properties, no kills: the
+        // three groups stay admitted exactly as they came in.
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(frame.objects.view(parent_id).is_some());
+        assert!(frame.objects.view(first_id).is_some());
+        assert!(frame.objects.view(second_id).is_some());
+        let (fulls, kills) = wire_fulls_and_kills(&admin_feed);
+        assert!(
+            fulls.is_empty(),
+            "the owner refusal scheduled nothing: {fulls:?}"
+        );
+        assert!(kills.is_empty());
+        assert_eq!(admin_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A link then a child delink round trip: the delinked part leaves on its
+    /// world pose with the old root's last owner and rezzer, the remainder
+    /// keeps the group's metadata and renumbers to a solo root, and the new
+    /// group starts without metadata. No properties and no kill leave the
+    /// operation.
+    #[test]
+    fn delinking_a_child_leaves_solos_with_the_old_roots_identity() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let last_owner = Uuid::from_u128(0x111);
+        let rezzer = Uuid::from_u128(0x222);
+        let mut root = link_part(11, owner, [120.0, 128.0, 30.0]);
+        root.last_owner_id = last_owner;
+        root.rezzer_id = rezzer;
+        root.creation_date = 12_345;
+        let mut child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        child.creation_date = 7_777;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xC1),
+                    rez_parameter: Some("group param".to_owned()),
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // Link the two, then delink the child back out.
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        assert_eq!(wait_fulls(&owner_feed, 2).len(), 2);
+        // The link answers the linking client with the merged root's
+        // properties; the delink after it answers with none.
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+
+        frame.object_delink(owner, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![child_id])
+        });
+
+        // Both parts are runtime solos now.
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime, vec![root_id, child_id]);
+        assert!(frame.objects.describe(child_id).expect("child").is_root);
+        assert!(frame.objects.describe(root_id).expect("root").is_root);
+        assert_eq!(frame.objects.live_prim_count(), 2);
+
+        // The delinked part leaves on its world pose: its group position is
+        // where it stood, its offset and parent clear, the old root's last
+        // owner and rezzer come with it, and it keeps its own creation date
+        // (C# carries the old root's `Rezzed`, which Ferroan does not model,
+        // docs/found/Q71.md).
+        let delinked = frame.objects.view(child_id).expect("delinked").part;
+        assert_eq!(delinked.group_position, [130.0, 128.0, 30.0]);
+        assert_eq!(delinked.offset, [0.0, 0.0, 0.0]);
+        assert_eq!(delinked.parent_id, 0);
+        assert_eq!(delinked.link_num, 0);
+        assert_eq!(delinked.last_owner_id, last_owner);
+        assert_eq!(delinked.rezzer_id, rezzer);
+        assert_eq!(delinked.creation_date, 7_777);
+        // The remainder renumbers its root to a solo and keeps the group's
+        // metadata; the new group starts without any.
+        let remainder = frame.objects.view(root_id).expect("remainder").part;
+        assert_eq!(remainder.link_num, 0);
+        assert_eq!(remainder.group_position, [120.0, 128.0, 30.0]);
+        assert_eq!(
+            frame.objects.group_meta(root_id),
+            (Uuid::from_u128(0xC1), Some("group param".to_owned()))
+        );
+        assert_eq!(frame.objects.group_meta(child_id), (Uuid::nil(), None));
+
+        // A full update per solo, no properties, no kills.
+        let offers = wait_fulls(&owner_feed, 2);
+        assert_eq!(sorted_full_ids(&offers), vec![root_id, child_id]);
+        let (_, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A duplicate builds a distinct group beside an unchanged source: a fresh
+    /// uuid and local id at the offset position, the sale copied rather than
+    /// reset, the root's masks trimmed at the copy, and the source part
+    /// byte-for-byte what it was. `CreateSelected` selects the copy's root;
+    /// the plain duplicate leaves it unselected.
+    #[test]
+    fn duplicate_builds_a_distinct_group_beside_an_unchanged_source() {
+        use crate::rez::CREATE_SELECTED;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let mut source = link_part(11, owner, [120.0, 128.0, 30.0]);
+        // A base mask wider than the copy trims to shows the trim.
+        source.base_mask = u32::MAX;
+        source.sale_type = 2;
+        source.sale_price = 500;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::from_u128(0xD1),
+                rez_parameter: Some("dup param".to_owned()),
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let source_before = frame.objects.view(source_id).expect("source").part;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        frame
+            .object_duplicate(
+                owner,
+                Uuid::nil(),
+                [-3.0, 0.0, 0.0],
+                CREATE_SELECTED,
+                vec![source_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        // Two runtime copies beside the admitted source.
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 2);
+        assert!(!runtime.contains(&source_id));
+        let plain_id = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [123.0, 128.0, 30.0])
+            })
+            .expect("the plain copy");
+        let selected_id = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [117.0, 128.0, 30.0])
+            })
+            .expect("the selected copy");
+
+        // The plain copy: distinct from the source, at the offset, with the
+        // duplicating agent as its rezzer, sale and creation date copied, and
+        // the root's masks trimmed at the copy. The agent owns the source, so
+        // no re-own and no propagation touch the copy — the pin records the
+        // same (fixtures/link, duplicate-own-solo).
+        let copy = frame.objects.view(plain_id).expect("copy").part;
+        let before = frame.objects.view(source_id).expect("source").part;
+        assert_ne!(copy.uuid, before.uuid);
+        assert_ne!(copy.local_id, before.local_id);
+        assert_eq!(copy.group_position, [123.0, 128.0, 30.0]);
+        assert_eq!(copy.owner_id, owner);
+        assert_eq!(copy.rezzer_id, owner);
+        assert_eq!(copy.creation_date, before.creation_date);
+        assert_eq!(copy.sale_type, 2);
+        assert_eq!(copy.sale_price, 500);
+        // `TrimPermissions` on the copied root: the wide base mask keeps only
+        // what a user-exposed copy may carry.
+        assert_eq!(copy.base_mask, ferroan_types::PERM_ALL_AND_EXPORT);
+        assert_eq!(copy.owner_mask, ferroan_types::PERM_ALL_AND_EXPORT);
+        assert_eq!(copy.group_mask, 0);
+        assert_eq!(copy.link_num, 0);
+        assert_eq!(copy.parent_id, 0);
+        assert_eq!(copy.velocity, [0.0, 0.0, 0.0]);
+        // The metadata the memberwise clone leaves: the copy inherits the
+        // source group's.
+        assert_eq!(
+            frame.objects.group_meta(plain_id),
+            (Uuid::from_u128(0xD1), Some("dup param".to_owned()))
+        );
+
+        // The source is unchanged, byte for byte.
+        let source_now = frame.objects.view(source_id).expect("source").part;
+        assert_eq!(*source_now, *source_before);
+
+        // `CreateSelected` selects the copy's root; the plain copy stays
+        // unselected.
+        assert!(frame.objects.group_selected_for_test(selected_id));
+        assert!(!frame.objects.group_selected_for_test(plain_id));
+
+        // One full update per copy, no properties, no kills.
+        let offers = wait_fulls(&owner_feed, 2);
+        assert_eq!(sorted_full_ids(&offers), vec![plain_id, selected_id]);
+        let (_, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// The region bound counts the copy's whole prim list: a two-prim group
+    /// duplicates only when the room holds both prims. At or below the edge
+    /// the request copies nothing and reports `region.objects` once per
+    /// refusal; at the exact room the whole group lands. The pin's duplicate
+    /// path has no capacity check; this is Ferroan's bound (D42).
+    #[test]
+    fn a_duplicate_at_the_bound_copies_nothing_and_reports() {
+        use crate::objects::MAX_REGION_OBJECTS;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(92);
+        let mut root = link_part(21, owner, [120.0, 128.0, 30.0]);
+        root.link_num = 1;
+        let mut child = link_part(22, owner, [130.0, 128.0, 30.0]);
+        child.link_num = 2;
+        child.offset = [10.0, 0.0, 0.0];
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let kept = frame.objects.live_prim_count();
+        assert_eq!(kept, 2);
+
+        // No room at all: the copy is refused before any local id is drawn.
+        frame.objects.set_object_cap(kept);
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(frame.objects.runtime_ids().is_empty());
+        let refused = crate::parcels::limit_hits("region.objects", "refuse");
+        assert!(refused > before);
+
+        // One prim of room still cannot take the two-prim copy.
+        frame.objects.set_object_cap(kept + 1);
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(frame.objects.runtime_ids().is_empty());
+        let refused_again = crate::parcels::limit_hits("region.objects", "refuse");
+        assert!(refused_again > refused);
+
+        // The exact room takes the whole group, and reports nothing new.
+        frame.objects.set_object_cap(kept + 2);
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(frame.objects.runtime_ids().len(), 2);
+        // The copies count once each beside the admitted group: the tally
+        // scans the runtime side and reads the admitted side through the
+        // local-id map, so a runtime-only prim is never a shadow (Q71).
+        assert_eq!(frame.objects.live_prim_count(), 4);
+        assert_eq!(
+            crate::parcels::limit_hits("region.objects", "refuse"),
+            refused_again
+        );
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// One packet naming two groups counts each copy against the updated
+    /// total: the first copy takes the last prim of the room, and the second
+    /// is refused and reported with the kept count one prim over the cap.
+    #[test]
+    fn a_duplicate_packet_counts_each_copy_against_the_updated_bound() {
+        use crate::objects::MAX_REGION_OBJECTS;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(93);
+        let first = link_part(31, owner, [120.0, 128.0, 30.0]);
+        let second = link_part(32, owner, [124.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let first_id = frame.stored_groups()[0].parts[0].local_id;
+        let second_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let kept = frame.objects.live_prim_count();
+        assert_eq!(kept, 2);
+
+        // Room for exactly one of the two copies.
+        frame.objects.set_object_cap(kept + 1);
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        frame
+            .object_duplicate(
+                owner,
+                Uuid::nil(),
+                [3.0, 0.0, 0.0],
+                0,
+                vec![first_id, second_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(runtime.len(), 1);
+        // The survivor is the first source's copy: its root sits at the first
+        // position plus the offset, not the second's.
+        let survivor = frame.objects.view(runtime[0]).expect("copy").part;
+        assert_eq!(survivor.group_position, [123.0, 128.0, 30.0]);
+        assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// A packet naming a linkset member and its root, plus a solo, copies
+    /// per named id from one clone per root: the bound spends once per
+    /// admitted copy, and the second copy from the cached source is complete
+    /// and at its own offset — the plan reads the source, never owns it (Q71).
+    #[test]
+    fn a_repeated_root_in_a_duplicate_packet_copies_per_id() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(99);
+        let mut pair_root = link_part(61, owner, [120.0, 128.0, 30.0]);
+        pair_root.link_num = 1;
+        let mut pair_child = link_part(62, owner, [130.0, 128.0, 30.0]);
+        pair_child.link_num = 2;
+        pair_child.offset = [10.0, 0.0, 0.0];
+        let solo = link_part(63, owner, [140.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![pair_root, pair_child],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![solo],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let stored = frame.stored_groups();
+        let pair_id = stored[0].parts[0].local_id;
+        let member_id = stored[0].parts[1].local_id;
+        let solo_id = stored[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let kept = frame.objects.live_prim_count();
+        assert_eq!(kept, 3);
+
+        // Room for all three copies — the cap sits exactly at the total: two
+        // pair copies of two prims and one solo.
+        frame.objects.set_object_cap(kept + 5);
+        frame
+            .object_duplicate(
+                owner,
+                Uuid::nil(),
+                [3.0, 0.0, 0.0],
+                0,
+                vec![member_id, solo_id, pair_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(runtime.len(), 5);
+        let at = |position: [f32; 3]| {
+            runtime
+                .iter()
+                .filter(|id| {
+                    frame.objects.view(**id).expect("copy").part.group_position == position
+                })
+                .count()
+        };
+        // The two pair-copy roots sit at the offset and the solo copy at its
+        // own; each pair copy carries its member under its own root at the
+        // source offset — the second copy from the cached source is whole.
+        assert_eq!(at([123.0, 128.0, 30.0]), 2);
+        assert_eq!(at([143.0, 128.0, 30.0]), 1);
+        for id in &runtime {
+            let part = frame.objects.view(*id).expect("copy").part;
+            if part.offset == [10.0, 0.0, 0.0] {
+                let parent = frame.objects.view(part.parent_id).expect("parent").part;
+                assert_eq!(parent.group_position, [123.0, 128.0, 30.0]);
+            }
+        }
+        assert_eq!(
+            runtime
+                .iter()
+                .filter(|id| frame.objects.view(**id).expect("copy").part.offset
+                    == [10.0, 0.0, 0.0])
+                .count(),
+            2
+        );
+    }
+
+    /// A refused child link reports through the diagnostics as the bound
+    /// asks: the `region.linkset-prims` refusal counter steps, and the child
+    /// stays solo beside the untouched parent (Q71).
+    #[test]
+    fn a_refused_link_reports_the_linkset_bound() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(98);
+        let parent = link_part(41, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // Two solo parts: a capacity of one leaves no room for the pair.
+        frame.objects.set_linkset_capacity(1);
+        let before = crate::parcels::limit_hits("region.linkset-prims", "refuse");
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+
+        let refused = crate::parcels::limit_hits("region.linkset-prims", "refuse");
+        assert!(refused > before);
+        // The child stays solo: it never merged into the parent.
+        let (_, root) = frame.objects.parts_of(child_id).expect("child survives");
+        assert_eq!(root.local_id, child_id);
+    }
+
+    /// The parcel tally follows the merge: the two admitted solos count in
+    /// their parcel while the shadow set is empty, and after the link the
+    /// shadowed admitted groups count nothing and the runtime linkset counts
+    /// once at its root with its member count. Four would be the double count
+    /// the shadow skip prevents; one the member count the runtime tally would
+    /// miss (Q71).
+    #[test]
+    fn the_parcel_tally_counts_a_runtime_linkset_once() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(94);
+        let root = link_part(41, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The test parcel covers the region, so the request box lands on it.
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 118.0,
+                        south: 126.0,
+                        east: 134.0,
+                        north: 130.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+
+        // Both admitted solos count while nothing is shadowed.
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+
+        // The merged group counts once at its root with its two prims.
+        let after = ask();
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A stranger holding transferable copy duplicates into their own object:
+    /// `SetOwner` re-owns the copy and keeps the source owner as the last
+    /// owner, the folded rez group stays nil, and the next-owner masks apply.
+    /// A source without the copy bit refuses silently and copies nothing.
+    #[test]
+    fn a_stranger_duplicate_reowns_the_copy_and_a_no_copy_source_refuses() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let stranger = Uuid::from_u128(91);
+        let mut copyable = link_part(11, owner, [120.0, 128.0, 30.0]);
+        // The everyone mask gives the stranger copy and transfer.
+        copyable.everyone_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        let mut sealed = link_part(12, owner, [130.0, 128.0, 30.0]);
+        // Transfer without copy: the stranger cannot duplicate it.
+        sealed.everyone_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![copyable],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![sealed],
+                },
+            ],
+        );
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, stranger, pose_at([128.0, 128.0, 25.0]));
+        let copyable_id = frame.stored_groups()[0].parts[0].local_id;
+        let sealed_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&stranger_feed);
+
+        frame
+            .object_duplicate(
+                stranger,
+                Uuid::nil(),
+                [3.0, 0.0, 0.0],
+                0,
+                vec![copyable_id, sealed_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        // Only the copyable source duplicated; the sealed one refused silently.
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(runtime.len(), 1);
+        let copy_id = runtime[0];
+        assert_ne!(copy_id, copyable_id);
+        assert_ne!(copy_id, sealed_id);
+        let copy = frame.objects.view(copy_id).expect("copy").part;
+        assert_eq!(copy.owner_id, stranger);
+        assert_eq!(copy.last_owner_id, owner);
+        assert_eq!(copy.group_id, Uuid::nil());
+        assert_eq!(
+            copy.owner_mask,
+            ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER
+        );
+        assert_eq!(copy.group_position, [123.0, 128.0, 30.0]);
+        // The sealed source stays admitted and untouched.
+        assert!(frame.objects.view(sealed_id).is_some());
+        assert_eq!(frame.objects.live_prim_count(), 3);
+
+        // The copy's full update, no alert for the refusal, no kills.
+        let offers = wait_fulls(&stranger_feed, 1);
+        assert_eq!(sorted_full_ids(&offers), vec![copy_id]);
+        let (_, kills) = wire_fulls_and_kills(&stranger_feed);
+        assert!(kills.is_empty());
+        assert!(alert_texts(&stranger_feed).is_empty());
+    }
+
+    /// The packet's group folds through the membership cache as the client's
+    /// `IsGroupMember` does (`LLClientView.cs` 9732): a group the duplicating
+    /// agent belongs to reaches the copy's re-own, and one it does not belong
+    /// to folds to the zero uuid (Q71).
+    #[test]
+    fn a_duplicate_folds_the_packet_group_through_the_membership_cache() {
+        use crate::client_flags::OBJECT_MANIPULATE;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(95);
+        let stranger = Uuid::from_u128(96);
+        let member_group = Uuid::from_u128(0xA1);
+        let foreign_group = Uuid::from_u128(0xB2);
+        let mut copyable = link_part(51, owner, [120.0, 128.0, 30.0]);
+        // The everyone mask gives the stranger copy and transfer.
+        copyable.everyone_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![copyable],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(member_group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(stranger, rights).unwrap();
+
+        // The member group reaches the copy; the foreign group folds away.
+        frame
+            .object_duplicate(stranger, member_group, [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        frame
+            .object_duplicate(
+                stranger,
+                foreign_group,
+                [-3.0, 0.0, 0.0],
+                0,
+                vec![source_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 2);
+        let kept = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [123.0, 128.0, 30.0])
+            })
+            .expect("the member-group copy");
+        let folded = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [117.0, 128.0, 30.0])
+            })
+            .expect("the foreign-group copy");
+        assert_eq!(
+            frame.objects.view(kept).expect("part").part.group_id,
+            member_group
+        );
+        assert_eq!(
+            frame.objects.view(folded).expect("part").part.group_id,
+            Uuid::nil()
+        );
+    }
+
+    /// A duplicate of a linked pair copies the whole linkset: the copy is a
+    /// distinct runtime linkset at the offset, the source linkset untouched
+    /// part for part.
+    #[test]
+    fn duplicating_a_linkset_copies_the_whole_group() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let first = link_part(11, owner, [120.0, 128.0, 30.0]);
+        let second = link_part(12, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let first_id = frame.stored_groups()[0].parts[0].local_id;
+        let second_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // Link the pair, then duplicate the linked set.
+        frame.object_link(owner, first_id, vec![second_id]).unwrap();
+        wait_frames(&frame, 2);
+        let source_root = frame.objects.view(first_id).expect("root").part;
+        let source_child = frame.objects.view(second_id).expect("child").part;
+        assert_eq!(wait_fulls(&owner_feed, 2).len(), 2);
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [0.0, 4.0, 0.0], 0, vec![first_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        // Four runtime parts: the source linkset and the copy beside it.
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 4);
+        let copy_root = runtime
+            .iter()
+            .copied()
+            .find(|id| {
+                frame.objects.view(*id).is_some_and(|view| {
+                    view.part.parent_id == 0 && view.part.group_position == [120.0, 132.0, 30.0]
+                })
+            })
+            .expect("the copy's root");
+        assert_ne!(copy_root, first_id);
+        let live = frame.objects.live_linkset(copy_root).expect("copy linkset");
+        assert_eq!(live.children.len(), 1);
+        let copy_child = live.children[0].local_id;
+        assert_ne!(copy_child, second_id);
+
+        // The copy's transforms: the root at the offset, the child under it
+        // keeping the source's relative pose, the numbering the merge left.
+        assert_eq!(live.root.link_num, 1);
+        assert_ne!(live.root.uuid, source_root.uuid);
+        assert_eq!(live.children[0].link_num, 2);
+        assert_eq!(live.children[0].parent_id, copy_root);
+        assert_eq!(live.children[0].offset, [10.0, 0.0, 0.0]);
+        assert_eq!(live.children[0].group_position, [120.0, 128.0, 30.0]);
+
+        // The committed wire blocks carry the copy's own numbering: each part's
+        // block is built fresh and revised onto the copy's root, so the child's
+        // block's parent is the copy's root and the root's block has parent 0 —
+        // never the part's own id.
+        let block_parent = |id: u32| {
+            let view = frame.objects.view(id).expect("the copy's view");
+            match &*view.update {
+                Ok(update) => update.wire_parent_id(),
+                Err(err) => panic!("the committed block for {id}: {err:?}"),
+            }
+        };
+        assert_eq!(
+            block_parent(copy_root),
+            0,
+            "the copy's root block has parent 0"
+        );
+        assert_eq!(
+            block_parent(copy_child),
+            copy_root,
+            "the copy's child block names the copy's root"
+        );
+
+        // The source linkset is untouched, part for part.
+        assert_eq!(
+            *frame.objects.view(first_id).expect("root").part,
+            *source_root
+        );
+        assert_eq!(
+            *frame.objects.view(second_id).expect("child").part,
+            *source_child
+        );
+        let source_live = frame.objects.live_linkset(first_id).expect("source live");
+        assert_eq!(source_live.children.len(), 1);
+
+        // One full update per copy part, no properties, no kills.
+        let offers = wait_fulls(&owner_feed, 2);
+        let mut offered = sorted_full_ids(&offers);
+        offered.sort_unstable();
+        let mut expected = vec![copy_root, copy_child];
+        expected.sort_unstable();
+        assert_eq!(offered, expected);
+        let (_, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    // ------------------------------------------------------- link fixture
+
+    /// Replay every case in [fixtures/link](../../../fixtures/link/README.md):
+    /// rebuild the recorded world at the frame, run the recorded operation
+    /// through the same inbound the viewer's packet raises, and compare the
+    /// resulting groups, parts and wire to what the pin recorded.
+    ///
+    /// Not compared: the per-part crc, the update word and the rezzed date.
+    /// Ferroan schedules offers and blocks rather than per-part words,
+    /// accounts crc differently, and models no rezzed date
+    /// (docs/found/Q71.md); the fixture records all three as evidence. The
+    /// duplicated-child listing that throws `ArgumentException` at the pin
+    /// replays as ferroan's documented dedupe — whose result equals the state
+    /// the pin left behind — and the properties reply the pin's throw aborted
+    /// lands where the pin left none.
+    #[test]
+    fn the_link_fixture_matches_pin10() {
+        let text = include_str!("../../../fixtures/link/cases.json");
+        let recorded = include_str!("../../../fixtures/link/digest.txt").trim();
+        assert_eq!(
+            link_fixture_sha256(text.as_bytes()),
+            recorded,
+            "the link fixture digest changed: regenerate with cargo xtask link generate"
+        );
+        let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
+        let cases = cases.as_array().expect("the link fixture is an array");
+        assert_eq!(cases.len(), 32, "the link fixture case count");
+        for case in cases {
+            replay_link_case(case);
+        }
+    }
+
+    fn link_fixture_sha256(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// One case: the world rebuild, the operation, the waits, then the scene
+    /// and the wire against the recording.
+    fn replay_link_case(case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("?").to_owned();
+        let world = &case["world"];
+        let mut agents: HashMap<String, Uuid> = HashMap::new();
+        for key in ["owner", "stranger", "deed", "third", "group_g", "region"] {
+            agents.insert(
+                key.to_owned(),
+                Uuid::parse_str(
+                    world["agents"][key]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name}: agent {key}")),
+                )
+                .expect("a fixture uuid"),
+            );
+        }
+        let owner = agents["owner"];
+        let stranger = agents["stranger"];
+
+        // The parcel: the fixture owner's, with CreateObjects only when the
+        // world says so.
+        let mut flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+        if world["land_create_objects"].as_bool().unwrap_or(false) {
+            flags |= 1 << 6;
+        }
+        let parcels = crate::parcels::ParcelMap::test_cover(owner, flags);
+
+        // The groups: every part carries its root's group position — the way
+        // the C# getter reports a child — and the world delta from the root
+        // as its offset, the way the fixture world builds one.
+        let mut groups = Vec::new();
+        let mut part_names: Vec<(String, Uuid)> = Vec::new();
+        for spec in world["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: world groups"))
+        {
+            let parts = spec["parts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: group parts"));
+            let root_position = link_fixture_vec(&parts[0]["position"]);
+            let mut built = Vec::new();
+            for (index, part) in parts.iter().enumerate() {
+                let part =
+                    link_fixture_part(part, root_position, &agents, world, index, parts.len());
+                part_names.push((part.name.clone(), part.uuid));
+                built.push(part);
+            }
+            groups.push(crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: built,
+            });
+        }
+        let frame = link_test_frame(parcels, groups);
+        let capacity = world["linkset_capacity"].as_u64().unwrap_or(0);
+        if capacity > 0 {
+            frame.set_linkset_capacity(capacity as u32);
+        }
+
+        // The two viewers, and the group powers the fixture's permissions
+        // module grants the owner.
+        let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+        login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(agents["group_g"], crate::client_flags::OBJECT_MANIPULATE);
+        frame.set_delete_rights(owner, rights).unwrap();
+
+        // `SendInitialData` never runs here; clear whatever the logins left so
+        // the queues hold the operation only, the way the pin's setup clears.
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = stranger_feed.drain_properties(10_000);
+
+        // The fixture uuid to the ferroan local id, and the part name to it.
+        let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
+        let mut fixture_uuids: HashSet<Uuid> = HashSet::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                build_local_of.insert(part.uuid, part.local_id);
+                fixture_uuids.insert(part.uuid);
+            }
+        }
+        let name_local: HashMap<&str, u32> = part_names
+            .iter()
+            .map(|(part_name, uuid)| {
+                (
+                    part_name.as_str(),
+                    *build_local_of
+                        .get(uuid)
+                        .unwrap_or_else(|| panic!("{name}: {part_name} was not admitted")),
+                )
+            })
+            .collect();
+
+        // The operation, resolved through the fixture's part names.
+        let input = &case["input"];
+        let agent = *agents
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
+            .unwrap_or_else(|| panic!("{name}: an unknown agent"));
+        let resolve = |value: &serde_json::Value| -> u32 {
+            match value.as_str() {
+                Some(part_name) => *name_local
+                    .get(part_name)
+                    .unwrap_or_else(|| panic!("{name}: part {part_name}")),
+                None => value
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: a part name or a local id"))
+                    as u32,
+            }
+        };
+        let resolve_list = |value: &serde_json::Value| -> Vec<u32> {
+            value
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: a list"))
+                .iter()
+                .map(resolve)
+                .collect()
+        };
+        match input["op"].as_str().unwrap_or_else(|| panic!("{name}: op")) {
+            "link" => frame
+                .object_link(
+                    agent,
+                    resolve(&input["parent"]),
+                    resolve_list(&input["children"]),
+                )
+                .unwrap(),
+            "delink" => frame
+                .object_delink(agent, resolve_list(&input["locals"]))
+                .unwrap(),
+            "duplicate" => {
+                let group = match input["group"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: group"))
+                {
+                    "zero" => Uuid::nil(),
+                    other => panic!("{name}: group {other}"),
+                };
+                frame
+                    .object_duplicate(
+                        agent,
+                        group,
+                        link_fixture_vec(&input["offset"]),
+                        input["flags"].as_u64().unwrap_or(0) as u32,
+                        vec![resolve(&input["local"])],
+                    )
+                    .unwrap();
+            }
+            other => panic!("{name}: op {other}"),
+        }
+        // The pin's one throwing case: the duplicated child listing. The pin
+        // collected the child group twice and its second `LinkToGroup` threw
+        // on the duplicate map key — after repositioning the absorbed root
+        // through the group-position getter, which had already become the
+        // parent's, so the fixture records that part's offset zeroed. Ferroan
+        // dedupes by root and merges once; the replay compares that part
+        // against the single-merge transform (docs/found/Q71.md).
+        let artifact = case["threw"].as_str().map(|_| {
+            let child_name = input["children"][0].as_str().expect("a child name");
+            let parent_name = input["parent"].as_str().expect("a parent name");
+            let world_part = |part_name: &str| {
+                world["groups"]
+                    .as_array()
+                    .expect("world groups")
+                    .iter()
+                    .flat_map(|group| group["parts"].as_array().expect("parts"))
+                    .find(|part| part["name"].as_str() == Some(part_name))
+                    .unwrap_or_else(|| panic!("{name}: world part {part_name}"))
+            };
+            let child_position = link_fixture_vec(&world_part(child_name)["position"]);
+            let parent_position = link_fixture_vec(&world_part(parent_name)["position"]);
+            let delta = [
+                child_position[0] - parent_position[0],
+                child_position[1] - parent_position[1],
+                child_position[2] - parent_position[2],
+            ];
+            let uuid = Uuid::parse_str(world_part(child_name)["uuid"].as_str().expect("a uuid"))
+                .expect("a fixture uuid");
+            (uuid, delta)
+        });
+        wait_frames(&frame, 3);
+
+        // Every fixture part stays live; a duplicate adds its copy.
+        let fixture_groups = case["scene"]["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: scene groups"));
+        let live: u64 = fixture_groups
+            .iter()
+            .map(|group| group["members"].as_array().expect("members").len() as u64)
+            .sum();
+        wait_until(&frame, |frame| frame.objects.live_prim_count() == live);
+
+        let mut ferroan_local_of: HashMap<u32, u32> = HashMap::new();
+        compare_link_scene(
+            &frame,
+            &name,
+            fixture_groups,
+            &build_local_of,
+            &fixture_uuids,
+            artifact.as_ref(),
+            &mut ferroan_local_of,
+        );
+        // The pin's throw aborted the properties reply to the operating agent;
+        // ferroan's dedupe completes the operation, so that one client holds
+        // the reply the pin left out (docs/found/Q71.md).
+        let threw_reply_client = case["threw"]
+            .as_str()
+            .map(|_| if agent == owner { "owner" } else { "stranger" });
+        let wire_clients = case["wire"]["clients"].as_array().expect("wire clients");
+        compare_link_wire(
+            &name,
+            wire_clients,
+            &owner_feed,
+            &stranger_feed,
+            &ferroan_local_of,
+            threw_reply_client,
+        );
+    }
+
+    /// The scene: every fixture group matched to a ferroan group, then every
+    /// part compared field by field.
+    fn compare_link_scene(
+        frame: &TerrainFrame,
+        name: &str,
+        fixture_groups: &[serde_json::Value],
+        build_local_of: &HashMap<Uuid, u32>,
+        fixture_uuids: &HashSet<Uuid>,
+        artifact: Option<&(Uuid, [f32; 3])>,
+        ferroan_local_of: &mut HashMap<u32, u32>,
+    ) {
+        // Ferroan's live groups: every true root among the runtime ids and the
+        // admitted roots.
+        let mut candidates: Vec<u32> = frame.objects.runtime_ids();
+        for group in frame.stored_groups().iter() {
+            if let Some(first) = group.parts.first() {
+                candidates.push(first.local_id);
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut ferroan_groups: Vec<(u32, Vec<u32>)> = Vec::new();
+        for root in candidates {
+            let Some(facts) = frame.objects.describe(root) else {
+                continue;
+            };
+            if facts.root_local_id != root || !facts.is_root {
+                continue;
+            }
+            ferroan_groups.push((
+                root,
+                frame
+                    .objects
+                    .group_local_ids(root)
+                    .unwrap_or_else(|| vec![root]),
+            ));
+        }
+
+        let mut taken = vec![false; ferroan_groups.len()];
+        for group in fixture_groups {
+            let members = group["members"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: members"));
+            assert_eq!(
+                members.len(),
+                group["prims"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: prims")) as usize,
+                "{name}: a group whose prim count disagrees with its members"
+            );
+            let root_uuid = members[0]["uuid"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a member uuid"));
+            let counterpart = if root_uuid.starts_with("gen:") {
+                // A generated group: the ferroan group whose root is not a
+                // fixture part and whose position is the recording's.
+                let position = link_fixture_vec(&group["position"]);
+                let matches: Vec<usize> = ferroan_groups
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, (root, _))| {
+                        !taken[*index]
+                            && frame.objects.view(*root).is_some_and(|view| {
+                                !fixture_uuids.contains(&view.part.uuid)
+                                    && link_fixture_near3(view.part.group_position, position)
+                            })
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                assert_eq!(matches.len(), 1, "{name}: generated groups in the scene");
+                matches[0]
+            } else {
+                let uuid = Uuid::parse_str(root_uuid).expect("a fixture uuid");
+                let build_local = *build_local_of
+                    .get(&uuid)
+                    .unwrap_or_else(|| panic!("{name}: fixture group root {root_uuid}"));
+                let root = frame
+                    .objects
+                    .describe(build_local)
+                    .map(|facts| facts.root_local_id)
+                    .unwrap_or(build_local);
+                let Some(index) = ferroan_groups
+                    .iter()
+                    .enumerate()
+                    .find(|(index, (candidate, _))| !taken[*index] && *candidate == root)
+                    .map(|(index, _)| index)
+                else {
+                    let label = group["name"].as_str().unwrap_or("generated");
+                    panic!("{name}: no ferroan group for {label}");
+                };
+                index
+            };
+            taken[counterpart] = true;
+            let (ferroan_root, ferroan_members) = &ferroan_groups[counterpart];
+            let ferroan_root = *ferroan_root;
+            let ferroan_members = ferroan_members.clone();
+            assert_eq!(
+                members.len(),
+                ferroan_members.len(),
+                "{name}: a group member count"
+            );
+            let root_view = frame.objects.view(ferroan_root).expect("the group root");
+            assert_eq!(
+                root_view.part.owner_id.to_string(),
+                group["owner"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: a group owner")),
+                "{name}: a group owner"
+            );
+            assert_eq!(
+                root_view.part.group_id.to_string(),
+                group["group"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: a group id")),
+                "{name}: a group id"
+            );
+            assert!(
+                link_fixture_near3(
+                    root_view.part.group_position,
+                    link_fixture_vec(&group["position"])
+                ),
+                "{name}: a group position"
+            );
+            assert!(
+                link_fixture_near4(
+                    root_view.part.rotation,
+                    link_fixture_quat(&group["rotation"])
+                ),
+                "{name}: a group rotation"
+            );
+            assert_eq!(
+                frame.objects.group_selected_for_test(ferroan_root),
+                group["selected"]
+                    .as_bool()
+                    .unwrap_or_else(|| panic!("{name}: selected")),
+                "{name}: a group selection"
+            );
+            for (index, member) in members.iter().enumerate() {
+                let fixture_local = member["local"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: local"))
+                    as u32;
+                let member_uuid = member["uuid"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: uuid"));
+                let ferroan_local = if member_uuid.starts_with("gen:") {
+                    // The copy keeps the source's link order, root first.
+                    ferroan_members[index]
+                } else {
+                    let uuid = Uuid::parse_str(member_uuid).expect("a fixture uuid");
+                    let local = *build_local_of
+                        .get(&uuid)
+                        .unwrap_or_else(|| panic!("{name}: fixture part {member_uuid}"));
+                    assert!(
+                        ferroan_members.contains(&local),
+                        "{name}: a part outside its group"
+                    );
+                    local
+                };
+                ferroan_local_of.insert(fixture_local, ferroan_local);
+                let artifact_offset = match artifact {
+                    Some((uuid, delta))
+                        if Uuid::parse_str(member_uuid).is_ok_and(|parsed| parsed == *uuid) =>
+                    {
+                        Some(*delta)
+                    }
+                    _ => None,
+                };
+                compare_link_part(
+                    frame,
+                    member,
+                    ferroan_local,
+                    ferroan_local_of,
+                    name,
+                    artifact_offset,
+                );
+            }
+        }
+        assert_eq!(
+            taken.iter().filter(|entry| **entry).count(),
+            ferroan_groups.len(),
+            "{name}: ferroan groups the fixture never listed"
+        );
+    }
+
+    /// One part: identity, ownership, the five masks, the sale, the
+    /// numbering, the relative and world transforms under the C# getter and
+    /// world formulas, the flags, the creation date and the linkset data.
+    /// The crc, the word and the rezzed date stay behind: the models differ
+    /// (docs/found/Q71.md).
+    fn compare_link_part(
+        frame: &TerrainFrame,
+        member: &serde_json::Value,
+        local: u32,
+        mapping: &HashMap<u32, u32>,
+        name: &str,
+        artifact_offset: Option<[f32; 3]>,
+    ) {
+        let view = frame
+            .objects
+            .view(local)
+            .unwrap_or_else(|| panic!("{name}: no part at {local}"));
+        let part = &view.part;
+        let member_uuid = member["uuid"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: uuid"));
+        if !member_uuid.starts_with("gen:") {
+            assert_eq!(part.uuid.to_string(), member_uuid, "{name}: a part uuid");
+        }
+        if let Some(part_name) = member["name"].as_str() {
+            assert_eq!(part.name, part_name, "{name}: a part name");
+        }
+        let fixture_parent = member["parent"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: parent")) as u32;
+        let expected_parent = if fixture_parent == 0 {
+            0
+        } else {
+            *mapping
+                .get(&fixture_parent)
+                .unwrap_or_else(|| panic!("{name}: parent {fixture_parent} was not mapped"))
+        };
+        assert_eq!(part.parent_id, expected_parent, "{name}: a parent");
+        assert_eq!(
+            part.link_num as i64,
+            member["link_num"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name}: link num")),
+            "{name}: a link number"
+        );
+        for (field, actual) in [
+            ("owner", part.owner_id.to_string()),
+            ("last_owner", part.last_owner_id.to_string()),
+            ("rezzer", part.rezzer_id.to_string()),
+            ("group", part.group_id.to_string()),
+        ] {
+            assert_eq!(
+                actual,
+                member[field]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: {field}")),
+                "{name}: a {field}"
+            );
+        }
+        for (field, actual) in [
+            ("base_mask", part.base_mask),
+            ("owner_mask", part.owner_mask),
+            ("group_mask", part.group_mask),
+            ("everyone_mask", part.everyone_mask),
+            ("next_owner_mask", part.next_owner_mask),
+        ] {
+            assert_eq!(
+                actual,
+                member[field]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: {field}")) as u32,
+                "{name}: a {field}"
+            );
+        }
+        assert_eq!(
+            part.sale_type as u64,
+            member["sale_type"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: sale type")),
+            "{name}: a sale type"
+        );
+        assert_eq!(
+            part.sale_price as i64,
+            member["sale_price"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name}: sale price")),
+            "{name}: a sale price"
+        );
+        // The pin's aborted second merge zeroes one part's offset; that part
+        // compares against the single-merge transform (docs/found/Q71.md).
+        let expected_offset =
+            artifact_offset.unwrap_or_else(|| link_fixture_vec(&member["offset"]));
+        assert!(
+            link_fixture_near3(part.offset, expected_offset),
+            "{name}: an offset"
+        );
+        assert!(
+            link_fixture_near4(part.rotation, link_fixture_quat(&member["offset_rotation"])),
+            "{name}: an offset rotation"
+        );
+        // The C# `GroupPosition` getter reports a child's root position, and
+        // `GetWorldPosition`/`GetWorldRotation` compose through the root.
+        let root_local = frame
+            .objects
+            .describe(local)
+            .expect("part facts")
+            .root_local_id;
+        let root_view = frame.objects.view(root_local).expect("the part root");
+        let (root_position, root_rotation) = if root_local == local {
+            (part.group_position, part.rotation)
+        } else {
+            (root_view.part.group_position, root_view.part.rotation)
+        };
+        assert!(
+            link_fixture_near3(root_position, link_fixture_vec(&member["group_position"])),
+            "{name}: a group position"
+        );
+        let absolute = if root_local == local {
+            root_position
+        } else {
+            let rotated = link_fixture_quat_rotate(root_rotation, part.offset);
+            [
+                root_position[0] + rotated[0],
+                root_position[1] + rotated[1],
+                root_position[2] + rotated[2],
+            ]
+        };
+        let expected_absolute = match artifact_offset {
+            Some(delta) => {
+                let rotated = link_fixture_quat_rotate(root_rotation, delta);
+                [
+                    root_position[0] + rotated[0],
+                    root_position[1] + rotated[1],
+                    root_position[2] + rotated[2],
+                ]
+            }
+            None => link_fixture_vec(&member["absolute"]),
+        };
+        assert!(
+            link_fixture_near3(absolute, expected_absolute),
+            "{name}: an absolute position"
+        );
+        let absolute_rotation = if root_local == local {
+            root_rotation
+        } else {
+            link_fixture_quat_mul(root_rotation, part.rotation)
+        };
+        assert!(
+            link_fixture_near4(
+                absolute_rotation,
+                link_fixture_quat(&member["absolute_rotation"])
+            ),
+            "{name}: an absolute rotation"
+        );
+        assert_eq!(
+            part.flags,
+            member["flags"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: flags")) as u32,
+            "{name}: flags"
+        );
+        assert_eq!(
+            part.creation_date as i64,
+            member["creation_date"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name}: creation date")),
+            "{name}: a creation date"
+        );
+        match &member["linkset_data"] {
+            serde_json::Value::Null => assert!(
+                part.linkset
+                    .as_ref()
+                    .is_none_or(|data| data.entries.as_ref().is_none_or(Vec::is_empty)),
+                "{name}: linkset data where the pin has none"
+            ),
+            data => {
+                let entries = data["entries"].as_array().expect("entries");
+                let ferroan = part
+                    .linkset
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{name}: linkset data missing"));
+                assert_eq!(
+                    ferroan.bytes_used as i64,
+                    data["bytes_used"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: bytes")),
+                    "{name}: linkset bytes"
+                );
+                let ferroan_entries: &[crate::payloads::LinksetEntry] =
+                    ferroan.entries.as_deref().unwrap_or(&[]);
+                assert_eq!(
+                    ferroan_entries.len(),
+                    entries.len(),
+                    "{name}: linkset entry count"
+                );
+                for (entry, recorded) in ferroan_entries.iter().zip(entries) {
+                    assert_eq!(
+                        entry.key,
+                        recorded["key"]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("{name}: key")),
+                        "{name}: a linkset key"
+                    );
+                    assert_eq!(
+                        entry.value.as_deref(),
+                        recorded["value"].as_str(),
+                        "{name}: a linkset value"
+                    );
+                    assert_eq!(
+                        entry.password.as_ref().is_some_and(|pass| !pass.is_empty()),
+                        recorded["protected"]
+                            .as_bool()
+                            .unwrap_or_else(|| panic!("{name}: protected")),
+                        "{name}: a linkset password"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The wire: each client's queued full updates as a multiset of
+    /// `(ferroan local, flags)`, the properties count, no kills and no
+    /// alerts.
+    fn compare_link_wire(
+        name: &str,
+        wire_clients: &[serde_json::Value],
+        owner_feed: &Arc<ViewerFeed>,
+        stranger_feed: &Arc<ViewerFeed>,
+        ferroan_local_of: &HashMap<u32, u32>,
+        threw_reply_client: Option<&str>,
+    ) {
+        for client in wire_clients {
+            let who = client["who"].as_str().expect("a client");
+            let feed = match who {
+                "owner" => owner_feed,
+                "stranger" => stranger_feed,
+                other => panic!("{name}: wire client {other}"),
+            };
+            let packets = client["packets"].as_array().expect("packets");
+            assert!(
+                packets.is_empty(),
+                "{name}: the pin recorded packets the replay never sees"
+            );
+            let mut want: Vec<(u32, u32)> = client["updates"]
+                .as_array()
+                .expect("updates")
+                .iter()
+                .map(|update| {
+                    let fixture_local = update["local"].as_u64().expect("local") as u32;
+                    let ferroan_local =
+                        *ferroan_local_of.get(&fixture_local).unwrap_or_else(|| {
+                            panic!("{name}: an update for unmapped {fixture_local}")
+                        });
+                    (
+                        ferroan_local,
+                        update["flags"].as_u64().expect("flags") as u32,
+                    )
+                })
+                .collect();
+            let mut got = wait_fulls(feed, want.len());
+            let (extra, kills) = wire_fulls_and_kills(feed);
+            assert!(kills.is_empty(), "{name}: a kill arrived: {kills:?}");
+            assert!(
+                extra.is_empty(),
+                "{name}: more updates than the pin left: {extra:?}"
+            );
+            got.extend(extra);
+            want.sort_unstable();
+            got.sort_unstable();
+            assert_eq!(got, want, "{name}: the {who} client's updates");
+            let drained = feed.drain_properties(10_000);
+            let want_props = client["props"].as_array().expect("props").len();
+            assert_eq!(
+                drained.objects.len(),
+                want_props + usize::from(threw_reply_client == Some(who)),
+                "{name}: the {who} client's properties"
+            );
+            assert!(
+                alert_texts(feed).is_empty(),
+                "{name}: an alert the pin never sent"
+            );
+        }
+    }
+
+    /// One fixture part at the frame: the uuid, owner, masks, sale, the root's
+    /// group position with the world delta as its offset, the mesh and
+    /// animations the world flags, the linkset preset, and the numbering the
+    /// pin's `AddPart` gives — a solo numbers 0, a root 1, each child the
+    /// next.
+    fn link_fixture_part(
+        spec: &serde_json::Value,
+        root_position: [f32; 3],
+        agents: &HashMap<String, Uuid>,
+        world: &serde_json::Value,
+        index: usize,
+        count: usize,
+    ) -> crate::ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid =
+            Uuid::parse_str(spec["uuid"].as_str().expect("a uuid")).expect("a fixture uuid");
+        part.name = spec["name"].as_str().expect("a name").to_owned();
+        part.owner_id = *agents
+            .get(spec["owner"].as_str().expect("an owner"))
+            .unwrap_or_else(|| panic!("an unknown agent"));
+        if let Some(group) = spec["group_id"].as_str() {
+            part.group_id = Uuid::parse_str(group).expect("a fixture uuid");
+        }
+        for (field, mask) in [
+            ("base_mask", &mut part.base_mask),
+            ("owner_mask", &mut part.owner_mask),
+            ("group_mask", &mut part.group_mask),
+            ("everyone_mask", &mut part.everyone_mask),
+            ("next_owner_mask", &mut part.next_owner_mask),
+        ] {
+            *mask = spec[field].as_u64().expect("a mask") as u32;
+        }
+        part.last_owner_id =
+            Uuid::parse_str(world["last_owner"].as_str().expect("a uuid")).expect("a fixture uuid");
+        part.rezzer_id =
+            Uuid::parse_str(world["rezzer"].as_str().expect("a uuid")).expect("a fixture uuid");
+        part.creation_date = world["creation_date"].as_i64().expect("a date") as i32;
+        part.sale_type = spec["sale_type"].as_u64().expect("a sale type") as u8;
+        part.sale_price = spec["sale_price"].as_i64().expect("a sale price") as i32;
+        let position = link_fixture_vec(&spec["position"]);
+        part.group_position = root_position;
+        part.offset = [
+            position[0] - root_position[0],
+            position[1] - root_position[1],
+            position[2] - root_position[2],
+        ];
+        if let Some(rotation) = spec.get("rotation") {
+            part.rotation = link_fixture_quat(rotation);
+        }
+        if spec["mesh"].as_bool().expect("a mesh flag") {
+            // The MeshFlagEntry the fixture world carries: the extra-params
+            // bytes that set the mesh bit and the flags word.
+            part.shape.extra_params = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+        }
+        if spec["animations"].as_bool().expect("an animations flag") {
+            part.animations = Some(Vec::new());
+        }
+        if let Some(entries) = spec["linkset_data"].as_array() {
+            let mut built = Vec::new();
+            for entry in entries {
+                built.push(crate::payloads::LinksetEntry {
+                    key: entry["key"].as_str().expect("a key").to_owned(),
+                    value: Some(entry["value"].as_str().expect("a value").to_owned()),
+                    password: if entry["protected"].as_bool().expect("a protection flag") {
+                        Some(String::new())
+                    } else {
+                        None
+                    },
+                });
+            }
+            let used: i32 = built
+                .iter()
+                .fold(0, |total, entry| total.wrapping_add(entry.cost()));
+            part.linkset = Some(crate::payloads::LinksetData {
+                entries: Some(built),
+                bytes_used: used,
+                bytes_free: crate::payloads::LINKSET_MAX - used,
+            });
+        }
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.link_num = if index == 0 {
+            if count > 1 { 1 } else { 0 }
+        } else {
+            index as i32 + 1
+        };
+        part
+    }
+
+    /// The standard vector-by-quaternion rotation, the formula OpenMetaverse's
+    /// `Vector3 * Quaternion` applies.
+    fn link_fixture_quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+        let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+        let first = [
+            y * v[2] - z * v[1],
+            z * v[0] - x * v[2],
+            x * v[1] - y * v[0],
+        ];
+        let middle = [
+            w * v[0] + first[0],
+            w * v[1] + first[1],
+            w * v[2] + first[2],
+        ];
+        let second = [
+            y * middle[2] - z * middle[1],
+            z * middle[0] - x * middle[2],
+            x * middle[1] - y * middle[0],
+        ];
+        [
+            v[0] + 2.0 * second[0],
+            v[1] + 2.0 * second[1],
+            v[2] + 2.0 * second[2],
+        ]
+    }
+
+    /// The Hamilton product, xyzw.
+    fn link_fixture_quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        [
+            a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+            a[3] * b[1] + a[1] * b[3] + a[2] * b[0] - a[0] * b[2],
+            a[3] * b[2] + a[2] * b[3] + a[0] * b[1] - a[1] * b[0],
+            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+        ]
+    }
+
+    fn link_fixture_near3(actual: [f32; 3], expected: [f32; 3]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(left, right)| (left - right).abs() <= 1e-3)
+    }
+
+    fn link_fixture_near4(actual: [f32; 4], expected: [f32; 4]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(left, right)| (left - right).abs() <= 1e-4)
+    }
+
+    fn link_fixture_vec(value: &serde_json::Value) -> [f32; 3] {
+        let array = value.as_array().expect("a vector");
+        [
+            array[0].as_f64().expect("a number") as f32,
+            array[1].as_f64().expect("a number") as f32,
+            array[2].as_f64().expect("a number") as f32,
+        ]
+    }
+
+    fn link_fixture_quat(value: &serde_json::Value) -> [f32; 4] {
+        let array = value.as_array().expect("a quaternion");
+        [
+            array[0].as_f64().expect("a number") as f32,
+            array[1].as_f64().expect("a number") as f32,
+            array[2].as_f64().expect("a number") as f32,
+            array[3].as_f64().expect("a number") as f32,
+        ]
     }
 
     fn avatar_kills(feed: &ViewerFeed) -> Vec<u32> {
@@ -17490,3 +21082,4 @@ mod tests {
         );
     }
 }
+

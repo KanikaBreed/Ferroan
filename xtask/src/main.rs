@@ -60,7 +60,11 @@
 //!
 //! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
 //! inventory store read each other's `inventoryfolders` and `inventoryitems`
-//! rows on one SQLite file, in both directions. No HTTP and no live harness.
+//! rows on one SQLite file, in both directions. `inventory cross mysql` does
+//! the same against the shared MySQL server with the pinned
+//! `MySQLXInventoryData`, and its filter also runs the row bound's refusal
+//! test, so the running-total refusal has an automated leg on that backend.
+//! No HTTP and no live harness.
 //!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
@@ -278,6 +282,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask friends service-generate|service-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
+       cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
@@ -338,7 +343,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask link generate|verify
        cargo xtask take generate|verify
+       cargo xtask rez generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -421,8 +428,12 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["link", "generate"] => access_oracle::run("link", "LinkOracle", true),
+        ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
         ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
+        ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
+        ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -594,6 +605,7 @@ fn main() -> ExitCode {
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "mysql"] => asset_oracle::inventory_cross_mysql(),
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),

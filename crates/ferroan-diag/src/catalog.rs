@@ -134,6 +134,7 @@ pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -327,6 +328,8 @@ pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
 pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Estimated heap bytes a list match and edit result may hold.
+pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

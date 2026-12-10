@@ -92,11 +92,11 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentSetAppearance, AgentThrottle,
     AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
     DeRezObject, DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName,
-    ObjectPermissions, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay,
-    ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
+    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
+    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal,
     TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
     start_ping_check,
 };
@@ -400,6 +400,9 @@ pub enum SceneCall {
     },
     /// `ObjectAdd`. One post, no answer. A mismatched agent or session is dropped.
     ObjectAdd(AddedPrim),
+    /// `RezObject` with `FromTaskID` zero: rez from the agent's own
+    /// inventory. One post, no answer.
+    RezObject(InventoryRez),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -414,10 +417,43 @@ pub enum SceneCall {
     PrimFlags(FlagUpdate),
     /// `ObjectPermissions`. One post carries every block. A mismatched agent or session is dropped.
     PrimPermissions(Vec<PermissionUpdate>),
+    /// `ObjectLink`. The first block is the parent and the rest the children,
+    /// as `HandleObjectLink` reads them; a packet with fewer than two blocks
+    /// posts nothing, its empty link being a no-op at the scene. One post, no
+    /// answer.
+    ObjectLink { parent: u32, children: Vec<u32> },
+    /// `ObjectDelink`. Every requested id; the frame decides which is the
+    /// root. One post, no answer.
+    ObjectDelink(Vec<u32>),
+    /// `ObjectDuplicate`. One post carries every block. `group_id` is the
+    /// packet's raw group; the frame folds it through the membership cache as
+    /// `IsGroupMember` does in the client. One post, no answer.
+    ObjectDuplicate {
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
+}
+
+/// One `RezObject` from the agent's inventory, as `HandlerRezObject`
+/// (`LLClientView.cs` 9197–9208) passes it to `Scene.RezObject`. The group
+/// is the packet's; the frame zeroes it unless the agent is a member.
+/// `RemoveItem` and the masks in `RezData` and `InventoryData` are not read by
+/// the pin's rez.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InventoryRez {
+    pub item_id: Uuid,
+    pub group: Uuid,
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_target: Uuid,
+    pub ray_end_is_intersection: bool,
+    pub rez_selected: bool,
 }
 
 /// One `ObjectAdd`. The frame places it and checks the parcel.
@@ -1198,6 +1234,7 @@ impl State {
                 },
                 // `SendAlertMessage` is reliable and not zero-coded.
                 AvatarPacket::Alert(alert) => encode_payload(alert)?,
+                AvatarPacket::AgentAlert(alert) => encode_payload(alert)?,
                 // `SendSimStats` writes the buffer with `SendUDPPacket`, so
                 // the reliable flag stays off.
                 AvatarPacket::SimStats(stats) => Payload {
@@ -2012,6 +2049,27 @@ impl State {
             {
                 self.post_scene(expect.agent_id, SceneCall::ObjectAdd(rez_request(&request)));
             }
+        } else if packet.id == RezObject::ID {
+            // `HandlerRezObject` reads no AgentData id; NeedValidateIDs already
+            // did. A non-zero `FromTaskID` rezzes from a prim's inventory,
+            // which has no Ferroan path yet and stays unhandled.
+            if let Ok(request) = packet.decode::<RezObject>()
+                && request.rez_data.from_task_id.is_nil()
+            {
+                let rez = &request.rez_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezObject(InventoryRez {
+                        item_id: request.inventory_data.item_id,
+                        group: request.agent_data.group_id,
+                        ray_start: rez.ray_start.to_array(),
+                        ray_end: rez.ray_end.to_array(),
+                        ray_target: rez.ray_target_id,
+                        ray_end_is_intersection: rez.ray_end_is_intersection,
+                        rez_selected: rez.rez_selected,
+                    }),
+                );
+            }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectName>() {
@@ -2192,6 +2250,55 @@ impl State {
                     })
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::PrimPermissions(edits));
+            }
+        } else if packet.id == ObjectLink::ID {
+            // HandleObjectLink does not check AgentData. NeedValidateIDs
+            // already did.
+            if let Ok(request) = packet.decode::<ObjectLink>()
+                && request.object_data.len() > 1
+            {
+                let mut blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id);
+                // `blocks.next` cannot fail past the length guard above.
+                let parent = blocks.next().unwrap_or(0);
+                let children = blocks.collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectLink { parent, children });
+            }
+        } else if packet.id == ObjectDelink::ID {
+            // HandleObjectDelink passes every id, the first not necessarily
+            // the root. It does not check AgentData. NeedValidateIDs already
+            // did.
+            if let Ok(request) = packet.decode::<ObjectDelink>() {
+                let ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectDelink(ids));
+            }
+        } else if packet.id == ObjectDuplicate::ID {
+            // HandleObjectDuplicate folds the packet's group through the
+            // client's membership cache; the frame repeats the fold from its
+            // login membership map. It does not check AgentData.
+            // NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDuplicate>() {
+                let offset = request.shared_data.offset;
+                let local_ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectDuplicate {
+                        group_id: request.agent_data.group_id,
+                        offset: [offset.x, offset.y, offset.z],
+                        flags: request.shared_data.duplicate_flags,
+                        local_ids,
+                    },
+                );
             }
         } else if packet.id == AgentWearablesRequest::ID {
             if packet.decode::<AgentWearablesRequest>().is_ok() {
@@ -4848,13 +4955,17 @@ mod tests {
                 | SceneCall::DeRezTake { .. }
                 | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)
+                | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
                 | SceneCall::PrimFlags(_)
-                | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
+                | SceneCall::PrimPermissions(_)
+                | SceneCall::ObjectLink { .. }
+                | SceneCall::ObjectDelink(_)
+                | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

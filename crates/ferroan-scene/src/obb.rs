@@ -72,8 +72,7 @@ pub(crate) struct TracePart {
 pub(crate) struct ObbHit {
     pub ipoint: [f32; 3],
     pub normal: [f32; 3],
-    /// Local face axis. Placement uses `normal`. The downward-ray test reads this.
-    #[allow(dead_code)]
+    /// Local face axis. Placement picks the scale axis of its offset by it.
     pub aa_face: [f32; 3],
     pub distance: f32,
 }
@@ -369,3 +368,4 @@ mod tests {
         assert!(closest_prim([-10.0, 0.0, 0.0], [1.0, 0.0, 0.0], &[far]).is_none());
     }
 }
+

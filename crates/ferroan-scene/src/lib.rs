@@ -100,6 +100,8 @@ mod estate_store;
 mod frame;
 mod height;
 mod initial;
+pub mod inventory_rez;
+mod link;
 mod merge;
 mod motion;
 pub mod oar;

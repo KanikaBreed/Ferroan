@@ -423,13 +423,17 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::DeRezTake { .. }
             | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
+            | SceneCall::RezObject(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
-            | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
+            | SceneCall::PrimPermissions(_)
+            | SceneCall::ObjectLink { .. }
+            | SceneCall::ObjectDelink(_)
+            | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -2328,6 +2332,184 @@ async fn an_agent_animation_is_forwarded_block_by_block() {
     forged.agent_data.session_id = Uuid::from_u128(99);
     let bytes = wire(&forged, 5, &[]);
     assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+}
+
+/// `HandleObjectLink`, `HandleObjectDelink` and `HandleObjectDuplicate` pass
+/// their blocks to the scene as they came: the link takes its first block as
+/// the parent and the rest as the children, and a one-block packet posts
+/// nothing; the delink passes every id, an empty list included; the duplicate
+/// carries the group, the offset, the flags and every id. A mismatched session
+/// drops at `NeedValidateIDs` before the handler runs.
+#[tokio::test]
+async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // A mismatched session drops at the generic check.
+    let mut foreign = ferroan_protocol::msgs::ObjectLink::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign
+        .object_data
+        .push(ferroan_protocol::msgs::object_link::ObjectData { object_local_id: 5 });
+    foreign
+        .object_data
+        .push(ferroan_protocol::msgs::object_link::ObjectData { object_local_id: 6 });
+    let bytes = wire(&foreign, 1, &[]);
+    assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+
+    // One block is not a link: nothing posts.
+    let mut solo = ferroan_protocol::msgs::ObjectLink::default();
+    solo.agent_data.agent_id = expect.agent_id;
+    solo.agent_data.session_id = expect.session_id;
+    solo.object_data
+        .push(ferroan_protocol::msgs::object_link::ObjectData { object_local_id: 5 });
+    let bytes = wire(&solo, 2, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+
+    // The link: the parent first, the children after.
+    let mut link = ferroan_protocol::msgs::ObjectLink::default();
+    link.agent_data.agent_id = expect.agent_id;
+    link.agent_data.session_id = expect.session_id;
+    for id in [5u32, 6, 7] {
+        link.object_data
+            .push(ferroan_protocol::msgs::object_link::ObjectData {
+                object_local_id: id,
+            });
+    }
+    let bytes = wire(&link, 3, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+
+    // An empty delink still posts the empty list.
+    let mut empty = ferroan_protocol::msgs::ObjectDelink::default();
+    empty.agent_data.agent_id = expect.agent_id;
+    empty.agent_data.session_id = expect.session_id;
+    let bytes = wire(&empty, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+
+    // The delink: every id in packet order.
+    let mut delink = ferroan_protocol::msgs::ObjectDelink::default();
+    delink.agent_data.agent_id = expect.agent_id;
+    delink.agent_data.session_id = expect.session_id;
+    for id in [8u32, 9] {
+        delink
+            .object_data
+            .push(ferroan_protocol::msgs::object_delink::ObjectData {
+                object_local_id: id,
+            });
+    }
+    let bytes = wire(&delink, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+
+    // The duplicate: the group, the offset, the flags and every id.
+    let mut duplicate = ferroan_protocol::msgs::ObjectDuplicate::default();
+    duplicate.agent_data.agent_id = expect.agent_id;
+    duplicate.agent_data.session_id = expect.session_id;
+    duplicate.agent_data.group_id = Uuid::from_u128(0x610);
+    duplicate.shared_data.offset = glam::Vec3::new(1.5, -2.5, 3.0);
+    duplicate.shared_data.duplicate_flags = 2;
+    for id in [10u32, 11] {
+        duplicate
+            .object_data
+            .push(ferroan_protocol::msgs::object_duplicate::ObjectData {
+                object_local_id: id,
+            });
+    }
+    let bytes = wire(&duplicate, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 4, "the solo link posts nothing: {seen:?}");
+    match &seen[0] {
+        SceneCall::ObjectLink { parent, children } => {
+            assert_eq!(*parent, 5);
+            assert_eq!(children.as_slice(), [6, 7]);
+        }
+        other => panic!("expected a link post, got {other:?}"),
+    }
+    match &seen[1] {
+        SceneCall::ObjectDelink(ids) => assert!(ids.is_empty(), "{ids:?}"),
+        other => panic!("expected the empty delink post, got {other:?}"),
+    }
+    match &seen[2] {
+        SceneCall::ObjectDelink(ids) => assert_eq!(ids.as_slice(), [8, 9]),
+        other => panic!("expected a delink post, got {other:?}"),
+    }
+    match &seen[3] {
+        SceneCall::ObjectDuplicate {
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        } => {
+            assert_eq!(*group_id, Uuid::from_u128(0x610));
+            assert_eq!(*offset, [1.5, -2.5, 3.0]);
+            assert_eq!(*flags, 2);
+            assert_eq!(local_ids.as_slice(), [10, 11]);
+        }
+        other => panic!("expected a duplicate post, got {other:?}"),
+    }
 }
 
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
@@ -4744,6 +4926,92 @@ async fn the_derez_destination_selects_the_action_and_folder() {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .is_empty()
+    );
+}
+
+/// One packet per call, so the circuit's retransmission dedup never eats one.
+static REZ_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+fn rez_packet(
+    expect: &CircuitExpect,
+    item_id: Uuid,
+    group: Uuid,
+    from_task_id: Uuid,
+    selected: bool,
+) -> Vec<u8> {
+    let sequence = REZ_SEQUENCE.fetch_add(1, Ordering::SeqCst) as u32 + 1;
+    let mut message = ferroan_protocol::msgs::RezObject::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.agent_data.group_id = group;
+    message.inventory_data.item_id = item_id;
+    message.rez_data.from_task_id = from_task_id;
+    message.rez_data.ray_start = glam::Vec3::new(128.0, 128.0, 40.0);
+    message.rez_data.ray_end = glam::Vec3::new(128.0, 128.0, 25.0);
+    message.rez_data.ray_target_id = Uuid::from_u128(0xaa);
+    message.rez_data.ray_end_is_intersection = true;
+    message.rez_data.rez_selected = selected;
+    // `RemoveItem` is not read by the pin's rez; the packet carries it anyway.
+    message.rez_data.remove_item = true;
+    wire(&message, sequence, &[])
+}
+
+/// `HandlerRezObject` (`LLClientView.cs` 9197–9208): the zero `FromTaskID`
+/// path posts one `RezObject` carrying the packet's item, group, ray and
+/// selection. The group passes through as the packet sent it: the pin's
+/// handler zeroes a non-member group, and Ferroan's frame answers
+/// `IsGroupMember` from the login rights at the same place it places the
+/// object. A non-zero `FromTaskID` rezzes from a prim's inventory, which has
+/// no Ferroan path yet and posts nothing.
+#[tokio::test]
+async fn the_rez_object_packet_posts_the_inventory_rez() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<crate::circuit::InventoryRez>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::RezObject(rez) = call {
+                calls.push(rez);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let item_id = Uuid::from_u128(0x40);
+    let group = Uuid::from_u128(0x41);
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &rez_packet(&expect, item_id, group, Uuid::nil(), true),
+    )
+    .await;
+    // A prim-inventory rez posts nothing.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &rez_packet(&expect, item_id, Uuid::nil(), Uuid::from_u128(0x42), false),
+    )
+    .await;
+
+    let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "only the zero FromTaskID posts");
+    assert_eq!(
+        calls[0],
+        crate::circuit::InventoryRez {
+            item_id,
+            group,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::from_u128(0xaa),
+            ray_end_is_intersection: true,
+            rez_selected: true,
+        }
     );
 }
 

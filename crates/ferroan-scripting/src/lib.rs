@@ -127,6 +127,23 @@ mod timers;
 mod tokenize;
 mod write;
 
+// The `script.replace-chars` refusal counter is process-global, and two
+// tests drive a refusal past that cap: the entry test in `functions` and
+// the engine-path test in `executor`. Each holds this lock across the
+// read-call-read of the counter, so the delta either asserts is its own
+// and neither can be moved by the other's refusal. A poisoned hold is
+// taken as it stands: the test that panicked under it has already failed,
+// and the next one still gets its own delta.
+#[cfg(test)]
+static REPLACE_REFUSAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
+    REPLACE_REFUSAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
@@ -150,7 +167,11 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
-pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use functions::{
+    IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
+    iw_reverse_list,
+};
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
