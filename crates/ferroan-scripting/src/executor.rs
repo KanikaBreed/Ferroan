@@ -778,6 +778,35 @@ fn faulted_says(
     read_says(&says[..says_len.min(says.len())]).unwrap_or_default()
 }
 
+/// The longest OSSL gate denial the shim takes, in bytes. Keep this equal to
+/// `FERROAN_EXECUTOR_OSSL_DENIAL_BYTES` in `src/ferroan_executor.h`. The
+/// gate's master-switch text is a fixed sentence and an optional `(OWNER)`
+/// prefix, far under it.
+pub(crate) const OSSL_DENIAL_BYTES: usize = 1024;
+
+/// The OSSL gate's master switch for every script the calling thread runs
+/// from now on (Q418). `None` turns it on. `Some(text)` turns it off: a call
+/// of an `os*` name no row has bound kills the script with `text`, as the
+/// pin's tick catch stops a script on the gate's `VMException`. Returns
+/// false, and changes nothing, when `text` is longer than
+/// [`OSSL_DENIAL_BYTES`].
+pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
+    let bytes = denial.map(str::as_bytes).unwrap_or(&[]);
+    if bytes.len() > OSSL_DENIAL_BYTES {
+        return false;
+    }
+    // SAFETY: ownership: `bytes` is borrowed for the call and the shim copies
+    // it into its own thread-local string before returning; it keeps no
+    // pointer. Lifetime: the slice outlives the call. Threading: the value
+    // is thread-local in the shim, so it only affects scripts this thread
+    // runs, and the call does not touch any engine state. Bounds: the length
+    // is the slice's own and is at most OSSL_DENIAL_BYTES, the cap the shim
+    // checks again; an empty slice passes a dangling but unread pointer with
+    // length 0.
+    let code = unsafe { ferroan_executor_set_ossl_denial(bytes.as_ptr().cast(), bytes.len()) };
+    code == 0
+}
+
 /// Open one fresh region start of a loaded prim's LSL item through the shim
 /// and keep it.
 ///
@@ -2788,6 +2817,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
