@@ -1164,6 +1164,124 @@ mod tests {
         chat.close();
     }
 
+    /// A drive's event trace consumes no slot of the bounded queue
+    /// (`script.start-chat-queue`, [`START_CHAT_QUEUE`] notes): the sink
+    /// filters [`RegionNote::Ran`] before it queues, so a busy script's
+    /// trace cannot crowd its own says out (P4.6, the reason the filter
+    /// and its comment give).
+    ///
+    /// The route's queue is held by this test instead of being drained by
+    /// the delivery thread, so its occupancy is readable; the worker ends
+    /// when [`StartChat::close`] sets the stop flag, so `Drop` still
+    /// joins it. The notes are the ones a real region start hands its
+    /// sink, recorded on the way through, so what the assertion is about
+    /// is a note Ferroan really produces — `hand_ran` hands a non-empty
+    /// trace whenever a drive completed an event — and not a stand-in.
+    #[tokio::test]
+    async fn a_trace_note_consumes_no_slot_of_the_bounded_queue() {
+        let part_id = Uuid::from_u128(901);
+        let item_id = Uuid::from_u128(902);
+        let asset_id = Uuid::from_u128(903);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(904);
+        part.items.push(lsl_item(item_id, asset_id, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let (tx, rx) = sync_channel::<ChatMsg>(START_CHAT_QUEUE);
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&stop);
+        let worker = std::thread::Builder::new()
+            .name("test-start-chat-queue".to_owned())
+            .spawn(move || {
+                while !seen.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            })
+            .unwrap();
+        let mut chat = StartChat::new(&frame);
+        chat.tried = true;
+        chat.route = Some(Route { tx, stop, worker });
+
+        // Every note the start hands, recorded and then forwarded to the
+        // route's own sink, so the filter under test is the production one.
+        let (rec_tx, rec_rx) = std::sync::mpsc::channel::<RegionNote>();
+        let mut inner = chat.sink(part_id, item_id);
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = rec_tx.send(note.clone());
+            inner(note)
+        });
+
+        let source = b"default { state_entry() { llSay(0, \"a\"); } }";
+        let pending = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id,
+                },
+                source,
+                true,
+                sink,
+                shipped_engines(),
+            )
+            .unwrap();
+        let outcome = pending.wait().await.unwrap();
+        assert!(
+            matches!(outcome, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {outcome:?}"
+        );
+
+        // The start really did hand over a trace and says, so the queue
+        // assertion below is about notes that exist. Drained with
+        // `try_recv` and not `iter()`: the sending end rides the sink, and
+        // the sink outlives this test on the script thread, so an iterator
+        // waits for a disconnect that never comes.
+        let mut notes: Vec<RegionNote> = Vec::new();
+        while let Ok(note) = rec_rx.try_recv() {
+            notes.push(note);
+        }
+        assert!(
+            notes
+                .iter()
+                .any(|note| matches!(note, RegionNote::Ran(events) if !events.is_empty())),
+            "the start handed no event trace: {notes:?}"
+        );
+        assert!(
+            notes.iter().any(|note| matches!(note, RegionNote::Says(_))),
+            "the start handed no says: {notes:?}"
+        );
+
+        // The queue holds the says and no trace: a trace note that got
+        // through would have taken one of the 64 slots a say needs.
+        let mut queued: Vec<RegionNote> = Vec::new();
+        while let Ok(ChatMsg::Note(ChatNote { note, .. })) = rx.try_recv() {
+            queued.push(note);
+        }
+        assert!(
+            queued
+                .iter()
+                .any(|note| matches!(note, RegionNote::Says(_))),
+            "the start's says never reached the queue: {queued:?}"
+        );
+        assert!(
+            !queued.iter().any(|note| matches!(note, RegionNote::Ran(_))),
+            "a trace note consumed a slot of the bounded queue: {queued:?}"
+        );
+        chat.close();
+    }
+
     /// A region whose stored settings carry `DisableScripts` starts
     /// nothing: the pin's `CreateScriptInstance` returns before starting
     /// the item (`SceneObjectPartInventory.cs:494`). No asset is fetched
