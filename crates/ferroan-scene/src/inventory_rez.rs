@@ -156,7 +156,14 @@ pub struct RezFromInventory {
 /// What `GetObjectsToRez` returned. `single` is its return value; `broken`
 /// marks a coalesced member whose offsets did not parse after the member was
 /// read, where C# indexes past `veclist` and the handler throws before any
-/// object or item changes.
+/// object or item changes. `oversized` is Ferroan's own refusal, not the
+/// pin's: the asset passed `MAX_OBJECT_XML_BYTES`, which the pin has no
+/// ceiling for on its coalesced path (`Scene.Inventory.cs` 3183–3184 reads
+/// through `XmlDocument.LoadXml`) and its single-object reader stops at
+/// 10,000,000 characters (`Util.cs` `SharedXmlReaderSettings`, 176–182).
+/// The plan returns on it before `DoPostRezWhenFromItem` could consume the
+/// item, so a no-copy asset this side could not read stays in the folder
+/// (docs/found/Q73.md).
 #[derive(Clone, Debug, Default)]
 pub struct ObjectsToRez {
     pub single: bool,
@@ -165,6 +172,7 @@ pub struct ObjectsToRez {
     pub bbox: [f32; 3],
     pub offset_height: f32,
     pub broken: bool,
+    pub oversized: bool,
 }
 
 /// One group ready for the scene: new ids, the rez position on the root, and
@@ -203,13 +211,17 @@ pub trait RezScene {
 }
 
 /// `GetObjectsToRez` with `isAttachment` false. A single object that does
-/// not parse, or a document C# throws on, is `single` with no groups.
+/// not parse, or a document C# throws on, is `single` with no groups. An
+/// asset past the byte ceiling is `oversized` with no groups: `bounded`
+/// reports `object.xml-bytes`, and the plan returns before any check, so
+/// the item is never consumed for an asset this side refused to read.
 pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
     let mut out = ObjectsToRez {
         single: true,
         ..ObjectsToRez::default()
     };
     if bounded(data.len()).is_none() {
+        out.oversized = true;
         return out;
     }
     // `Utils.BytesToString` drops one trailing NUL; `Encoding.UTF8` replaces
@@ -579,7 +591,12 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
         RezAsset::Data(data) => data,
     };
     let objects = objects_to_rez(data);
-    if objects.broken {
+    // A broken coalesced member throws in C# before any object or item
+    // changes, and an oversized asset is Ferroan's own refusal the pin has
+    // no ceiling for; both return before the placement, the checks and
+    // `DoPostRezWhenFromItem`, so a no-copy item is never consumed for an
+    // asset this side could not read (docs/found/Q73.md).
+    if objects.broken || objects.oversized {
         return plan;
     }
     let ObjectsToRez {
@@ -1355,6 +1372,82 @@ mod tests {
         assert!(
             plan.agent_alert.is_none(),
             "the handler throws, saying nothing"
+        );
+        assert!(plan.alert.is_none(), "no per-object refusal runs");
+        assert!(!plan.bulk_update, "no refusal puts the item back");
+        assert!(!plan.consume, "DoPostRezWhenFromItem never runs");
+        assert!(scene.checks.is_empty(), "the plan returns before any check");
+    }
+
+    /// Q73 first-pass review fix: an asset past `MAX_OBJECT_XML_BYTES` is
+    /// Ferroan's own refusal — `bounded` reports it under `object.xml-bytes`,
+    /// whose reporting `object_xml_bounds_refuse_through_diagnostics` pins —
+    /// not the pin's parse failure. The pin has no ceiling on the coalesced
+    /// path and its single-object reader stops at 10,000,000 characters, so
+    /// the shape must not read as a corrupt asset `DoPostRezWhenFromItem`
+    /// would consume: `plan_rez` returns on the `oversized` flag before the
+    /// placement, the checks and the consumption, the no-copy item stays in
+    /// the folder, and the divergence is recorded in docs/found/Q73.md. The
+    /// item is no-copy on purpose: were the plan to run to its end,
+    /// `consume` would answer true and the assertion would catch it. The
+    /// 26-case replay pins that a readable asset never takes the refusal.
+    #[test]
+    fn an_oversized_asset_rezzes_nothing_and_keeps_the_item() {
+        let over =
+            usize::try_from(crate::objects::MAX_OBJECT_XML_BYTES).expect("the ceiling fits") + 1;
+        let data = vec![b' '; over];
+        let objects = objects_to_rez(&data);
+        assert!(objects.oversized, "the asset passed the byte ceiling");
+        assert!(
+            !objects.broken,
+            "the refusal is not the broken-member corner"
+        );
+        assert!(objects.groups.is_empty(), "nothing was read");
+
+        let rez = RezFromInventory {
+            item: RezItem {
+                id: Uuid::from_u128(0x51),
+                asset_id: Uuid::from_u128(0x52),
+                folder: Uuid::from_u128(0x53),
+                owner: Uuid::parse_str(REZZER).expect("rezzer"),
+                name: "Oversized".into(),
+                description: String::new(),
+                current_permissions: PERM_ALL & !PERM_COPY,
+                base_permissions: PERM_ALL & !PERM_COPY,
+                next_permissions: PERM_MOVE,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(data),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let mut scene = FixtureScene {
+            rez: RezRay {
+                start: rez.ray_start,
+                end: rez.ray_end,
+                intersection: false,
+                target: false,
+                water: 0.0,
+            },
+            deny_at_or_above_x: None,
+            checks: Vec::new(),
+        };
+        let plan = plan_rez(&rez, &mut scene);
+        assert!(plan.groups.is_empty(), "nothing is rezzed");
+        assert!(
+            plan.agent_alert.is_none(),
+            "the refusal says nothing to the agent"
         );
         assert!(plan.alert.is_none(), "no per-object refusal runs");
         assert!(!plan.bulk_update, "no refusal puts the item back");
