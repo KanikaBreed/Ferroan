@@ -225,7 +225,6 @@ pub(crate) fn cast(
             max_tested: limits.max_tested,
             budget: crate::ray_budget::RayCastBudget::None,
             only_body: crate::native::INVALID_BODY,
-            part_user_data: 0,
             back_faces: false,
         },
         account,

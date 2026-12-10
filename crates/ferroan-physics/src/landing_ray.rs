@@ -329,7 +329,6 @@ pub(crate) fn landing_cast(
             max_tested: limits.max_tested,
             budget: crate::ray_budget::RayCastBudget::Simulator,
             only_body: crate::native::INVALID_BODY,
-            part_user_data: 0,
             back_faces: false,
         },
         account,

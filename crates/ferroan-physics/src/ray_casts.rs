@@ -62,10 +62,13 @@
 //! (`BudgetFor`, 2356–2359).
 //!
 //! `RaycastActor` is a ray against one part only, as ubODE's is: whatever lies in
-//! front of the part is passed through, and a part welded into its linkset root's
-//! body is hit on its own shape. It is charged to the simulator's budget, and a
-//! refused or cut-short cast gives no hits (2286–2292). The welded-child sit ray
-//! that uses it is P3.25.
+//! front of the part is passed through. It is charged to the simulator's budget,
+//! and a refused or cut-short cast gives no hits (2286–2292). The pin hits a part
+//! welded into its linkset root's body on that part's own shape, resolving the
+//! child's index in `RayCastBounded` (254–270); this row does not port that
+//! resolution — its fixture holds no welded linkset, and its own text puts the
+//! welded-child sit ray in P3.25 — so an actor ray at a welded child answers no
+//! hits here. The sit ray that uses `RaycastActor` is P3.25.
 
 use crate::native::{INVALID_BODY, RegionScene, SceneRayHit};
 use crate::ray_budget::{
@@ -159,8 +162,11 @@ pub const fn to_query_filter(flags: u32) -> u32 {
 /// [`raycast_actor`].
 #[derive(Clone, Copy, Debug)]
 pub struct PrimActor {
-    /// `prim.PartBody` (`JoltPrim.cs` 177): the native body id, the root's for a
-    /// welded child.
+    /// The native body id the part's hits are on. The pin reads it off
+    /// `prim.PartBody` (`JoltPrim.cs` 177), which is a welded child's root's for
+    /// one welded into a linkset; `RegionScene::prim_actor` in `native.rs`
+    /// answers no body for such a part until P3.25 lands that resolution with
+    /// its welded recording.
     pub body: u32,
     /// The part's kind bits ([`kind_bits`]).
     pub kind: u32,
@@ -286,7 +292,6 @@ pub(crate) fn cast_all(
             max_tested: limits.max_tested,
             budget,
             only_body: INVALID_BODY,
-            part_user_data: 0,
             back_faces: false,
         },
         account,
@@ -381,6 +386,12 @@ pub fn raycast_world_filtered(
 /// the face it leaves by. The depth is from the caller's start, not the clipped
 /// one, and the consumer id is the part's own local id.
 ///
+/// A part welded into its linkset is not answered. The pin casts such a part on
+/// its root's compound and keeps only the hits on its own sub-shape
+/// (`RayCastBounded` 254–270, `JoltPrim.cs` 177); P3.25 lands that with the
+/// welded recording that pins it, and `RegionScene::prim_actor` in `native.rs`
+/// records where the two differ until then.
+///
 /// One argument per parameter of `RaycastActor` (2293), plus the limits and the
 /// account the cast runs on.
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +460,6 @@ pub fn raycast_actor(
             max_tested: limits.max_tested,
             budget,
             only_body: actor.body,
-            part_user_data: local,
             back_faces,
         },
         account,

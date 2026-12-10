@@ -762,18 +762,6 @@ struct WeldPart {
     sensor: bool,
 }
 
-/// Which of a body's hits [`RegionScene::ray_cast_limited`] counts for one part
-/// (`RayCastBounded`'s `byPart`, `JoltPhysicsBackend.RayCasts.cs` 259–269).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PartFilter {
-    /// Not a welded compound: the whole body answers.
-    Whole,
-    /// A welded compound holding the part at this index, under this mask.
-    Child { mask: u32, index: u32 },
-    /// A welded compound that does not hold the part: no hits.
-    Absent,
-}
-
 /// One welded linkset body: the compound's child user data in sub-shape
 /// order and each child's material (`JoltShapeRecord.CompoundChildUserData`
 /// and `CompoundIndexBits`, `JoltBodyRecord.PartFriction` and
@@ -787,22 +775,14 @@ struct CompoundParts {
 }
 
 impl CompoundParts {
-    /// `CompoundIndexBits` as the mask a sub-shape id's child index sits under:
-    /// 32 or more takes every bit, as the pin's ternary does where it reads a
-    /// child's own user data and material (`RayCastBounded` 265–266) and where
-    /// it resolves a struck child (1792–1831, 2661–2690). One expression, so
-    /// the cast's filter and the child lookups cannot drift apart.
-    fn mask(&self) -> u32 {
-        if self.bits >= 32 {
+    /// The child index a sub-shape id carries in its low bits.
+    fn index(&self, sub_shape: u32) -> Option<usize> {
+        let mask = if self.bits >= 32 {
             u32::MAX
         } else {
             (1u32 << self.bits) - 1
-        }
-    }
-
-    /// The child index a sub-shape id carries in its low bits.
-    fn index(&self, sub_shape: u32) -> Option<usize> {
-        let index = (sub_shape & self.mask()) as usize;
+        };
+        let index = (sub_shape & mask) as usize;
         (index < self.users.len()).then_some(index)
     }
 }
@@ -1295,27 +1275,6 @@ impl ContactLaw {
                 true
             }
             None => false,
-        }
-    }
-
-    /// `RayCastBounded`'s compound-child resolution (`JoltPhysicsBackend.RayCasts.cs`
-    /// 259–269): which sub-shape indices a hit on this body must carry for the
-    /// part named by `part`. A body that is not a welded compound answers its
-    /// whole self; one that is and does not hold the part answers nothing, as
-    /// `if (at < 0) return 0;` does.
-    fn part_filter(&self, body: JPH_BodyID, part: u32) -> PartFilter {
-        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(welded) = parts.get(&body) else {
-            // `_shapes.TryGet(...) && shapeRec.CompoundChildUserData != null`
-            // fails: the shape is not a compound, so `byPart` stays false.
-            return PartFilter::Whole;
-        };
-        match welded.users.iter().position(|user| *user == part) {
-            Some(at) => PartFilter::Child {
-                mask: welded.mask(),
-                index: u32::try_from(at).unwrap_or(u32::MAX),
-            },
-            None => PartFilter::Absent,
         }
     }
 
@@ -4400,37 +4359,14 @@ impl RegionScene {
             hits.len()
         ));
         let _guard = system_lock();
-        // `TryResolve(onlyBody, ...)` and the compound child's index (254–270),
-        // before the budget is read: a cast on a body the scene no longer holds
-        // is not counted, and a part that is not in this linkset answers nothing.
-        let mut by_part = false;
-        let mut part_mask = 0u32;
-        let mut part_index = 0u32;
-        if stop.only_body != INVALID_BODY {
-            if !self.handles.contains_key(&stop.only_body) {
-                self.note(format!("RayCastLimited body gone body={}", stop.only_body));
-                return Ok(LimitedCast::default());
-            }
-            if stop.part_user_data != 0 {
-                match self.sink.law().map_or(PartFilter::Whole, |law| {
-                    law.part_filter(stop.only_body, stop.part_user_data)
-                }) {
-                    PartFilter::Whole => {}
-                    PartFilter::Child { mask, index } => {
-                        part_mask = mask;
-                        part_index = index;
-                        by_part = true;
-                    }
-                    // `if (at < 0) return 0;` — no such part in this linkset.
-                    PartFilter::Absent => {
-                        self.note(format!(
-                            "RayCastLimited part not in linkset body={} part={:X}",
-                            stop.only_body, stop.part_user_data
-                        ));
-                        return Ok(LimitedCast::default());
-                    }
-                }
-            }
+        // `TryResolve(onlyBody, ...)` (254–258), before the budget is read: a
+        // cast on a body the scene no longer holds is not counted. The pin's
+        // `partUserData` resolution (259–269) is not ported here: it reads a
+        // welded compound's child index, which this row's recording cannot
+        // reach and which P3.25 lands with it (see `RegionScene::prim_actor`).
+        if stop.only_body != INVALID_BODY && !self.handles.contains_key(&stop.only_body) {
+            self.note(format!("RayCastLimited body gone body={}", stop.only_body));
+            return Ok(LimitedCast::default());
         }
         // `Casts++`, then `used >= allowed` refuses (277–284).
         let Some(admission) = account.budgets.begin_cast(stop.budget, account.config) else {
@@ -4476,9 +4412,6 @@ impl RegionScene {
                     deadline,
                     clock: account.clock,
                     only_body: stop.only_body,
-                    by_part,
-                    part_mask,
-                    part_index,
                     back_faces: stop.back_faces,
                 },
                 hits,
@@ -4508,22 +4441,26 @@ impl RegionScene {
     /// `RaycastActor`'s part lookup (`JoltScene.cs` 2296–2307): the body the
     /// part's hits are on and the kind bits its physical, phantom and
     /// volume-detect state give. `None` for a part the scene does not hold, which
-    /// covers `prim.IsRemoved`, and for one whose body is gone.
+    /// covers `prim.IsRemoved` and a part that is welded into a linkset, because
+    /// the weld took its body and left `prims`.
+    ///
+    /// The pin answers a welded child's ray off its root's compound
+    /// (`PartBody => IsWeldedChild ? _linkRoot._body : _body`, `JoltPrim.cs` 177)
+    /// and resolves the child's own sub-shape index in `RayCastBounded`
+    /// (`JoltPhysicsBackend.RayCasts.cs` 254–270, whose `partUserData` is the
+    /// part's local id, `JoltScene.cs` 2324). That resolution is P3.25's, with
+    /// the welded recording that pins it: Q173 cites `RaycastActor` from this row
+    /// and closes on the welded-child sit ray, and this row's text puts it there
+    /// ("Budget arithmetic does not need a linkset. The welded-child sit ray is
+    /// P3.25."). This row's fixture holds no welded linkset, so nothing here
+    /// compares the child index against the pin, and an actor ray at a welded
+    /// child answers no hits rather than the part's own shape. No production
+    /// caller reaches `raycast_actor` yet, so no live cast is affected.
     pub(crate) fn prim_actor(&self, local: u32) -> Option<crate::ray_casts::PrimActor> {
-        if let Some(held) = self.prims.get(&local) {
-            return (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
-                body: held.id,
-                kind: held.kind,
-            });
-        }
-        // `PartBody => IsWeldedChild ? _linkRoot._body : _body`
-        // (`JoltPrim.cs` 177): a welded child's hits are on its root's compound.
-        let root = *self.linked_to.get(&local)?;
-        let held = self.prims.get(&root)?;
-        let child = held.children.iter().find(|child| child.local == local)?;
+        let held = self.prims.get(&local)?;
         (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
             body: held.id,
-            kind: child.kind,
+            kind: held.kind,
         })
     }
 
@@ -5531,11 +5468,11 @@ pub(crate) struct CastStop {
     /// Which per-heartbeat allowance the cast is charged to.
     pub budget: RayCastBudget,
     /// `RayCastBody`'s one body: the native body id, or [`INVALID_BODY`] for
-    /// every layer.
+    /// every layer. The pin's second argument, `partUserData` (2324), which
+    /// picks the compound child a hit must carry on a welded linkset, is not
+    /// carried: P3.25 lands that resolution with the recording that pins it
+    /// (see [`RegionScene::prim_actor`]).
     pub only_body: u32,
-    /// `RayCastBody`'s `partUserData`: the struck part's local id, which picks
-    /// the compound child a hit must carry. Zero answers the whole body.
-    pub part_user_data: u32,
     /// `RaycastActor`'s `backFaces` (2323): back faces count unless the caller
     /// asked to cull them.
     pub back_faces: bool,
@@ -5552,9 +5489,6 @@ struct Limits<'a> {
     /// driven clock charges the cast for the readings it takes.
     clock: &'a dyn RayClock,
     only_body: u32,
-    by_part: bool,
-    part_mask: u32,
-    part_index: u32,
     back_faces: bool,
 }
 
@@ -5589,14 +5523,11 @@ struct ClosestBucket<'a> {
     /// calls [`ClosestBucket::add`] takes no Rust reference. See
     /// [`ClosestBucket::past_deadline`] for what keeps it valid.
     clock: *const (dyn RayClock + 'a),
-    /// `RayCastBody`: only hits on this native body count, and with
-    /// [`Self::by_part`] only on the compound child whose index the hit's
-    /// `SubShapeID2` carries in its low bits (77–83). [`INVALID_BODY`] is every
-    /// body.
+    /// `RayCastBody`: only hits on this native body count (77–83, 113).
+    /// [`INVALID_BODY`] is every body. The pin's `ByPart` half, which narrows
+    /// this body's hits to one compound child, is P3.25's with the welded
+    /// recording that pins it.
     only_body: u32,
-    by_part: bool,
-    part_mask: u32,
-    part_index: u32,
     cut_short: bool,
     early_out: f32,
     kept: [JPH_RayCastResult; RAY_COLLECT_CAP],
@@ -5644,12 +5575,9 @@ impl ClosestBucket<'_> {
             self.early_out = -f32::MAX;
             return self.early_out;
         }
-        // Another body, or another part of this one: passed through, and the
-        // early-out stays where it was (113–114).
-        if self.only_body != INVALID_BODY
-            && (result.bodyID != self.only_body
-                || (self.by_part && (result.subShapeID2 & self.part_mask) != self.part_index))
-        {
+        // Another body: passed through, and the early-out stays where it was
+        // (113–114).
+        if self.only_body != INVALID_BODY && result.bodyID != self.only_body {
             return self.early_out;
         }
         let point = self.point(result.fraction);
@@ -5757,9 +5685,6 @@ unsafe fn cast_limited(
         deadline: stop.deadline,
         clock: std::ptr::from_ref(stop.clock),
         only_body: stop.only_body,
-        by_part: stop.by_part,
-        part_mask: stop.part_mask,
-        part_index: stop.part_index,
         cut_short: false,
         early_out: INITIAL_EARLY_OUT,
         kept: [JPH_RayCastResult {
@@ -10876,7 +10801,6 @@ mod tests {
                     max_tested: 1024,
                     budget: crate::ray_budget::RayCastBudget::None,
                     only_body: INVALID_BODY,
-                    part_user_data: 0,
                     back_faces: false,
                 },
                 &mut account,
@@ -12324,6 +12248,100 @@ mod tests {
         assert!(
             (root.center_of_mass[0] - (1280.0 + 650.0) / 15.0).abs() < 1e-3,
             "{root:?}"
+        );
+    }
+
+    /// The kind bits a part was placed with survive the weld and the delink, so
+    /// `RaycastActor` still answers the part it is given once the linkset lets it
+    /// go. The pin reads the kind off the part itself (`JoltScene.cs`
+    /// 2303–2307), and a delinked part is a part again, so what this covers is
+    /// Ferroan's own bookkeeping across the weld rather than a second reading of
+    /// the pin: the bits are what the recording's `actor-kind` case pins, and no
+    /// recording in this row holds a welded linkset. A weld that dropped the
+    /// child's kind would leave the delinked part answering no ray under either
+    /// flag set, because `kind & flags` would be 0 for both.
+    #[test]
+    fn a_delinked_part_keeps_the_kind_it_was_placed_with() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        // Both parts are physical, which is what `link_prim` admits, and the
+        // child is also phantom: its kind carries `physical` and `phantom` and
+        // not `nonphysical`, so the two flag sets below differ on the kind alone.
+        let part = |local: u32, at: f32, phantom: bool| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(700, 128.0, false), part(701, 130.0, true)]
+                )
+                .expect("sync"),
+            2
+        );
+        assert!(physics.link_scene_prim(701, 700).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let welded = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(welded.welded && !welded.body, "{welded:?}");
+        assert!(physics.delink_scene_prim(701).expect("delink"));
+        let again = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(!again.welded && again.body, "{again:?}");
+        // A ray straight down onto the column the part was placed in, from 5 m
+        // above it. `closest` keeps the one hit, so what is asserted is which
+        // flag sets the part's kind answers at all: the first is refused before
+        // the cast and reads no clock, the second hits the part's own top.
+        let origin = [130.0, 128.0, 45.0];
+        let down = [0.0, 0.0, -1.0];
+        let closest = crate::ray_casts::FILTER_CLOSEST_HIT;
+        let refused = physics
+            .raycast_actor(
+                701,
+                origin,
+                down,
+                10.0,
+                4,
+                closest | crate::ray_casts::FILTER_NONPHYSICAL,
+            )
+            .expect("cast");
+        assert!(refused.hits.is_empty(), "{refused:?}");
+        let cast = physics
+            .raycast_actor(
+                701,
+                origin,
+                down,
+                10.0,
+                4,
+                closest | crate::ray_casts::FILTER_PHYSICAL,
+            )
+            .expect("cast");
+        assert_eq!(cast.hits.len(), 1, "{cast:?}");
+        assert_eq!(cast.hits[0].id, 701, "{cast:?}");
+        // Where the delink left the part, not where it was placed: both parts
+        // fell through the beat that welded them.
+        assert!(
+            (cast.hits[0].position[2] - (again.position[2] + 0.5)).abs() < 1e-2,
+            "{cast:?} against {again:?}"
         );
     }
 
