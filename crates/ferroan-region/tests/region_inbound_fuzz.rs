@@ -409,16 +409,30 @@ fn blob(rng: &mut Rng, span: usize) -> Vec<u8> {
     rng.bytes(len)
 }
 
+/// A fuzzed universal identifier, and every branch of it draws from the
+/// generator. That is the point of the function rather than a detail of it:
+/// this file's header, the crate README and `docs/found/Q585.md` all say every
+/// input comes from a fixed seed, and the branch this replaced took two of the
+/// five draws to `Uuid::new_v4()`, which draws from the operating system. A
+/// loop that reported a defect through one of those fields then named a seed
+/// that did not reproduce the input which tripped it.
+///
+/// The version and variant bits a real version-4 UUID carries are not what
+/// these loops assert — no test in this file reads either, and the nil branch
+/// below already answers a value with neither set — so the three shapes here
+/// are the nil, a full 128-bit value from two draws, and one whose high half is
+/// zero from a single draw. The loops feed the result to the region as a value
+/// and to the parsers as its `to_string()` form, which is the canonical
+/// 8-4-4-4-12 spelling whatever the version nibble holds.
 fn fuzz_uuid(rng: &mut Rng) -> Uuid {
-    match rng.below(5) {
+    match rng.below(3) {
         0 => Uuid::nil(),
         1 => {
             let high = u128::from(rng.next());
             let low = u128::from(rng.next());
             Uuid::from_u128((high << 64) | low)
         }
-        2 => Uuid::from_u128(u128::from(rng.next())),
-        _ => Uuid::new_v4(),
+        _ => Uuid::from_u128(u128::from(rng.next())),
     }
 }
 
@@ -2359,6 +2373,44 @@ async fn the_neighbour_connector_survives_fuzzed_replies() {
         "the connector loop met only one branch: answered={answered} refused={refused}"
     );
     server.abort();
+}
+
+/// Every UUID the loops draw comes from the generator, so a run is reproducible
+/// from the seed it prints.
+///
+/// Two generators on one seed must answer the same UUIDs in the same order. A
+/// single draw from the operating system among them breaks that equality with
+/// probability 1 − 2⁻¹²² per pair, and one branch of [`fuzz_uuid`] took exactly
+/// such a draw until this test existed: the loop still reported its bound, and
+/// the seed the file named no longer reproduced the input that tripped it. The
+/// other two assertions are what stop the first from passing on a function that
+/// answers a constant — the draws must be varied, and the nil the first branch
+/// answers must appear among them.
+#[test]
+fn every_fuzz_uuid_draws_come_from_the_seed() {
+    const DRAWS: usize = 1_000;
+    let seed = 0x0585_0000_0000_000bu64;
+    let mut first = Rng::new(seed);
+    let mut second = Rng::new(seed);
+    let a: Vec<Uuid> = (0..DRAWS).map(|_| fuzz_uuid(&mut first)).collect();
+    let b: Vec<Uuid> = (0..DRAWS).map(|_| fuzz_uuid(&mut second)).collect();
+    assert_eq!(
+        a, b,
+        "two generators on one seed answered different UUIDs, so at least one \
+         branch of fuzz_uuid draws from somewhere the seed does not reach"
+    );
+    let distinct: std::collections::BTreeSet<Uuid> = a.iter().copied().collect();
+    assert!(
+        distinct.len() * 2 > DRAWS,
+        "the {DRAWS} draws produced only {} distinct UUIDs, so fuzz_uuid is near \
+         constant and the equality above proves little",
+        distinct.len()
+    );
+    assert!(
+        a.contains(&Uuid::nil()),
+        "not one of the {DRAWS} draws was the nil the first branch of fuzz_uuid \
+         answers, so that branch is not being exercised"
+    );
 }
 
 /// The figures `docs/LIMITS.md` publishes for the three modules these loops
