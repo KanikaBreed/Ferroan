@@ -81,7 +81,24 @@ static class InventoryServiceCases
     {
         var temporary = new List<string>();
         string ado = Prepare(temporary);
+        // The temporary database is deleted on every exit path, not only the
+        // success path: the service constructor, the steps, the final snapshot
+        // and the verify comparison can all throw, and `Program` catches and
+        // returns 1, so a failing run would otherwise leave its copy behind.
+        try
+        {
+            return RunSuite(action, pin, port, path, ado);
+        }
+        finally
+        {
+            foreach (string file in temporary)
+                TryDelete(file);
+        }
+    }
 
+    /// The suite itself, over the temporary connection string `Run` prepared.
+    static int RunSuite(string action, string pin, uint port, string path, string ado)
+    {
         var config = new IniConfigSource();
         IConfig section = config.AddConfig("InventoryService");
         section.Set(
@@ -178,8 +195,6 @@ static class InventoryServiceCases
         }
         else if (action != "verify" || File.ReadAllText(path) != json)
             throw new InvalidOperationException("inventory HTTP observations differ");
-        foreach (string file in temporary)
-            TryDelete(file);
         Console.WriteLine("inventory: " + steps.Count + " steps match on sqlite");
         return 0;
     }

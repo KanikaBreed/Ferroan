@@ -422,6 +422,81 @@ async fn a_reply_past_the_row_bound_is_refused() {
     dir.assert_removed();
 }
 
+/// `inventory.reply-rows` on the other reply built from more than one read: a
+/// folder whose child folders and items together pass the bound is refused,
+/// where the pin would build the document. One child folder and 100,000 items
+/// each stay under the per-read `inventory.rows` bound - the item read answers
+/// exactly its cap - and their sum is over the 100,000 rows one reply may carry.
+/// This is the only test that crosses the `GETFOLDERCONTENT` guard: the test
+/// above goes through `GETMULTIPLEFOLDERSCONTENT`, which never calls this
+/// handler, so removing this handler's `reply_rows` leaves the suite green. The
+/// child folder is written by raw SQL because `seed_folder` writes root-level
+/// folders, and the items by one statement, as the bound is about the reply.
+#[tokio::test]
+async fn a_folder_content_reply_past_the_row_bound_is_refused() {
+    let (http, pool, dir) = open().await;
+    let principal = "11111111-1111-4111-8111-111111111111";
+    let parent = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let child = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    seed_folder(&pool, parent, "Parent", 8, 1, principal).await;
+    sqlx::query(
+        "insert into inventoryfolders (folderName, type, version, folderID, agentID, parentFolderID)
+         values ('Child', 8, 1, ?, ?, ?)",
+    )
+    .bind(child)
+    .bind(principal)
+    .bind(parent)
+    .execute(pool.sqlite().expect("a SQLite pool"))
+    .await
+    .unwrap();
+    sqlx::query(
+        "with recursive numbered(n) as (
+             select 1 union all select n + 1 from numbered where n < 100000
+         )
+         insert into inventoryitems (assetID, assetType, inventoryName, inventoryDescription,
+             inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID,
+             inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType,
+             creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID,
+             inventoryGroupPermissions, experienceID)
+         select '2a4880b6-b7a3-690a-2049-bfbe38eafb9f', 1, 'bulk', '', 0, 0, 0,
+             '2a4880b6-b7a3-690a-2049-bfbe38eafb9f', 0, 0, 0, 0, 1700000000,
+             '00000000-0000-0000-0000-000000000000', 0, 0,
+             printf('11111111-2222-4222-8222-%012d', n),
+             ?, ?, 0, '00000000-0000-0000-0000-000000000000'
+         from numbered",
+    )
+    .bind(parent)
+    .bind(principal)
+    .execute(pool.sqlite().expect("a SQLite pool"))
+    .await
+    .unwrap();
+    let router = http.clone().into_router();
+    let response = router
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=GETFOLDERCONTENT&PRINCIPAL={principal}&FOLDER={parent}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        ferroan_services::inventory::FAILURE_XML,
+        "the GETFOLDERCONTENT reply-row bound answers the Failure document"
+    );
+    assert!(
+        refused(ferroan_diag::INVENTORY_REPLY_ROWS),
+        "inventory.reply-rows reported the refusal, and not inventory.rows"
+    );
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
 /// `http.query-bytes`: a request body past the cap is refused before the
 /// handler reads a field of it. The pin's handler has no cap and answers
 /// Failure for a body it cannot parse, so this bound is Ferroan's own and
