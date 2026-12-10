@@ -1335,7 +1335,7 @@ mod tests {
             assert_eq!(
                 sky.cloud_scale.to_bits(),
                 port,
-                "{text}: {what}, and the pin answers {pin:#010x} — the divergence                  D177 records"
+                "{text}: {what}, and the pin answers {pin:#010x} — the divergence D177 records"
             );
         }
     }

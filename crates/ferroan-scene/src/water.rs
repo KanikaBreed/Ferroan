@@ -340,7 +340,7 @@ mod tests {
             assert_eq!(
                 water.blur_multiplier.to_bits(),
                 port,
-                "{text}: the port answers this and the pin answers {pin:#010x}, which                  is the divergence D177 records"
+                "{text}: the port answers this and the pin answers {pin:#010x}, which is the divergence D177 records"
             );
         }
     }
