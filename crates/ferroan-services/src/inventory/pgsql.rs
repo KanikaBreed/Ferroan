@@ -281,7 +281,7 @@ fn plan_exact(
     fields: &[&str],
     vals: &[&str],
 ) -> Result<Option<Vec<&'static str>>, StoreError> {
-    let Some(resolved) = plan(columns, fields, vals)? else {
+    let Some(resolved) = plan(Backend::Postgres, columns, fields, vals)? else {
         return Ok(None);
     };
     for (field, column) in fields.iter().zip(resolved.iter()) {
