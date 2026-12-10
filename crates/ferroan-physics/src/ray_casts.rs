@@ -1384,4 +1384,58 @@ mod tests {
             "QueryFilter.Default"
         );
     }
+
+    /// `RaycastActor`'s kind derivation (`JoltScene.cs` 2303–2307:
+    /// `prim.IsPhysical ? physical : nonphysical`, then `Phantom` and
+    /// `IsVolumeDtc`) in the direction no recording walks — the part's three
+    /// booleans to the `RayFilterFlags` bits — against the pin's literals
+    /// (`PhysicsScene.cs` 51–54: `nonphysical = 0x08`, `physical = 0x10`,
+    /// `phantom = 0x20`, `volumedtc = 0x40`) written here as literals and not as
+    /// the four constants `kind_bits` ORs in. The literals pin the constants'
+    /// values too, so one table covers a mis-mapped branch and a
+    /// mis-transcribed bit. The test above cannot see this pair: `to_query_filter`
+    /// asks `FILTER_LSL_PHANTOM`'s two bits together (158–160), so both reaching
+    /// the sensor layer leaves which constant is 0x20 and which 0x40 unpinned
+    /// there.
+    ///
+    /// All eight combinations, because two of the four branches are invisible to
+    /// every recording. The only recorded casts that carry a filter are
+    /// `ray-budgets`' 27 — `cut-ray`, `landing-ray` and `rez-ray` carry none —
+    /// and their six distinct values, `0000`, `0002`, `0008`, `4008`, `4010` and
+    /// `401E`, set neither `phantom` nor `volumedtc`; no `shape` line in any
+    /// fixture names a volume-detect or sensor field; and the one part recorded
+    /// as phantom (`landing-ray.txt` 14, `shape 7312 … physical 1 phantom 1`) is
+    /// named nowhere else in that file and its fixture's casts carry no filter, so
+    /// nothing compares its kind bits against a flag set. Nor does the one Rust
+    /// test that builds a phantom part:
+    /// `a_delinked_part_keeps_the_kind_it_was_placed_with` (`native.rs`) casts
+    /// under `FILTER_NONPHYSICAL` and `FILTER_PHYSICAL`, neither of the two bits,
+    /// so a swap leaves it answering the same. Measured both ways: with this
+    /// table absent the crate's whole suite came back green on the swap — 320
+    /// passed and 0 failed, as it did unmutated — and with it present the swap
+    /// turns this test alone red, 320 passed and 1 failed over two targets with
+    /// this the only named failure, and transposing `physical` with
+    /// `nonphysical` in the ternary turns it red too. The row whose callers set
+    /// those flags records it end to end.
+    #[test]
+    fn every_part_flag_reaches_the_kind_bit_the_pin_maps_it_to() {
+        use super::kind_bits;
+        // The pin's four bits and their eight combinations, written as the
+        // literals the pin gives them and not as the four constants `kind_bits`
+        // ORs in: an expectation taken from the implementation could not fail on
+        // a mis-mapped branch.
+        let cases: [(bool, bool, bool, u32, &str); 8] = [
+            (false, false, false, 0x08, "nonphysical"),
+            (true, false, false, 0x10, "physical"),
+            (false, true, false, 0x28, "nonphysical, phantom"),
+            (true, true, false, 0x30, "physical, phantom"),
+            (false, false, true, 0x48, "nonphysical, volumedtc"),
+            (true, false, true, 0x50, "physical, volumedtc"),
+            (false, true, true, 0x68, "nonphysical, phantom, volumedtc"),
+            (true, true, true, 0x70, "physical, phantom, volumedtc"),
+        ];
+        for (physical, phantom, volume_detect, want, name) in cases {
+            assert_eq!(kind_bits(physical, phantom, volume_detect), want, "{name}");
+        }
+    }
 }
