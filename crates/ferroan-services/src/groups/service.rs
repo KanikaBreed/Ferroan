@@ -374,11 +374,14 @@ impl GroupsService {
             visible = retain_visible(visible)?;
         }
 
-        // `ToLookup(r => r.PrincipalID, StringComparer.OrdinalIgnoreCase)`.
+        // `ToLookup(r => r.PrincipalID, StringComparer.OrdinalIgnoreCase)`, whose
+        // key is `id_key` below and not Rust's Unicode `to_lowercase`: the two
+        // disagree on a principal id outside ASCII, and the pin's comparer does
+        // not fold the pairs Unicode folding would merge.
         let mut held_by: BTreeMap<String, Vec<RoleMembershipData>> = BTreeMap::new();
         for entry in self.store.retrieve_roles_members(group_id).await? {
             held_by
-                .entry(entry.principal_id.to_lowercase())
+                .entry(id_key(&entry.principal_id))
                 .or_default()
                 .push(entry);
         }
@@ -386,15 +389,13 @@ impl GroupsService {
         let ids: Vec<String> = members.iter().map(|row| row.principal_id.clone()).collect();
         let mut grid_users: BTreeMap<String, GridUser> = BTreeMap::new();
         for user in self.griduser.get_many(&ids).await? {
-            grid_users
-                .entry(user.user_id.to_lowercase())
-                .or_insert(user);
+            grid_users.entry(id_key(&user.user_id)).or_insert(user);
         }
 
         let mut out = Vec::with_capacity(members.len());
         for row in &members {
             let held: Vec<RoleMembershipData> = held_by
-                .get(&row.principal_id.to_lowercase())
+                .get(&id_key(&row.principal_id))
                 .cloned()
                 .unwrap_or_default();
 
@@ -429,7 +430,7 @@ impl GroupsService {
                 .get("ListInProfile")
                 .is_some_and(|value| value == "1");
 
-            if let Some(user) = grid_users.get(&row.principal_id.to_lowercase()) {
+            if let Some(user) = grid_users.get(&id_key(&row.principal_id)) {
                 record.online_status = online_status(user)?;
             }
 
@@ -816,10 +817,37 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-/// `GroupsService.SamePrincipal` (383): ids compare as the stores' text columns
-/// do, without regard to case.
+/// `GroupsService.SamePrincipal` (383): `string.Equals(a, b,
+/// StringComparison.OrdinalIgnoreCase)`, ids comparing as the stores' text
+/// columns do without regard to case.
+///
+/// ASCII folding is the nearest rule that needs no case table, and the one the
+/// rest of this crate uses (`connector.rs` 137, `library.rs` 784 and
+/// `asset/fsfiles.rs` 465 among them). It is not the comparer, and neither is
+/// Unicode folding: measured under .NET 10.0.114, `OrdinalIgnoreCase` answers
+/// **false** for `("K", U+212A)` and for (`U+00DF`, `U+1E9E`) — the pairs
+/// `to_lowercase` merges — **false** for `("I", U+0131)` and for (`U+212A`,
+/// `U+004B`), so the dotless i and the Kelvin sign fold to nothing, and **true**
+/// only for (`U+00E5`, `U+00C5`), whose invariant uppercases coincide. Every id
+/// the service writes is a 36-character dashed UUID, where the two rules and
+/// the comparer agree; `PrincipalID` is a `varchar(255)` and SQLite enforces no
+/// length, so a row written by the C# service, an import or a direct write can
+/// hold other text and land there. `docs/found/Q33d.md` records the measurement.
 fn same_principal(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
+}
+
+/// The key `group_members`' two lookups group by, and the same rule
+/// `same_principal` answers with, so that one column is folded by one rule. The
+/// pin groups `RetrieveRolesMembers` with `StringComparer.OrdinalIgnoreCase`
+/// (332-333) and looks each membership's own `PrincipalID` up in that grouping
+/// (341), and keys its grid users the same way (335-337). Unicode `to_lowercase`
+/// was the other rule and merged `("K", U+212A)` into one key, which the
+/// comparer answers false for; `id_key` is the ASCII fold `same_principal`
+/// already used, so the visibility test at 329 and the two lookups cannot
+/// disagree about one id.
+fn id_key(text: &str) -> String {
+    text.to_ascii_lowercase()
 }
 
 /// A store count into the C# `int` its record field is. `Convert.ToInt32`
@@ -980,5 +1008,65 @@ mod tests {
     fn a_count_past_an_int_is_refused() {
         assert_eq!(count(2_147_483_647).ok(), Some(i32::MAX));
         assert!(count(2_147_483_648).is_err());
+    }
+
+    /// One case rule over one column. `group_members` compares the requester
+    /// with each member through `same_principal` (`GroupsService.cs` 329) and
+    /// groups the role memberships and the grid users through `id_key`
+    /// (332-341), so the two must fold the same way or a visibility test and a
+    /// lookup can disagree about one id.
+    ///
+    /// The `pin` column is what a scratch probe measured under .NET 10.0.114
+    /// with `StringComparison.OrdinalIgnoreCase` and
+    /// `StringComparer.OrdinalIgnoreCase`: thirteen of the nineteen pairs it ran,
+    /// plus two ASCII pairs it did not need. Both rules agree with each other on
+    /// every one of them, and they answer as the comparer does on fourteen of
+    /// the fifteen. The exception is (`U+00E5`, `U+00C5`), which ASCII folding
+    /// does not fold; the loop skips the comparer for that pair alone, and
+    /// `docs/found/Q33d.md` records the measurement and why the divergence is
+    /// not reproduced. Restoring `to_lowercase` in `id_key` turns this red on
+    /// the first pair, `the two rules disagree on "K" vs "U+212A"`.
+    ///
+    /// This test pins `id_key`'s rule, not the four call sites: a site restored
+    /// to Unicode `to_lowercase` still compiles and still passes here, which is
+    /// why the mutation for it is recorded as green, and the recorded replay
+    /// cannot show it either, because all 96,929 bytes of
+    /// `fixtures/groups/service.json` are ASCII.
+    #[test]
+    fn one_case_rule_folds_the_comparison_and_both_lookup_keys() {
+        for (a, b, pin) in [
+            ("K", "\u{212a}", false),
+            ("\u{00df}", "\u{1e9e}", false),
+            ("ss", "\u{1e9e}", false),
+            ("I", "\u{0131}", false),
+            ("i", "\u{0131}", false),
+            ("k", "\u{212a}", false),
+            ("s", "\u{017f}", false),
+            ("fi", "\u{fb01}", false),
+            ("\u{0130}", "i", false),
+            ("i", "\u{0130}", false),
+            ("A", "\u{00c5}", false),
+            ("\u{00e5}", "\u{00c5}", true),
+            ("x", "X", true),
+            ("ABC-def", "abc-DEF", true),
+            (
+                "00000000-0000-0000-0000-00000000000A",
+                "00000000-0000-0000-0000-00000000000a",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                same_principal(a, b),
+                id_key(a) == id_key(b),
+                "the two rules disagree on {a:?} vs {b:?}"
+            );
+            if (a, b) != ("\u{00e5}", "\u{00c5}") {
+                assert_eq!(
+                    same_principal(a, b),
+                    pin,
+                    "{a:?} vs {b:?} does not answer as the comparer does"
+                );
+            }
+        }
     }
 }
