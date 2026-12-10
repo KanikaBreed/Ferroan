@@ -69,12 +69,15 @@ fn test_routing() -> StartRouting {
 }
 
 /// Every say that reaches the sink until `count` have, then the settle
-/// window, which must add nothing.
+/// window, which must add no say and no fault: each say is handed over once.
+/// A ran-event trace (P4.6) may ride in anywhere — this test carries the
+/// says, and the trace is the timer run's and the region trace's comparison.
 fn says_then_settle(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
     let mut says = Vec::new();
     while says.len() < count {
         match notes.recv_timeout(WAIT) {
             Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Ran(_)) => {}
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
             Ok(RegionNote::Killed { message }) => {
                 panic!("the session was killed: {message}")
@@ -82,8 +85,16 @@ fn says_then_settle(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> 
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
         }
     }
-    if let Ok(note) = notes.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    let until = Instant::now() + SETTLE;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match notes.recv_timeout(left) {
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break;
+            }
+        }
     }
     says
 }
