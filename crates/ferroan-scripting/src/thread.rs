@@ -1688,7 +1688,7 @@ impl ScriptThread {
     }
 
     /// Puts `gate`'s master switch in front of every `os*` name the scripts
-    /// on this thread call from now on (Q418, D161). While
+    /// on this thread call from now on (Q418, D166). While
     /// `AllowOSFunctions` is false ([`OsslGate::check`] refuses), a call of
     /// an `os*` name that no row has bound yet kills the script with the
     /// gate's exact text, the pin's `TerminateWithError` stop, through the

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The OSSL and `iw*` routing (Q418, D161).
+//! The OSSL and `iw*` routing (Q418, D166).
 //!
 //! The pinned SLua engine is built with `slua-patch/`: the generated
 //! declarations of every `os*` and `iw*` signature Phlox compiles at the pin,
@@ -15,8 +15,8 @@
 //! The recordings are `fixtures/script-oracle/ossl.txt`, written by
 //! `tools/script-oracle` from a real Phlox engine on the pin: the gate's
 //! stop, Phlox's own unimplemented function (`iwRezPrim`), and which small
-//! sources the pin's compiler accepts. `ossl-digest.txt` is that file's
-//! SHA-256.
+//! sources the pin's compiler accepts. `ossl.sha256` is that file's SHA-256,
+//! the per-set digest the oracle tool writes beside every recording (Q432).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -417,7 +417,7 @@ fn the_tables_hold_full_names_apart() {
     assert_eq!(say, said("apart"));
 }
 
-/// The compiler picks `osSlerp`'s form by argument types (D161's rule):
+/// The compiler picks `osSlerp`'s form by argument types (D166's rule):
 /// vectors reach the vector form and its vector answer, an integer amount
 /// widens to the float, and rotations reach the rotation form. The
 /// placeholder answers each form's zero, so the said text shows which form
@@ -544,11 +544,11 @@ fn hex_decode(text: &str) -> Vec<u8> {
 /// `ossl.txt` by section, after checking its digest, the pin and the engine.
 fn recording() -> BTreeMap<String, Section> {
     let text = include_str!("../../../fixtures/script-oracle/ossl.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/ossl-digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/ossl.sha256");
     assert_eq!(
         digest.trim(),
         sha256_hex(text.as_bytes()),
-        "ossl-digest.txt is not the digest of ossl.txt"
+        "ossl.sha256 is not the digest of ossl.txt"
     );
     let mut sections: BTreeMap<String, Section> = BTreeMap::new();
     let mut current: Option<String> = None;
@@ -679,7 +679,7 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
 fn the_compile_cases_match_the_phlox_recording() {
     let recording = recording();
     let section = &recording["compile"];
-    let listed = include_str!("../../../fixtures/script-oracle/ossl-compile.txt");
+    let listed = include_str!("../../../fixtures/script-oracle/ossl-cases.txt");
     let bodies: Vec<(&str, &str)> = listed
         .lines()
         .map(|line| line.split_once('\t').expect("a compile line has a tab"))
@@ -687,7 +687,7 @@ fn the_compile_cases_match_the_phlox_recording() {
     assert_eq!(
         bodies.len(),
         section.cases.len(),
-        "ossl-compile.txt and ossl.txt disagree"
+        "ossl-cases.txt and ossl.txt disagree"
     );
     assert!(section.cases.iter().any(|(_, compiled)| *compiled));
     assert!(section.cases.iter().any(|(_, compiled)| !*compiled));

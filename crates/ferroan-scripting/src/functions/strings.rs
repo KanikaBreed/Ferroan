@@ -63,10 +63,10 @@
 //! The shim (`executor.cpp`) registers these on the engine's `ll` table under
 //! the name the LSL compiler imports, and on the `iw` table (D124) under both
 //! the cut name SLua scripts call (`iw.ReverseString`) and the full name the
-//! patched LSL compiler imports (`iw.iwReverseString`, D161).
+//! patched LSL compiler imports (`iw.iwReverseString`, D166).
 //! `iwSubStringIndex` and `llSubStringIndex` share one entry, which
 //! dispatches on arity. The four `iw` declarations are among the `iw*`
-//! signatures D161's patch adds to the engine's builtins file.
+//! signatures D166's patch adds to the engine's builtins file.
 //!
 //! The C entry the shim calls (`ferroan_pure_call`) is in the executor
 //! module, the crate's D123 boundary; every function here is safe Rust.
