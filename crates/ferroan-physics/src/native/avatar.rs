@@ -1288,6 +1288,29 @@ mod tests {
     fn apply_pushes_matches_the_recording() {
         let text = include_str!("../../../../fixtures/jolt-record/avatar-pushes.txt");
         let (dt, runs) = parse_pushes(text);
+        // The replay is pure arithmetic, so the capture's provenance is tied
+        // to the pinned deterministic joltc the way the sibling avatar
+        // recordings tie theirs (run_avatar_recording's baseline line).
+        let field = |key: &str| -> String {
+            let prefix = format!("{key} ");
+            text.lines()
+                .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+                .unwrap_or_else(|| panic!("the fixture's {key} line"))
+        };
+        assert_eq!(field("scenario"), "avatar-pushes");
+        assert_eq!(field("channel"), "backend");
+        assert_eq!(
+            field("baseline"),
+            "det-886e0886-linux-x64",
+            "the capture's pinned joltc anchor"
+        );
+        assert_eq!(
+            field("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the capture ran the pinned native file"
+        );
+        assert_eq!(field("native_origin"), "Rebuilt");
+        assert_eq!(field("native_rid"), "linux-x64");
         assert!(dt > 0.0, "the recording's step length");
         assert_eq!(runs.len(), 3, "the cap, zero and NaN runs");
         let vectors: usize = runs.iter().map(|run| run.vectors.len()).sum();
