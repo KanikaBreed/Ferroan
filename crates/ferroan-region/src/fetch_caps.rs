@@ -1292,6 +1292,18 @@ fn parse_range(header: Option<&str>) -> Option<(i32, i32)> {
     if end > 0 { Some((start, end)) } else { None }
 }
 
+/// Serialises the two tests that share the process-global
+/// `region.agent-uploads` counter: `tests::one_agent_cannot_fill_every_upload_path`
+/// asserts its own refusal is that counter's exact delta, while `caps_fuzz`'s
+/// corpus offers, fresh offers and refused pairs raise the same counter by
+/// design (a full agent is covered refusal coverage). Cargo runs one binary's
+/// tests on parallel threads, and a process-global counter is only sound for
+/// a delta assertion while no concurrent test raises the same id — without
+/// this lock a fuzz refusal landing in the delta window fails the assertion
+/// (seen once in this branch's `cargo xtask check`: left 6, right 5).
+#[cfg(test)]
+static AGENT_UPLOAD_PROOF: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2287,6 +2299,14 @@ mod tests {
             .await
             .unwrap();
         let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        // The exact-delta assertion below is sound only while no concurrent
+        // test raises `region.agent-uploads`; caps_fuzz holds this lock for
+        // its whole run (see the lock's comment). The lock is taken after
+        // the test's only await point, so the guard is never held across
+        // one; everything from here to the end of the test is synchronous.
+        let _proof = super::AGENT_UPLOAD_PROOF
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -3180,6 +3200,14 @@ mod caps_fuzz {
 
     #[test]
     fn the_caps_body_handlers_survive_seeded_fuzzing() {
+        // Hold the agent-upload proof lock for the whole run: the corpus
+        // offers, the fresh offers and the refused pairs raise the
+        // process-global `region.agent-uploads` counter by design, and
+        // `tests::one_agent_cannot_fill_every_upload_path` asserts its own
+        // refusal is that counter's exact delta.
+        let _proof = super::AGENT_UPLOAD_PROOF
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
