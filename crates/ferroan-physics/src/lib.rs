@@ -126,6 +126,8 @@ mod physics_enabled;
 #[cfg(test)]
 mod pose;
 mod prim_rings;
+mod ray_budget;
+mod ray_casts;
 mod rez_ray;
 mod sculpt;
 mod sensor_query;
@@ -221,6 +223,17 @@ pub use physics_enabled::{
 };
 pub use prim_rings::{
     CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
+};
+pub use ray_budget::{
+    BudgetCounters, RayBudgetConfig, RayBudgetReport, RayBudgets, RayCapacityStats, RayCastBudget,
+    RayCastStatus, RayClock, RayTimeExceeded, SystemClock, allowed_ticks, budget_ms, ticks_to_ms,
+};
+pub use ray_casts::{
+    FILTER_AGENT, FILTER_ALL, FILTER_ALL_BUT_LAND, FILTER_ALL_PRIMS, FILTER_BACK_FACE_CULL,
+    FILTER_CLOSEST_AND_BACK_CULL, FILTER_CLOSEST_HIT, FILTER_CONTACTS_UNIMPORTANT, FILTER_LAND,
+    FILTER_LSL_PHANTOM, FILTER_NONPHYSICAL, FILTER_PHANTOM, FILTER_PHYSICAL,
+    FILTER_PRIMS_NON_PHANTOM, FILTER_PRIMS_NON_PHANTOM_AGENTS, FILTER_VOLUME_DTC, FILTER_WATER,
+    PrimActor, ScriptRayCast, WorldCast, WorldHit, budget_for, kind_bits, to_query_filter,
 };
 pub use rez_ray::{REZ_FILTER_BITS, REZ_HIT_COUNT, RezHit, rez_block, rez_placement};
 pub use sculpt::{

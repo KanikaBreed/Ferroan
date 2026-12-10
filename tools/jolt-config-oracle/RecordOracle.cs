@@ -62,6 +62,11 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes float-on-water.txt: the real compiled
+// SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
+// run and a called run that must be bit-identical, submerged and not
+// submerged at their own SetWaterLevel, and the probes that pin the no-op
+// setter (FloatOnWaterOracle.cs).
 // It also writes avatar-stand.txt, avatar-walk.txt and
 // avatar-stand-up-inside.txt (Q394): the harness scenarios of those names at
 // physics rate 0, the character's per-heartbeat state, the query marker's
@@ -232,6 +237,8 @@ static partial class RecordOracle
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
         manifest.Append("hull-fallback").Append('\n');
+        manifest.Append("float-on-water").Append('\n');
+        manifest.Append("ray-budgets").Append('\n');
         manifest.Append("avatar-stand").Append('\n');
         manifest.Append("avatar-walk").Append('\n');
         manifest.Append("avatar-stand-up-inside").Append('\n');
@@ -346,6 +353,12 @@ static partial class RecordOracle
         string hullFallback = HullFallbackText();
         RejectMachinePaths(hullFallback, reference);
         File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
+        string floatOnWater = FloatOnWaterText();
+        RejectMachinePaths(floatOnWater, reference);
+        File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
+        string rayBudgets = RayBudgetsText();
+        RejectMachinePaths(rayBudgets, reference);
+        File.WriteAllText(Path.Combine(directory, "ray-budgets.txt"), rayBudgets);
         string avatarStand = AvatarStandText();
         RejectMachinePaths(avatarStand, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-stand.txt"), avatarStand);
