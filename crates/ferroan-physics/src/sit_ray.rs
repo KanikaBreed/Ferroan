@@ -35,8 +35,6 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltSitAvatar.cs (39-348)
-//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs (`RaycastActor`
-//     2293-2337, `SitAvatar` 2345-2354)
 //   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs
 //     (`SitAvatarCallback` 39, `RayFilterFlags` 45-72, `ContactResult` 80-86)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (`PhysicsSit`
@@ -48,7 +46,7 @@
 // is `ray_casts.rs`'s port of `JoltScene.cs`. Both form part of Ferroan's
 // MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
-// SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause
 
 //! The untargeted sit ray and its callback statuses (P3.25).
 //!
