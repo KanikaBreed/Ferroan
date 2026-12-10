@@ -24,6 +24,7 @@
 //! sleep and wakes it.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
@@ -3294,23 +3295,31 @@ pub(crate) const SCENE_KIND_VECTOR: c_int = 5;
 pub(crate) const SCENE_KIND_QUATERNION: c_int = 6;
 pub(crate) const SCENE_KIND_LIST: c_int = 7;
 
-/// The heap blocks [`ferroan_scene_call`] has handed the shim and the shim
-/// has not freed yet. The shim frees every block it is handed — after the
-/// push copied its bytes and on the VM's refusal of the push both (the
-/// guard in `scene_invoke`) — so the count returns to its baseline after
-/// every call, and a refused push that leaks its block is what a test sees.
-/// The two ends run on the script thread; the run's reply channel is what
-/// orders a test's reading after its own runs.
-static SCENE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+// The heap blocks this thread's [`ferroan_scene_call`] has handed the shim
+// and the shim has not freed yet, counted on the calling thread: both ends
+// of a block run on the script thread — the entry writes the block where it
+// answers, and the shim frees it after its push copied its bytes, on the
+// push's success and on the VM's refusal of the push both (the guard in
+// `scene_invoke`) — so the count is the thread's own and returns to its
+// baseline after every call made on it, and a refused push that leaks its
+// block is what a test sees. Per-thread and not process-global because
+// cargo test runs this crate's tests on parallel threads: a global count
+// lets one test's in-flight block trip another test's baseline reading,
+// and the bridge's one-call-in-flight rule gives each script thread at
+// most one block anyway.
+thread_local! {
+    static SCENE_BLOCKS_IN_FLIGHT: Cell<u64> = const { Cell::new(0) };
+}
 
-/// Test-only: the blocks handed to the shim and not yet freed, as
-/// [`pure_blocks_in_flight`] is for the pure path. Other tests' script
-/// threads can be mid-call when this is read, so a leak test compares the
-/// count over many calls, where one leaked block per call outweighs any
-/// transient in-flight block.
+/// Test-only: the blocks this thread handed to the shim and not yet freed,
+/// as [`pure_blocks_in_flight`] is for the pure path. The count is the
+/// reading thread's own, so a test running in parallel with another's scene
+/// call does not see the other's in-flight blocks; a leak test still
+/// compares the count over many calls, where one leaked block per call
+/// outweighs any transient in-flight block on the thread.
 #[cfg(test)]
 pub(crate) fn scene_blocks_in_flight() -> u64 {
-    SCENE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+    SCENE_BLOCKS_IN_FLIGHT.with(|count| count.get())
 }
 
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
@@ -3642,7 +3651,7 @@ fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_i
         (*result).text_len = block.len();
         (*result).text_cap = block.capacity();
     }
-    SCENE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
     status
 }
 
@@ -3739,7 +3748,7 @@ fn write_scene_list(
     unsafe {
         (*result).list = Box::into_raw(Box::new(list));
     }
-    SCENE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
     SCENE_LIST
 }
 
@@ -3773,7 +3782,7 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
             slot.text_ptr = ptr::null_mut();
             slot.text_len = 0;
             slot.text_cap = 0;
-            SCENE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
         if !slot.list.is_null() {
             let list = Box::from_raw(slot.list);
@@ -3788,7 +3797,7 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
                 list.strings_cap,
             ));
             slot.list = ptr::null_mut();
-            SCENE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
     }
 }
