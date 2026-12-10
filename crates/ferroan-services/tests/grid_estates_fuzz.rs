@@ -32,14 +32,20 @@
 //! `experience_service.rs`), not here.
 //!
 //! The reference is Tranquillity at the pin in `docs/REFERENCES.md`,
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The bounds these loops hold are
-//! the ones `docs/LIMITS.md` publishes for `regions.*`, `estate.list-rows`,
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Five bounds are the ones these
+//! loops hold: `regions.fields`, `regions.row-bytes`, `estate.list-rows`,
 //! `estate.text-bytes` and `http.query-bytes`, each written out as a constant
-//! here and crossed by a fuzzed input one row or one byte past the cap. Two
-//! published bounds are not crossed: `experience.list-rows`, which this file's
-//! pool refuses every store call before it can reach, and `regions.results`,
-//! which no fuzzed input grows to 1,024 rows and which `regions_null_bounds.rs`
-//! 66–78 refuses one row past.
+//! here and crossed by a fuzzed input one row or one byte past the cap.
+//! `http.query-bytes` is the one bound the product also publishes as a constant,
+//! `MAX_QUERY_BYTES`, so the bodies are sized from the published figure and one
+//! comparison asserts the two agree: a cap raised in the product fails that
+//! comparison instead of moving the input with it. Three published bounds are
+//! not crossed, and the record says so in each one's own row:
+//! `regions.results` and `regions.null-regions`, which no fuzzed input grows to
+//! 1,024 rows or 4,096 distinct ids and which `regions_null_bounds.rs` 66–78
+//! and `src/regions/tests.rs` 679–703 refuse one past, and
+//! `experience.list-rows`, which this file's pool refuses every store call
+//! before it can reach.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -909,9 +915,7 @@ async fn the_null_regions_provider_survives_fuzzed_rows_and_patterns() {
         // A local instance hands its flag lists to the process instance, and
         // there is none yet in this pass: the pin's NullReferenceException.
         assert!(matches!(
-            store
-                .get_flagged(RegionFlag::RegionOnline, Uuid::nil())
-                .await,
+            timeout(store.get_flagged(RegionFlag::RegionOnline, Uuid::nil())).await,
             Err(RegionStoreError::NoNullInstance)
         ));
 
@@ -923,7 +927,7 @@ async fn the_null_regions_provider_survives_fuzzed_rows_and_patterns() {
                 .unwrap_or(true);
             if deleted {
                 deletes += 1;
-                let after = store.get_by_id(victim.region_id(), Uuid::nil()).await;
+                let after = timeout(store.get_by_id(victim.region_id(), Uuid::nil())).await;
                 assert!(
                     after.unwrap().is_none(),
                     "a deleted region is still retrievable"
@@ -945,12 +949,20 @@ async fn the_null_regions_provider_survives_fuzzed_rows_and_patterns() {
     assert!(deletes > 0, "no delete ever removed a row");
 
     // The name-pattern bound, directed: the loop's patterns are short, and the
-    // bound is on the pattern itself, one byte each side of the cap.
+    // bound is on the pattern itself, one byte each side of the cap. The at-cap
+    // pattern must answer, and a refusal there would be an off-by-one that
+    // refuses the cap itself; the Null provider answers null when nothing
+    // matches, which is the pin's answer at `NullRegionData.cs` 131–134.
     let exact = "p".repeat(REGIONS_ROW_BYTES);
-    let _ = assert_regions_result(
-        timeout(store.get_by_name(&exact, Uuid::nil())).await,
-        &["regions.row-bytes"],
-    );
+    match timeout(store.get_by_name(&exact, Uuid::nil())).await {
+        Ok(Some(matches)) => assert!(
+            matches.len() <= REGIONS_RESULTS,
+            "a pattern at the bound answered {} rows past regions.results",
+            matches.len()
+        ),
+        Ok(None) => {}
+        Err(other) => panic!("a pattern at the bound was refused: {other:?}"),
+    }
     let over = "p".repeat(REGIONS_ROW_BYTES + 1);
     match timeout(store.get_by_name(&over, Uuid::nil())).await {
         Err(RegionStoreError::Limit(limit)) => {
@@ -1069,12 +1081,11 @@ async fn estate_pool() -> (Pool, ferroan_testkit::TempDir) {
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/EstateStore.db");
     std::fs::copy(&source, &path).unwrap();
-    let pool = ferroan_db::open_sqlite_file(&path, &["EstateStore"])
+    let pool = timeout(ferroan_db::open_sqlite_file(&path, &["EstateStore"]))
         .await
         .unwrap();
     for table in ESTATE_TABLES {
-        sqlx::query(&format!("DELETE FROM {table}"))
-            .execute(pool.sqlite().unwrap())
+        timeout(sqlx::query(&format!("DELETE FROM {table}")).execute(pool.sqlite().unwrap()))
             .await
             .unwrap();
     }
@@ -1098,7 +1109,7 @@ async fn check_estate_response(router: &Router, request: Request<Body>) -> Statu
         .contains(&status),
         "an estate request answered {status}"
     );
-    let bytes = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+    let bytes = timeout(to_bytes(response.into_body(), MAX_REPLY_BYTES))
         .await
         .unwrap_or_else(|error| panic!("an estate reply could not be read: {error}"));
     match status {
@@ -1186,6 +1197,10 @@ async fn the_estate_http_survives_fuzzed_requests() {
         counts[0] > 0,
         "no fuzzed estate request reached the 200 answer; the loop proves nothing"
     );
+    assert!(
+        counts[1] > 0,
+        "no fuzzed estate request reached the 404 answer; the loop proves nothing"
+    );
 
     // The thrown path, directed: the loop's odds of a form the constructor
     // refuses are thin, and the 500 is an answer the fuzz must survive too.
@@ -1254,22 +1269,20 @@ async fn the_estate_http_survives_fuzzed_requests() {
     // everything. SQLite's settings write updates a row, so the estate is
     // created the way the pin creates one, through a region load.
     let region = Uuid::from_u128(0x0578_0000_0000_00e0_0578);
-    let mut es = http
-        .service()
-        .load_by_region(region, true)
+    let mut es = timeout(http.service().load_by_region(region, true))
         .await
         .unwrap()
         .expect("a created estate");
     es.estate_name = "Fuzz Estate".to_string();
-    http.service().store_settings(&es).await.unwrap();
+    timeout(http.service().store_settings(&es)).await.unwrap();
     let request = Request::builder()
         .method("GET")
         .uri("/estates/?name=Fuzz%20Estate")
         .body(Body::empty())
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
+    let response = timeout(router.clone().oneshot(request)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+    let bytes = timeout(to_bytes(response.into_body(), MAX_REPLY_BYTES))
         .await
         .unwrap();
     let text = String::from_utf8_lossy(&bytes);
@@ -1317,9 +1330,9 @@ async fn the_estate_http_survives_fuzzed_requests() {
         .uri(format!("/estates/estate?eid={}", es.estate_id))
         .body(Body::empty())
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
+    let response = timeout(router.clone().oneshot(request)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let read_back = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+    let read_back = timeout(to_bytes(response.into_body(), MAX_REPLY_BYTES))
         .await
         .unwrap();
     // The name element and not the whole document: every key of the estate's
@@ -1348,12 +1361,14 @@ async fn the_estate_http_survives_fuzzed_requests() {
     // makes is bounded, so a cell past the cap can only come from behind the
     // service's back, which is what the read's measure query is for.
     let oversize_name = "L".repeat(ESTATE_TEXT_BYTES + 1);
-    sqlx::query("update estate_settings set EstateName = ?1 where EstateID = ?2")
-        .bind(&oversize_name)
-        .bind(es.estate_id.to_string())
-        .execute(&direct)
-        .await
-        .unwrap();
+    timeout(
+        sqlx::query("update estate_settings set EstateName = ?1 where EstateID = ?2")
+            .bind(&oversize_name)
+            .bind(es.estate_id.to_string())
+            .execute(&direct),
+    )
+    .await
+    .unwrap();
     let request = Request::builder()
         .method("GET")
         .uri(format!("/estates/estate?eid={}", es.estate_id))
@@ -1368,7 +1383,7 @@ async fn the_estate_http_survives_fuzzed_requests() {
     // The direct handle and the service's pool both close before the folder
     // check, as docs/TESTING.md's scratch-space rules require.
     drop(direct);
-    http.closer().close().await;
+    timeout(http.closer().close()).await;
     dir.assert_removed();
 }
 
@@ -1397,10 +1412,10 @@ async fn the_experience_http_survives_fuzzed_bodies() {
     // A zero-byte file is an empty SQLite database; the store never reaches
     // it, because `ExperienceStore` is MySQL only and refuses before any SQL.
     std::fs::write(&path, []).unwrap();
-    let pool = Pool::connect(
+    let pool = timeout(Pool::connect(
         Backend::Sqlite,
         &format!("Data Source={};Version=3", path.display()),
-    )
+    ))
     .await
     .unwrap();
     let http = ExperienceHttp::new(ExperienceService::new(ExperienceStore::new(pool)), false);
@@ -1457,7 +1472,7 @@ async fn the_experience_http_survives_fuzzed_bodies() {
             continue;
         }
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/xml");
-        let bytes = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+        let bytes = timeout(to_bytes(response.into_body(), MAX_REPLY_BYTES))
             .await
             .unwrap_or_else(|error| panic!("an experience reply could not be read: {error}"));
         assert!(
@@ -1470,6 +1485,10 @@ async fn the_experience_http_survives_fuzzed_bodies() {
     assert!(
         answered > 0,
         "no fuzzed Experience body was ever answered; the loop proves nothing"
+    );
+    assert!(
+        refused > 0,
+        "no fuzzed Experience body was ever refused past the bound; the loop proves nothing"
     );
 
     // The body bound, both sides. The published figure is the one the product
@@ -1484,7 +1503,7 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         .uri("/experience")
         .body(Body::from(over))
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
+    let response = timeout(router.clone().oneshot(request)).await.unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let under = vec![b'a'; QUERY_BYTES_PUBLISHED - 1];
     let request = Request::builder()
@@ -1492,7 +1511,7 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         .uri("/experience")
         .body(Body::from(under))
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
+    let response = timeout(router.clone().oneshot(request)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     // The two documents the handler answers without a store call: an unknown
@@ -1503,8 +1522,8 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         .uri("/experience")
         .body(Body::from("METHOD=bogus"))
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
-    let bytes = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+    let response = timeout(router.clone().oneshot(request)).await.unwrap();
+    let bytes = timeout(to_bytes(response.into_body(), MAX_REPLY_BYTES))
         .await
         .unwrap();
     assert_eq!(&bytes, EXPERIENCE_FAILURE);
@@ -1521,8 +1540,8 @@ async fn the_experience_http_survives_fuzzed_bodies() {
             UUID_TEXTS[0]
         )))
         .unwrap();
-    let response = router.clone().oneshot(request).await.unwrap();
-    let bytes = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+    let response = timeout(router.clone().oneshot(request)).await.unwrap();
+    let bytes = timeout(to_bytes(response.into_body(), MAX_REPLY_BYTES))
         .await
         .unwrap();
     assert_eq!(
@@ -1531,7 +1550,7 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         "an unknown action did not answer the empty response"
     );
 
-    closer.close().await;
+    timeout(closer.close()).await;
     dir.assert_removed();
 }
 
