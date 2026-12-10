@@ -67,6 +67,14 @@ fn the_work_bound_stops_a_substitution_that_never_closes() {
 /// never closes is stopped by the 4,096-step cap. The two tokens are short and
 /// alternate, so the value never grows, the byte bound never fires and the work
 /// bound never fires; only the step count can stop it.
+///
+/// The readout is asserted here, and this binary raises `config.expand-steps`
+/// nowhere else. The work-bound test is charged each step's bytes before the
+/// 4,096 steps are spent, so it refuses on the work bound first, and the
+/// control substitutes 1,536 times in three-step chains and is not refused at
+/// all. The counter assertion below can therefore only be satisfied by this
+/// test's own refusal, and deleting the report in `expansion_steps` turns it
+/// red rather than leaving the suite green.
 #[test]
 fn the_step_bound_stops_a_substitution_that_stays_small() {
     let text = "[Startup]\nkey=${T1|a}\n[T1]\na=${T2|a}\n[T2]\na=${T1|a}\n";
@@ -84,6 +92,11 @@ fn the_step_bound_stops_a_substitution_that_stays_small() {
     assert!(
         elapsed < Duration::from_secs(20),
         "the refusal took {elapsed:?}"
+    );
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.expand-steps\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
     );
 }
 
