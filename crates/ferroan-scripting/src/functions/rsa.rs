@@ -225,11 +225,18 @@ fn hash_with<D: Digest>(data: &[u8]) -> Vec<u8> {
 /// the unit and nothing else, the mapping is length-preserving and the copy stays
 /// inside `pure_string`'s 1 MiB cap. The shim's `strict_utf8_text` does the same
 /// to the say and print records; this is the hashing side of it.
+///
+/// The return borrows the argument whenever no unit was mapped, which is not the
+/// same as the argument holding no `ED`: a truncated unit and an `ED` that names no
+/// unit both reach the loop and neither maps anything, and both come back borrowed.
+/// `Cow`'s `PartialEq` compares the bytes two sides hold and not which variant
+/// each holds, so a test asserting this has to assert the variant.
 fn pin_data_bytes(data: &[u8]) -> Cow<'_, [u8]> {
     if !data.contains(&0xED) {
         return Cow::Borrowed(data);
     }
     let mut out = Vec::with_capacity(data.len());
+    let mut mapped = false;
     let mut i = 0;
     while i < data.len() {
         if i + 2 < data.len()
@@ -239,10 +246,19 @@ fn pin_data_bytes(data: &[u8]) -> Cow<'_, [u8]> {
         {
             out.extend_from_slice(&[0xEF, 0xBF, 0xBD]);
             i += 3;
+            mapped = true;
         } else {
             out.push(data[i]);
             i += 1;
         }
+    }
+    // An `ED` that names no unit maps nothing, and then `out` holds every byte of
+    // the argument in order - it *is* the mapped form - so the argument is borrowed
+    // back rather than copied. The caller's borrow claim is about this case as much
+    // as about the early return above, and a test that compared only bytes could not
+    // tell the two apart.
+    if !mapped {
+        return Cow::Borrowed(data);
     }
     Cow::Owned(out)
 }
@@ -899,15 +915,19 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
             &*pin_data_bytes(&[0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]),
             [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD].as_slice()
         );
-        assert_eq!(
-            pin_data_bytes(b"\xED\xA0"),
-            Cow::Borrowed(b"\xED\xA0".as_slice())
-        );
-        assert_eq!(
-            pin_data_bytes(b"\xED\x9F\x80"),
-            Cow::Borrowed(b"\xED\x9F\x80".as_slice())
-        );
-        assert_eq!(pin_data_bytes(b""), Cow::Borrowed(b"".as_slice()));
+        // `Cow`'s `PartialEq` compares the bytes the two sides hold and not which
+        // variant each holds, so an `assert_eq!` against `Cow::Borrowed` is also
+        // satisfied by an `Owned` result and would not notice a mapping that always
+        // copied. The borrow is the claim here, so it is asserted as a variant, and
+        // the content is still compared beside it.
+        for datum in [&b"\xED\xA0"[..], &b"\xED\x9F\x80"[..], &b""[..]] {
+            let got = pin_data_bytes(datum);
+            assert!(
+                matches!(got, Cow::Borrowed(_)),
+                "a datum with no lone surrogate is borrowed, not copied: {datum:?}"
+            );
+            assert_eq!(&*got, datum);
+        }
         for algorithm in [
             Algorithm::Sha1,
             Algorithm::Sha256,

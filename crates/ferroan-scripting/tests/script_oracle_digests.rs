@@ -51,15 +51,19 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty sets the oracle records. The digests split at eleven
+    // The twenty-one sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split) and every set since
     // joined after it: Q337's `vec`, Q360's three `json*` sets, Q361's
-    // `json-set`, Q339's `rot`, Q418's `ossl`, Q260's `sensors` and Q344's
-    // `rsa-colour`, which is the nine. Q260 raised this floor to nineteen for
-    // `sensors`, and this row raises it to twenty for `rsa-colour`; a floor one
-    // short of the count would let a set go missing without failing. A set is
-    // only ever added, so fewer means a digest went missing.
-    assert!(sets >= 20, "found {sets} recording sets");
+    // `json-set`, Q339's `rot`, Q418's `ossl`, Q260's `sensors`, Q363's
+    // `listmatch` and Q344's `rsa-colour`, which is the ten. Q260 raised this
+    // floor to nineteen for `sensors` and this row raised it to twenty for
+    // `rsa-colour`, when the branch held twenty; Q363's `listmatch` joined
+    // `origin/main` after this row was cut and reached the branch through a
+    // merge, which moved the count under the floor, so this row raises it to
+    // twenty-one. A floor one short of the count would let a set go missing
+    // without failing. A set is only ever added, so fewer means a digest went
+    // missing.
+    assert!(sets >= 21, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
