@@ -80,9 +80,9 @@ The manager reviews each outside PR first, against [docs/REVIEWING.md](docs/REVI
 - ARCHITECTURE has one line per crate, implemented or planned. Each crate's README holds its detail: a change updates that README, and ARCHITECTURE only when a crate is added, removed or changes purpose.
 - TASKS tracks work and the evidence still missing.
 - docs/PLAN holds the phases and gates; docs/DECISIONS the settled decisions.
-- docs/PORTING holds the licence and attribution rules for ported code.
+- docs/PORTING holds the licence and attribution rules for ported code. Ferroan is MIT ([D162](docs/DECISIONS.md)): your contribution is licensed under MIT, ported files keep their source's notice beside it, and GPL, LGPL or AGPL code is not accepted (Aurora Viewer may be referenced, not copied). `cargo xtask check` refuses a GPL-family SPDX header and a copyleft-only dependency.
 
-The repository is public. CI runs the checks on Linux, Windows and macOS.
+The repository is public. CI runs the checks on Linux and Windows for every pull request, and on macOS nightly ([testing](docs/TESTING.md)).
 
 ## Contributions
 

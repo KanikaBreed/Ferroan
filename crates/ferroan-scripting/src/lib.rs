@@ -37,7 +37,7 @@
 //     HeapTrackerObject.Size
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! YEngine token stream, source hash, object-file header, global slots and
 //! the MigrateOut value codec.
@@ -69,12 +69,14 @@
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
 //! runs one conformance script on that thread through the shim's test-only
-//! host and records the script's last returned value (P4.28a1).
+//! host and records the script's last returned value (P4.28a1), and
+//! `set_conformance_coroutine_finally` sets the process-wide coroutine-finally
+//! flag the pinned suite's second require configuration runs under (P4.28a3).
 //! The record is private: `ConformanceRun::passes` is the verdict, the
 //! comparison the pinned suite makes, which reads the value up to its first
 //! NUL byte, and `ConformanceRun::value` hands out the whole record for a
 //! probe. The default library carries neither the command nor the native
-//! entry, and neither does that type.
+//! entries, and neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! Refusals stand at the native boundary (Q255). A memory grow request past
@@ -109,35 +111,51 @@ mod events;
 #[allow(unsafe_code)]
 mod executor;
 mod functions;
+mod json;
+mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
 mod permissions;
+mod routing;
 mod slots;
+mod snapshot;
 mod stats;
 mod thread;
+mod timers;
 mod tokenize;
 mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
-#[cfg(feature = "conformance")]
-pub use executor::ConformanceRun;
 pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun,
-    MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun,
-    RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
+    MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, PERMS_EVENTS,
+    PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun, RegionStart,
+    SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
     admit_source_len,
 };
+#[cfg(feature = "conformance")]
+pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use json::{
+    Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
+    JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
 };
+pub use routing::{
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
+    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
+    refuse_yengine_only_if, resolve_engine, yengine_only,
+};
 pub use slots::{GlobalArray, assign_global_slots};
+pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
@@ -148,9 +166,9 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP,
-    Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    ThreadError, Wake,
+    DEBUG_CHANNEL, PERMS_SESSIONS, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink,
+    RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME,
+    TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

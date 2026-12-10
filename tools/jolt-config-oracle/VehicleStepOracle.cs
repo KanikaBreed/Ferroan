@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Records the IVehicleBody replay the vehicle chain closes on (Q160 / P3.20a):
 // the VehicleStepSplitTests sequences run against the pinned VehicleController

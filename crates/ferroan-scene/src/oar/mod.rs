@@ -34,7 +34,7 @@
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (SaveBakedTerrain 2291–2294)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! OAR control file and the region a path belongs to.
 //!

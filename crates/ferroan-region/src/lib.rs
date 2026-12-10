@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! A region registered with C# Robust; login remains a grid service.
 
@@ -11,7 +11,6 @@ pub mod caps_policy;
 pub mod child_drive;
 pub mod children;
 pub mod config;
-pub mod control_plane;
 pub mod email;
 pub mod fetch_caps;
 pub mod grid;
@@ -19,9 +18,14 @@ pub mod groups;
 pub mod instant_message;
 pub mod inventory;
 pub mod land_properties;
-pub mod library;
+// Q28f moved the library loader to `ferroan-services`, unchanged, so
+// `ferroan-robust` can load the same in-process tree the way Robust's login
+// loads `[LoginService] LibraryService`. The region re-exports it; the fetch
+// caps keep reading `crate::library`.
+pub use ferroan_services::library;
 pub mod lsl_http;
 pub mod names;
+pub mod object_cross;
 pub mod objects;
 mod ordinal_case;
 pub mod owners;
@@ -34,4 +38,5 @@ pub mod simulation_client;
 pub mod source_hop;
 pub mod staff;
 pub mod status;
+pub mod take_drive;
 pub mod viewer_bakes;

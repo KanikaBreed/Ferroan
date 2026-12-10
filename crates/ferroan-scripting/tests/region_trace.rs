@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compares the pinned scheduler's region-start trace with what the script
 //! thread does at a fresh region start.
@@ -25,9 +25,21 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
+    StartRouting,
 };
 use uuid::Uuid;
+
+/// The routing these starts carry: no stored choice, on a region with the
+/// shipped ini's layout (Phlox the default, both engines loaded). The traced
+/// sources compile, so the routing never decides anything here.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 const TRACE: &str = include_str!("../../../fixtures/region-trace/trace.txt");
 const DIGEST: &str = include_str!("../../../fixtures/region-trace/trace.sha256");
@@ -198,7 +210,15 @@ fn the_fresh_start_matches_the_trace_event_order_and_lifetime() {
     let asset = Uuid::from_u128(0x923501);
     let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
     assert_eq!(
@@ -229,7 +249,15 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
     let asset = Uuid::from_u128(0x923502);
     let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
     assert_eq!(says_then_settle(&notes, trace.said.len()), trace.says());
@@ -272,6 +300,7 @@ fn a_paused_start_matches_the_trace_outcome() {
             CHANGED_REGION_START,
             false,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.paused);
@@ -308,7 +337,15 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
     let asset = Uuid::from_u128(0x923504);
     let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     assert_eq!(
         start.says,
@@ -346,7 +383,15 @@ fn a_sleeping_changed_handler_runs_once_like_the_trace() {
     let asset = Uuid::from_u128(0x923505);
     let (sink, notes) = channel_sink();
     thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     let says = says_then_settle(&notes, trace.said.len());
     assert_eq!(says, trace.says(), "the actual event order");
@@ -372,7 +417,15 @@ fn a_long_start_finishes_like_the_trace() {
     let asset = Uuid::from_u128(0x923506);
     let (sink, notes) = channel_sink();
     thread
-        .region_start(item, asset, &trace.source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            &trace.source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     assert_eq!(
         says_then_settle(&notes, trace.said.len()),

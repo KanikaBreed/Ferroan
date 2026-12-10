@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Written fresh for Ferroan (Q405, the MIT relicense clean rewrite). The
 // behaviour callers rely on was taken from the public API and from black-box

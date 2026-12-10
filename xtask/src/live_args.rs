@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Arguments for `cargo xtask live`.
 //!
@@ -612,10 +612,19 @@ fn enforce_flags(
     // Child view keeps basicphysics when Ferroan is home. The neighbour stays C#.
     if matches!(policy, Policy::ChildView) {
         if !grid || !flags.basic_physics {
-            return Err(ParseFail::Message(
-                "use live run child-view grid --physics basicphysics for the Pin8 capture"
-                    .to_string(),
-            ));
+            return Err(ParseFail::Message(format!(
+                "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
+            )));
+        }
+        return Ok(());
+    }
+    // Object cross: the Pin8 capture, or a Ferroan home that sends the linkset
+    // to the C# neighbour (Q77). The neighbour stays C# with basicphysics.
+    if matches!(policy, Policy::CrossOut) {
+        if !grid || !flags.basic_physics {
+            return Err(ParseFail::Message(format!(
+                "use live run {scenario} grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan"
+            )));
         }
         return Ok(());
     }
@@ -966,6 +975,7 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "perm-deny",
             "edit-linkset",
             "object-cross",
             "seated-cross",
@@ -997,11 +1007,13 @@ mod tests {
                         | "prim-compressed"
                         | "object-properties"
                         | "child-view"
+                        | "object-cross"
                         | "object-culling"
                         | "object-culling-edge"
                         | "rez-prim"
                         | "rez-ray"
                         | "edit-transform"
+                        | "perm-deny"
                         | "edit-linkset"
                         | "prim-probes"
                 )
@@ -1246,11 +1258,13 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "perm-deny",
             "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
             "child-mirror",
+            "child-teleport",
             "store-handoff",
             "prim-load",
             "parcel-timing",
@@ -1319,6 +1333,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
         ) && region
@@ -1330,16 +1345,32 @@ mod tests {
             );
             return;
         }
-        if scenario == "child-view" {
+        if matches!(scenario, "child-view" | "child-teleport") {
             if !grid || !physics {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
-                        "use live run child-view grid --physics basicphysics for the Pin8 capture",
+                        format!(
+                            "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
+                        ),
                         "{label}"
                     ),
                     other => {
                         panic!("{label} should require the child-view grid form, got {other:?}")
+                    }
+                }
+                return;
+            }
+        } else if scenario == "object-cross" {
+            if !grid || !physics {
+                match parsed {
+                    Err(ParseFail::Message(text)) => assert_eq!(
+                        text,
+                        "use live run object-cross grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan",
+                        "{label}"
+                    ),
+                    other => {
+                        panic!("{label} should require the object-cross grid form, got {other:?}")
                     }
                 }
                 return;
@@ -1376,7 +1407,7 @@ mod tests {
             }
         } else if (matches!(
             scenario,
-            "prim-capture" | "object-cross" | "seated-cross" | "store-handoff" | "prim-load"
+            "prim-capture" | "seated-cross" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
             "prim-arrival"
@@ -1388,6 +1419,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
         ) && !region))

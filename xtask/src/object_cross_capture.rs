@@ -1,8 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Extract the riderless linkset edits from the two region proxies and UDP
 //! captures. Raw grid traffic stays in scratch; only this object's data leaves it.
+//!
+//! With a Ferroan home (Q77, `--region ferroan`), [`compare_ferroan`] checks
+//! the one eastbound crossing instead: the object POST the C# neighbour's
+//! proxy recorded against the Pin8 capture, the neighbour viewer's arrival,
+//! and the home viewer's silence after the edit.
 
 use super::{MAX_CAPTURE, Message, bounded, paired};
 use crate::grid::{HOME_NAME, NEIGHBOUR_NAME};
@@ -270,6 +275,176 @@ pub(in crate::grid) fn extract(run: &Path) -> Result<String, String> {
     replay(&dir)?;
     Ok(format!(
         "object cross: two object POSTs, no object access query; fixture in {}",
+        dir.display()
+    ))
+}
+
+/// The eastbound POST and its paired answer, with each run's local ids
+/// replaced by names: the root's and child's `LocalId`, and the child's
+/// `ParentID`. Everything else must match the capture byte for byte.
+fn normalized_post(request: &str) -> Result<String, String> {
+    let message = Message::parse(request.as_bytes())?;
+    let body: serde_json::Value =
+        serde_json::from_str(&message.text()?).map_err(|e| e.to_string())?;
+    let xml = body["sog"].as_str().ok_or("object POST lacks sog")?;
+    let link = source_link(xml)?;
+    Ok(request
+        .replace(
+            &format!("<LocalId>{}</LocalId>", link.root),
+            "<LocalId>ROOT</LocalId>",
+        )
+        .replace(
+            &format!("<LocalId>{}</LocalId>", link.child),
+            "<LocalId>CHILD</LocalId>",
+        )
+        .replace(
+            &format!("<ParentID>{}</ParentID>", link.root),
+            "<ParentID>ROOT</ParentID>",
+        ))
+}
+
+/// The C# neighbour's viewer saw the root at (8, 128, 40) with the child
+/// linked to it. Returns the root's local id there.
+fn neighbour_arrival(records: &[Record]) -> Result<u32, String> {
+    let mut root = None;
+    let mut children = Vec::new();
+    for record in records.iter().filter(|r| r.kind == Kind::UdpOut) {
+        let packet = parse_packet(&record.bytes).map_err(|e| e.to_string())?;
+        if packet.id != ObjectUpdate::ID {
+            continue;
+        }
+        let update = packet.decode::<ObjectUpdate>().map_err(|e| e.to_string())?;
+        for b in update.object_data {
+            if b.object_data.len() != 60 {
+                continue;
+            }
+            let pos = ferroan_protocol::Reader::new(&b.object_data)
+                .vec3()
+                .map_err(|e| e.to_string())?
+                .to_array();
+            if b.full_id == ROOT && b.parent_id == 0 && pos == [8., 128., 40.] {
+                root = Some(b.id);
+            } else if b.full_id == CHILD && pos == [1., 2., 0.5] {
+                children.push(b.parent_id);
+            }
+        }
+    }
+    let root = root.ok_or("the C# neighbour's viewer never saw the root at (8, 128, 40)")?;
+    if !children.contains(&root) {
+        return Err("the C# neighbour's viewer did not see the child linked to the root".into());
+    }
+    Ok(root)
+}
+
+/// The Ferroan home viewer: the linkset arrived at (130, 128, 40), the owner
+/// sent one group-position edit to (264, 128, 40), and after it no kill,
+/// terse or full update named the linkset (`DeleteSceneObject` is silent and
+/// an in-transit group sends nothing, as in the Pin8 home stream).
+fn ferroan_home(records: &[Record]) -> Result<(), String> {
+    let mut locals = BTreeSet::new();
+    let mut edited = false;
+    let target = [264.0f32, 128., 40.].map(f32::to_le_bytes).concat();
+    for record in records {
+        let packet = parse_packet(&record.bytes).map_err(|e| e.to_string())?;
+        match (record.kind, packet.id) {
+            (Kind::UdpOut, ObjectUpdate::ID) => {
+                let update = packet.decode::<ObjectUpdate>().map_err(|e| e.to_string())?;
+                for b in update.object_data {
+                    if !matches!(b.full_id, ROOT | CHILD) {
+                        continue;
+                    }
+                    if edited {
+                        return Err(
+                            "the Ferroan home sent the linkset again after the crossing".into()
+                        );
+                    }
+                    locals.insert(b.id);
+                }
+            }
+            (Kind::UdpIn, MultipleObjectUpdate::ID) => {
+                let edit = packet
+                    .decode::<MultipleObjectUpdate>()
+                    .map_err(|e| e.to_string())?;
+                if let [b] = edit.object_data.as_slice()
+                    && locals.contains(&b.object_local_id)
+                    && b.type_ == 9
+                    && b.data == target
+                {
+                    edited = true;
+                }
+            }
+            (Kind::UdpOut, ImprovedTerseObjectUpdate::ID) if edited => {
+                let terse = packet
+                    .decode::<ImprovedTerseObjectUpdate>()
+                    .map_err(|e| e.to_string())?;
+                for part in terse.object_data {
+                    let id = ferroan_protocol::Reader::new(&part.data)
+                        .u32()
+                        .map_err(|e| e.to_string())?;
+                    if locals.contains(&id) {
+                        return Err(
+                            "the Ferroan home sent a terse update for the crossing linkset".into(),
+                        );
+                    }
+                }
+            }
+            (Kind::UdpOut, KillObject::ID) if edited => {
+                let kills = packet.decode::<KillObject>().map_err(|e| e.to_string())?;
+                if kills.object_data.iter().any(|b| locals.contains(&b.id)) {
+                    return Err(
+                        "the Ferroan home killed the linkset; the crossing delete is silent".into(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    if locals.len() != 2 || !edited {
+        return Err("the Ferroan home viewer did not see the linkset and send the edit".into());
+    }
+    Ok(())
+}
+
+/// `live run object-cross grid --region ferroan --physics basicphysics`.
+pub(in crate::grid) fn compare_ferroan(run: &Path) -> Result<String, String> {
+    let http = read(&run.join("proxy-neighbour.cap"))?;
+    let (request, response) = exchange(&http, NEIGHBOUR_NAME)?;
+    let fixture = crate::repo_root().join("fixtures/object-cross");
+    let expected_request = String::from_utf8(bounded(
+        &fixture.join("eastbound.request.http"),
+        super::MAX_BODY,
+    )?)
+    .map_err(|e| e.to_string())?;
+    let expected_response =
+        String::from_utf8(bounded(&fixture.join("eastbound.response.http"), 4096)?)
+            .map_err(|e| e.to_string())?;
+    let got = normalized_post(&request)?;
+    let want = normalized_post(&expected_request)?;
+    let dir = run.join("object-cross");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    write(&dir.join("ferroan-eastbound.request.http"), got.as_bytes())?;
+    write(
+        &dir.join("ferroan-eastbound.response.http"),
+        response.as_bytes(),
+    )?;
+    if got != want {
+        let at = got
+            .bytes()
+            .zip(want.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or(got.len().min(want.len()));
+        return Err(format!(
+            "the Ferroan eastbound object POST differs from the Pin8 capture at byte {at}; see {}",
+            dir.display()
+        ));
+    }
+    if response != expected_response {
+        return Err("the C# neighbour's answer differs from the Pin8 capture".into());
+    }
+    neighbour_arrival(&read(&run.join("capture-udp-neighbour.cap"))?)?;
+    ferroan_home(&read(&run.join("capture-udp.cap"))?)?;
+    Ok(format!(
+        "object cross: the Ferroan eastbound POST matches the Pin8 capture apart from local ids, the C# neighbour answered True and showed the linkset at (8, 128, 40), and the home viewer got no kill or update after the edit; evidence in {}",
         dir.display()
     ))
 }
@@ -565,6 +740,43 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn the_ferroan_compare_accepts_the_capture_and_names_local_ids() {
+        let dir = crate::repo_root().join("fixtures/object-cross");
+        let request =
+            String::from_utf8(bounded(&dir.join("eastbound.request.http"), MAX_CAPTURE).unwrap())
+                .unwrap();
+        let normalized = normalized_post(&request).unwrap();
+        assert!(normalized.contains("<LocalId>ROOT</LocalId>"));
+        assert!(normalized.contains("<LocalId>CHILD</LocalId>"));
+        assert!(normalized.contains("<ParentID>ROOT</ParentID>"));
+        // Other local ids give the same text.
+        let link = source_link(
+            serde_json::from_str::<serde_json::Value>(request.split_once("\r\n\r\n").unwrap().1)
+                .unwrap()["sog"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let moved = request
+            .replace(&link.root.to_string(), "7001")
+            .replace(&link.child.to_string(), "7002");
+        assert_eq!(normalized_post(&moved).unwrap(), normalized);
+        // The neighbour's viewer saw the arrival in the Pin8 capture.
+        let neighbour = read(&dir.join("neighbour.cap")).unwrap();
+        assert!(neighbour_arrival(&neighbour).is_ok());
+        // The Pin8 home stream sends the linkset again on the way back, which
+        // a Ferroan home that only sends it east must not do.
+        let home = read(&dir.join("home.cap")).unwrap();
+        let error = ferroan_home(&home).unwrap_err();
+        assert!(error.contains("after the crossing"), "{error}");
+        let edit_at = home
+            .iter()
+            .position(|r| parse_packet(&r.bytes).unwrap().id == MultipleObjectUpdate::ID)
+            .unwrap();
+        assert!(ferroan_home(&home[..=edit_at]).is_ok());
     }
 
     #[test]

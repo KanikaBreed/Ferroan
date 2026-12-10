@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The XML-RPC codec against bodies the pinned C# wrote or read
 //! (`fixtures/login`, from `cargo xtask login generate`).

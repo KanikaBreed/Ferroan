@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.19i's `<Variables>` recording, `fixtures/script-oracle/variables.txt`, and the two
 //! documents behind it.
@@ -15,7 +15,7 @@
 //! from, and that its attributions agree with Ferroan's own port of the compiler's
 //! global slot walk:
 //!
-//! - the digest covers `variables.txt` with the six recordings that came before it;
+//! - the digest is the set's own, `variables.sha256`, the SHA-256 of `variables.txt` alone;
 //! - the recording names Pin10, hashes `variables.lsl`, and names the engine the run ended up
 //!   on. That name is not a label the tool writes: the harness asks every script module
 //!   registered on the scene whether it holds the item — the region's own walk, `SceneBase.cs`
@@ -156,27 +156,18 @@ fn recording() -> (String, String, String, Vec<Section>) {
 /// running flag, and that no fresh `state_entry` ran.
 #[test]
 fn the_variables_recording_is_what_the_row_names() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-    let int = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+    // The set's own digest, written by the oracle beside the recording: the
+    // SHA-256 of variables.txt alone (Q432 removed the joined digest.txt).
     let variables = include_str!("../../../fixtures/script-oracle/variables.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/variables.sha256");
     let document = include_str!("../../../fixtures/script-oracle/variables.xml");
     let stopped = include_str!("../../../fixtures/script-oracle/variables-stopped.xml");
     let script = include_str!("../../../fixtures/script-oracle/variables.lsl");
 
     assert_eq!(
-        sha256(&format!(
-            "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{variables}"
-        )),
+        sha256(variables),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let (pin, engine, script_hash, sections) = recording();

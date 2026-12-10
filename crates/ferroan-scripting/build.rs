@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Obtains the pinned SLua sources and builds them under `OUT_DIR` (D151).
 //!
@@ -596,8 +596,14 @@ fn compile_unix(
     let object = out.join("executor.o");
     let archive = out.join(shim);
     let mut cmd = Command::new(compiler);
+    // The pure-function bodies in the shim (F1.3, Q337) reproduce the pin's
+    // float and double rounding step by step. Clang contracts `a * b + c`
+    // into an FMA by default and GCC does so across statements, on any
+    // target that has one (arm64), so contraction is off for the shim.
+    // MSVC does not contract without `/fp:contract`.
     cmd.arg("-std=c++17")
         .arg("-O2")
+        .arg("-ffp-contract=off")
         .arg("-fPIC")
         .arg("-DNDEBUG");
     if conformance {

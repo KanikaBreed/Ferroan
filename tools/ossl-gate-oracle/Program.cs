@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The OSSL gate oracle (P4.16). It runs the pinned Phlox.ScriptEngine
 // OsslGate.cs - compiled from the task-owned checkout named by FerroanRef,
