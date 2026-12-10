@@ -54,6 +54,21 @@ use crate::{Budget, Entries, Llsd, LlsdError, MAP_ENTRY_COST, VALUE_COST};
 
 /// Deepest element nesting [`from_xml`] follows (`llsd.xml-depth`).
 const MAX_DEPTH: usize = 256;
+// The attribute count of one start tag, xmlns declarations included. The
+// pin's reader has no cap: `XmlTextReader` walks a tag's attributes in
+// linear time and `DeserializeLLSDXml` parses a 20,000-attribute document
+// in 8.7 ms (probe: attrs-20000-distinct, .NET 10.0.15, NuGet
+// UtopiaSkye.OpenMetaverse.StructuredData 1.2.9). This reader's duplicate
+// check walks the stored attributes of the tag per attribute, so the scan
+// grows as the square of the count while the input stays within the caps
+// its callers hold: 1,000 distinct attributes on one tag took 5 ms, 20,000
+// 1.5 s and 80,000 28.5 s on the debug build, and a 4.3 MB document (the
+// CAPS body cap is 8 MiB) did not finish inside 90 s. A tag holding more
+// than this is refused (docs/LIMITS.md, `llsd.xml-attrs`). An LLSD value
+// element carries no attributes at all in the encoder's output; the only
+// ones OpenMetaverse reads are `<binary encoding="base64">` and xmlns
+// declarations.
+const MAX_XML_ATTRS: usize = 256;
 
 /// Why `DeserializeLLSDXml` would have caught an exception.
 #[derive(Debug)]
@@ -649,6 +664,19 @@ impl<'a> Reader<'a> {
             }
             if !spaced {
                 return Err(self.xml("attributes must be separated by white space"));
+            }
+            // The duplicate check below walks the stored attributes of this
+            // tag, so the count is refused before the next attribute is
+            // read (docs/LIMITS.md, `llsd.xml-attrs`).
+            if attrs.len() >= MAX_XML_ATTRS {
+                ferroan_diag::refuse(
+                    ferroan_diag::LLSD_XML_ATTRS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_XML_ATTRS as u64,
+                    (attrs.len() + 1) as u64,
+                    "llsd.xml",
+                );
+                return Err(self.xml("too many attributes"));
             }
             let key = self.name()?;
             self.skip_white();
@@ -1995,6 +2023,34 @@ mod tests {
             read("<x><integer>1</integer></x>").unwrap(),
             Llsd::Integer(1)
         );
+    }
+
+    /// The duplicate-attribute check walks the stored attributes of one
+    /// tag per attribute, so its cost grew as the square of the count while
+    /// the input stayed inside the caps the callers hold. The pin's reader
+    /// has no cap: `DeserializeLLSDXml` parses a 20,000-attribute document
+    /// in 8.7 ms (probe: attrs-20000-distinct, .NET 10.0.15). The unfixed
+    /// reader took 28.5 s at 80,000 attributes on a 789 KB document and did
+    /// not finish a 4.3 MB document inside 90 s.
+    #[test]
+    fn attribute_lists_past_the_cap_are_refused() {
+        let doc = |attrs: usize| {
+            let mut out = String::from("<llsd><string ");
+            for i in 0..attrs {
+                out.push_str(&format!("a{i}=\"\" "));
+            }
+            out.push_str(">x</string></llsd>");
+            out
+        };
+        // The cap itself parses: 256 attributes keep the value's text.
+        assert_eq!(read(&doc(256)).unwrap(), Llsd::String("x".into()));
+        // One past is refused before the scan can grow.
+        assert!(matches!(read(&doc(257)), Err(LlsdError::Xml(_))));
+        assert!(matches!(read(&doc(4096)), Err(LlsdError::Xml(_))));
+        // Every refusal reports the id (docs/LIMITS.md).
+        assert!(ferroan_diag::metrics().contains(
+            "ferroan_limit_hits_total{limit=\"llsd.xml-attrs\",action=\"refuse\"}"
+        ));
     }
 
     #[test]

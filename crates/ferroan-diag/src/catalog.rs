@@ -87,6 +87,7 @@ pub const OTLP_ENDPOINT_BYTES: &str = "otlp.endpoint-bytes";
 pub const LLSD_PARSED_BYTES: &str = "llsd.parsed-bytes";
 pub const LLSD_BINARY_DEPTH: &str = "llsd.binary-depth";
 pub const LLSD_XML_DEPTH: &str = "llsd.xml-depth";
+pub const LLSD_XML_ATTRS: &str = "llsd.xml-attrs";
 pub const LLSD_NOTATION_DEPTH: &str = "llsd.notation-depth";
 pub const DB_POOL: &str = "db.pool";
 pub const DB_TIMEZONE: &str = "db.timezone";
