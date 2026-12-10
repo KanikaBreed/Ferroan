@@ -104,7 +104,13 @@
 //! struct as a map, so the order carries no meaning. In text the pin's writer
 //! escapes `&`, `<` and `>` and leaves both quotes alone, which is not what
 //! [`xml::escape`] does, so [`push_text`] is the writer's rule and the fixture
-//! `reply-escaped.xml` pins it.
+//! `reply-escaped.xml` pins it. The same writer references every character XML
+//! 1.0 content cannot carry — NUL, U+0001 through U+0008, U+000B, U+000C and
+//! U+000E through U+001F — as `&#xN;`, uppercase hex without padding, and
+//! writes CR, TAB, LF and the legal DEL and NEL raw; `reply-control-text.xml`,
+//! `reply-nul-text.xml` and `sent-control-text.xml` pin that in both
+//! directions, and a reader that decodes the references gets the script's own
+//! text back, which the fixtures test checks over the recorded bytes.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -874,16 +880,37 @@ fn push_members(out: &mut String, members: &[(&str, Written)]) {
 /// The text of one element. `XmlTextWriter` escapes `&`, `<` and `>` in content
 /// and leaves both quotes alone — `fixtures/xmlrpc/reply-escaped.xml` records
 /// `a&lt;b&gt;&amp;"c'd` — so [`xml::escape`], which writes all five, is not
-/// used here.
+/// used here. It also writes every character XML 1.0 content cannot carry as a
+/// numeric reference, uppercase hex without padding: NUL and U+0001 through
+/// U+0008, U+000B, U+000C and U+000E through U+001F, all twenty-seven.
+/// `fixtures/xmlrpc/reply-control-text.xml`, `reply-nul-text.xml` and
+/// `sent-control-text.xml` record the measurement in both directions, and
+/// [`is_xml10_illegal`] is the arm it decided. CR, TAB and LF are written raw
+/// because XML 1.0 allows them, and so are DEL and the C1 controls: the same
+/// fixtures carry U+007F and U+0085 raw beside the references.
 fn push_text(out: &mut String, text: &str) {
     for character in text.chars() {
         match character {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            character if is_xml10_illegal(character) => {
+                out.push_str(&format!("&#x{:X};", character as u32));
+            }
             _ => out.push(character),
         }
     }
+}
+
+/// True for the twenty-seven characters XML 1.0 content cannot carry: NUL,
+/// U+0001 through U+0008, U+000B, U+000C and U+000E through U+001F. TAB, LF
+/// and CR are legal in XML 1.0 and stay raw, and so are DEL and the C1
+/// controls — the pin's writer was measured doing exactly this in
+/// `fixtures/xmlrpc/reply-control-text.xml`, which posts U+007F and U+0085
+/// raw between referenced characters.
+fn is_xml10_illegal(character: char) -> bool {
+    let code = character as u32;
+    code < 0x20 && code != 0x09 && code != 0x0A && code != 0x0D
 }
 
 /// Read the uuid head of `raw`: skip leading ASCII spaces, then either 32 hex
