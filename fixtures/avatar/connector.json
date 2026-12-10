@@ -1,0 +1,591 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "scenarios": [
+    {
+      "name": "partial",
+      "agent": "22222222-2222-4222-8222-222222222222",
+      "seed": {
+        "serial": 0,
+        "height": 1.9,
+        "visual_params": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "wearables": [
+          {
+            "slot": 0,
+            "item": "66c41e39-38f9-f75a-024e-585989bfaba9",
+            "asset": "66c41e39-38f9-f75a-024e-585989bfab73"
+          },
+          {
+            "slot": 1,
+            "item": "77c41e39-38f9-f75a-024e-585989bfabc9",
+            "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"
+          }
+        ]
+      },
+      "job": {
+        "visual_params": [
+          9,
+          8,
+          7
+        ],
+        "height": 1.95
+      },
+      "seed_accepted": true,
+      "write_accepted": true,
+      "seed_form": {
+        "method": "setavatar",
+        "body": "VERSIONMIN=1\u0026VERSIONMAX=1\u0026METHOD=setavatar\u0026UserID=22222222-2222-4222-8222-222222222222\u0026AvatarType=1\u0026Serial=0\u0026AvatarHeight=1.9\u0026Wearable\u002B0%3a0=66c41e39-38f9-f75a-024e-585989bfaba9%3a66c41e39-38f9-f75a-024e-585989bfab73\u0026Wearable\u002B1%3a0=77c41e39-38f9-f75a-024e-585989bfabc9%3a77c41e39-38f9-f75a-024e-585989bbabbb\u0026VisualParams=1%2c2%2c3%2c4",
+        "fields": [
+          [
+            "VERSIONMIN",
+            "1"
+          ],
+          [
+            "VERSIONMAX",
+            "1"
+          ],
+          [
+            "METHOD",
+            "setavatar"
+          ],
+          [
+            "UserID",
+            "22222222-2222-4222-8222-222222222222"
+          ],
+          [
+            "AvatarType",
+            "1"
+          ],
+          [
+            "Serial",
+            "0"
+          ],
+          [
+            "AvatarHeight",
+            "1.9"
+          ],
+          [
+            "Wearable 0:0",
+            "66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73"
+          ],
+          [
+            "Wearable 1:0",
+            "77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb"
+          ],
+          [
+            "VisualParams",
+            "1,2,3,4"
+          ]
+        ],
+        "count": 10
+      },
+      "read_form": {
+        "method": "getavatar",
+        "body": "VERSIONMIN=1\u0026VERSIONMAX=1\u0026METHOD=getavatar\u0026UserID=22222222-2222-4222-8222-222222222222",
+        "fields": [
+          [
+            "VERSIONMIN",
+            "1"
+          ],
+          [
+            "VERSIONMAX",
+            "1"
+          ],
+          [
+            "METHOD",
+            "getavatar"
+          ],
+          [
+            "UserID",
+            "22222222-2222-4222-8222-222222222222"
+          ]
+        ],
+        "count": 4
+      },
+      "stored_reply": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cresult type=\u0022List\u0022\u003E\u003CAvatarType\u003E1\u003C/AvatarType\u003E\u003CAvatarHeight\u003E1.9\u003C/AvatarHeight\u003E\u003CSerial\u003E0\u003C/Serial\u003E\u003CVisualParams\u003E1,2,3,4\u003C/VisualParams\u003E\u003CWearable_x0020_0_x003A_0\u003E66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73\u003C/Wearable_x0020_0_x003A_0\u003E\u003CWearable_x0020_1_x003A_0\u003E77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb\u003C/Wearable_x0020_1_x003A_0\u003E\u003C/result\u003E\u003C/ServerResponse\u003E",
+      "write_form": {
+        "method": "setavatar",
+        "body": "VERSIONMIN=1\u0026VERSIONMAX=1\u0026METHOD=setavatar\u0026UserID=22222222-2222-4222-8222-222222222222\u0026AvatarType=1\u0026Serial=0\u0026AvatarHeight=1.95\u0026Wearable\u002B0%3a0=66c41e39-38f9-f75a-024e-585989bfaba9%3a66c41e39-38f9-f75a-024e-585989bfab73\u0026Wearable\u002B1%3a0=77c41e39-38f9-f75a-024e-585989bfabc9%3a77c41e39-38f9-f75a-024e-585989bbabbb\u0026Wearable\u002B2%3a0=d342e6c1-b9d2-11dc-95ff-0800200c9a66%3ad342e6c0-b9d2-11dc-95ff-0800200c9a66\u0026Wearable\u002B3%3a0=cdc31054-eed8-4021-994f-4e0c6e861b50%3a4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7\u0026VisualParams=9%2c8%2c7",
+        "fields": [
+          [
+            "VERSIONMIN",
+            "1"
+          ],
+          [
+            "VERSIONMAX",
+            "1"
+          ],
+          [
+            "METHOD",
+            "setavatar"
+          ],
+          [
+            "UserID",
+            "22222222-2222-4222-8222-222222222222"
+          ],
+          [
+            "AvatarType",
+            "1"
+          ],
+          [
+            "Serial",
+            "0"
+          ],
+          [
+            "AvatarHeight",
+            "1.95"
+          ],
+          [
+            "Wearable 0:0",
+            "66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73"
+          ],
+          [
+            "Wearable 1:0",
+            "77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb"
+          ],
+          [
+            "Wearable 2:0",
+            "d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          ],
+          [
+            "Wearable 3:0",
+            "cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+          ],
+          [
+            "VisualParams",
+            "9,8,7"
+          ]
+        ],
+        "count": 12
+      },
+      "write_reply": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003Cresult\u003ESuccess\u003C/result\u003E\n\u003C/ServerResponse\u003E",
+      "stored_after_reply": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cresult type=\u0022List\u0022\u003E\u003CAvatarType\u003E1\u003C/AvatarType\u003E\u003CAvatarHeight\u003E1.95\u003C/AvatarHeight\u003E\u003CSerial\u003E0\u003C/Serial\u003E\u003CVisualParams\u003E9,8,7\u003C/VisualParams\u003E\u003CWearable_x0020_0_x003A_0\u003E66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73\u003C/Wearable_x0020_0_x003A_0\u003E\u003CWearable_x0020_1_x003A_0\u003E77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb\u003C/Wearable_x0020_1_x003A_0\u003E\u003CWearable_x0020_2_x003A_0\u003Ed342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66\u003C/Wearable_x0020_2_x003A_0\u003E\u003CWearable_x0020_3_x003A_0\u003Ecdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7\u003C/Wearable_x0020_3_x003A_0\u003E\u003C/result\u003E\u003C/ServerResponse\u003E"
+    },
+    {
+      "name": "defaults",
+      "agent": "33333333-3333-4333-8333-333333333333",
+      "seed": {
+        "serial": 0,
+        "height": 1.9,
+        "visual_params": [
+          33,
+          61,
+          85,
+          23,
+          58,
+          127,
+          63,
+          85,
+          63,
+          42,
+          0,
+          85,
+          63,
+          36,
+          85,
+          95,
+          153,
+          63,
+          34,
+          0,
+          63,
+          109,
+          88,
+          132,
+          63,
+          136,
+          81,
+          85,
+          103,
+          136,
+          127,
+          0,
+          150,
+          150,
+          150,
+          127,
+          0,
+          0,
+          0,
+          0,
+          0,
+          127,
+          0,
+          0,
+          255,
+          127,
+          114,
+          127,
+          99,
+          63,
+          127,
+          140,
+          127,
+          127,
+          0,
+          0,
+          0,
+          191,
+          0,
+          104,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          145,
+          216,
+          133,
+          0,
+          127,
+          0,
+          127,
+          170,
+          0,
+          0,
+          127,
+          127,
+          109,
+          85,
+          127,
+          127,
+          63,
+          85,
+          42,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          25,
+          150,
+          150,
+          150,
+          0,
+          127,
+          0,
+          0,
+          144,
+          85,
+          127,
+          132,
+          127,
+          85,
+          0,
+          127,
+          127,
+          127,
+          127,
+          127,
+          127,
+          59,
+          127,
+          85,
+          127,
+          127,
+          106,
+          47,
+          79,
+          127,
+          127,
+          204,
+          2,
+          141,
+          66,
+          0,
+          0,
+          127,
+          127,
+          0,
+          0,
+          0,
+          0,
+          127,
+          0,
+          159,
+          0,
+          0,
+          178,
+          127,
+          36,
+          85,
+          131,
+          127,
+          127,
+          127,
+          153,
+          95,
+          0,
+          140,
+          75,
+          27,
+          127,
+          127,
+          0,
+          150,
+          150,
+          198,
+          0,
+          0,
+          63,
+          30,
+          127,
+          165,
+          209,
+          198,
+          127,
+          127,
+          153,
+          204,
+          51,
+          51,
+          255,
+          255,
+          255,
+          204,
+          0,
+          255,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          0,
+          150,
+          150,
+          150,
+          150,
+          150,
+          0,
+          127,
+          127,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          150,
+          0,
+          0,
+          150,
+          51,
+          132,
+          150,
+          150,
+          150
+        ],
+        "wearables": [
+          {
+            "slot": 0,
+            "item": "66c41e39-38f9-f75a-024e-585989bfaba9",
+            "asset": "66c41e39-38f9-f75a-024e-585989bfab73"
+          },
+          {
+            "slot": 1,
+            "item": "77c41e39-38f9-f75a-024e-585989bfabc9",
+            "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"
+          },
+          {
+            "slot": 2,
+            "item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66",
+            "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          },
+          {
+            "slot": 3,
+            "item": "cdc31054-eed8-4021-994f-4e0c6e861b50",
+            "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+          },
+          {
+            "slot": 4,
+            "item": "77c41e39-38f9-f75a-0000-585989bf0000",
+            "asset": "00000000-38f9-1111-024e-222222111110"
+          },
+          {
+            "slot": 5,
+            "item": "77c41e39-38f9-f75a-0000-5859892f1111",
+            "asset": "00000000-38f9-1111-024e-222222111120"
+          }
+        ]
+      },
+      "job": {
+        "visual_params": [
+          9,
+          8,
+          7
+        ],
+        "height": 1.95
+      },
+      "seed_accepted": true,
+      "write_accepted": true,
+      "seed_form": {
+        "method": "setavatar",
+        "body": "VERSIONMIN=1\u0026VERSIONMAX=1\u0026METHOD=setavatar\u0026UserID=33333333-3333-4333-8333-333333333333\u0026AvatarType=1\u0026Serial=0\u0026AvatarHeight=1.9\u0026Wearable\u002B0%3a0=66c41e39-38f9-f75a-024e-585989bfaba9%3a66c41e39-38f9-f75a-024e-585989bfab73\u0026Wearable\u002B1%3a0=77c41e39-38f9-f75a-024e-585989bfabc9%3a77c41e39-38f9-f75a-024e-585989bbabbb\u0026Wearable\u002B2%3a0=d342e6c1-b9d2-11dc-95ff-0800200c9a66%3ad342e6c0-b9d2-11dc-95ff-0800200c9a66\u0026Wearable\u002B3%3a0=cdc31054-eed8-4021-994f-4e0c6e861b50%3a4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7\u0026Wearable\u002B4%3a0=77c41e39-38f9-f75a-0000-585989bf0000%3a00000000-38f9-1111-024e-222222111110\u0026Wearable\u002B5%3a0=77c41e39-38f9-f75a-0000-5859892f1111%3a00000000-38f9-1111-024e-222222111120\u0026VisualParams=33%2c61%2c85%2c23%2c58%2c127%2c63%2c85%2c63%2c42%2c0%2c85%2c63%2c36%2c85%2c95%2c153%2c63%2c34%2c0%2c63%2c109%2c88%2c132%2c63%2c136%2c81%2c85%2c103%2c136%2c127%2c0%2c150%2c150%2c150%2c127%2c0%2c0%2c0%2c0%2c0%2c127%2c0%2c0%2c255%2c127%2c114%2c127%2c99%2c63%2c127%2c140%2c127%2c127%2c0%2c0%2c0%2c191%2c0%2c104%2c0%2c0%2c0%2c0%2c0%2c0%2c0%2c0%2c0%2c145%2c216%2c133%2c0%2c127%2c0%2c127%2c170%2c0%2c0%2c127%2c127%2c109%2c85%2c127%2c127%2c63%2c85%2c42%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c25%2c150%2c150%2c150%2c0%2c127%2c0%2c0%2c144%2c85%2c127%2c132%2c127%2c85%2c0%2c127%2c127%2c127%2c127%2c127%2c127%2c59%2c127%2c85%2c127%2c127%2c106%2c47%2c79%2c127%2c127%2c204%2c2%2c141%2c66%2c0%2c0%2c127%2c127%2c0%2c0%2c0%2c0%2c127%2c0%2c159%2c0%2c0%2c178%2c127%2c36%2c85%2c131%2c127%2c127%2c127%2c153%2c95%2c0%2c140%2c75%2c27%2c127%2c127%2c0%2c150%2c150%2c198%2c0%2c0%2c63%2c30%2c127%2c165%2c209%2c198%2c127%2c127%2c153%2c204%2c51%2c51%2c255%2c255%2c255%2c204%2c0%2c255%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c0%2c150%2c150%2c150%2c150%2c150%2c0%2c127%2c127%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c150%2c0%2c0%2c150%2c51%2c132%2c150%2c150%2c150",
+        "fields": [
+          [
+            "VERSIONMIN",
+            "1"
+          ],
+          [
+            "VERSIONMAX",
+            "1"
+          ],
+          [
+            "METHOD",
+            "setavatar"
+          ],
+          [
+            "UserID",
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          [
+            "AvatarType",
+            "1"
+          ],
+          [
+            "Serial",
+            "0"
+          ],
+          [
+            "AvatarHeight",
+            "1.9"
+          ],
+          [
+            "Wearable 0:0",
+            "66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73"
+          ],
+          [
+            "Wearable 1:0",
+            "77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb"
+          ],
+          [
+            "Wearable 2:0",
+            "d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          ],
+          [
+            "Wearable 3:0",
+            "cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+          ],
+          [
+            "Wearable 4:0",
+            "77c41e39-38f9-f75a-0000-585989bf0000:00000000-38f9-1111-024e-222222111110"
+          ],
+          [
+            "Wearable 5:0",
+            "77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120"
+          ],
+          [
+            "VisualParams",
+            "33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150"
+          ]
+        ],
+        "count": 14
+      },
+      "read_form": {
+        "method": "getavatar",
+        "body": "VERSIONMIN=1\u0026VERSIONMAX=1\u0026METHOD=getavatar\u0026UserID=33333333-3333-4333-8333-333333333333",
+        "fields": [
+          [
+            "VERSIONMIN",
+            "1"
+          ],
+          [
+            "VERSIONMAX",
+            "1"
+          ],
+          [
+            "METHOD",
+            "getavatar"
+          ],
+          [
+            "UserID",
+            "33333333-3333-4333-8333-333333333333"
+          ]
+        ],
+        "count": 4
+      },
+      "stored_reply": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cresult type=\u0022List\u0022\u003E\u003CAvatarType\u003E1\u003C/AvatarType\u003E\u003CAvatarHeight\u003E1.9\u003C/AvatarHeight\u003E\u003CSerial\u003E0\u003C/Serial\u003E\u003CVisualParams\u003E33,61,85,23,58,127,63,85,63,42,0,85,63,36,85,95,153,63,34,0,63,109,88,132,63,136,81,85,103,136,127,0,150,150,150,127,0,0,0,0,0,127,0,0,255,127,114,127,99,63,127,140,127,127,0,0,0,191,0,104,0,0,0,0,0,0,0,0,0,145,216,133,0,127,0,127,170,0,0,127,127,109,85,127,127,63,85,42,150,150,150,150,150,150,150,25,150,150,150,0,127,0,0,144,85,127,132,127,85,0,127,127,127,127,127,127,59,127,85,127,127,106,47,79,127,127,204,2,141,66,0,0,127,127,0,0,0,0,127,0,159,0,0,178,127,36,85,131,127,127,127,153,95,0,140,75,27,127,127,0,150,150,198,0,0,63,30,127,165,209,198,127,127,153,204,51,51,255,255,255,204,0,255,150,150,150,150,150,150,150,150,150,150,0,150,150,150,150,150,0,127,127,150,150,150,150,150,150,150,150,0,0,150,51,132,150,150,150\u003C/VisualParams\u003E\u003CWearable_x0020_0_x003A_0\u003E66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73\u003C/Wearable_x0020_0_x003A_0\u003E\u003CWearable_x0020_1_x003A_0\u003E77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb\u003C/Wearable_x0020_1_x003A_0\u003E\u003CWearable_x0020_2_x003A_0\u003Ed342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66\u003C/Wearable_x0020_2_x003A_0\u003E\u003CWearable_x0020_3_x003A_0\u003Ecdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7\u003C/Wearable_x0020_3_x003A_0\u003E\u003CWearable_x0020_4_x003A_0\u003E77c41e39-38f9-f75a-0000-585989bf0000:00000000-38f9-1111-024e-222222111110\u003C/Wearable_x0020_4_x003A_0\u003E\u003CWearable_x0020_5_x003A_0\u003E77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120\u003C/Wearable_x0020_5_x003A_0\u003E\u003C/result\u003E\u003C/ServerResponse\u003E",
+      "write_form": {
+        "method": "setavatar",
+        "body": "VERSIONMIN=1\u0026VERSIONMAX=1\u0026METHOD=setavatar\u0026UserID=33333333-3333-4333-8333-333333333333\u0026AvatarType=1\u0026Serial=0\u0026AvatarHeight=1.95\u0026Wearable\u002B0%3a0=66c41e39-38f9-f75a-024e-585989bfaba9%3a66c41e39-38f9-f75a-024e-585989bfab73\u0026Wearable\u002B1%3a0=77c41e39-38f9-f75a-024e-585989bfabc9%3a77c41e39-38f9-f75a-024e-585989bbabbb\u0026Wearable\u002B2%3a0=d342e6c1-b9d2-11dc-95ff-0800200c9a66%3ad342e6c0-b9d2-11dc-95ff-0800200c9a66\u0026Wearable\u002B3%3a0=cdc31054-eed8-4021-994f-4e0c6e861b50%3a4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7\u0026Wearable\u002B4%3a0=77c41e39-38f9-f75a-0000-585989bf0000%3a00000000-38f9-1111-024e-222222111110\u0026Wearable\u002B5%3a0=77c41e39-38f9-f75a-0000-5859892f1111%3a00000000-38f9-1111-024e-222222111120\u0026VisualParams=9%2c8%2c7",
+        "fields": [
+          [
+            "VERSIONMIN",
+            "1"
+          ],
+          [
+            "VERSIONMAX",
+            "1"
+          ],
+          [
+            "METHOD",
+            "setavatar"
+          ],
+          [
+            "UserID",
+            "33333333-3333-4333-8333-333333333333"
+          ],
+          [
+            "AvatarType",
+            "1"
+          ],
+          [
+            "Serial",
+            "0"
+          ],
+          [
+            "AvatarHeight",
+            "1.95"
+          ],
+          [
+            "Wearable 0:0",
+            "66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73"
+          ],
+          [
+            "Wearable 1:0",
+            "77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb"
+          ],
+          [
+            "Wearable 2:0",
+            "d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+          ],
+          [
+            "Wearable 3:0",
+            "cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+          ],
+          [
+            "Wearable 4:0",
+            "77c41e39-38f9-f75a-0000-585989bf0000:00000000-38f9-1111-024e-222222111110"
+          ],
+          [
+            "Wearable 5:0",
+            "77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120"
+          ],
+          [
+            "VisualParams",
+            "9,8,7"
+          ]
+        ],
+        "count": 14
+      },
+      "write_reply": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003Cresult\u003ESuccess\u003C/result\u003E\n\u003C/ServerResponse\u003E",
+      "stored_after_reply": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cresult type=\u0022List\u0022\u003E\u003CAvatarType\u003E1\u003C/AvatarType\u003E\u003CAvatarHeight\u003E1.95\u003C/AvatarHeight\u003E\u003CSerial\u003E0\u003C/Serial\u003E\u003CVisualParams\u003E9,8,7\u003C/VisualParams\u003E\u003CWearable_x0020_0_x003A_0\u003E66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73\u003C/Wearable_x0020_0_x003A_0\u003E\u003CWearable_x0020_1_x003A_0\u003E77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb\u003C/Wearable_x0020_1_x003A_0\u003E\u003CWearable_x0020_2_x003A_0\u003Ed342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66\u003C/Wearable_x0020_2_x003A_0\u003E\u003CWearable_x0020_3_x003A_0\u003Ecdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7\u003C/Wearable_x0020_3_x003A_0\u003E\u003CWearable_x0020_4_x003A_0\u003E77c41e39-38f9-f75a-0000-585989bf0000:00000000-38f9-1111-024e-222222111110\u003C/Wearable_x0020_4_x003A_0\u003E\u003CWearable_x0020_5_x003A_0\u003E77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120\u003C/Wearable_x0020_5_x003A_0\u003E\u003C/result\u003E\u003C/ServerResponse\u003E"
+    }
+  ]
+}
