@@ -552,6 +552,21 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                     tracing::warn!("ferroan-region: water height was not installed: {error}");
                 }
             }
+            // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs`
+            // 148–152), the region flag the script rows gate damage on
+            // (`LSLSystemAPI.cs` 13287, 20164 and 21741; `OSSL_Api.cs` 3840).
+            // The scene holds it beside the damage door (Q572). The write path
+            // is the estates plan's region-options row.
+            match frame.allow_damage(Some(settings.allow_damage)) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+                }
+            }
         }
     }
     let status = StatusState::new(
@@ -2345,6 +2360,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
                     out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::Health(health) => {
+                    out.push(ferroan_client::AvatarPacket::Health(health));
                 }
             }
         }

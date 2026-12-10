@@ -10,7 +10,7 @@ The region starts at a 1000 ms retransmission timeout, samples ping round trips 
 
 The region's immediate `UseCircuitCode` ACK has sequence zero; established ACKs use ordinary sequence numbers. Its handshake announces configured region name/type/owner and typed region settings matching C#'s fresh-region defaults. A valid `CompleteAgentMovement` triggers reliable `AgentMovementComplete`, using the accepted login position and region identity. A Default-flag child stays unclamped at the posted start, with no physics actor, and that packet does not send `AgentMovementComplete`, mark the session root, or notify Presence.
 
-Terrain adjustment remains planned. Datagram errors do not tear down the listener. Same-agent re-login cancels the old serving future and replaces its generation-scoped CAPS lease; a different agent still encounters the one-login bound. Logout sends C#'s reliable, zero-coded reply without waiting for an ACK.
+Terrain adjustment remains planned. Datagram errors do not tear down the listener. Same-agent re-login cancels the old serving future and replaces its generation-scoped CAPS lease; a different agent still encounters the one-login bound. Logout sends C#'s reliable, zero-coded reply without waiting for an ACK. A presence's `HealthMessage` — the heal tick, `setHealthWithUpdate` and the damage door's answer — leaves on the task outbox reliable and zerocoded, the way `LLClientView.SendHealth` writes it through `OutPacket` (`LLClientView.cs` 3439–3445).
 
 ## Teleports and animations
 
