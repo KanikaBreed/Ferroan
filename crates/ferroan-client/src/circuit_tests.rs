@@ -1024,7 +1024,13 @@ async fn the_money_answers_match_the_captured_datagrams() {
     request.agent_data.session_id = expect.session_id;
     request.money_data.transaction_id = transaction;
     handle_packet(&mut state, &io, &expect, &wire(&request, 3, &[])).await;
-    handle_packet(&mut state, &io, &expect, &wire(&EconomyDataRequest::default(), 4, &[])).await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &wire(&EconomyDataRequest::default(), 4, &[]),
+    )
+    .await;
 
     let (reply, _) = pump_for(&mut state, &io, MoneyBalanceReply::ID, 0, None).await;
     let (economy, after_economy) = pump_for(&mut state, &io, EconomyData::ID, 0, None).await;
@@ -1079,11 +1085,23 @@ async fn the_money_answers_match_the_captured_datagrams() {
         .wait()
         .await
         .unwrap();
-    handle_packet(&mut state, &io, &expect, &wire(&EconomyDataRequest::default(), 5, &[])).await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &wire(&EconomyDataRequest::default(), 5, &[]),
+    )
+    .await;
     // The scan skips the shipped economy's datagram: the reliable window
     // resends it byte for byte, and the custom answer is the next one.
-    let (custom, _) =
-        pump_for(&mut state, &io, EconomyData::ID, after_economy, Some(&economy)).await;
+    let (custom, _) = pump_for(
+        &mut state,
+        &io,
+        EconomyData::ID,
+        after_economy,
+        Some(&economy),
+    )
+    .await;
     same_body(&custom, custom_bin, "economy-custom");
 
     // Every capture re-encodes byte for byte through Ferroan's writer, and

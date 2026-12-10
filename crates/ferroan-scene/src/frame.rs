@@ -1147,7 +1147,9 @@ enum Inbound {
     /// (`LLClientView.cs` 11432–11435) reads no field of the packet and fires
     /// the event with the client alone. The frame answers with `EconomyData`
     /// only while the region registered the money module (Q614).
-    EconomyDataRequest { agent: Uuid },
+    EconomyDataRequest {
+        agent: Uuid,
+    },
     /// `MoneyBalanceRequest` with the circuit's client session and the ids the
     /// packet claims. `HandleMoneyBalanceRequest` (11426–11430) passes the
     /// packet's `AgentData` and `TransactionID` on; `LLUDPServer` has already
@@ -10478,13 +10480,7 @@ mod tests {
         let transaction_id = Uuid::from_u128(22);
         frame.economy_data_request(agent).unwrap();
         frame
-            .money_balance_request(
-                agent,
-                client_session,
-                agent,
-                client_session,
-                transaction_id,
-            )
+            .money_balance_request(agent, client_session, agent, client_session, transaction_id)
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut economy = None;
@@ -21069,7 +21065,11 @@ mod tests {
             enabled: false,
             ..crate::money::MoneyModuleConfig::default()
         };
-        frame.set_money_config(config).unwrap().blocking_wait().unwrap();
+        frame
+            .set_money_config(config)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
         frame.economy_data_request(agent).unwrap();
         frame
             .money_balance_request(agent, session, agent, session, Uuid::from_u128(614_204))

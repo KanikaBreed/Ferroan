@@ -73,9 +73,7 @@
 
 use uuid::Uuid;
 
-use ferroan_protocol::msgs::{
-    economy_data, money_balance_reply, EconomyData, MoneyBalanceReply,
-};
+use ferroan_protocol::msgs::{EconomyData, MoneyBalanceReply, economy_data, money_balance_reply};
 
 /// The module `Name` the shipped region registers
 /// (`SampleMoneyModule.cs` 238–241).
@@ -341,7 +339,9 @@ mod tests {
         let module = MoneyModule::default();
         assert!(module.enabled());
         assert_eq!(module.name(), "BetaGridLikeMoneyModule");
-        let data = module.economy_data(15_000).expect("the shipped region sends it");
+        let data = module
+            .economy_data(15_000)
+            .expect("the shipped region sends it");
         assert_eq!(data.info.price_upload, 0);
         assert_eq!(data.info.price_group_create, -1);
         assert_eq!(data.info.price_public_object_decay, 4);
@@ -380,8 +380,7 @@ mod tests {
         let agent = Uuid::from_u128(0xAA);
         let session = Uuid::from_u128(0xBB);
         let transaction = Uuid::from_u128(0xCC);
-        let action =
-            module.send_money_balance(agent, session, agent, session, transaction);
+        let action = module.send_money_balance(agent, session, agent, session, transaction);
         let MoneyAction::Reply(reply) = action else {
             panic!("a matching request replies");
         };
@@ -409,11 +408,7 @@ mod tests {
         let agent = Uuid::from_u128(0xAA);
         let session = Uuid::from_u128(0xBB);
         let other = Uuid::from_u128(0xDD);
-        for (request_agent, request_session) in [
-            (other, session),
-            (agent, other),
-            (other, other),
-        ] {
+        for (request_agent, request_session) in [(other, session), (agent, other), (other, other)] {
             let action = module.send_money_balance(
                 agent,
                 session,
@@ -440,13 +435,7 @@ mod tests {
         assert!(module.upload_covered());
         assert!(module.amount_covered());
         assert_eq!(module.get_balance(), 0);
-        assert!(module.do_money_transfer(
-            Uuid::nil(),
-            Uuid::nil(),
-            100,
-            2,
-            "gift",
-        ));
+        assert!(module.do_money_transfer(Uuid::nil(), Uuid::nil(), 100, 2, "gift",));
         let data = module.economy_data(0).expect("enabled");
         assert_eq!(data.info.price_upload, 7);
         assert_eq!(data.info.price_group_create, 3);

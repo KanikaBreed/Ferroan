@@ -1009,11 +1009,7 @@ fn money_config(
 /// Nini `GetInt` over `[Economy]`: absent keeps `default`; the pin's
 /// `Convert.ToInt32` throws on text that is not an integer, which stops
 /// startup here as [`RegionConfigError`].
-fn economy_int(
-    config: &Config,
-    key: &'static str,
-    default: i32,
-) -> Result<i32, RegionConfigError> {
+fn economy_int(config: &Config, key: &'static str, default: i32) -> Result<i32, RegionConfigError> {
     match config.get("Economy", key) {
         None => Ok(default),
         Some(text) => csharp_int(text)
@@ -1810,9 +1806,7 @@ mod tests {
         )
         .unwrap();
         cfg.merge(&shipped).unwrap();
-        let money = RegionConfig::from_configs(&cfg, &regions())
-            .unwrap()
-            .money;
+        let money = RegionConfig::from_configs(&cfg, &regions()).unwrap().money;
         assert!(money.enabled);
         assert!(money.sell_enabled);
         assert_eq!(money.price_upload, 0);
@@ -1824,7 +1818,9 @@ mod tests {
         // The plain default, with no `[Economy]` section at all, is the same
         // shipped region: Ferroan has no `inimaster`, so an absent section
         // means the master's commented-out section (docs/found/Q614.md).
-        let plain = RegionConfig::from_configs(&server(), &regions()).unwrap().money;
+        let plain = RegionConfig::from_configs(&server(), &regions())
+            .unwrap()
+            .money;
         assert_eq!(plain, money);
     }
 
@@ -1895,9 +1891,7 @@ mod tests {
         cfg.set("Economy", "PriceParcelRent", "13");
         cfg.set("Economy", "PriceGroupCreate", "-2");
         cfg.set("Economy", "SellEnabled", "false");
-        let money = RegionConfig::from_configs(&cfg, &regions())
-            .unwrap()
-            .money;
+        let money = RegionConfig::from_configs(&cfg, &regions()).unwrap().money;
         assert!(money.enabled);
         assert_eq!(money.price_energy_unit, 1);
         assert_eq!(money.price_object_claim, 2);
@@ -1905,8 +1899,7 @@ mod tests {
         assert_eq!(money.price_public_object_delete, 5);
         assert_eq!(money.price_parcel_claim, 6);
         assert_eq!(
-            money.price_parcel_claim_factor,
-            1.5,
+            money.price_parcel_claim_factor, 1.5,
             "PriceParcelClaimFactor"
         );
         assert_eq!(money.price_upload, 7);
@@ -1935,17 +1928,21 @@ mod tests {
         // A float key accepts what `Convert.ToSingle` accepts.
         let mut floats = server();
         floats.set("Economy", "TeleportPriceExponent", "NaN");
-        assert!(RegionConfig::from_configs(&floats, &regions())
-            .unwrap()
-            .money
-            .teleport_price_exponent
-            .is_nan());
+        assert!(
+            RegionConfig::from_configs(&floats, &regions())
+                .unwrap()
+                .money
+                .teleport_price_exponent
+                .is_nan()
+        );
         floats.set("Economy", "TeleportPriceExponent", "1e40");
-        assert!(RegionConfig::from_configs(&floats, &regions())
-            .unwrap()
-            .money
-            .teleport_price_exponent
-            .is_infinite());
+        assert!(
+            RegionConfig::from_configs(&floats, &regions())
+                .unwrap()
+                .money
+                .teleport_price_exponent
+                .is_infinite()
+        );
     }
 
     /// Q614: a value the pin's `GetInt`/`GetFloat`/`GetBoolean` rejects throws
@@ -1968,10 +1965,7 @@ mod tests {
             let error = RegionConfig::from_configs(&server, &regions())
                 .err()
                 .unwrap_or_else(|| panic!("{key} = {value} must stop startup"));
-            assert!(
-                error.to_string().contains(key),
-                "{error} must name {key}"
-            );
+            assert!(error.to_string().contains(key), "{error} must name {key}");
         }
     }
 
@@ -2073,13 +2067,20 @@ mod tests {
                 ("price_parcel_claim", money.price_parcel_claim),
                 ("price_parcel_rent", money.price_parcel_rent),
                 ("price_public_object_decay", money.price_public_object_decay),
-                ("price_public_object_delete", money.price_public_object_delete),
+                (
+                    "price_public_object_delete",
+                    money.price_public_object_delete,
+                ),
                 ("price_rent_light", money.price_rent_light),
                 ("price_upload", money.price_upload),
                 ("teleport_min_price", money.teleport_min_price),
             ];
             for (key, value) in ints {
-                assert_eq!(rows[name][key].parse::<i32>().unwrap(), value, "{name}: {key}");
+                assert_eq!(
+                    rows[name][key].parse::<i32>().unwrap(),
+                    value,
+                    "{name}: {key}"
+                );
             }
             let floats = [
                 ("price_parcel_claim_factor", money.price_parcel_claim_factor),
@@ -2089,7 +2090,11 @@ mod tests {
                 ("energy_efficiency", money.energy_efficiency),
             ];
             for (key, value) in floats {
-                assert_eq!(rows[name][key].parse::<f32>().unwrap(), value, "{name}: {key}");
+                assert_eq!(
+                    rows[name][key].parse::<f32>().unwrap(),
+                    value,
+                    "{name}: {key}"
+                );
             }
         }
 

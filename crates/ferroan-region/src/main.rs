@@ -1507,9 +1507,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
-        SceneCall::EconomyDataRequest => {
-            queued(frame.economy_data_request(agent))
-        }
+        SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
             client_session,
             request_agent,
@@ -7136,10 +7134,10 @@ mod tests {
     /// (Low(314), reliable, zero-coded).
     #[tokio::test]
     async fn the_money_module_answers_on_an_open_circuit() {
+        use ferroan_protocol::PacketFlags;
         use ferroan_protocol::msgs::{
             EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
         };
-        use ferroan_protocol::PacketFlags;
 
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness = Harness::with_scene(
