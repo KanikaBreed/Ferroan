@@ -34,6 +34,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use ferroan_diag::{
+    Kind, WIND_VOLUME_HEIGHT, WIND_VOLUME_LIFETIME, WIND_VOLUME_RADIUS, WIND_VOLUME_SPEED,
+    WIND_VOLUMES_OBJECT, WIND_VOLUMES_REGION, refuse,
+};
 use uuid::Uuid;
 
 /// The shape of a wind volume.
@@ -338,18 +342,33 @@ impl WindVolumeStore {
         let now = (self.clock)();
         live(&mut state.volumes, now);
 
-        if state.volumes.len() as i32 >= self.limits.max_volumes_region {
+        let held = state.volumes.len() as i32;
+        if held >= self.limits.max_volumes_region {
+            refuse(
+                WIND_VOLUMES_REGION,
+                Kind::Hard,
+                count_readout(self.limits.max_volumes_region),
+                count_readout(held),
+                "max_volumes_region",
+            );
             return error::REGION_FULL;
         }
-        if !creator_object.is_nil()
-            && state
+        if !creator_object.is_nil() {
+            let owned = state
                 .volumes
                 .iter()
                 .filter(|v| v.creator_object == creator_object)
-                .count() as i32
-                >= self.limits.max_volumes_object
-        {
-            return error::OBJECT_FULL;
+                .count() as i32;
+            if owned >= self.limits.max_volumes_object {
+                refuse(
+                    WIND_VOLUMES_OBJECT,
+                    Kind::Hard,
+                    count_readout(self.limits.max_volumes_object),
+                    count_readout(owned),
+                    "max_volumes_object",
+                );
+                return error::OBJECT_FULL;
+            }
         }
 
         let id = {
@@ -501,7 +520,31 @@ fn live(volumes: &mut Vec<WindVolume>, now: i64) {
     volumes.retain(|v| now < v.expires_at_ms);
 }
 
-/// The pin's `Validate`: the rules first, then the caps, in source order.
+/// A cap in the readout's whole units. It rounds down, so a value the pin's `>`
+/// refuses is always past it in the pair the report carries.
+fn cap_readout(value: f32) -> u64 {
+    value.floor() as u64
+}
+
+/// The refused value in the readout's whole units. It rounds up, so the pair
+/// reads as observed past configured even where the two differ by less than one
+/// unit — two adjacent `f32` values at 128 m are 0.015 mm apart, and a pair that
+/// read equal on a refusal would say nothing. Rust's float to integer cast
+/// saturates, so a value past `u64::MAX` reports `u64::MAX` and not a wrap.
+fn observed_readout(value: f32) -> u64 {
+    value.ceil() as u64
+}
+
+/// A count in the readout. A cap a caller set below zero counts as zero, as
+/// [`crate::wind`]'s `[Weather]` reader does; an integer cast would wrap.
+fn count_readout(value: i32) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+/// The pin's `Validate`: the rules first, then the caps, in source order. Every
+/// cap refusal reports through `ferroan_diag` under its own limit id, so a hit
+/// leaves a readout even though the C# logs nothing here (`WindVolumeStore.cs`
+/// 185-188) and even though the store's only caller today is a test.
 fn validate(spec: &WindVolumeSpec, limits: &WindVolumeLimits) -> i32 {
     if !finite(spec.center) || !finite(spec.velocity) {
         return error::INVALID_PARAMETER;
@@ -520,15 +563,44 @@ fn validate(spec: &WindVolumeSpec, limits: &WindVolumeLimits) -> i32 {
     }
 
     if spec.radius > limits.max_radius {
+        refuse(
+            WIND_VOLUME_RADIUS,
+            Kind::Hard,
+            cap_readout(limits.max_radius),
+            observed_readout(spec.radius),
+            "max_radius",
+        );
         return error::TOO_LARGE;
     }
     if spec.shape == WindVolumeShape::Cylinder && spec.height > limits.max_height {
+        refuse(
+            WIND_VOLUME_HEIGHT,
+            Kind::Hard,
+            cap_readout(limits.max_height),
+            observed_readout(spec.height),
+            "max_height",
+        );
         return error::TOO_LARGE;
     }
     if spec.lifetime_seconds > limits.max_lifetime_seconds {
+        refuse(
+            WIND_VOLUME_LIFETIME,
+            Kind::Hard,
+            cap_readout(limits.max_lifetime_seconds),
+            observed_readout(spec.lifetime_seconds),
+            "max_lifetime",
+        );
         return error::LIFETIME_TOO_LONG;
     }
-    if length_of(spec.velocity) > limits.max_speed {
+    let speed = length_of(spec.velocity);
+    if speed > limits.max_speed {
+        refuse(
+            WIND_VOLUME_SPEED,
+            Kind::Hard,
+            cap_readout(limits.max_speed),
+            observed_readout(speed),
+            "max_speed",
+        );
         return error::TOO_FAST;
     }
     error::OK
