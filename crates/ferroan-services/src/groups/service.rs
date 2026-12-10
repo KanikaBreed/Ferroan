@@ -1032,7 +1032,7 @@ mod tests {
     /// in `tests/groups_service.rs`, which writes two principals one character
     /// apart and turns each site on from both sides; a site restored to Unicode
     /// `to_lowercase` turns that red, where this test and the recorded replay
-    /// stay green, the replay because all 96,929 bytes of
+    /// stay green, the replay because all 102,580 bytes of
     /// `fixtures/groups/service.json` are ASCII.
     #[test]
     fn one_case_rule_folds_the_comparison_and_both_lookup_keys() {

@@ -20,7 +20,11 @@ constructor refuses, and three repeat the rule on three more handlers; each
 recorded reply is compared with the step that sends the clean id, so a mirror
 that accepted any text containing an id would match the six and not the seventh.
 `fixtures/groups/README.md` lists them.
-
+Two more of them pin `GroupPowers.GroupBanAccess` from both sides: the
+seed's `Bans` role carries exactly bit 51 and its holder, who is not the
+owners role, is answered the ban list, while a member who holds only
+Everyone is refused, so a mirror whose bit is any other answers one of the
+two steps differently.
 The project references the pin's `OpenSim.Data`, `OpenSim.Data.SQLite`,
 `OpenSim.Data.PGSQL`, `OpenSim.Addons.Groups` and
 `OpenSim.Framework.Servers.HttpServer` through `FerroanRef` (`FERROAN_REF`,

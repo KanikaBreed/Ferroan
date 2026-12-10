@@ -447,7 +447,7 @@ fn member_block(reply: &str, principal: &str) -> String {
 /// `one_case_rule_folds_the_comparison_and_both_lookup_keys` pins that rule as a
 /// free function, and its own doc names the gap this closes: a site restored to
 /// `to_lowercase` leaves it green, and so does the whole recorded replay,
-/// because all 96,929 bytes of `fixtures/groups/service.json` are ASCII. So each
+/// because all 102,580 bytes of `fixtures/groups/service.json` are ASCII. So each
 /// of the four sites is turned on from both sides here, with two principals one
 /// character apart — the ASCII `k` and U+212A KELVIN SIGN, 36 characters each —
 /// both made members of the group, and one role membership and one grid user

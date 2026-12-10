@@ -40,13 +40,22 @@ static class GroupsServiceCases
     const string Land = "00000000-0000-4000-8000-000000000010";
     const string Owners = "00000000-0000-4000-8000-000000000020";
     const string Public = "00000000-0000-4000-8000-000000000030";
+    /// <summary>East's ban role, whose `Powers` is exactly
+    /// `GroupPowers.GroupBanAccess` and nothing else.</summary>
+    const string Bans = "00000000-0000-4000-8000-000000000040";
     /// <summary>What `GetGroupMembers` reads as "do not check visibility" (328).</summary>
     const string ZeroAgent = "00000000-0000-0000-0000-000000000000";
     const string Member = "00000000-0000-4000-8000-000000000001";
     const string Owner = "00000000-0000-4000-8000-000000000002";
     const string Offline = "00000000-0000-4000-8000-000000000003";
+    /// <summary>East's fourth member, who holds the Everyone role alone: the
+    /// refused side of the `GETBANS` pair that pins `GroupBanAccess`.</summary>
+    const string PlainMember = "00000000-0000-4000-8000-000000000004";
     const string Banned = "00000000-0000-4000-8000-000000000005";
     const string BannedToo = "00000000-0000-4000-8000-000000000006";
+    /// <summary>East's fifth member, who holds Everyone and the ban role, so
+    /// the ban role's bit is the only ability past Everyone the holder has.</summary>
+    const string BanHolder = "00000000-0000-4000-8000-000000000007";
     const string Stranger = "00000000-0000-4000-8000-000000009999";
     const string Nobody = "00000000-0000-4000-8000-ffffffffffff";
     const string NoticeOne = "00000000-0000-4000-8000-0000000000a1";
@@ -58,6 +67,11 @@ static class GroupsServiceCases
     /// OpenMetaverse `GroupPowers.MemberVisible`, bit 47, read out of the
     /// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly Tranquillity ships.
     const string MemberVisible = "140737488355328";
+
+    /// OpenMetaverse `GroupPowers.GroupBanAccess`, bit 51, read out of the same
+    /// assembly; the seed's Bans role carries exactly this value, and the pair
+    /// of `GETBANS` steps below is answered only by a build whose bit is 51.
+    const string GroupBanAccess = "2251799813685248";
 
     public static int Run(string action, string pin, uint port, string path)
     {
@@ -363,6 +377,14 @@ static class GroupsServiceCases
         ("bans empty group", "METHOD=GETBANS&RequestingAgentID=" + Owner + "&GroupID=" + West),
         ("bans missing group", "METHOD=GETBANS&RequestingAgentID=" + Owner + "&GroupID=" + Nobody),
         ("bans no group", "METHOD=GETBANS&RequestingAgentID=" + Owner),
+        // The pair that pins `GroupPowers.GroupBanAccess` (bit 51) from both
+        // sides: BanHolder holds East's Everyone and Bans roles and is answered
+        // the ban list, PlainMember holds Everyone alone and is refused. The
+        // holder is not the group's owners role, which answers AllPowers over
+        // every bit, so a mirror whose bit is any other answers it the refusal
+        // document; a mirror whose bit is 3 answers PlainMember the list.
+        ("bans holder allowed", "METHOD=GETBANS&RequestingAgentID=" + BanHolder + "&GroupID=" + East),
+        ("bans plain member denied", "METHOD=GETBANS&RequestingAgentID=" + PlainMember + "&GroupID=" + East),
         // GETGROUPROLES (580-611) and GETROLEMEMBERS (613-644).
         ("roles", "METHOD=GETGROUPROLES&RequestingAgentID=" + Nobody + "&GroupID=" + East),
         ("roles empty group", "METHOD=GETGROUPROLES&RequestingAgentID=" + Nobody + "&GroupID=" + Bare),
