@@ -81,6 +81,14 @@ const REGIONS_ROW_BYTES: usize = 16 * 1024;
 /// `estate.list-rows` (`docs/LIMITS.md`); the estate module's own constant is
 /// not reachable from here.
 const ESTATE_LIST_ROWS: usize = 4_096;
+/// `estate.text-bytes` (`docs/LIMITS.md`), the settings-cell cap; the two cases
+/// below build one byte past it.
+const ESTATE_TEXT_BYTES: usize = 255;
+/// `http.query-bytes` (`docs/LIMITS.md`), 1 MiB. This bound does have a public
+/// constant, `ferroan_http::MAX_QUERY_BYTES`, so the bodies below are built from
+/// the published figure and a test compares the two: a cap raised in the product
+/// moves the handler and not the input, and the comparison fails.
+const QUERY_BYTES_PUBLISHED: usize = 1_048_576;
 
 /// The largest reply the loops read. A reply is bounded by the data the store
 /// holds, and the store holds what the write bounds allow; eight MiB is far
@@ -712,9 +720,9 @@ fn fuzz_body(rng: &mut Rng, keys: &[&str]) -> Vec<u8> {
         // same bytes.
         let filler = "f".repeat(96 * 1024);
         let target = if rng.chance(2) {
-            MAX_QUERY_BYTES + rng.small(512)
+            QUERY_BYTES_PUBLISHED + rng.small(512)
         } else {
-            MAX_QUERY_BYTES - 128 * 1024 - rng.small(128 * 1024)
+            QUERY_BYTES_PUBLISHED - 128 * 1024 - rng.small(128 * 1024)
         };
         while out.len() < target {
             if !out.is_empty() {
@@ -1181,7 +1189,7 @@ async fn the_estate_http_survives_fuzzed_requests() {
 
     // The thrown path, directed: the loop's odds of a form the constructor
     // refuses are thin, and the 500 is an answer the fuzz must survive too.
-    let long_name = "n".repeat(256);
+    let long_name = "n".repeat(ESTATE_TEXT_BYTES + 1);
     let long_list = vec![UUID_TEXTS[0]; ESTATE_LIST_ROWS + 1].join(",");
     let thrown: [String; 6] = [
         "OP=STORE&AllowLandmark=yes".to_string(),
@@ -1217,7 +1225,7 @@ async fn the_estate_http_survives_fuzzed_requests() {
     );
 
     // The body bound: one byte past a MiB is refused, one byte under is not.
-    let under = vec![b'a'; MAX_QUERY_BYTES - 1];
+    let under = vec![b'a'; QUERY_BYTES_PUBLISHED - 1];
     let request = Request::builder()
         .method("POST")
         .uri("/estates/estate")
@@ -1229,7 +1237,7 @@ async fn the_estate_http_survives_fuzzed_requests() {
         StatusCode::PAYLOAD_TOO_LARGE,
         "a body one byte under the bound was refused as too large"
     );
-    let over = vec![b'a'; MAX_QUERY_BYTES + 1];
+    let over = vec![b'a'; QUERY_BYTES_PUBLISHED + 1];
     let request = Request::builder()
         .method("POST")
         .uri("/estates/estate")
@@ -1339,7 +1347,7 @@ async fn the_estate_http_survives_fuzzed_requests() {
     // The settings-text bound on the read side, directed: every write the fuzz
     // makes is bounded, so a cell past the cap can only come from behind the
     // service's back, which is what the read's measure query is for.
-    let oversize_name = "L".repeat(256);
+    let oversize_name = "L".repeat(ESTATE_TEXT_BYTES + 1);
     sqlx::query("update estate_settings set EstateName = ?1 where EstateID = ?2")
         .bind(&oversize_name)
         .bind(es.estate_id.to_string())
@@ -1464,8 +1472,13 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         "no fuzzed Experience body was ever answered; the loop proves nothing"
     );
 
-    // The body bound, both sides.
-    let over = vec![b'a'; MAX_QUERY_BYTES + 1];
+    // The body bound, both sides. The published figure is the one the product
+    // enforces; a raised cap moves the handler and fails the 413 below.
+    assert_eq!(
+        QUERY_BYTES_PUBLISHED, MAX_QUERY_BYTES,
+        "the published query bound is not the one the product enforces"
+    );
+    let over = vec![b'a'; QUERY_BYTES_PUBLISHED + 1];
     let request = Request::builder()
         .method("POST")
         .uri("/experience")
@@ -1473,7 +1486,7 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    let under = vec![b'a'; MAX_QUERY_BYTES - 1];
+    let under = vec![b'a'; QUERY_BYTES_PUBLISHED - 1];
     let request = Request::builder()
         .method("POST")
         .uri("/experience")
