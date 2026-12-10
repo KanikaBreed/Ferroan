@@ -25,6 +25,13 @@ use sha2::{Digest, Sha256};
 
 include!("archive_mri.rs");
 
+// The host-binding scan and generators of Q432b, shared with
+// tests/bindings_generated.rs so the artifacts under OUT_DIR cannot drift
+// from the sources they are generated from.
+mod bindings_gen {
+    include!("bindings_gen.rs");
+}
+
 /// `docs/REFERENCES.md` pins `secondlife/slua` here.
 const PIN: &str = "a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1";
 
@@ -61,6 +68,7 @@ fn main() -> Result<(), Fail> {
 
     let out = env_path("OUT_DIR")?;
     let manifest = env_path("CARGO_MANIFEST_DIR")?;
+    generate_bindings(&manifest, &out)?;
     let src = out.join("slua-src");
     let build = out.join("slua-build");
     let source_tag = obtain(&out, &src)?;
@@ -109,6 +117,37 @@ fn env_optional(key: &str) -> Option<PathBuf> {
         Ok(value) if !value.is_empty() => Some(PathBuf::from(value)),
         _ => None,
     }
+}
+
+/// Scans `src/bindings` and writes the three generated files of Q432b under
+/// `OUT_DIR`: the C++ include the shim compiles (the ids, the binding
+/// fragments and `register_pure`), the Rust `PURE_*` constants and the Rust
+/// dispatch `ferroan_pure_call` includes. A repeated id, a repeated name, a
+/// second definition of a trampoline or a name registered twice on one
+/// table fails the build here, before anything compiles.
+fn generate_bindings(manifest: &Path, out: &Path) -> Result<(), Fail> {
+    // The generators are included into this script, and the bindings
+    // directory is what they scan: an edit to either re-runs the scan.
+    println!("cargo:rerun-if-changed=bindings_gen.rs");
+    println!("cargo:rerun-if-changed=src/bindings");
+    let files = bindings_gen::scan_dir(&manifest.join("src/bindings")).map_err(Fail)?;
+    for file in &files {
+        println!("cargo:rerun-if-changed=src/bindings/{}", file.file);
+    }
+    let generated = [
+        ("ferroan_bindings.inc", bindings_gen::generate_inc(&files)),
+        ("ferroan_pure_ids.rs", bindings_gen::generate_ids(&files)),
+        (
+            "ferroan_pure_dispatch.rs",
+            bindings_gen::generate_dispatch(&files),
+        ),
+    ];
+    for (name, text) in generated {
+        let path = out.join(name);
+        fs::write(&path, text)
+            .map_err(|error| Fail(format!("could not write {}: {error}", path.display())))?;
+    }
+    Ok(())
 }
 
 fn obtain(out: &Path, src: &Path) -> Result<String, Fail> {
@@ -617,6 +656,8 @@ fn compile_unix(
         cmd.arg("-I").arg(src.join(include));
     }
     cmd.arg("-I").arg(manifest.join("src"));
+    // The generated ferroan_bindings.inc lives under OUT_DIR (Q432b).
+    cmd.arg("-I").arg(out);
     run(&mut cmd)?;
     replace(&archive)?;
     run(Command::new("ar").arg("crs").arg(&archive).arg(&object))
@@ -650,6 +691,8 @@ fn compile_msvc(
         cmd.arg(format!("/I{}", src.join(include).display()));
     }
     cmd.arg(format!("/I{}", manifest.join("src").display()));
+    // The generated ferroan_bindings.inc lives under OUT_DIR (Q432b).
+    cmd.arg(format!("/I{}", out.display()));
     run(&mut cmd)?;
     replace(&archive)?;
     run(Command::new("lib")

@@ -23,6 +23,7 @@
 //! [`run_quanta`] runs one Luau slice on that thread. The thread parks a
 //! sleep and wakes it.
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
@@ -37,9 +38,8 @@ use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
     SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_REPLACE_CHARS, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
-    drop_bound, hit, refuse,
+    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -2734,23 +2734,11 @@ pub(crate) struct FerroanPureArgs {
     pub(crate) int_count: c_int,
 }
 
-/// The function ids the shim passes. They match the `FERROAN_PURE_*`
-/// defines in `executor.cpp`.
-pub(crate) const PURE_STRING_LENGTH: c_int = 0;
-pub(crate) const PURE_TO_UPPER: c_int = 1;
-pub(crate) const PURE_TO_LOWER: c_int = 2;
-pub(crate) const PURE_GET_SUB_STRING: c_int = 3;
-pub(crate) const PURE_DELETE_SUB_STRING: c_int = 4;
-pub(crate) const PURE_INSERT_STRING: c_int = 5;
-pub(crate) const PURE_STRING_TRIM: c_int = 6;
-pub(crate) const PURE_SUB_STRING_INDEX: c_int = 7;
-pub(crate) const PURE_REPLACE_SUB_STRING: c_int = 8;
-pub(crate) const PURE_CHAR: c_int = 9;
-pub(crate) const PURE_ORD: c_int = 10;
-pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
-pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
-pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
-pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+// The function ids the shim passes, generated from the markers in
+// src/bindings/ by build.rs (Q432b). They match the FERROAN_PURE_*
+// enumerators in the generated ferroan_bindings.inc, from the one scan, so
+// the two mirrors cannot drift.
+include!(concat!(env!("OUT_DIR"), "/ferroan_pure_ids.rs"));
 
 /// The status codes [`ferroan_pure_call`] returns.
 pub(crate) const PURE_OK_INT: c_int = 0;
@@ -2761,11 +2749,14 @@ pub(crate) const PURE_THROW: c_int = 2;
 pub(crate) const PURE_INTERNAL: c_int = 3;
 
 /// What one call produced.
-enum Outcome {
+pub(crate) enum Outcome {
     Int(i32),
     Str(Vec<u8>),
-    /// The pin throws here; `err` carries the text.
-    Throw,
+    /// The pin throws here. The text [`ferroan_pure_call`] writes to `err`
+    /// rides in the variant, so a binding body in `functions` builds its
+    /// own throw text and this module stays the only writer of the
+    /// caller's buffers.
+    Throw(Cow<'static, str>),
 }
 
 /// The string blocks [`ferroan_pure_call`] has handed the shim and the shim
@@ -2808,13 +2799,6 @@ pub unsafe extern "C" fn ferroan_pure_call(
     err: *mut c_char,
     err_cap: usize,
 ) -> c_int {
-    use crate::functions::{
-        PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
-        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
-        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-        sub_string_index_iw, to_lower, to_upper,
-    };
-
     if args.is_null() {
         write_err(err, err_cap, "pure call without arguments");
         return PURE_INTERNAL;
@@ -2842,99 +2826,12 @@ pub unsafe extern "C" fn ferroan_pure_call(
         // the call, and `checked` ran first.
         args.ints[i]
     };
-    let outcome: Result<Outcome, c_int> = match func {
-        PURE_STRING_LENGTH => checked(1, 0).map(|()| Outcome::Int(string_length(str_at(0)))),
-        PURE_TO_UPPER => checked(1, 0).map(|()| Outcome::Str(to_upper(str_at(0)))),
-        PURE_TO_LOWER => checked(1, 0).map(|()| Outcome::Str(to_lower(str_at(0)))),
-        PURE_GET_SUB_STRING => {
-            checked(1, 2).map(|()| Outcome::Str(get_sub_string(str_at(0), int_at(0), int_at(1))))
-        }
-        PURE_DELETE_SUB_STRING => {
-            checked(1, 2).map(|()| Outcome::Str(delete_sub_string(str_at(0), int_at(0), int_at(1))))
-        }
-        PURE_INSERT_STRING => {
-            checked(2, 1).map(|()| Outcome::Str(insert_string(str_at(0), int_at(0), str_at(1))))
-        }
-        PURE_STRING_TRIM => checked(1, 1).map(|()| Outcome::Str(string_trim(str_at(0), int_at(0)))),
-        PURE_SUB_STRING_INDEX => {
-            checked(2, 0).map(|()| Outcome::Int(sub_string_index(str_at(0), str_at(1))))
-        }
-        PURE_REPLACE_SUB_STRING => checked(3, 1).map(|()| {
-            match replace_sub_string(str_at(0), str_at(1), str_at(2), int_at(0)) {
-                Ok(value) => Outcome::Str(value),
-                Err(ReplaceError::Over { observed }) => {
-                    // The bound refuses before the grow loop, so a
-                    // script cannot drive a multi-gigabyte allocation
-                    // on the script thread. The readout is
-                    // `script.replace-chars`; the script dies with the
-                    // text below, the way the pin's exception stops it
-                    // (the `Outcome::Throw` path). The cap is Ferroan's
-                    // own — the pin builds the result with no cap.
-                    refuse(
-                        SCRIPT_REPLACE_CHARS,
-                        Kind::Hard,
-                        REPLACE_MAX_CHARS,
-                        observed,
-                        "script.replace",
-                    );
-                    write_err(
-                        err,
-                        err_cap,
-                        &format!(
-                            "llReplaceSubString: the result would be {} UTF-16 code \
-                             units, over the {} cap ({})",
-                            observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
-                        ),
-                    );
-                    Outcome::Throw
-                }
-                Err(ReplaceError::CountOverflow) => {
-                    // The pin's checked `Math.Abs` throws at `i32::MIN`
-                    // (LSLSystemAPI.cs 15689), after the empty-input
-                    // checks and before the search, even when the
-                    // nonempty pattern has no match. The type and the
-                    // message are the pin's: the .NET 10 message of
-                    // `Math.Abs(int.MinValue)`, probed against the
-                    // runtime the pin runs on (docs/found/Q341.md).
-                    write_err(
-                        err,
-                        err_cap,
-                        "System.OverflowException: Negating the minimum value of a \
-                         twos complement number is invalid.",
-                    );
-                    Outcome::Throw
-                }
-            }
-        }),
-        PURE_CHAR => checked(0, 1).map(|()| Outcome::Str(char_from_code_point(int_at(0)))),
-        PURE_ORD => checked(1, 1).map(|()| Outcome::Int(ordinal_at(str_at(0), int_at(0)))),
-        PURE_IW_SUB_STRING_INDEX => checked(2, 2).map(|()| {
-            match sub_string_index_iw(str_at(0), str_at(1), int_at(0), int_at(1)) {
-                Ok(at) => Outcome::Int(at),
-                Err(PastEnd) => {
-                    // The type and the message the pin throws there, with
-                    // the message exactly as the recording carries it
-                    // (`fixtures/script-oracle/strings.txt`, the kill
-                    // shout's text after "stopped: ").
-                    write_err(
-                        err,
-                        err_cap,
-                        "System.ArgumentOutOfRangeException: Index was out of range. Must be \
-                         non-negative and less than or equal to the size of the collection. \
-                         (Parameter 'startIndex')",
-                    );
-                    Outcome::Throw
-                }
-            }
-        }),
-        PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
-        PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
-        PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
-        _ => {
-            write_err(err, err_cap, "pure call without a function id");
-            Err(PURE_INTERNAL)
-        }
-    };
+    // The dispatch, generated from the same marker scan as the ids above
+    // (Q432b): one arm per binding id, in id order, calling the safe Rust
+    // body the marker names with the argument block's slots in the
+    // marker's `args` order. A binding row edits nothing here.
+    let outcome: Result<Outcome, c_int> =
+        include!(concat!(env!("OUT_DIR"), "/ferroan_pure_dispatch.rs"));
     match outcome {
         Ok(Outcome::Int(value)) => {
             if int_result.is_null() {
@@ -2964,7 +2861,10 @@ pub unsafe extern "C" fn ferroan_pure_call(
             PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
             PURE_OK_STR
         }
-        Ok(Outcome::Throw) => PURE_THROW,
+        Ok(Outcome::Throw(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_THROW
+        }
         Err(status) => status,
     }
 }

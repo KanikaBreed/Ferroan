@@ -70,6 +70,16 @@
 //!
 //! The C entry the shim calls (`ferroan_pure_call`) is in the executor
 //! module, the crate's D123 boundary; every function here is safe Rust.
+//!
+//! Since Q432b the dispatch that calls these is generated from the markers
+//! in `src/bindings/`, and the two bindings whose pin throws carry their
+//! throw texts here, as the `_entry` functions below: the generated arm
+//! calls them and `executor.rs` writes the text to the caller's buffer. No
+//! shared file lists a binding, so a row adds its body and its binding file
+//! and edits neither.
+
+use crate::executor::Outcome;
+use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
 
 /// The result of `iwSubStringIndex` when the clamped offset is past the end.
 /// The pin throws `ArgumentOutOfRangeException` there and the script dies.
@@ -291,6 +301,59 @@ pub(crate) fn replace_sub_string(
     Ok(bytes(&out))
 }
 
+/// The `llReplaceSubString` binding entry the generated dispatch calls
+/// (Q432b): [`replace_sub_string`] mapped onto the outcome, with the pin's
+/// throw texts. The two throws moved here from the dispatch arm, so a
+/// binding's error behaviour stays beside its body.
+pub(crate) fn replace_sub_string_entry(
+    src: &[u8],
+    pattern: &[u8],
+    replacement: &[u8],
+    count: i32,
+) -> Outcome {
+    match replace_sub_string(src, pattern, replacement, count) {
+        Ok(value) => Outcome::Str(value),
+        Err(ReplaceError::Over { observed }) => {
+            // The bound refuses before the grow loop, so a
+            // script cannot drive a multi-gigabyte allocation
+            // on the script thread. The readout is
+            // `script.replace-chars`; the script dies with the
+            // text below, the way the pin's exception stops it
+            // (the `Outcome::Throw` path). The cap is Ferroan's
+            // own — the pin builds the result with no cap.
+            refuse(
+                SCRIPT_REPLACE_CHARS,
+                Kind::Hard,
+                REPLACE_MAX_CHARS,
+                observed,
+                "script.replace",
+            );
+            Outcome::Throw(
+                format!(
+                    "llReplaceSubString: the result would be {} UTF-16 code \
+                     units, over the {} cap ({})",
+                    observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                )
+                .into(),
+            )
+        }
+        Err(ReplaceError::CountOverflow) => {
+            // The pin's checked `Math.Abs` throws at `i32::MIN`
+            // (LSLSystemAPI.cs 15689), after the empty-input
+            // checks and before the search, even when the
+            // nonempty pattern has no match. The type and the
+            // message are the pin's: the .NET 10 message of
+            // `Math.Abs(int.MinValue)`, probed against the
+            // runtime the pin runs on (docs/found/Q341.md).
+            Outcome::Throw(
+                "System.OverflowException: Negating the minimum value of a \
+                 twos complement number is invalid."
+                    .into(),
+            )
+        }
+    }
+}
+
 /// `llChar` (16027-16034): a negative returns `""`, 0 returns a NUL, and any
 /// other code point is the character, or `""` when the pin's
 /// `ConvertFromUtf32` would throw — a surrogate value or one past U+10FFFF.
@@ -349,6 +412,32 @@ pub(crate) fn sub_string_index_iw(
         return Err(PastEnd);
     }
     Ok(found(&s, &p, off as usize, is_case_sensitive == 0))
+}
+
+/// The `iwSubStringIndex` binding entry the generated dispatch calls
+/// (Q432b): [`sub_string_index_iw`] mapped onto the outcome, with the pin's
+/// past-the-end throw, which moved here from the dispatch arm.
+pub(crate) fn sub_string_index_iw_entry(
+    source: &[u8],
+    pattern: &[u8],
+    offset: i32,
+    is_case_sensitive: i32,
+) -> Outcome {
+    match sub_string_index_iw(source, pattern, offset, is_case_sensitive) {
+        Ok(at) => Outcome::Int(at),
+        Err(PastEnd) => {
+            // The type and the message the pin throws there, with
+            // the message exactly as the recording carries it
+            // (`fixtures/script-oracle/strings.txt`, the kill
+            // shout's text after "stopped: ").
+            Outcome::Throw(
+                "System.ArgumentOutOfRangeException: Index was out of range. Must be \
+                 non-negative and less than or equal to the size of the collection. \
+                 (Parameter 'startIndex')"
+                    .into(),
+            )
+        }
+    }
 }
 
 /// `iwReverseString` (15788-15792): reverses UTF-16 code units, so a
@@ -1087,6 +1176,53 @@ mod tests {
         // the first 1000 replaced hits carry 1000×1024 units.
         let out = replace_sub_string(&src, b"a", &vec![b'b'; 1024], 1000).unwrap();
         assert_eq!(out.len(), 100 + 1000 * 1024 + 1000);
+    }
+
+    /// The binding entry the generated dispatch calls (Q432b): the cap
+    /// refusal is reported on `script.replace-chars` — the readout the
+    /// dispatch arm made before the arm moved here — and the script dies
+    /// with the cap text, byte for byte the text that arm wrote. The pin
+    /// builds the result with no cap (docs/found/Q341.md), so this is
+    /// Ferroan's own bound and no recording carries it; this test is its
+    /// proof, and it fails on a moved line that drops the readout or edits
+    /// the text.
+    #[test]
+    fn the_replace_entry_reports_the_refusal_and_throws_the_cap_text() {
+        // The input of `replace_sub_string_refuses_past_the_output_cap`:
+        // the result would be 2,048,100 units, past the 1,048,576 cap.
+        let mut src = vec![b'a'; 2000];
+        src.extend_from_slice(&[b'z'; 100]);
+        let before = replace_char_refusals();
+        let outcome = replace_sub_string_entry(&src, b"a", &vec![b'b'; 1024], 0);
+        assert_eq!(
+            replace_char_refusals(),
+            before + 1,
+            "the entry must report the refusal on script.replace-chars once"
+        );
+        let Outcome::Throw(text) = outcome else {
+            panic!("the entry must throw the cap text, not answer a value");
+        };
+        assert_eq!(
+            text,
+            "llReplaceSubString: the result would be 2048100 UTF-16 code units, over the 1048576 cap (script.replace-chars)"
+        );
+    }
+
+    /// The `script.replace-chars` refusal count in the diagnostics, the
+    /// observable the readout carries. No other test in this binary
+    /// replaces past the cap, so the count moves only when this call does.
+    fn replace_char_refusals() -> u64 {
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(count) = line
+                .strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"script.replace-chars\",action=\"refuse\"} ",
+                )
+                .and_then(|rest| rest.trim().parse::<u64>().ok())
+            {
+                return count;
+            }
+        }
+        0
     }
 
     /// The bound plus one past it: a result at the cap is kept, one unit

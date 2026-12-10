@@ -65,10 +65,15 @@ using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
 // The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
-// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the trampolines
-// below call is in crates/ferroan-scripting/src/executor.rs, the D123
-// boundary that marshals the Lua values. The ids and the status codes match
-// the constants in that file.
+// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the
+// trampolines call is in crates/ferroan-scripting/src/executor.rs, the D123
+// boundary that marshals the Lua values. Since Q432b the trampolines, the
+// function ids and the registration are generated: every binding is its own
+// file under src/bindings/, build.rs scans that directory and writes
+// ferroan_bindings.inc under OUT_DIR, and the include where register_pure
+// used to sit carries the enum, the fragments and the generated
+// register_pure. The status codes stay hand-written: they are the call
+// contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
@@ -80,25 +85,6 @@ struct FerroanPureArgs {
     int32_t str_count;
     int32_t ints[2];
     int32_t int_count;
-};
-
-/// The function ids, matching `PURE_*` in executor.rs.
-enum : int32_t {
-    FERROAN_PURE_STRING_LENGTH = 0,
-    FERROAN_PURE_TO_UPPER = 1,
-    FERROAN_PURE_TO_LOWER = 2,
-    FERROAN_PURE_GET_SUB_STRING = 3,
-    FERROAN_PURE_DELETE_SUB_STRING = 4,
-    FERROAN_PURE_INSERT_STRING = 5,
-    FERROAN_PURE_STRING_TRIM = 6,
-    FERROAN_PURE_SUB_STRING_INDEX = 7,
-    FERROAN_PURE_REPLACE_SUB_STRING = 8,
-    FERROAN_PURE_CHAR = 9,
-    FERROAN_PURE_ORD = 10,
-    FERROAN_PURE_IW_SUB_STRING_INDEX = 11,
-    FERROAN_PURE_IW_REVERSE_STRING = 12,
-    FERROAN_PURE_IW_CHAR2INT = 13,
-    FERROAN_PURE_IW_INT2CHAR = 14,
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -1336,205 +1322,17 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     return 0;
 }
 
-// One entry per LSL function, each marshalling its documented signature.
-// The ids match `PURE_*` in executor.rs.
-
-int ll_string_length(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_STRING_LENGTH, args);
-}
-
-int ll_to_upper(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_TO_UPPER, args);
-}
-
-int ll_to_lower(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_TO_LOWER, args);
-}
-
-int ll_get_substring(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.ints[1] = pure_int(L, 3);
-    args.int_count = 2;
-    return pure_invoke(L, FERROAN_PURE_GET_SUB_STRING, args);
-}
-
-int ll_delete_substring(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.ints[1] = pure_int(L, 3);
-    args.int_count = 2;
-    return pure_invoke(L, FERROAN_PURE_DELETE_SUB_STRING, args);
-}
-
-int ll_insert_string(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    size_t src_len = 0;
-    args.str[1] = pure_string(L, 3, &src_len);
-    args.str_len[1] = src_len;
-    args.str_count = 2;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_INSERT_STRING, args);
-}
-
-int ll_string_trim(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_STRING_TRIM, args);
-}
-
-// One entry for two LSL functions. The compiler strips the first two
-// characters of a builtin name, so `llSubStringIndex` and `iwSubStringIndex`
-// both import `ll.SubStringIndex` (LSLCompiler.cpp 2066-2071). The arity
-// tells them apart: two arguments are `llSubStringIndex(source, pattern)`,
-// four are `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`.
-// The builtins file declares those signatures, and a call with another
-// count is not a call to either function.
-int ll_substring_index(lua_State *L) {
-    int n = lua_gettop(L);
-    if (n == 2 || n == 4) {
-        FerroanPureArgs args{};
-        size_t len = 0;
-        args.str[0] = pure_string(L, 1, &len);
-        args.str_len[0] = len;
-        size_t pattern_len = 0;
-        args.str[1] = pure_string(L, 2, &pattern_len);
-        args.str_len[1] = pattern_len;
-        args.str_count = 2;
-        if (n == 4) {
-            args.ints[0] = pure_int(L, 3);
-            args.ints[1] = pure_int(L, 4);
-            args.int_count = 2;
-            return pure_invoke(L, FERROAN_PURE_IW_SUB_STRING_INDEX, args);
-        }
-        return pure_invoke(L, FERROAN_PURE_SUB_STRING_INDEX, args);
-    }
-    luaL_error(L, "SubStringIndex takes two or four arguments");
-    return 0;
-}
-
-int ll_replace_substring(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    size_t pattern_len = 0;
-    args.str[1] = pure_string(L, 2, &pattern_len);
-    args.str_len[1] = pattern_len;
-    size_t replacement_len = 0;
-    args.str[2] = pure_string(L, 3, &replacement_len);
-    args.str_len[2] = replacement_len;
-    args.str_count = 3;
-    args.ints[0] = pure_int(L, 4);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_REPLACE_SUB_STRING, args);
-}
-
-int ll_char(lua_State *L) {
-    FerroanPureArgs args{};
-    args.ints[0] = pure_int(L, 1);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_CHAR, args);
-}
-
-int ll_ord(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_ORD, args);
-}
-
-int ll_reverse_string(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_REVERSE_STRING, args);
-}
-
-int ll_char2int(lua_State *L) {
-    FerroanPureArgs args{};
-    size_t len = 0;
-    args.str[0] = pure_string(L, 1, &len);
-    args.str_len[0] = len;
-    args.str_count = 1;
-    args.ints[0] = pure_int(L, 2);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_CHAR2INT, args);
-}
-
-int ll_int2char(lua_State *L) {
-    FerroanPureArgs args{};
-    args.ints[0] = pure_int(L, 1);
-    args.int_count = 1;
-    return pure_invoke(L, FERROAN_PURE_IW_INT2CHAR, args);
-}
-
 void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
     lua_pushcfunction(L, fn, name);
     lua_rawsetfield(L, -2, name);
 }
 
-// Registers the stripped names the LSL compiler imports on a table: the
-// eleven `ll` functions of P4.F1.7 and the four `iw` functions whose LSL
-// names strip to the same shape (`SubStringIndex` is the dispatch entry).
-void register_pure(lua_State *L, const char *table) {
-    lua_getglobal(L, table);
-    if (lua_istable(L, -1)) {
-        pure_set(L, "StringLength", ll_string_length);
-        pure_set(L, "ToUpper", ll_to_upper);
-        pure_set(L, "ToLower", ll_to_lower);
-        pure_set(L, "GetSubString", ll_get_substring);
-        pure_set(L, "DeleteSubString", ll_delete_substring);
-        pure_set(L, "InsertString", ll_insert_string);
-        pure_set(L, "StringTrim", ll_string_trim);
-        pure_set(L, "SubStringIndex", ll_substring_index);
-        pure_set(L, "ReplaceSubString", ll_replace_substring);
-        pure_set(L, "Char", ll_char);
-        pure_set(L, "Ord", ll_ord);
-        pure_set(L, "ReverseString", ll_reverse_string);
-        pure_set(L, "Char2Int", ll_char2int);
-        pure_set(L, "Int2Char", ll_int2char);
-    }
-    lua_pop(L, 1);
-}
+// The generated host bindings of Q432b: the function ids, the trampolines
+// from src/bindings/ and register_pure, from the one marker scan build.rs
+// runs. A binding row adds a file under src/bindings/ and edits nothing
+// here; the file is regenerated under OUT_DIR whenever the scan's inputs
+// change.
+#include "ferroan_bindings.inc"
 
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
 // Pin10 7dbaf74dd6 declares the four at LSLSystemAPI.cs 1377-1379 and
