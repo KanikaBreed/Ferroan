@@ -123,6 +123,8 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
+pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
+pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -133,6 +135,7 @@ pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
+pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
@@ -236,6 +239,8 @@ pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Unique bodies in one `jolt sensortest` overlap query window.
+pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
@@ -337,3 +342,14 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
+/// Regions held by the Null regions provider per process.
+pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
+
+/// Rows one regions lookup may return.
+pub const REGIONS_RESULTS: &str = "regions.results";
+
+/// Additional fields on one regions row.
+pub const REGIONS_FIELDS: &str = "regions.fields";
+
+/// Bytes in one regions row: its name, ids, field keys and field values.
+pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";

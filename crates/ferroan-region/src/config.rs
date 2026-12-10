@@ -225,6 +225,12 @@ pub struct RegionConfig {
     /// region start routes each loaded item with it, and a compile refusal on
     /// a YEngine route is the `script.yengine-only` refusal (D125).
     pub script_engines: ferroan_scene::EngineLayout,
+    /// `[Startup] UseTrashOnDelete`, default true: a Delete copies the group
+    /// to the owner's Trash folder (or Lost and Found for another owner's
+    /// object) instead of removing it without a copy (`Scene.m_useTrashOnDelete`,
+    /// `Scene.Inventory.cs` 2962). The region passes this to the frame
+    /// (`TerrainFrame::set_use_trash_on_delete`) before logins.
+    pub use_trash_on_delete: bool,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -541,6 +547,7 @@ impl RegionConfig {
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             script_engines: script_engines(server)?,
+            use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1777,6 +1784,25 @@ mod tests {
                 .physical_prims
         );
         server.set("Startup", "physical_prim", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
+    }
+
+    #[test]
+    fn use_trash_on_delete_follows_startup_and_defaults_to_enabled() {
+        let mut server = server();
+        let regions = regions();
+        assert!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .use_trash_on_delete
+        );
+        server.set("Startup", "UseTrashOnDelete", "false");
+        assert!(
+            !RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .use_trash_on_delete
+        );
+        server.set("Startup", "UseTrashOnDelete", "nope");
         assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
