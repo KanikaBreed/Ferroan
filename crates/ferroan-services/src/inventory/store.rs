@@ -128,7 +128,10 @@
 //! `IncrementFolderVersion`), so a `REPLACE`, a `DELETE` or a move whose
 //! statement the server refuses answers false there. This store propagates
 //! the database error, because a write that cannot be recorded is a failure
-//! the caller must see, and the two agree on every statement that runs.
+//! the caller must see (D172). Every statement the server accepts the two
+//! answer alike; the split is confined to the refused ones — the oversized
+//! `new_parent` the cross-read pins in both shapes, and an uncut write cell
+//! past its declared width, `creatorID`'s `varchar(255)` included.
 
 use std::collections::HashSet;
 
@@ -865,7 +868,8 @@ impl InventoryStore {
     /// (`MySQLXInventoryData.cs` 303-333, `SQLiteXInventoryData.cs` 296-313).
     /// The pin swallows the statement's exceptions there; this propagates a
     /// database error, because a write that cannot be recorded is a failure
-    /// the caller must see, and the two agree on every statement that runs.
+    /// the caller must see (D172); the two answer alike on every statement the
+    /// server accepts.
     async fn increment_folder_version(&self, folder_id: &str) -> Result<(), StoreError> {
         let sql = format!("UPDATE {FOLDERS} SET version = version + 1 WHERE `folderID` = ?");
         self.execute(&sql, &[folder_id]).await?;
