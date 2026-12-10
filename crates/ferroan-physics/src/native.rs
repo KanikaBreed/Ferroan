@@ -8995,6 +8995,12 @@ mod tests {
         }
     }
 
+    // The three read-backs of one run: the per-beat trace, the mass at the
+    // creation read and the mass at the end read. The alias keeps the
+    // helper's signature inside clippy's type-complexity bound, the
+    // factoring the lint itself names.
+    type FloatOnWaterRun = Result<(Vec<(SceneBodyState, bool)>, f32, f32), NativeError>;
+
     /// One float-on-water case's scene, as the recording's harness ran it:
     /// the terrain, the course init water, the warm-up step, the case water
     /// through `SetWaterLevel`'s counterpart, the box placed the way the
@@ -9015,7 +9021,7 @@ mod tests {
         ground: f32,
         calls: &[(Option<usize>, bool)],
         beats: usize,
-    ) -> Result<(Vec<(SceneBodyState, bool)>, f32, f32), NativeError> {
+    ) -> FloatOnWaterRun {
         scene.set_height_map(&level_map(ground))?;
         // The course init water, then the warm-up step the harness runs
         // before Setup, then the case water as its own input, before the
