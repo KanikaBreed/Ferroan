@@ -274,7 +274,7 @@ mod tests {
         };
         for ok in [" 1 ", "\t1\r\n", "1\0", "0001"] {
             assert!(
-                matches!(record(&reply(ok)), Ok(_)),
+                record(&reply(ok)).is_ok(),
                 "{ok:?}: the pin parses it, so the save must continue"
             );
         }
