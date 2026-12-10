@@ -559,8 +559,9 @@ static class Program
             false, true, ["cloud_scroll_rate"]),
 
         Read("body-not-a-map", "sky_default", "Body", OSD.FromInteger(5), false, true, SkyAll),
-        // 182-183 reads every vector slot through the Vector4 cast, so a
-        // three-wide entry converts to zeros rather than to its own parts.
+        // 194-195 reads cloud_scale through the Vector4 cast, so a three-wide
+        // entry converts to zeros rather than to its own parts. The two
+        // Vector2 slots are cloud_scroll_rate 196 and enable_cloud_scroll 206.
         Read("cloud-scale-three", "sky_default", "Scale",
             WithKey(Body(skyDefault.ToWLOSD()), "cloud_scale", new OSDArray { 301f, 302f, 303f }),
             false, true, ["cloud_scale"]),

@@ -606,11 +606,15 @@ impl SkyData {
         Ok(())
     }
 
-    /// `ToWLOSD`, 230-260. The legacy WindLight body: every scalar travels as
-    /// a four-wide vector, `cloud_scroll_rate` carries the ten the viewer's
-    /// form adds, `star_brightness` is divided by 250, and `east_angle`,
-    /// `sun_angle` and `lightnorm` come from [`convert_to_angles`]. The name is
-    /// written here and nowhere in [`Self::to_osd`].
+    /// `ToWLOSD`, 230-260. The legacy WindLight body: the seven `Vector3`s
+    /// travel as `new Vector4(…, 1)` and the eight bare scalars —
+    /// `cloud_scale`, `cloud_shadow`, `density_multiplier`,
+    /// `distance_multiplier`, `gamma`, `haze_density`, `haze_horizon` and
+    /// `max_y` — as `new Vector4(value, 0, 0, 1)`, while `cloud_scroll_rate`
+    /// carries the ten the viewer's form adds as a two-wide entry at 242.
+    /// `east_angle`, `sun_angle` and `lightnorm` come from
+    /// [`convert_to_angles`]; `star_brightness` is divided by 250 at 255; and
+    /// the name is written here and nowhere in [`Self::to_osd`].
     pub fn to_wlosd(&self) -> Llsd {
         let (sun_angle, east_angle, lightnorm) = convert_to_angles(self);
         let mut map = Llsd::new_map();
@@ -660,10 +664,15 @@ impl SkyData {
 
     /// `FromWLOSD`, 177-228. The pin indexes the body directly, so a key it
     /// does not have reads as `OSDType.Unknown` and converts to zero, and a
-    /// body that is not a map is a null it dereferences. Every vector read
-    /// here is the `Vector4` cast at 182-221, so a three-wide entry converts to
-    /// zeros rather than to its own components. `cloud_scroll_rate` loses the
-    /// ten at 197-198 before `enable_cloud_scroll` 206-210 can zero a
+    /// body that is not a map is a null it dereferences. Sixteen of the body's
+    /// eighteen vector slots go through the four-wide `Vector4` cast — the
+    /// fifteen `v4tmp` reads at 182-221 and `sunlight_color` at 224 — so a
+    /// three-wide entry converts to zeros rather than to its own components.
+    /// The other two are `Vector2`: `cloud_scroll_rate` at 196 and
+    /// `enable_cloud_scroll` at 206. Every WindLight body the recording holds
+    /// carries both, and `scroll-off-x` and `scroll-off-both` turn one or both
+    /// components off through the booleans at 207-210. `cloud_scroll_rate`
+    /// loses the ten at 197-198 before `enable_cloud_scroll` can zero a
     /// component, and `star_brightness` gains the 250 at 222.
     pub fn from_wlosd(&mut self, name: &str, osd: &Llsd) -> Result<(), FrameError> {
         let Some(map) = osd.as_map() else {
@@ -943,8 +952,9 @@ pub(crate) fn quat_from_osd(
 }
 
 /// The WindLight body's four-wide read, `Vector4 v4tmp = map[key]` at
-/// `ViewerSky.cs` 179-221: an array of exactly four, `<0, 0, 0, 0>` for any
-/// other value that is not a string, and a `FormatException` for a string.
+/// `ViewerSky.cs` 182-221 and the implicit `sunlight_color` cast at 224: an
+/// array of exactly four, `<0, 0, 0, 0>` for any other value that is not a
+/// string, and a `FormatException` for a string.
 pub(crate) fn wl_vec4(value: Option<&Llsd>, field: &'static str) -> Result<[f32; 4], FrameError> {
     vec4_from_osd(value, field)
 }
