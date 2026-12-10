@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml;
 using Microsoft.Extensions.Logging;
 using Nini.Config;
@@ -98,8 +99,11 @@ static class Program
         // This suite records no runtime-specific text: no exception message, no
         // culture-formatted number, no wall-clock value. The siblings that do
         // name one runtime exactly; here the recorded runtime goes into
-        // digest.json, so a run on another patch that changes a byte fails
-        // verify on the digest rather than silently.
+        // digest.json for drift visibility, and verify compares the pin, the
+        // culture, the module, the case count and the digest by field: a run
+        // on another patch that changes a recorded byte fails verify on the
+        // digest, and a run whose patch changed no byte passes however the
+        // runner's patch number moved.
         var description = RuntimeInformation.FrameworkDescription;
         if (!description.Contains(".NET 10.", StringComparison.Ordinal))
         {
@@ -203,6 +207,15 @@ static class Program
             else if (Overlong(path, name))
             {
                 failed = true;
+            }
+            else if (name == "digest.json")
+            {
+                // The one recorded file whose bytes include a runtime field no
+                // fixture can pin: compared by field, see DigestMatches.
+                if (!DigestMatches(path, bytes))
+                {
+                    failed = true;
+                }
             }
             else if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
             {
@@ -1030,6 +1043,60 @@ static class Program
         }
         Console.Error.WriteLine(
             $"xmlrpc: {name} is {length} bytes, past the {FixtureByteCap}-byte fixture cap");
+        return true;
+    }
+
+    /// <summary>
+    /// Compares `digest.json` by field: the pin, the culture, the module path,
+    /// the case count and the digest over the literal lines must all be equal,
+    /// and the recorded key set must be the generated one. The recorded
+    /// runtime is drift visibility, not a compared field: this suite records
+    /// no runtime-specific text, so a runtime patch that changed a recorded
+    /// byte would change `digest` and fail here, while a patch that changed
+    /// none — a CI runner whose patch moves independently of the fixtures —
+    /// must not fail verify on the patch number alone. `tools/library-oracle`
+    /// compares its recording the same way, and the Rust side
+    /// (`xmlrpc_fixtures.rs`) only ever required the runtime to start with
+    /// `.NET 10.`.
+    /// </summary>
+    static bool DigestMatches(string path, byte[] fresh)
+    {
+        JsonNode committedNode;
+        JsonNode freshNode;
+        try
+        {
+            committedNode = JsonNode.Parse(File.ReadAllText(path));
+            freshNode = JsonNode.Parse(Encoding.UTF8.GetString(fresh));
+        }
+        catch (Exception)
+        {
+            Console.Error.WriteLine("xmlrpc: digest.json does not parse; run generate");
+            return false;
+        }
+        if (committedNode is not JsonObject committed || freshNode is not JsonObject recording)
+        {
+            Console.Error.WriteLine("xmlrpc: digest.json is not a JSON object; run generate");
+            return false;
+        }
+        // JsonObject implements the dictionary interfaces explicitly, so the
+        // key set is read through the cast.
+        var committedKeys = ((IDictionary<string, JsonNode>)committed).Keys;
+        var recordingKeys = ((IDictionary<string, JsonNode>)recording).Keys;
+        if (!committedKeys.SequenceEqual(recordingKeys, StringComparer.Ordinal))
+        {
+            Console.Error.WriteLine("xmlrpc: digest.json fields differ from the generated set");
+            return false;
+        }
+        foreach (var field in new[] { "pin", "culture", "module", "cases", "digest" })
+        {
+            var freshText = recording[field]!.ToJsonString();
+            var committedText = committed[field]?.ToJsonString();
+            if (committedText is null || committedText != freshText)
+            {
+                Console.Error.WriteLine($"xmlrpc: digest.json {field} does not match the pinned C#");
+                return false;
+            }
+        }
         return true;
     }
 

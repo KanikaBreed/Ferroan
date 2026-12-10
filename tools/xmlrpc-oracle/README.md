@@ -88,4 +88,11 @@ canonicalization is the one `tools/login-oracle` uses.
 
 `digest.json` records the revision, the runtime, the culture and a SHA-256 over
 the recorded literal lines, so `verify` fails on a fixture that changed without
-the driver being re-run.
+the driver being re-run. `verify` compares the revision, the culture, the module
+path, the case count and the SHA-256 by field and requires the recorded key set;
+the recorded runtime patch is drift visibility only. A CI runner's patch moves
+independently of the fixtures — the run that failed PR #620 held a `.NET 10.0.15`
+recording against a 10.0.16 runner whose every other recorded file was
+byte-identical — and a patch that changed a recorded byte would change the
+SHA-256 and fail `verify` the same way it always has. `tools/library-oracle`
+compares its recording the same way.

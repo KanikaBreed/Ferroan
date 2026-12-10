@@ -10,7 +10,11 @@ oracle's test server answered with, kept because what the pin's
 [the reply fed to the module](#the-reply-fed-to-the-module)).
 
 `digest.json` records the revision, the runtime, the culture, the module path
-and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
+and a SHA-256 over the literal lines. The oracle's `verify` compares every
+field but the recorded runtime patch, which is drift visibility only: the suite
+records no runtime-specific text, so a runner whose patch moved but whose output
+did not must not fail on the patch number, and one whose patch changed a recorded
+byte fails on the SHA-256 as always. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
 is added to the oracle without an assertion here (`COVERED` lists the 48 ids).
