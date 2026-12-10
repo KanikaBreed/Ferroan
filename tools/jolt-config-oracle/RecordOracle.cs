@@ -62,6 +62,11 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes float-on-water.txt: the real compiled
+// SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
+// run and a called run that must be bit-identical, submerged and not
+// submerged at their own SetWaterLevel, and the probes that pin the no-op
+// setter (FloatOnWaterOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -219,6 +224,7 @@ static partial class RecordOracle
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
         manifest.Append("landing-ray").Append('\n');
+        manifest.Append("float-on-water").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -320,6 +326,9 @@ static partial class RecordOracle
         string landingRay = LandingRayText();
         RejectMachinePaths(landingRay, reference);
         File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
+        string floatOnWater = FloatOnWaterText();
+        RejectMachinePaths(floatOnWater, reference);
+        File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
     }
 
 
