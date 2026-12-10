@@ -199,6 +199,14 @@ impl FetchCaps {
         }
     }
 
+    /// The in-process library, for the rez worker's `LibraryService.GetItem`
+    /// fallback (Q73): `InventoryAccessModule.RezObject` asks the library
+    /// when the user inventory has no such item
+    /// (`InventoryAccessModule.cs` 908–914 at Pin10).
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
     /// Register uploader paths on the agent that asked for them.
     pub fn bind_uploader_routes(&self, routes: UploaderRoutes) {
         let _ = self.routes.set(routes);
@@ -1292,6 +1300,18 @@ fn parse_range(header: Option<&str>) -> Option<(i32, i32)> {
     if end > 0 { Some((start, end)) } else { None }
 }
 
+/// Serialises the two tests that share the process-global
+/// `region.agent-uploads` counter: `tests::one_agent_cannot_fill_every_upload_path`
+/// asserts its own refusal is that counter's exact delta, while `caps_fuzz`'s
+/// corpus offers, fresh offers and refused pairs raise the same counter by
+/// design (a full agent is covered refusal coverage). Cargo runs one binary's
+/// tests on parallel threads, and a process-global counter is only sound for
+/// a delta assertion while no concurrent test raises the same id — without
+/// this lock a fuzz refusal landing in the delta window fails the assertion
+/// (seen once in this branch's `cargo xtask check`: left 6, right 5).
+#[cfg(test)]
+static AGENT_UPLOAD_PROOF: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2287,6 +2307,14 @@ mod tests {
             .await
             .unwrap();
         let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        // The exact-delta assertion below is sound only while no concurrent
+        // test raises `region.agent-uploads`; caps_fuzz holds this lock for
+        // its whole run (see the lock's comment). The lock is taken after
+        // the test's only await point, so the guard is never held across
+        // one; everything from here to the end of the test is synchronous.
+        let _proof = super::AGENT_UPLOAD_PROOF
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -2718,5 +2746,766 @@ mod tests {
         assert_eq!(slots.len(), 1);
         assert!(slots[0].mesh);
         assert_eq!(slots[0].description, "synthetic model");
+    }
+}
+
+/// Deterministic, bounded fuzz of the CAPS request-body handlers (Q584).
+///
+/// The handlers in this file are what the region runs on a viewer's CAPS
+/// POST: the LLSD body is decoded with `from_xml` and the fields read with
+/// the `Llsd` accessors, the asset query and range come from the request
+/// line. The contract is the one AGENTS.md section 6 sets for anything from
+/// outside: every input, valid or not, gets a structured answer, and nothing
+/// panics, hangs, loops without end or grows past the bounds this file and
+/// `docs/LIMITS.md` already carry (`region.cap-body-bytes` bounds the body
+/// at the listener, `inventory.fetch-folders`, `inventory.fetch-items` and
+/// the upload caps bound what a body can build here).
+///
+/// The inputs are the oracle LLSD XML captures under
+/// `fixtures/oracle/llsd`, realistic viewer bodies for each capability, and
+/// fuzzed query and range strings, mutated with a fixed-seed PRNG: byte
+/// flips, inserts, deletes, truncations, span duplications and splices. The
+/// seed, the corpus and the iteration count are fixed, so the run replays
+/// identically. A failure prints the input as hex for replay. A local bake
+/// stands in for the asset service on the fixture UUID the query corpus
+/// addresses, so the asset exchanges reach the range slicer through the
+/// region cache, and the run asserts a 206 answer to prove the slicer ran.
+/// No network: the inventory and asset clients are absent, the asset
+/// service is never reached, and the uploader registry is local.
+#[cfg(test)]
+mod caps_fuzz {
+    use super::*;
+
+    /// Fixed seed: the same inputs on every run and every machine.
+    const FUZZ_SEED: u64 = 0x5184_0584_0000_0002;
+    /// Handler invocations, each through one capability name.
+    const FUZZ_ITERS: usize = 2_000;
+    /// One handler call past this is a hang and fails the test.
+    const FUZZ_PER_CALL: Duration = Duration::from_secs(10);
+    /// Bodies and strings past this are cut: the listener's own cap is far
+    /// larger, and a smaller bound keeps the run fast without losing the
+    /// edge cases the corpus carries.
+    const FUZZ_MAX_BYTES: usize = 64 * 1024;
+
+    /// Bytes that mean something to LLSD XML or to the query and range
+    /// syntax, plus the encodings and control bytes the readers
+    /// special-case.
+    const FUZZ_ALPHABET: &[u8] = &[
+        0x00, 0x09, 0x0a, 0x0d, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x2b, 0x2d, 0x2e, 0x2f,
+        0x30, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x5b, 0x5d, 0x61, 0x62, 0x64, 0x69, 0x6b, 0x6c,
+        0x72, 0x73, 0x74, 0x75, 0x7b, 0x7d, 0x80, 0xc3, 0xa9, 0xef, 0xbb, 0xbf, 0xff, 0xfe,
+    ];
+
+    /// SplitMix64: deterministic, dependency free.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            if n == 0 {
+                0
+            } else {
+                (self.next_u64() % n as u64) as usize
+            }
+        }
+
+        fn byte(&mut self) -> u8 {
+            (self.next_u64() >> 32) as u8
+        }
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        const HEAD: usize = 512;
+        let head = &bytes[..bytes.len().min(HEAD)];
+        let head: String = head.iter().map(|byte| format!("{byte:02x}")).collect();
+        if bytes.len() > HEAD {
+            format!("{head}… ({} bytes)", bytes.len())
+        } else {
+            head
+        }
+    }
+
+    /// One mutation of `base`, the same operation set the LLSD fuzz uses.
+    fn mutate(rng: &mut FuzzRng, base: &[u8], all: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = base.to_vec();
+        if out.is_empty() {
+            let n = 1 + rng.below(8);
+            for _ in 0..n {
+                out.push(FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())]);
+            }
+            return out;
+        }
+        let ops = 1 + rng.below(4);
+        for _ in 0..ops {
+            match rng.below(11) {
+                0 => {
+                    let i = rng.below(out.len());
+                    out[i] = FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())];
+                }
+                1 => {
+                    let i = rng.below(out.len() + 1);
+                    out.insert(i, FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())]);
+                }
+                2 => {
+                    let i = rng.below(out.len());
+                    out.remove(i);
+                }
+                3 => {
+                    let n = rng.below(out.len() + 1);
+                    out.truncate(n);
+                }
+                4 => {
+                    let a = rng.below(out.len());
+                    let b = a + 1 + rng.below(out.len() - a);
+                    let span = out[a..b].to_vec();
+                    let at = rng.below(out.len() + 1);
+                    out.splice(at..at, span);
+                }
+                5 => {
+                    let n = rng.below(17);
+                    for _ in 0..n {
+                        out.push(rng.byte());
+                    }
+                }
+                6 => {
+                    let i = rng.below(out.len());
+                    out[i] = out[i].wrapping_add(if rng.next_u64() & 1 == 0 { 1 } else { 0xff });
+                }
+                7 => {
+                    let a = rng.below(out.len());
+                    let b = a + 1 + rng.below(out.len() - a);
+                    for slot in &mut out[a..b] {
+                        *slot = 0;
+                    }
+                }
+                8 => {
+                    let a = rng.below(out.len());
+                    let b = rng.below(out.len());
+                    out.swap(a, b);
+                }
+                9 => {
+                    let src = &all[rng.below(all.len())];
+                    if src.is_empty() {
+                        continue;
+                    }
+                    let a = rng.below(out.len() + 1);
+                    let take = rng.below(src.len() + 1);
+                    let span = src[..take].to_vec();
+                    out.splice(a..a, span);
+                }
+                _ => {
+                    let src = &all[rng.below(all.len())];
+                    if src.is_empty() {
+                        continue;
+                    }
+                    let cut = rng.below(src.len() + 1);
+                    out = src[..cut].to_vec();
+                }
+            }
+            if out.len() > FUZZ_MAX_BYTES {
+                out.truncate(FUZZ_MAX_BYTES);
+            }
+            if out.is_empty() {
+                out.push(FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())]);
+            }
+        }
+        out
+    }
+
+    /// A folder request body of the shape `FetchInventoryDescendents2`
+    /// takes from a viewer.
+    fn folders_body(count: usize, folder: u128) -> Vec<u8> {
+        let mut folders = Llsd::new_array();
+        for i in 0..count {
+            let mut one = Llsd::new_map();
+            one.insert("folder_id", Uuid::from_u128(folder.wrapping_add(i as u128)));
+            one.insert("owner_id", Uuid::from_u128(7));
+            one.insert("fetch_folders", i % 2 == 0);
+            one.insert("fetch_items", i % 3 == 0);
+            folders.push(one);
+        }
+        let mut map = Llsd::new_map();
+        map.insert("folders", folders);
+        to_xml(&map)
+    }
+
+    /// An item request body of the shape `FetchInventory2` takes.
+    fn items_body(count: usize) -> Vec<u8> {
+        let mut items = Llsd::new_array();
+        for i in 0..count {
+            let mut one = Llsd::new_map();
+            one.insert("item_id", Uuid::from_u128(0x1000 + i as u128));
+            items.push(one);
+        }
+        let mut map = Llsd::new_map();
+        map.insert("items", items);
+        to_xml(&map)
+    }
+
+    /// An upload offer body of the shape `NewFileAgentInventory` takes.
+    fn offer_body(asset_type: &str, name_len: usize) -> Vec<u8> {
+        let mut map = Llsd::new_map();
+        map.insert("asset_type", asset_type);
+        map.insert("inventory_type", "");
+        map.insert("name", "n".repeat(name_len));
+        map.insert("description", "d".repeat(name_len));
+        map.insert("folder_id", Uuid::from_u128(9));
+        map.insert("next_owner_mask", 0x0008_e000u32 as i32);
+        map.insert("group_mask", 0);
+        map.insert("everyone_mask", 0);
+        to_xml(&map)
+    }
+
+    /// The corpus: oracle XML captures, the realistic bodies above, and the
+    /// upload-complete body of an accepted offer.
+    fn corpus() -> Vec<Vec<u8>> {
+        let mut seeds: Vec<Vec<u8>> = Vec::new();
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/llsd/xml");
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        fn walk(dir: &std::path::PathBuf, paths: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, paths);
+                } else {
+                    paths.push(path);
+                }
+            }
+        }
+        walk(&dir, &mut paths);
+        paths.sort();
+        let mut oracle_read = 0usize;
+        for path in paths {
+            if let Ok(bytes) = std::fs::read(&path)
+                && bytes.len() <= FUZZ_MAX_BYTES
+            {
+                seeds.push(bytes);
+                oracle_read += 1;
+            }
+        }
+        // The module doc and docs/found/Q584.md say the run drives the
+        // handlers with the oracle XML captures. `walk` returns silently
+        // when the directory is missing and unreadable files are skipped,
+        // and the synthetic bodies below are pushed unconditionally, so
+        // without this count a missing fixture tree would shrink the corpus
+        // to the synthetic bodies and the run would report a pass over less
+        // coverage than it claims.
+        assert!(
+            oracle_read > 0,
+            "no oracle LLSD XML captures could be read from {}; the run must \
+             not silently continue with only the synthetic bodies",
+            dir.display()
+        );
+        seeds.push(folders_body(1, 0x21));
+        seeds.push(folders_body(70, 0x21));
+        seeds.push(folders_body(1, u128::MAX));
+        seeds.push(items_body(1));
+        seeds.push(items_body(300));
+        seeds.push(offer_body("texture", 4));
+        seeds.push(offer_body("mesh", 4));
+        seeds.push(offer_body("sound", 200));
+        seeds.push(offer_body("", 0));
+        seeds.push(b"<llsd><map><key>folders</key></map></llsd>".to_vec());
+        seeds.push(b"<llsd><map><key>items</key><integer>1</integer></map></llsd>".to_vec());
+        seeds.push(b"<llsd><array><map><key>item_id</key><uuid>97f4aeca-88a1-42a1-b385-b97b18abb255</uuid></map></array></llsd>".to_vec());
+        seeds
+    }
+
+    /// Query and range strings the asset handler reads, valid and broken.
+    fn query_corpus() -> Vec<String> {
+        let id = Uuid::from_u128(0xba4e).to_string();
+        [
+            format!("texture_id={id}"),
+            format!("mesh_id={id}&x=1"),
+            "texture_id=".to_owned(),
+            "texture_id=%00".to_owned(),
+            "texture_id[]=1&texture_id[]=2".to_owned(),
+            "unknown_id=1".to_owned(),
+            "texture_id=not-a-uuid".to_owned(),
+            format!("texture_id={}&", "a".repeat(5_000)),
+            "a=1&a=2&a=3".to_owned(),
+            "%".to_owned(),
+            "texture_id=97f4aeca-88a1-42a1-b385-b97b18abb255%00".to_owned(),
+            String::new(),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    fn range_corpus() -> Vec<String> {
+        [
+            "bytes=0-0".to_owned(),
+            "bytes=1-3".to_owned(),
+            "bytes=24-".to_owned(),
+            "bytes=40-50".to_owned(),
+            "bytes=-5".to_owned(),
+            "bytes=5-".to_owned(),
+            "bytes=a-b".to_owned(),
+            "bytes=99999999999999999999-".to_owned(),
+            "bytes=0-0,2-2".to_owned(),
+            "items=0-1".to_owned(),
+            "bytes=0-0 bytes=1-1".to_owned(),
+            String::new(),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// The capability names the region serves from this file.
+    const NAMES: &[&str] = &[
+        "FetchInventoryDescendents2",
+        "FetchLibDescendents2",
+        "FetchInventory2",
+        "FetchLib2",
+        "GetTexture",
+        "GetMesh",
+        "GetMesh2",
+        "ViewerAsset",
+        "NewFileAgentInventory",
+        "",
+    ];
+
+    /// The harness's one worker thread for guarded calls, addressed by the
+    /// sender the calling thread holds. The worker exits when the sender
+    /// goes away at thread end.
+    struct GuardWorker {
+        sender: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    }
+
+    thread_local! {
+        static GUARD_WORKER: std::cell::RefCell<Option<GuardWorker>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Run one job on the worker thread, starting the worker when this is
+    /// the harness's first call.
+    fn send_guard_job(job: Box<dyn FnOnce() + Send>) {
+        GUARD_WORKER.with(|worker| {
+            let mut worker = worker.borrow_mut();
+            if worker.is_none() {
+                let (send, receive) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+                std::thread::spawn(move || {
+                    while let Ok(job) = receive.recv() {
+                        job();
+                    }
+                });
+                *worker = Some(GuardWorker { sender: send });
+            }
+            // The send fails only when the worker is gone, which cannot
+            // happen while this thread holds the sender; the receive in
+            // `guarded_call` reports that shape as the hang it would be.
+            let _ = worker
+                .as_ref()
+                .expect("the worker was set above")
+                .sender
+                .send(job);
+        });
+    }
+
+    /// One handler call under the wall-clock guard, with the input named on
+    /// a panic so the finding replays.
+    ///
+    /// The call runs on the harness's single reusable worker thread:
+    /// `catch_unwind` and an after-the-fact `elapsed` only measure a call
+    /// that returns, so a handler that never returns would hang the suite
+    /// instead of failing it. The worker reports its outcome and its
+    /// measured time; when the wait times out at `FUZZ_PER_CALL` the test
+    /// prints the input for replay and aborts the process, because the
+    /// worker cannot be cancelled and would otherwise keep running —
+    /// holding the runtime handle alive through the remaining tests —
+    /// after the failure. The worker is one thread for the whole run, not
+    /// one per call: a burst of microsecond calls that spawned and dropped
+    /// a thread each accumulates exiting threads — the reply is sent
+    /// before the child's OS teardown ends — against a host with a thread
+    /// limit. It is test-only and dies with the calling thread: the sender
+    /// it holds goes away at thread end and the worker exits.
+    fn guarded_call(
+        label: &str,
+        name: &str,
+        body: &[u8],
+        call: impl FnOnce() -> CapAnswer + Send + 'static,
+    ) -> CapAnswer {
+        let (tx, rx) = std::sync::mpsc::channel();
+        send_guard_job(Box::new(move || {
+            let started = Instant::now();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+            let _ = tx.send((outcome, started.elapsed()));
+        }));
+        let (outcome, elapsed) = match rx.recv_timeout(FUZZ_PER_CALL) {
+            Ok(pair) => pair,
+            Err(error) => {
+                // The worker cannot be cancelled: it is inside the loop
+                // that failed to end. Print the replay input, then abort so
+                // a stuck worker cannot outlive the failure — left running
+                // it would burn a core through the rest of the lib test
+                // binary and hold the runtime handle alive past the failed
+                // test's unwind.
+                eprintln!(
+                    "{label} {name}: one call did not finish within {FUZZ_PER_CALL:?} ({error}); \
+                     an unbounded loop or allocation. Body: {} bytes, {}",
+                    body.len(),
+                    hex_of(body)
+                );
+                std::process::abort()
+            }
+        };
+        assert!(
+            elapsed < FUZZ_PER_CALL,
+            "{label} {name}: one call took {elapsed:?}, past the {:?} limit. Body: {} bytes, {}",
+            FUZZ_PER_CALL,
+            body.len(),
+            hex_of(body)
+        );
+        match outcome {
+            Ok(answer) => answer,
+            Err(payload) => panic!(
+                "{label} {name} panicked on {} bytes: {}\npayload: {payload:?}",
+                body.len(),
+                hex_of(body)
+            ),
+        }
+    }
+
+    /// The worker's call for one handler: the runtime handle and the
+    /// handler instance, both cheap to clone, with the exchange moved in.
+    fn worker_call(
+        handle: tokio::runtime::Handle,
+        caps: &Arc<FetchCaps>,
+        exchange: CapExchange,
+    ) -> impl FnOnce() -> CapAnswer + Send + 'static {
+        let caps = Arc::clone(caps);
+        move || handle.block_on(caps.handle(exchange))
+    }
+
+    /// Extract the uploader path the offer answer carries, so a later
+    /// iteration can drive `upload_complete` against a real pending slot.
+    /// The path comes from this handler's own answer; the test only uses it
+    /// as a request address, never as an expected value.
+    fn offered_path(answer: &CapAnswer) -> Option<String> {
+        if !answer.status.is_success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&answer.body);
+        let start = text.find("http://127.0.0.1:9")? + "http://127.0.0.1:9".len();
+        let rest = text.get(start..)?.split('<').next()?.trim_end_matches('/');
+        if rest.is_empty() {
+            None
+        } else {
+            Some(rest.to_owned())
+        }
+    }
+
+    #[test]
+    fn the_caps_body_handlers_survive_seeded_fuzzing() {
+        // Hold the agent-upload proof lock for the whole run: the corpus
+        // offers, the fresh offers and the refused pairs raise the
+        // process-global `region.agent-uploads` counter by design, and
+        // `tests::one_agent_cannot_fill_every_upload_path` asserts its own
+        // refusal is that counter's exact delta.
+        let _proof = super::AGENT_UPLOAD_PROOF
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a current-thread runtime for the fuzz run");
+        // The handle is what the fuzz worker thread carries; it is cheap to
+        // clone and outlives every call made through it.
+        let handle = runtime.handle();
+        // Four agents: the per-agent caps (64 grants, 8 waiting uploads)
+        // are bounds the handlers must keep, so one agent alone would stop
+        // offering after the first batches. Rotating keeps the offer and
+        // completion paths live for the whole run, and the refusals a full
+        // agent draws are themselves covered.
+        let agents: Vec<Uuid> = (1..=4u128)
+            .map(|i| Uuid::from_u128(0x584_0000 + i))
+            .collect();
+        // A local bake for the fixture UUID the query corpus addresses. The
+        // asset handler answers a region-cache hit before it asks the asset
+        // service (`RegionAssetConnectorModule.Get`), so the corpus's valid
+        // `texture_id` and `mesh_id` queries reach `slice_range` through
+        // the cache instead of stopping at the 503 a missing asset service
+        // returns, and the run stays network-free. The bytes are fuzz
+        // input, not a decoded expectation; only the range slicer's own
+        // structure is asserted below.
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id: Uuid::from_u128(0xba4e),
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body-0123456789-abcdef".to_vec(),
+        });
+        let caps = Arc::new(FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: "http://127.0.0.1:9".into(),
+        });
+        let registry =
+            ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a local registry");
+        caps.bind_uploader_routes(registry.uploader_routes());
+        caps.bind_local_assets(Arc::clone(&bakes));
+        for agent in &agents {
+            registry
+                .register_agent(&format!("/CAPS/{}/0000/", agent.simple()), *agent)
+                .expect("each fuzz agent registers");
+        }
+
+        // corpus() fails the test itself when the oracle XML fixture tree
+        // is missing or empty, so a pass always includes the oracle
+        // captures alongside the synthetic bodies.
+        let seeds = corpus();
+        let queries = query_corpus();
+        let ranges = range_corpus();
+        // Answers that came back 206 Partial Content: the proof that
+        // `slice_range` ran, asserted at the end of the test.
+        let mut partial = 0usize;
+
+        let ask = |agent: Uuid,
+                   name: &'static str,
+                   method: &'static str,
+                   query: String,
+                   range: Option<String>,
+                   path: String,
+                   body: Vec<u8>| CapExchange {
+            name: name.to_owned(),
+            path,
+            method: method.to_owned(),
+            query,
+            range,
+            body,
+            agent_id: agent,
+            peer: None,
+        };
+        // An unmutated offer for `agent`; the path it carries, when the
+        // handler accepts it.
+        let fresh_offer = |agent: Uuid| -> Option<String> {
+            let offer = ask(
+                agent,
+                "NewFileAgentInventory",
+                "POST",
+                String::new(),
+                None,
+                "/seed".into(),
+                offer_body("texture", 4),
+            );
+            let body_for_label = offer.body.clone();
+            let answer = guarded_call(
+                "offer",
+                "NewFileAgentInventory",
+                &body_for_label,
+                worker_call(handle.clone(), &caps, offer),
+            );
+            offered_path(&answer)
+        };
+
+        // Every corpus document through every name, as it is, on its own
+        // handler instance so the mutation loop starts with empty slots and
+        // an empty grant list.
+        {
+            let corpus_caps = Arc::new(FetchCaps {
+                inventory: None,
+                assets: None,
+                library: Library::absent(),
+                bad: Mutex::new(Vec::new()),
+                upload: Mutex::new(Vec::new()),
+                routes: std::sync::OnceLock::new(),
+                local: std::sync::OnceLock::new(),
+                public_base: "http://127.0.0.1:9".into(),
+            });
+            let corpus_registry =
+                ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a registry");
+            corpus_caps.bind_uploader_routes(corpus_registry.uploader_routes());
+            corpus_caps.bind_local_assets(Arc::clone(&bakes));
+            let agent = agents[0];
+            corpus_registry
+                .register_agent(&format!("/CAPS/{}/0000/", agent.simple()), agent)
+                .expect("the corpus agent registers");
+            for doc in &seeds {
+                for name in NAMES {
+                    let exchange = ask(
+                        agent,
+                        name,
+                        "POST",
+                        String::new(),
+                        None,
+                        "/seed".into(),
+                        doc.clone(),
+                    );
+                    let answer = guarded_call(
+                        "corpus",
+                        name,
+                        doc,
+                        worker_call(handle.clone(), &corpus_caps, exchange),
+                    );
+                    let _ = answer;
+                }
+            }
+            // The asset handler also reads the query and the range: every
+            // query against the three selected ranges, once each. These
+            // exchanges carry an empty body and read no corpus document,
+            // so nesting them inside the document loop only repeated the
+            // same calls once per document.
+            for query in &queries {
+                for range in [&ranges[0], &ranges[4], &ranges[7]] {
+                    let exchange = ask(
+                        agent,
+                        "GetTexture",
+                        "GET",
+                        query.clone(),
+                        (!range.is_empty()).then_some(range.clone()),
+                        "/texture".into(),
+                        Vec::new(),
+                    );
+                    let answer = guarded_call(
+                        "corpus-query",
+                        "GetTexture",
+                        query.as_bytes(),
+                        worker_call(handle.clone(), &corpus_caps, exchange),
+                    );
+                    if answer.status == StatusCode::PARTIAL_CONTENT {
+                        partial += 1;
+                    }
+                    // The fixture query with a parseable range must reach
+                    // `slice_range`: the local bake answers it, so the
+                    // status is 206 and not the 503 a missing asset service
+                    // would return before the slicer. Of the three selected
+                    // ranges only `bytes=-5` parses into one here: the end
+                    // of 0 in `bytes=0-0` is the full-body rule
+                    // `ranges_follow_the_asset_handler` pins, and the huge
+                    // start in `bytes=99999999999999999999-` does not fit
+                    // an i32.
+                    if query == &queries[0] && *range == ranges[4] {
+                        assert_eq!(
+                            answer.status,
+                            StatusCode::PARTIAL_CONTENT,
+                            "texture_id for the fixture bake with bytes=-5 \
+                             must be served as partial content, not refused \
+                             before the range slicer"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Seeded mutations through one name each. Every fourth iteration is
+        // an offer-and-completion pair on one rotating agent: the mutated
+        // body posts to the path the unmutated offer of the same iteration
+        // carries, so `upload_complete` runs against a live slot every time
+        // the handler accepts the pair, and the completion revokes both the
+        // slot and the grant, keeping the bounds clear for the next pair.
+        // A refused pair (a full agent) is a covered refusal, not a skip.
+        let mut rng = FuzzRng(FUZZ_SEED);
+        let mut pending: Vec<(Uuid, String)> = Vec::new();
+        // The query and range strings the asset branch mutates, collected
+        // once before the loop: collecting them consumes no rng, so the
+        // seeded stream is unchanged by the hoist.
+        let query_seeds: Vec<Vec<u8>> = queries.iter().map(|q| q.as_bytes().to_vec()).collect();
+        let range_seeds: Vec<Vec<u8>> = ranges.iter().map(|r| r.as_bytes().to_vec()).collect();
+        for index in 0..FUZZ_ITERS {
+            let base = &seeds[rng.below(seeds.len())];
+            let body = mutate(&mut rng, base, &seeds);
+            let pair = index % 4 == 3;
+            let agent = agents[index / 4 % agents.len()];
+            let exchange = if pair {
+                let path = match pending.pop() {
+                    Some((owner, path)) if owner == agent => Some(path),
+                    _ => fresh_offer(agent),
+                };
+                match path {
+                    Some(path) => {
+                        // The upload completion of an earlier offer.
+                        ask(agent, "", "POST", String::new(), None, path, body)
+                    }
+                    None => {
+                        // The agent is full; the refusal is the coverage.
+                        ask(agent, "", "POST", String::new(), None, "/seed".into(), body)
+                    }
+                }
+            } else if rng.below(4) == 0 {
+                // An asset fetch with a mutated query and range.
+                let pick = rng.below(query_seeds.len());
+                let query = mutate(&mut rng, &query_seeds[pick], &query_seeds);
+                let pick = rng.below(range_seeds.len());
+                let range = mutate(&mut rng, &range_seeds[pick], &range_seeds);
+                let method = if rng.next_u64() & 1 == 0 {
+                    "GET"
+                } else {
+                    "POST"
+                };
+                let name = NAMES[rng.below(NAMES.len())];
+                ask(
+                    agent,
+                    name,
+                    method,
+                    String::from_utf8_lossy(&query).into_owned(),
+                    Some(String::from_utf8_lossy(&range).into_owned()),
+                    "/texture".into(),
+                    body,
+                )
+            } else {
+                let name = NAMES[rng.below(NAMES.len())];
+                ask(
+                    agent,
+                    name,
+                    "POST",
+                    String::new(),
+                    None,
+                    "/seed".into(),
+                    body,
+                )
+            };
+            let label = format!("mutation #{index}");
+            let body_for_label = exchange.body.clone();
+            let offered_name = exchange.name.clone();
+            let offer_agent = exchange.agent_id;
+            let answer = guarded_call(
+                &label,
+                &offered_name,
+                &body_for_label,
+                worker_call(handle.clone(), &caps, exchange),
+            );
+            if answer.status == StatusCode::PARTIAL_CONTENT {
+                partial += 1;
+            }
+            if offered_name == "NewFileAgentInventory"
+                && let Some(path) = offered_path(&answer)
+            {
+                pending.push((offer_agent, path));
+                // The handler bounds this list far lower; the harness
+                // keeps at most one per agent so a pair always finds one.
+                if pending.len() > agents.len() {
+                    pending.remove(0);
+                }
+            }
+        }
+        // The run must actually reach the range slicer: at least one 206
+        // Partial Content across the corpus and the mutations. Before the
+        // fixture bake and the predicate fix this count was zero — every
+        // valid query stopped at the 503 a missing asset service returns.
+        assert!(
+            partial > 0,
+            "no asset fetch reached slice_range: zero 206 Partial Content \
+             answers in the whole run"
+        );
     }
 }

@@ -72,8 +72,7 @@ pub(crate) struct TracePart {
 pub(crate) struct ObbHit {
     pub ipoint: [f32; 3],
     pub normal: [f32; 3],
-    /// Local face axis. Placement uses `normal`. The downward-ray test reads this.
-    #[allow(dead_code)]
+    /// Local face axis. Placement picks the scale axis of its offset by it.
     pub aa_face: [f32; 3],
     pub distance: f32,
 }
@@ -262,7 +261,7 @@ pub(crate) fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 /// `Vector3 * Quaternion`.
-fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
+pub(crate) fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (rot[0], rot[1], rot[2], rot[3]);
     let x2 = x + x;
     let y2 = y + y;
