@@ -463,11 +463,14 @@ pub(super) fn dotnet_parse_i32(value: &str) -> i32 {
 
 /// .NET's `long.TryParse` under `NumberStyles.Integer`, which
 /// `CreateParameterValue` uses for a `bigint` column: the same edges as
-/// [`dotnet_parse_i32`] and any failure answers zero. Probed on .NET 10 under
-/// the invariant and the en-US cultures, with identical answers —
-/// `"4398046513152"` and `"-9223372036854775808"` parse, `"9223372036854775808"`
-/// (2^63), `"1,000"` and a leading NUL do not; the probed table is recorded in
-/// docs/found/Q29b.md.
+/// [`dotnet_parse_i32`] and any failure answers zero. The pin's own answers for
+/// the recorded spellings — `"4398046513152"` and `"-9223372036854775808"`
+/// parse, `"9223372036854775808"` (2^63), `"1,000"` and a leading NUL do not,
+/// under both the invariant and the en-US culture — are in
+/// [fixtures/friends/dotnet-parse.json](../../../../fixtures/friends/dotnet-parse.json).
+/// `cargo xtask friends parse-generate` writes that file by calling the pin's
+/// `PGSQLManager.CreateParameterValue`, and the bind fold's test reads it, so
+/// neither holds a number copied out of a document.
 pub(super) fn dotnet_parse_i64(value: &str) -> i64 {
     crate::dotnet::parse_i64(value).unwrap_or(0)
 }

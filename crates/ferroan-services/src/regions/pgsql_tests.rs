@@ -1346,45 +1346,36 @@ fn the_pg_field_binds_fold_where_the_pins_create_parameter_folds() {
         field_bind(Some("timestamp with time zone"), Some("now")),
         Bind::Text(value) if value == "now"
     ));
-    // The bigint fold (TB281's fix, D175): long.TryParse of the text over
-    // the probed range, zero on any failure. Every expected value here is one
-    // the .NET 10 probe answered under both cultures, and the table is
-    // recorded in docs/found/Q29b.md.
-    assert_eq!(dotnet_parse_i64("4398046513152"), 4398046513152);
-    assert_eq!(dotnet_parse_i64(" 4398046513152 "), 4398046513152);
-    assert_eq!(dotnet_parse_i64("\t+4398046513152\n"), 4398046513152);
-    assert_eq!(dotnet_parse_i64("-4398046513152"), -4398046513152);
-    assert_eq!(dotnet_parse_i64("-0"), 0);
-    assert_eq!(dotnet_parse_i64("9223372036854775807"), i64::MAX);
-    assert_eq!(dotnet_parse_i64("-9223372036854775808"), i64::MIN);
-    assert_eq!(dotnet_parse_i64("9223372036854775808"), 0);
-    assert_eq!(dotnet_parse_i64("-9223372036854775809"), 0);
-    assert_eq!(dotnet_parse_i64(""), 0);
-    assert_eq!(dotnet_parse_i64("not-a-number"), 0);
-    assert_eq!(dotnet_parse_i64("1,000"), 0);
-    assert_eq!(dotnet_parse_i64("1_000"), 0);
-    assert_eq!(dotnet_parse_i64("4398046513152.0"), 0);
-    assert_eq!(dotnet_parse_i64("4398046513152\u{0}"), 4398046513152);
-    assert_eq!(dotnet_parse_i64("4398046513152 \u{0}"), 4398046513152);
-    assert_eq!(dotnet_parse_i64("\u{0}4398046513152"), 0);
-    assert_eq!(dotnet_parse_i64("4398046513152\u{0} "), 0);
-    assert_eq!(dotnet_parse_i64("\u{a0}4398046513152"), 0);
-    assert_eq!(dotnet_parse_i64("4398046513152\u{a0}"), 0);
-    assert_eq!(dotnet_parse_i64("4398046513152\u{85}"), 0);
-    assert!(matches!(
-        field_bind(Some("bigint"), Some("4398046513152")),
-        Bind::Big(4398046513152)
-    ));
-    assert!(matches!(
-        field_bind(Some("bigint"), Some("  +7 ")),
-        Bind::Big(7)
-    ));
-    assert!(matches!(field_bind(Some("bigint"), Some("")), Bind::Big(0)));
+    // The bigint fold (TB281's fix, D175): the pin's ladder answers
+    // `long.TryParse` of the cell's text and zero on any failure. Every
+    // spelling and every expected value comes from the recording
+    // `cargo xtask friends parse-generate` writes by calling the pin's own
+    // `PGSQLManager.CreateParameterValue`, so neither this test nor `dotnet.rs`'s
+    // holds a transcribed number. The bind the store actually sends is checked
+    // against the same recording, all 29 spellings, rather than against the four
+    // cells picked by hand.
+    let folds = crate::dotnet::recorded_bigint_folds();
+    for fold in &folds {
+        let expected = if fold.ok { fold.value } else { 0 };
+        assert_eq!(
+            dotnet_parse_i64(&fold.spelling),
+            expected,
+            "the bigint fold of the recorded spelling {}",
+            fold.label
+        );
+        assert!(
+            matches!(
+                field_bind(Some("bigint"), Some(&fold.spelling)),
+                Bind::Big(value) if value == expected
+            ),
+            "and the bind the store sends for the recorded spelling {}",
+            fold.label
+        );
+    }
+    // A cell the map holds nothing for is the empty string, as `CreateParameter`'s
+    // null hack turns it, and the recording's own empty spelling answers zero;
+    // the missing cell is not a spelling, so it is asked here.
     assert!(matches!(field_bind(Some("bigint"), None), Bind::Big(0)));
-    assert!(matches!(
-        field_bind(Some("bigint"), Some("9223372036854775808")),
-        Bind::Big(0)
-    ));
 
     assert!(matches!(
         field_bind(None, Some("x")),

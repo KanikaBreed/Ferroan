@@ -9,6 +9,11 @@
 //! `mutelist` records `POST /mutelist`, each over SQLite, MySQL and PostgreSQL.
 //! A backend whose ADO string is unset is skipped with a printed reason, as the
 //! other service oracles do.
+//!
+//! The same binary carries `parse-generate` and `parse-verify`, which record
+//! the `Int64` fold the pin's PostgreSQL parameter builder answers for a
+//! `bigint` cell. That recording needs no database, so unlike the two service
+//! suites it runs wherever the pin checkout does.
 
 use std::fs;
 use std::path::PathBuf;
@@ -44,6 +49,77 @@ pub fn friends_service(writing: bool) -> ExitCode {
 
 pub fn mutelist_service(writing: bool) -> ExitCode {
     run("mutelist", writing)
+}
+
+/// `cargo xtask friends parse-generate` records the `Int64` fold the pin's
+/// `PGSQLManager.CreateParameterValue` answers for a `bigint` cell into
+/// `fixtures/friends/dotnet-parse.json`; `parse-verify` re-runs the pin and
+/// compares the whole file. The two Rust tables that hold those answers —
+/// `dotnet::int64_parse_takes_the_range_and_the_same_edges` and the regions
+/// store's bind fold — read the file, so neither carries a transcribed value.
+pub fn parse(writing: bool) -> ExitCode {
+    let label = "friends-parse";
+    let root = crate::repo_root();
+    let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{label}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let revision = match pinned_and_checked(&root, &reference) {
+        Ok(revision) => revision,
+        Err(error) => {
+            eprintln!("{label}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let artifacts = root.join(ARTIFACTS);
+    if let Err(error) = fs::create_dir_all(&artifacts) {
+        eprintln!("{label}: could not create {}: {error}", artifacts.display());
+        return ExitCode::FAILURE;
+    }
+    let project = root.join(PROJECT);
+    if !dotnet(
+        label,
+        &root,
+        &reference,
+        &artifacts,
+        &project,
+        "build",
+        false,
+        &[],
+    ) {
+        return fail_if_dirty(label, &reference);
+    }
+    if !checkout_is_clean(label, &reference) {
+        return ExitCode::FAILURE;
+    }
+    let dll = artifacts.join(DLL);
+    if !dll.is_file() {
+        eprintln!("{label}: missing {}", dll.display());
+        return ExitCode::FAILURE;
+    }
+    let action = if writing {
+        "parse-generate"
+    } else {
+        "parse-verify"
+    };
+    let directory = root.join("fixtures").join("friends");
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args([
+            action,
+            directory.display().to_string(),
+            "--revision",
+            &revision,
+        ])
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("{label}: {action} failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 fn run(suite: &str, writing: bool) -> ExitCode {

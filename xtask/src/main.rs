@@ -270,6 +270,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
+       cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
        cargo xtask inventory service-generate|service-verify
@@ -584,6 +585,8 @@ fn main() -> ExitCode {
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["friends", "parse-generate"] => friends_oracle::parse(true),
+        ["friends", "parse-verify"] => friends_oracle::parse(false),
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
