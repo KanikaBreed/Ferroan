@@ -54,7 +54,7 @@ const SOURCES_FINGERPRINT: &str =
 const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ll-builtins.txt", "ossl-routing.patch"];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "6e90583aaef9b143ff42bd838b8122e9b9b8bf45976043bfd5599632f66e8e91";
+const PATCH_FINGERPRINT: &str = "38ce24454c50a9e4e0de339c1442370938d8b5d49653ba7ddba492e6496d38cf";
 
 /// The most parameters one OSSL or `iw*` form may declare. Keep equal to
 /// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
