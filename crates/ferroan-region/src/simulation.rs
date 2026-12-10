@@ -6407,15 +6407,16 @@ mod tests {
     const SEED_ENTRIES_SMALL: usize = SEED_ENTRIES / 32;
 
     /// The largest ratio of the whole read to a thirty-second of it that still
-    /// says "one pass over the array", and the read's only complexity signal.
+    /// says "one pass over the array", and the only complexity signal this read
+    /// has.
     ///
-    /// A count of the duplicate tests used to sit beside it and was called the
-    /// guard. It counted the calls of a seam the two readers reached their
-    /// duplicate test through, so it measured the shape of the code and not its
-    /// work: it stayed at the number of entries for a scan written *inside* that
-    /// seam, and it fell to zero for the same lookup written inline, which is
-    /// correct code. `docs/found/Q585.md` carries both mutation runs, and the
-    /// seam, the counter and the assertion are gone with them.
+    /// A count used to sit beside it and was called the guard. It counted the
+    /// calls of a seam the two readers reached their duplicate test through, so
+    /// it measured the shape of the code and not its work: it stayed at the
+    /// number of entries for a scan written *inside* that seam, and it fell to
+    /// zero for the same lookup written inline, which is correct code. Both runs
+    /// are in `docs/found/Q585.md`, and the seam, the counter and the assertion
+    /// are gone with them.
     ///
     /// A linear read multiplies by thirty-two when the array multiplies by
     /// thirty-two; the scan this replaced multiplies by a thousand and
@@ -6424,38 +6425,43 @@ mod tests {
     /// array the small read does not, and the per-entry cost of the two need not
     /// be equal, so the ratio sits off the theoretical one on any host.
     ///
-    /// It is the geometric mean of the two *extremes* the readings the round left
-    /// on disk hold instead, which is the point that leaves each side the same
-    /// margin. Recomputed from the durations the test prints, across every log
-    /// that holds a reading of this array — both readers, all three profiles, the
-    /// fixed code and the scan put back — the widest fixed reading is 60.02 and
-    /// the lowest scan reading is 637.15, the geometric mean of those two is
-    /// 195.55, and the bound stands one below it at 194. It is then 3.23 times
-    /// the widest fixed reading and 3.28 times the lowest scan reading, where the
-    /// 143 it replaces left them at 2.38 and 4.46.
+    /// It is the geometric mean of the two *extremes* the census holds instead,
+    /// which is the point that leaves each side the same margin. The census is
+    /// `the_seed_read_bound_is_derived_from_its_census` below: it recomputes the
+    /// bound from every reading of this array committed at
+    /// `fixtures/seed-read-ratio/readings.tsv` — both readers, all three
+    /// profiles, the fixed code and the scan put back — and asserts that this
+    /// constant is the number it derives, so the figure cannot drift away from
+    /// the readings behind it and a reviewer can re-derive it on any machine. On
+    /// that fixture the widest fixed reading is 60.02 and the lowest scan reading
+    /// is 637.15, the geometric mean of those two is 195.55 and the bound is 195.
+    /// It is then 3.25 times the widest fixed reading and 3.27 times the lowest
+    /// scan reading, where the 143 it replaces left them at 2.38 and 4.46.
     ///
     /// What the bound does not do is make the assertion host-independent, and it
     /// cannot: it is fitted to readings of this code on this host, and a host
-    /// worse than any the logs hold can still turn it red on correct code. The
-    /// assertion prints both readings and the bound, so such a red names itself.
-    /// The bound is not re-derived every time a run leaves a log behind, because
-    /// it would then be a function of how many runs a host happened to keep
-    /// rather than of the code it guards.
+    /// worse than any the fixture holds can still turn it red on correct code.
+    /// The assertion prints both readings and the bound, so such a red names
+    /// itself. The fixture is a snapshot of the logs the round left on disk and
+    /// is not re-derived when a later run adds one, because a bound that moved
+    /// with however many runs a host happened to keep would be a function of the
+    /// directory and not of the code it guards.
     ///
     /// The size ratio is thirty-two and not the eight this backstop used at
     /// first, because of the penalty the theory does not predict. At eight the
     /// fixed read measured 8 in debug and 12 to 14 on a loaded host, a penalty
     /// of up to 1.75, against a bound of 28 with twice the margin on each side.
     /// Widening the ratio widens that margin as its square root and the penalty
-    /// does not fall with it, which is the lever for a wider margin than 3.23:
+    /// does not fall with it, which is the lever for a wider margin than 3.25:
     /// it is not pulled here, because pulling it re-derives every figure this
-    /// comment and the record quote.
+    /// comment, the census and the record quote, and the ratio now carries the
+    /// regression on its own rather than sharing it with a count.
     ///
     /// Both readings come from one process, so the bound does not move with the
     /// host's speed, which an absolute time cannot: the 500 ms an earlier
     /// version used was between 5.8 and 8.9 times the linear read on this host,
     /// so a busier machine could reach it on correct code.
-    const SEED_READ_RATIO: u128 = 194;
+    const SEED_READ_RATIO: u128 = 195;
 
     /// The rounds each size is read for, keeping the fastest reading of each.
     /// One round leaves the ratio formed from a single pair of wall-clock
@@ -6491,7 +6497,7 @@ mod tests {
     /// in an outside count and this ratio is not. `SEED_READ_BOUND` is the
     /// second assertion in the test, against a hang rather than against a ratio.
     /// Both figures here are fitted to readings of this code on the host that
-    /// took them, so a host worse than any the logs hold can turn
+    /// took them, so a host worse than any the committed census holds can turn
     /// this red on correct code, and the message prints the readings and the
     /// bound so that red names itself.
     #[test]
@@ -6557,6 +6563,291 @@ mod tests {
                  {SEED_READ_BOUND:?} backstop"
             );
         }
+    }
+
+    /// One reading of the census: the log that printed it, the reader, the size
+    /// of the smaller array, and the two durations in milliseconds.
+    #[derive(Debug)]
+    struct SeedReading {
+        log: String,
+        name: String,
+        small: usize,
+        whole_ms: f64,
+        small_ms: f64,
+    }
+
+    impl SeedReading {
+        fn ratio(&self) -> f64 {
+            self.whole_ms / self.small_ms
+        }
+    }
+
+    /// A duration as `Duration`'s `Debug` prints it: a decimal number and a
+    /// unit. Returns milliseconds and the index just past the unit. The two-character
+    /// units are tried before the one-character one, or `5ms` would read as `5` and
+    /// leave the `s` to be the next reading's unit.
+    fn seed_duration_ms(text: &str, from: usize) -> Option<(f64, usize)> {
+        const UNITS: [(&str, f64); 4] = [("ms", 1.0), ("ns", 1e-6), ("µs", 1e-3), ("s", 1000.0)];
+        let bytes = text.as_bytes();
+        let mut end = from;
+        while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+            end += 1;
+        }
+        if end == from {
+            return None;
+        }
+        let value: f64 = text[from..end].parse().ok()?;
+        UNITS.iter().find_map(|(suffix, mult)| {
+            text[end..]
+                .strip_prefix(suffix)
+                .map(|_| (value * mult, end + suffix.len()))
+        })
+    }
+
+    /// One candidate line as the census reads it, or `None` when the line is not a
+    /// reading of this array. This mirrors the pattern the census matched:
+    /// `the <name> read of <n> entries took <whole><unit>…and <small> of them
+    /// <small><unit>`, searched anywhere in the line. The pattern starts with the
+    /// literal `the `, so every possible match starts at an occurrence of it and
+    /// the first occurrence that parses is the leftmost one a search would give.
+    fn parse_seed_reading(text: &str) -> Option<(&str, usize, f64, usize, f64)> {
+        let mut cursor = 0;
+        while let Some(found) = text[cursor..].find("the ") {
+            let after = cursor + found + "the ".len();
+            if let Some(reading) = seed_reading_from(text, after) {
+                return Some(reading);
+            }
+            cursor = after;
+        }
+        None
+    }
+
+    /// The part of [`parse_seed_reading`] after the `the `.
+    fn seed_reading_from(text: &str, from: usize) -> Option<(&str, usize, f64, usize, f64)> {
+        let bytes = text.as_bytes();
+        let mut pos = from;
+        let name_start = pos;
+        while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+            pos += 1;
+        }
+        if pos == name_start {
+            return None;
+        }
+        let name = &text[name_start..pos];
+        // `starts_with` and the literal's own length, not `strip_prefix(..)?.len()`:
+        // that returns the remainder past the prefix, so its length would jump the
+        // cursor to the end of the line and every field after the name would miss.
+        if !text[pos..].starts_with(" read of ") {
+            return None;
+        }
+        pos += " read of ".len();
+        let n_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == n_start {
+            return None;
+        }
+        let n: usize = text[n_start..pos].parse().ok()?;
+        if !text[pos..].starts_with(" entries took ") {
+            return None;
+        }
+        pos += " entries took ".len();
+        let (whole_ms, after_whole) = seed_duration_ms(text, pos)?;
+        pos = after_whole;
+        let small_start = text[pos..].find(" and ")? + pos + " and ".len();
+        pos = small_start;
+        let digits = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == digits {
+            return None;
+        }
+        let small: usize = text[digits..pos].parse().ok()?;
+        if !text[pos..].starts_with(" of them ") {
+            return None;
+        }
+        pos += " of them ".len();
+        let (small_ms, _) = seed_duration_ms(text, pos)?;
+        Some((name, n, whole_ms, small, small_ms))
+    }
+
+    /// Where `SEED_READ_RATIO` comes from, and the check that it still does.
+    ///
+    /// `fixtures/seed-read-ratio/readings.tsv` is the census's input: one line
+    /// per candidate the timing test's own `println!` ever produced under
+    /// `.scratch/`, as `path<TAB>line number<TAB>the printed line`, frozen at the
+    /// tip this record's corrections landed on. The census that made it was a
+    /// Python script in the ignored scratch directory, which left the bound on
+    /// this page reproducible on that host and nowhere else; D13 makes every
+    /// script Rust, so the census is this test and the fixture is what it reads.
+    ///
+    /// The test is the derivation and not a copy of its answer. It recomputes
+    /// the widest fixed reading, the lowest scan reading, their geometric mean
+    /// and the bound from the durations committed there, and asserts that the
+    /// bound is `SEED_READ_RATIO`, so the constant cannot drift away from the
+    /// readings behind it. A reviewer on another machine runs
+    /// `cargo test -p ferroan-region --lib the_seed_read_bound -- --nocapture`
+    /// and gets the table and the number; `cargo xtask check` runs the library
+    /// tests, so the required check runs it too.
+    ///
+    /// The fixture is a snapshot and is not re-derived when a later run leaves a
+    /// log behind: a bound that moved with however many runs a host happened to
+    /// keep would be a function of the directory and not of the code it guards.
+    /// The README at that path names the command that regenerates the snapshot
+    /// from a checkout that still holds the logs, and what re-deriving the bound
+    /// from a regenerated snapshot costs.
+    #[test]
+    fn the_seed_read_bound_is_derived_from_its_census() {
+        /// Every candidate line committed for the census.
+        const CENSUS: &str = include_str!("../../../fixtures/seed-read-ratio/readings.tsv");
+
+        /// The array size every reading of the census is of.
+        const CENSUS_ENTRIES: usize = 34_000;
+
+        /// A reading under this ratio is one of the fixed code and at or above it
+        /// is the scan put back. The two populations do not overlap — the widest
+        /// fixed reading is near 60 and the lowest scan reading is near 637 — so
+        /// the cut sits in an empty band. The classification is stated here
+        /// rather than hidden, because a bound derived from a classified census
+        /// is only as good as its classification.
+        const CENSUS_CUT: f64 = 200.0;
+
+        let mut readings: Vec<SeedReading> = Vec::new();
+        let mut candidates = 0usize;
+        let mut dropped = 0usize;
+        let mut drop_fields = 0usize;
+        let mut drop_parse = 0usize;
+        let mut drop_filter = 0usize;
+        for line in CENSUS.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            candidates += 1;
+            let mut fields = line.splitn(3, '\t');
+            let (Some(log), Some(_lineno), Some(text)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                dropped += 1;
+                drop_fields += 1;
+                continue;
+            };
+            let Some((name, n, whole_ms, small, small_ms)) = parse_seed_reading(text) else {
+                dropped += 1;
+                drop_parse += 1;
+                continue;
+            };
+            if n != CENSUS_ENTRIES || small_ms <= 0.0 {
+                dropped += 1;
+                drop_filter += 1;
+                continue;
+            }
+            readings.push(SeedReading {
+                log: log.to_owned(),
+                name: name.to_owned(),
+                small,
+                whole_ms,
+                small_ms,
+            });
+        }
+
+        assert!(
+            !readings.is_empty(),
+            "the census fixture held no reading of {CENSUS_ENTRIES} entries out of \
+             {candidates} candidate lines (fields {drop_fields}, parse {drop_parse}, filter \
+             {drop_filter}); the parse missed and every figure below would be empty rather than \
+             wrong"
+        );
+
+        let mut fixed: Vec<&SeedReading> =
+            readings.iter().filter(|r| r.ratio() < CENSUS_CUT).collect();
+        let mut scan: Vec<&SeedReading> = readings
+            .iter()
+            .filter(|r| r.ratio() >= CENSUS_CUT)
+            .collect();
+        assert!(
+            !fixed.is_empty() && !scan.is_empty(),
+            "the census is one-sided: {} fixed, {} scan, and a bound needs an extreme from \
+             each side",
+            fixed.len(),
+            scan.len()
+        );
+        fixed.sort_by(|a, b| a.ratio().total_cmp(&b.ratio()));
+        scan.sort_by(|a, b| a.ratio().total_cmp(&b.ratio()));
+        let widest_fixed = fixed[fixed.len() - 1];
+        let lowest_scan = scan[0];
+        let mean = (widest_fixed.ratio() * lowest_scan.ratio()).sqrt();
+        let bound = mean as u128;
+
+        let mut by_ratio: Vec<&SeedReading> = readings.iter().collect();
+        by_ratio.sort_by(|a, b| b.ratio().total_cmp(&a.ratio()));
+        println!(
+            "{:62} {:<22} {:>6} {:>12} {:>10} {:>8}",
+            "log", "reader", "small", "whole_ms", "small_ms", "ratio"
+        );
+        for r in &by_ratio {
+            println!(
+                "{:<62} {:<22} {:>6} {:>12.6} {:>10.6} {:>8.1}",
+                r.log,
+                r.name,
+                r.small,
+                r.whole_ms,
+                r.small_ms,
+                r.ratio()
+            );
+        }
+        let mut logs: Vec<&str> = readings.iter().map(|r| r.log.as_str()).collect();
+        logs.sort_unstable();
+        logs.dedup();
+        println!();
+        println!("{} readings from {} logs", readings.len(), logs.len());
+        println!(
+            "  {} candidate lines committed, {} parsed, {} dropped: {} not three tab-separated \
+             fields, {} not a reading of this array, {} not of {CENSUS_ENTRIES} entries",
+            candidates,
+            readings.len(),
+            dropped,
+            drop_fields,
+            drop_parse,
+            drop_filter
+        );
+        println!(
+            "  fixed ({}): widest {:.4} from {}",
+            fixed.len(),
+            widest_fixed.ratio(),
+            widest_fixed.log
+        );
+        println!(
+            "  scan  ({}): lowest {:.4} from {}",
+            scan.len(),
+            lowest_scan.ratio(),
+            lowest_scan.log
+        );
+        println!("  geometric mean of the two extremes: {mean:.4} -> bound {bound}");
+        println!(
+            "  widest fixed under bound: {:.2}x",
+            bound as f64 / widest_fixed.ratio()
+        );
+        println!(
+            "  lowest scan over bound:   {:.2}x",
+            lowest_scan.ratio() / bound as f64
+        );
+
+        assert_eq!(
+            bound,
+            SEED_READ_RATIO,
+            "the census at fixtures/seed-read-ratio/readings.tsv derives a bound of {bound}, \
+             the geometric mean {mean:.4} of the widest fixed reading {:.4} ({}) and the lowest \
+             scan reading {:.4} ({}), and SEED_READ_RATIO is {SEED_READ_RATIO}. Re-derive one \
+             from the other rather than moving the constant alone: the readings the bound is \
+             fitted to are committed, so the figure and the data behind it have to move \
+             together.",
+            widest_fixed.ratio(),
+            widest_fixed.log,
+            lowest_scan.ratio(),
+            lowest_scan.log
+        );
     }
 
     async fn delete_agent(
