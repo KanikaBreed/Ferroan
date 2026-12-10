@@ -2333,10 +2333,8 @@ mod tests {
         // The object form acts with no region selected: the fixture's own line,
         // and the store's read-back shows that creator's volume gone and the
         // other's left.
-        let out = module.handle_weather_clear(
-            &object_word(&creator.to_string()),
-            ConsoleTarget::NoRegion,
-        );
+        let out = module
+            .handle_weather_clear(&object_word(&creator.to_string()), ConsoleTarget::NoRegion);
         assert_eq!(
             out,
             vec![
@@ -2347,16 +2345,15 @@ mod tests {
         assert_eq!(module.wind_volumes().count(), 1);
         let left = module.wind_volumes().list(Uuid::nil());
         assert_eq!(left.len(), 1);
-        assert_eq!(left[0].creator_object, other, "the other object's volume stayed");
+        assert_eq!(
+            left[0].creator_object, other,
+            "the other object's volume stayed"
+        );
 
         // The same target, the same command, one word different: a handle is
         // refused, with the guard line and nothing removed.
         let out = module.handle_weather_clear(
-            &[
-                "weather".to_string(),
-                "clear".to_string(),
-                "2".to_string(),
-            ],
+            &["weather".to_string(), "clear".to_string(), "2".to_string()],
             ConsoleTarget::NoRegion,
         );
         assert_eq!(
@@ -2374,10 +2371,8 @@ mod tests {
 
         // Another region selected: the object form is silent as well, because
         // `ConsoleRegionIsMine` answers first.
-        let out = module.handle_weather_clear(
-            &object_word(&other.to_string()),
-            ConsoleTarget::OtherRegion,
-        );
+        let out = module
+            .handle_weather_clear(&object_word(&other.to_string()), ConsoleTarget::OtherRegion);
         assert!(out.is_empty());
         assert_eq!(module.wind_volumes().count(), 1);
     }
