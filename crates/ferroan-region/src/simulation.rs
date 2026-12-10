@@ -6258,8 +6258,11 @@ mod tests {
     /// zero, and an entry that is not a map is skipped. This guards the read's
     /// shape and passes on either side of the fix; the bound on its length is
     /// `the_seed_read_is_one_pass_over_the_array` below, and
-    /// `the_seed_dictionary_read_is_linear_in_the_inbound_array` in
-    /// `tests/region_inbound_fuzz.rs` drives the same body through the router.
+    /// `the_create_body_at_the_post_ceiling_is_answered` in
+    /// `tests/region_inbound_fuzz.rs` drives the same body through the router and
+    /// proves it is answered, which is a weaker claim: a whole request inside the
+    /// router's ten-second bound passes with the walk in place, so the linearity
+    /// guard is here and not there.
     #[test]
     fn child_seeds_keep_the_pins_dictionary_semantics() {
         let mut args = Map::new();
@@ -6292,29 +6295,89 @@ mod tests {
         assert!(child_seeds(&Map::new()).is_empty());
     }
 
+    /// `agent_position_seeds` keeps the pin's `TryAdd` semantics, and on one
+    /// array they are the opposite of `child_seeds`': this pin adds the key on
+    /// both the seed and the no-seed branch (`ChildAgentDataUpdate.cs`
+    /// 209–212 at Pin10), so a bare handle stores an empty seed and a later
+    /// seeded entry with the same handle is dropped, while `AgentCircuitData`
+    /// adds the key only inside the seed branch and keeps the seed. The router
+    /// test that drives this reader sends a bare handle on its own and two
+    /// seeded entries, neither of which tells the two readers apart; this is
+    /// the test that does.
+    #[test]
+    fn agent_position_seeds_keep_the_pins_dictionary_semantics() {
+        let mut args = Map::new();
+        args.insert(
+            "children_seeds".to_string(),
+            json!([
+                {"handle": "4"},
+                {"handle": "4", "seed": "later"},
+                {"handle": "9", "seed": "other"},
+                {"handle": "x", "seed": "no"},
+                "not a map",
+                {"seed": "no handle"},
+                {"handle": 7, "seed": 15},
+                null
+            ]),
+        );
+        // A bare handle stores empty and wins the handle; a handle that does
+        // not parse is skipped; an entry with no handle is skipped and is not
+        // stored as zero; a number is `AsString` on both cells.
+        assert_eq!(
+            agent_position_seeds(&args),
+            vec![
+                (4, String::new()),
+                (9, "other".to_string()),
+                (7, "15".to_string())
+            ]
+        );
+        // The same array through `child_seeds` keeps the seed for 4 and drops
+        // the bare entry, because that pin adds the key only when it stores; a
+        // number handle is not text there and is skipped.
+        assert_eq!(
+            child_seeds(&args),
+            vec![
+                (4, "later".to_string()),
+                (9, "other".to_string()),
+                (0, "no handle".to_string())
+            ]
+        );
+        args.insert("children_seeds".to_string(), json!("not an array"));
+        assert!(agent_position_seeds(&args).is_empty());
+        assert!(agent_position_seeds(&Map::new()).is_empty());
+    }
+
     /// The most `children_seeds` entries that fit under `http.post-body` with
     /// the smallest shape `child_seeds` stores: a handle that parses and an
     /// empty seed, 24 bytes plus the handle's digits each.
     const SEED_ENTRIES: usize = 34_000;
 
-    /// The bound the read of that array must land on. One hash lookup per
-    /// entry is a few milliseconds; walking the stored list once per entry is
-    /// seconds, which is what this replaced. The bound is the linear read with
-    /// room for a loaded machine, and a fifth of what the walk cost.
-    const SEED_READ_BOUND: Duration = Duration::from_millis(500);
+    /// The bound the read of that array must land on. This is a backstop
+    /// against a hang and not the guard that separates the two reads: an
+    /// absolute time moves with the host, so the same number that a loaded
+    /// machine could reach on the linear read is one a faster machine could
+    /// fall under on the walk. `SEED_READ_RATIO` is the guard.
+    const SEED_READ_BOUND: Duration = Duration::from_secs(2);
 
-    /// `child_seeds` and `agent_position_seeds` read the whole array in one
-    /// pass, the way the pin's `Dictionary<ulong, string>` does
-    /// (`AgentCircuitData.cs` 275–303 and `ChildAgentDataUpdate.cs` 198–217 at
-    /// Pin10). The array is outside input and its only ceiling is
-    /// `http.post-body`, so a read that walks the stored list per entry turns
-    /// one create into seconds of CPU. This times the read alone;
-    /// `the_seed_dictionary_read_is_linear_in_the_inbound_array` in
-    /// `tests/region_inbound_fuzz.rs` drives the same body through the router.
-    #[test]
-    fn the_seed_read_is_one_pass_over_the_array() {
+    /// An eighth of `SEED_ENTRIES`, read in the same process as the whole.
+    const SEED_ENTRIES_SMALL: usize = SEED_ENTRIES / 8;
+
+    /// The largest ratio of the whole read to an eighth of it that still says
+    /// "one pass over the array". A linear read multiplies by eight when the
+    /// array multiplies by eight; the walk it replaced multiplies by sixty-four.
+    /// The bound is the geometric mean of the two, so the linear read sits under
+    /// it with room and the walk sits over it with room, and because both
+    /// readings come from one process the bound does not move with the host's
+    /// speed — which an absolute time cannot: the same 500 ms that a loaded
+    /// machine could reach on the linear read is one a faster machine could fall
+    /// under on the walk.
+    const SEED_READ_RATIO: u128 = 24;
+
+    /// A `children_seeds` document of `entries` distinct handles, each with an
+    /// empty seed: the smallest shape the read stores.
+    fn seed_args(entries: usize) -> Map<String, Value> {
         let mut array = String::from("[");
-        for handle in 0..SEED_ENTRIES {
+        for handle in 0..entries {
             if handle > 0 {
                 array.push(',');
             }
@@ -6323,20 +6386,47 @@ mod tests {
         array.push(']');
         let document: Value =
             serde_json::from_str(&format!("{{\"children_seeds\":{array}}}")).unwrap();
-        let args = document.as_object().unwrap().clone();
+        document.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn the_seed_read_is_one_pass_over_the_array() {
+        let args = seed_args(SEED_ENTRIES);
+        let small_args = seed_args(SEED_ENTRIES_SMALL);
+        // The eighth first, so the whole read is not the one that pays for a
+        // cold allocator and a cold page cache.
+        let small_started = std::time::Instant::now();
+        let small = child_seeds(&small_args);
+        let small_elapsed = small_started.elapsed();
         let started = std::time::Instant::now();
         let read = child_seeds(&args);
         let elapsed = started.elapsed();
         assert_eq!(read.len(), SEED_ENTRIES);
-        println!("the seed read of {SEED_ENTRIES} entries took {elapsed:?}");
+        assert_eq!(small.len(), SEED_ENTRIES_SMALL);
+        println!(
+            "the seed read of {SEED_ENTRIES} entries took {elapsed:?}, an eighth of them \
+             {small_elapsed:?}"
+        );
         assert_eq!(read[0], (0, String::new()));
         assert_eq!(
             read[SEED_ENTRIES - 1],
             ((SEED_ENTRIES - 1) as u64, String::new())
         );
+        // The guard is the ratio, not either time. A one-pass read multiplies by
+        // eight when the array multiplies by eight; the walk it replaced
+        // multiplies by sixty-four.
+        let ratio = elapsed.as_micros() / small_elapsed.as_micros().max(1);
+        assert!(
+            ratio <= SEED_READ_RATIO,
+            "reading {SEED_ENTRIES} seed entries took {elapsed:?} against {small_elapsed:?} for \
+             {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past {SEED_READ_RATIO}"
+        );
+        // A backstop against a hang, and not the guard above: twenty times the
+        // linear read measured here.
         assert!(
             elapsed < SEED_READ_BOUND,
-            "reading {SEED_ENTRIES} seed entries took {elapsed:?}, past {SEED_READ_BOUND:?}"
+            "reading {SEED_ENTRIES} seed entries took {elapsed:?}, past the {SEED_READ_BOUND:?} \
+             backstop"
         );
     }
 

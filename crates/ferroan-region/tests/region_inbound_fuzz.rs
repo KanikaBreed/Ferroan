@@ -897,21 +897,42 @@ fn the_script_http_module_survives_fuzzed_requests() {
     config.owner_per_sec = rng.f32().abs();
     config.owner_burst = rng.f32().abs();
     config.refresh_minutes = pick_copy(&mut rng, &[30_i32, 0, -5, i32::MAX]);
-    let mut http = match ScriptHttp::new(config, &dns) {
-        Ok(http) => http,
-        Err(bound) => {
-            // The filter list is bounded by `script-http.filter-entries`,
-            // `script-http.value-bytes` and `script-http.host-bytes`; a
-            // refusal there is the published one.
-            assert!(
-                matches!(
-                    bound,
-                    ScriptHttpBound::Value | ScriptHttpBound::FilterEntries | ScriptHttpBound::Host
-                ),
-                "ScriptHttp::new refused {bound:?}, which is not published"
-            );
-            return;
+    // A refusal from `new` is a published bound on the filter list, and a fuzzed
+    // list can reach it — but returning here would pass the test having run no
+    // iteration and no anti-vacuity assertion. Assert the bound, count it, and
+    // draw the two filter fields again short enough to construct: 64 bytes give
+    // at most 65 entries, under `script-http.filter-entries`, and a host of at
+    // most 64 bytes, under `script-http.host-bytes`. A refusal that will not
+    // clear in eight draws is a defect in this generator, not a bound.
+    let mut refused_construction = 0usize;
+    let mut built = None;
+    for _ in 0..8 {
+        match ScriptHttp::new(config.clone(), &dns) {
+            Ok(http) => {
+                built = Some(http);
+                break;
+            }
+            Err(bound) => {
+                assert!(
+                    matches!(
+                        bound,
+                        ScriptHttpBound::Value
+                            | ScriptHttpBound::FilterEntries
+                            | ScriptHttpBound::Host
+                    ),
+                    "ScriptHttp::new refused {bound:?}, which is not published"
+                );
+                refused_construction += 1;
+                config.blacklist = chaos(&mut rng, 64);
+                config.except = chaos(&mut rng, 64);
+            }
         }
+    }
+    let mut http = match built {
+        Some(http) => http,
+        None => panic!(
+            "ScriptHttp::new refused eight fuzzed filter lists in a row, {refused_construction}              draws in, the last refusal published"
+        ),
     };
     let mut started_count = 0usize;
     let mut completed_count = 0usize;
@@ -1041,7 +1062,8 @@ fn the_script_http_module_survives_fuzzed_requests() {
     println!(
         "the script HTTP loop met started={started_count} completed={completed_count} \
          refused={refused_count} redirect={redirect_count} proxy={proxy_count} \
-         over {SCRIPT_HTTP_ITERATIONS} iterations"
+         over {SCRIPT_HTTP_ITERATIONS} iterations, {refused_construction} of them \
+         refused construction"
     );
     assert!(
         started_count > 0 && completed_count > 0 && refused_count > 0,
@@ -1883,11 +1905,16 @@ fn seed_heavy_body(agent: Uuid, region: Uuid, session: Uuid) -> Vec<u8> {
 /// (`AgentCircuitData.cs` 275-303), so the pin's read is one hash lookup per
 /// entry. A 200 answered here proves the document parsed and the fields were
 /// read — a refusal before that answers 400 — and the elapsed time is printed
-/// for the record. The bound on the read itself is
+/// for the record.
+///
+/// It does not prove the read is linear, and its name does not claim to: a whole
+/// request inside the ten-second `OP_TIMEOUT` passes with the walk that this
+/// item removed, which took 2.44 s on the same body. The linearity guard is
 /// `the_seed_read_is_one_pass_over_the_array` in `src/simulation.rs`, which
-/// times the read alone instead of a whole request.
+/// times the read alone and holds it to a ratio of two sizes of the same array
+/// rather than to an absolute time.
 #[tokio::test]
-async fn the_seed_dictionary_read_is_linear_in_the_inbound_array() {
+async fn the_create_body_at_the_post_ceiling_is_answered() {
     let agent = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001);
     let region = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
     let session = Uuid::from_u128(2);
