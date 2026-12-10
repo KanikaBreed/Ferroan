@@ -1581,9 +1581,12 @@ async fn pg_clear_bound_ids(seed: &sqlx::postgres::PgPool, group: Uuid) {
 }
 
 /// The four name prefixes the bound probes give their group rows. None of them
-/// can be a round's own name: a round's is `q577-pg-{run}-{round:04}`, and `run`
-/// is thirty-two hexadecimal characters, so the character after `q577-pg-` is
-/// hexadecimal and never `h`, `b` or `x`.
+/// can be a round's own name. A round's is `q577-pg-{run}-{round:04}` with `run`
+/// exactly thirty-two hexadecimal characters, so its ninth to its fortieth
+/// character are all hexadecimal and its forty-first is `-`. Each prefix puts a
+/// non-hexadecimal character inside that window: `h` at the ninth in `huge` and in
+/// `half`, `x` at the ninth in `xchunk`, and `t` at the eleventh in `batch`, whose
+/// `b` and `a` are hexadecimal and would not separate the two on their own.
 const PROBE_NAME_PREFIXES: [&str; 4] = [
     "q577-pg-huge-",
     "q577-pg-half-",
