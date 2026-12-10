@@ -1562,9 +1562,9 @@ impl StoredScene {
         let index = *self.by_local_id.get(&local_id)?;
         let entry = self.parts.get(index)?;
         let group = &self.groups[entry.group];
-        if group.parts.get(entry.part).is_none() {
-            return None;
-        }
+        // The admitted entry must still resolve; a stale index answers None,
+        // as the delete check's `?` did before Q213 replaced it.
+        group.parts.get(entry.part)?;
         let root = group.parts.first()?.clone();
         let children = group.parts.iter().skip(1).cloned().collect();
         Some(LiveLinkset { root, children })
