@@ -347,20 +347,19 @@ pub fn omv_uuid(text: &str) -> Uuid {
 /// caller has to tell a failure apart from an id that parsed to the zero UUID,
 /// which is one the pin accepts and stores. [`omv_uuid`] cannot: both come back
 /// nil. The PostgreSQL inventory store is the first caller that needs the
-/// difference, and the rule stays here so the two cannot drift.
+/// difference, and the rule stays in [`parse_uuid_strict`] so the two cannot
+/// drift.
 pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
-    let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36) {
-        return Uuid::parse_str(text).ok();
-    }
-    None
+    parse_uuid_strict(text).ok()
 }
 
-/// `UUID.TryParse`'s acceptance as a `Result`: the same rule as [`omv_uuid`],
-/// and a text one answers as nil the other refuses. The store reads its id
-/// columns with it, and so does [`super::rules::owner_role_of`], which mirrors
+/// `UUID.TryParse`'s acceptance as a `Result`, and the one place that acceptance
+/// is written: [`omv_uuid`] and [`omv_uuid_parsed`] both answer with it, and a
+/// text one answers as nil this refuses. The store reads its id columns with
+/// [`omv_uuid`], and so does [`super::rules::owner_role_of`], which mirrors
 /// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158) and its `UUID.TryParse`
-/// call at 155.
+/// call at 155; neither names this function, so the `Result` form is what a
+/// caller that must tell a refusal apart from a nil id takes.
 pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
     let text = text.trim_matches(' ');
     if matches!(text.len(), 32 | 36)
