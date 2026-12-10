@@ -76,7 +76,7 @@ const EDGE_BITS: &[u32] = &[
     0x3F80_0000, // 1
     0x4000_0000, // 2
     0x4B7F_FFFF, // 1.6e7
-    0x4E6F_FFFF, // 3.4e38, just under f32::MAX
+    0x7F7F_FFFE, // one below f32::MAX
     0x3380_0000, // 5.9e-8
     0x0080_0000, // 1.2e-38
 ];
@@ -466,10 +466,16 @@ fn an_oversize_create_is_refused_and_reported() {
             }
         }
     }
-    assert!(
-        placed >= 1 && placed < OVERSIZE_TABLE as usize,
+    // Measured, not assumed: the scene seats exactly `MaxBodies - 1` boxes,
+    // because `box_slots` reserves the terrain slot whether or not
+    // `SetTerrain` has run (`physics.scene-bodies`). A range would let the
+    // capacity be wrong in either direction and still pass, which is the one
+    // expectation in this test the owner half does not already pin.
+    assert_eq!(
+        (OVERSIZE_TABLE - 1) as usize,
+        placed,
         "the scene seated {placed} boxes in a {}-body table, so the terrain \
-         slot rule this test states is not what happens",
+         slot rule is not what happens",
         OVERSIZE_TABLE
     );
     let counts = scene.scene_counts().expect("the scene counts");
