@@ -1489,4 +1489,403 @@ mod tests {
         ));
         assert!(ferroan_diag::render().contains("groups.column-bytes"));
     }
+
+    // ------------------------------------------------------------- Q577 fuzz
+
+    /// splitmix64 — the deterministic generator the services groups fuzz
+    /// (`crates/ferroan-services/tests/groups_fuzz.rs`) uses; a fixed seed
+    /// makes every round reproducible, and the round counts below are fixed.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// The edge-case text corpus: the `UUID.TryParse` spellings the pin's
+    /// probes pin, integer text the plugin's integer read answers, `LIKE`
+    /// metacharacters and Unicode shapes. No raw control character XML 1.0
+    /// forbids: `xml_text` drops them, and the pin's reader would never show
+    /// one to the connector.
+    fn fuzz_corpus() -> &'static [&'static str] {
+        &[
+            "",
+            " ",
+            "  padded  ",
+            "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-00000000000a",
+            "0000000000000000000000000000000a",
+            "00000000-0000-0000-0000-00000000000A",
+            "{00000000-0000-0000-0000-00000000000a}",
+            "urn:uuid:00000000-0000-0000-0000-00000000000a",
+            "\t00000000-0000-0000-0000-00000000000a",
+            " 00000000-0000-0000-0000-00000000000a",
+            "00000000-0000-000-0000-00000000000a",
+            "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+            "not-a-uuid",
+            "0",
+            "-1",
+            "+7",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-0",
+            " 8 ",
+            "8\t",
+            "abc",
+            "1.5",
+            "12abc",
+            "١٢٣",
+            "%",
+            "_",
+            "\\",
+            "a'b\"c&d<e>f",
+            "café",
+            "𝄞",
+            "line\nbreak",
+            "NULL",
+        ]
+    }
+
+    /// Escape text for XML element content, dropping the control characters
+    /// XML 1.0 forbids (other than tab, line feed and carriage return).
+    fn xml_text(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                c if (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r' => {}
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// One junk id text: a spelling of a seeded `Uuid`, unique per round by
+    /// the row counter, from the corpus or the seeded draw.
+    fn junk_id(rng: &mut FuzzRng, id: Uuid, counter: usize) -> String {
+        let dashed = id.to_string();
+        match rng.below(9) {
+            0 => dashed.to_ascii_uppercase(),
+            1 => id.as_simple().to_string(),
+            2 => format!(" {dashed}"),
+            3 => format!("  {dashed}  "),
+            4 => format!("{{{dashed}}}"),
+            5 => format!("urn:uuid:{dashed}"),
+            6 => format!("{}-{}-{}", &dashed[..9], &dashed[10..20], counter),
+            7 => {
+                let mut chars: Vec<char> = dashed.chars().collect();
+                chars[30] = 'z';
+                chars.into_iter().collect()
+            }
+            _ => format!("{}-q577-{counter:04}", rng.pick_corpus()),
+        }
+    }
+
+    impl FuzzRng {
+        fn pick_corpus(&mut self) -> &'static str {
+            let corpus = fuzz_corpus();
+            corpus[(self.next() as usize) % corpus.len()]
+        }
+
+        fn uuid(&mut self) -> Uuid {
+            let hi = self.next();
+            let lo = self.next();
+            let mut bytes = [0u8; 16];
+            bytes[0..8].copy_from_slice(&hi.to_be_bytes());
+            bytes[8..16].copy_from_slice(&lo.to_be_bytes());
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            Uuid::from_bytes(bytes)
+        }
+    }
+
+    /// Escape text for a SQL literal: single quotes double, as every
+    /// statement below builds its literals by hand.
+    fn sql_text(text: &str) -> String {
+        text.replace('\'', "''")
+    }
+
+    /// A generated `ServerResponse` document. `rows` non-empty shapes the
+    /// document the way the pin's connector answers a membership read: a
+    /// `RESULT` list of row maps, each with a lowercase dashed `GroupID` and
+    /// decimal `GroupPowers`, plus the fixture's other fields. An empty
+    /// `rows` draws one of the shapes the connector must refuse or skip: a
+    /// missing, `NULL`, text or empty `RESULT`, a row that is not a map, a
+    /// row with a missing, nested or junk `GroupID` or `GroupPowers`, or a
+    /// document nested past the XML depth cap.
+    fn fuzz_response(rng: &mut FuzzRng, rows: &[(Uuid, u64)]) -> String {
+        if !rows.is_empty() {
+            let mut out = String::from(
+                "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">",
+            );
+            for (index, (group, powers)) in rows.iter().enumerate() {
+                out.push_str(&format!(
+                    "<m-{index} type=\"List\"><Active>True</Active><GroupID>{group}</GroupID>\
+                     <GroupName>q577</GroupName><GroupPowers>{powers}</GroupPowers>\
+                     <GroupTitle>Member</GroupTitle></m-{index}>"
+                ));
+            }
+            out.push_str("</RESULT></ServerResponse>");
+            return out;
+        }
+        let mut out = String::from("<?xml version=\"1.0\"?><ServerResponse>");
+        match rng.below(8) {
+            0 => {}
+            1 => out.push_str("<RESULT>NULL</RESULT>"),
+            2 => out.push_str(&format!("<RESULT>{}</RESULT>", rng.pick_corpus())),
+            3 => out.push_str("<RESULT type=\"List\"/>"),
+            4 => {
+                out.push_str("<RESULT type=\"List\"><m-0>");
+                out.push_str(&xml_text(rng.pick_corpus()));
+                out.push_str("</m-0></RESULT>");
+            }
+            5 => {
+                out.push_str("<RESULT type=\"List\"><m-0 type=\"List\">");
+                match rng.below(4) {
+                    0 => {}
+                    1 => out.push_str(&format!(
+                        "<GroupID>{}</GroupID>",
+                        { let id = rng.uuid(); xml_text(&junk_id(rng, id, 0)) }
+                    )),
+                    2 => out.push_str("<GroupID type=\"List\"><a>x</a></GroupID>"),
+                    _ => out.push_str(&format!(
+                        "<GroupPowers>{}</GroupPowers>",
+                        xml_text(rng.pick_corpus())
+                    )),
+                }
+                out.push_str("</m-0></RESULT>");
+            }
+            6 => {
+                out.push_str("<RESULT type=\"List\">");
+                let count = 1 + rng.below(3);
+                for index in 0..count {
+                    out.push_str(&format!("<m-{index} type=\"List\">"));
+                    if rng.below(2) == 0 {
+                        out.push_str(&format!(
+                            "<GroupID>{}</GroupID>",
+                            { let id = rng.uuid(); xml_text(&junk_id(rng, id, index as usize)) }
+                        ));
+                    }
+                    if rng.below(2) == 0 {
+                        out.push_str(&format!(
+                            "<GroupPowers>{}</GroupPowers>",
+                            xml_text(rng.pick_corpus())
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "<GroupName>{}</GroupName>",
+                        xml_text(rng.pick_corpus())
+                    ));
+                    out.push_str(&format!("</m-{index}>"));
+                }
+                out.push_str("</RESULT>");
+            }
+            _ => {
+                // Past the 64-level depth cap: the parser refuses it, which
+                // is the structured refusal the connector's caller sees.
+                out.push_str("<RESULT type=\"List\">");
+                for _ in 0..70 {
+                    out.push_str("<a type=\"List\">");
+                }
+                out.push('x');
+                for _ in 0..70 {
+                    out.push_str("</a>");
+                }
+                out.push_str("</RESULT>");
+            }
+        }
+        out.push_str("</ServerResponse>");
+        out
+    }
+
+    /// The remote membership parse never panics: generated documents of every
+    /// shape the corpus draws answer `Ok` or a structured `GridError`, and a
+    /// generated valid document answers the map it seeded. No server and no
+    /// network: the documents go through the same `parse_xml_response` the
+    /// connector's caller uses.
+    #[test]
+    fn the_remote_membership_parses_never_panic() {
+        let mut rng = FuzzRng(0x0577_5EED_C0DE_2026);
+        // The valid documents: the seeded rows come back as the seeded map.
+        for round in 0..64 {
+            let count = 1 + rng.below(3);
+            let rows: Vec<(Uuid, u64)> = (0..count)
+                .map(|_| (rng.uuid(), rng.below(u64::MAX)))
+                .collect();
+            let xml = fuzz_response(&mut rng, &rows);
+            let map = memberships(
+                &ferroan_http::parse_xml_response(&xml).expect("the generated document parses"),
+            )
+            .expect("a valid response parses");
+            let expected: BTreeMap<Uuid, u64> = rows.into_iter().collect();
+            assert_eq!(map, expected, "the valid document of round {round}");
+            // The record test `remote_group_exists` applies to the same
+            // parse: a `RESULT` map is a record.
+            let doc = fuzz_response(&mut rng, &[(Uuid::nil(), 0)]);
+            let map = ferroan_http::parse_xml_response(&doc).expect("the record document parses");
+            assert!(matches!(map.get("RESULT"), Some(Field::Map(_))));
+        }
+        // The junk documents: structured, never a panic.
+        for _ in 0..512 {
+            let xml = fuzz_response(&mut rng, &[]);
+            if let Ok(map) = ferroan_http::parse_xml_response(&xml) {
+                let _ = memberships(&map);
+                let _ = matches!(map.get("RESULT"), Some(Field::Map(_)));
+            }
+        }
+    }
+
+    /// The local membership reads never panic on junk rows: seeded junk group
+    /// ids, junk role ids and junk powers text are skipped or refused with a
+    /// structured error, and the known-good membership still answers its map.
+    #[tokio::test]
+    async fn the_local_membership_reads_never_panic_on_junk_rows() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let mut rng = FuzzRng(0x0577_0000_0000_0001);
+        let agent = Uuid::from_u128(0x577_1000_0000_0000_0000_0000_0000_0000);
+        let gid = Uuid::from_u128(0x577_2000_0000_0000_0000_0000_0000_0000);
+        let rol = Uuid::from_u128(0x577_3000_0000_0000_0000_0000_0000_0000);
+        let nil = Uuid::nil();
+        // The known-good set: the agent holds `rol` in `gid`, whose powers
+        // are 8, and the owner role is the nil id, so no owners shortcut.
+        let mut sql = format!(
+            "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID) \
+             VALUES ('{gid}','q577-good','{nil}');
+             INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+             VALUES ('{gid}','{rol}','Land','8');
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+             VALUES ('{gid}','{agent}','{rol}');
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+             VALUES ('{gid}','{rol}','{agent}');"
+        );
+        // Thirty-two junk rows: memberships under junk group spellings for
+        // this agent, roles and held roles under junk role ids with junk
+        // powers text, and principals of their own.
+        for counter in 0..32 {
+            let group_id = rng.uuid();
+            let junk_group = junk_id(&mut rng, group_id, counter);
+            let role_id = rng.uuid();
+            let junk_role = junk_id(&mut rng, role_id, counter + 64);
+            let junk_powers = rng.pick_corpus();
+            let junk_name = rng.pick_corpus();
+            sql.push_str(&format!(
+                "INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+                 VALUES ('{}','{agent}','{nil}');
+                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+                 VALUES ('{gid}','{}','{}','{}');
+                 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+                 VALUES ('{gid}','{}','q577-other-{counter:04}');",
+                sql_text(&junk_group),
+                sql_text(&junk_role),
+                sql_text(junk_name),
+                sql_text(junk_powers),
+                sql_text(&junk_role),
+            ));
+        }
+        // The seeding pool's hundred commits need not put the journal on
+        // disk: this host's fsync is ~300 ms, and at the default setting the
+        // seeding alone spends the whole test waiting on it (the services
+        // fuzz seeding pool sets the same two pragmas for the same reason).
+        // The rows the test reads are the ones committed before the reader
+        // pool opens, so the pragmas change no answer.
+        let sql = format!("PRAGMA synchronous = OFF;\nPRAGMA journal_mode = MEMORY;\n{sql}");
+        apply_sql(&db, &sql).await;
+        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let map = client
+            .memberships(agent)
+            .await
+            .expect("the junk rows answer structured");
+        assert_eq!(
+            map,
+            BTreeMap::from([(gid, 8)]),
+            "the junk rows are skipped and the known-good membership answers"
+        );
+        assert!(client.group_exists(gid).await);
+        assert!(!client.group_exists(Uuid::from_u128(0x577_9999)).await);
+        assert!(!client.group_exists(nil).await);
+    }
+
+    /// The column-byte bound at its edge: a selected value of exactly
+    /// `groups.column-bytes` bytes is read, one byte more refuses the read
+    /// with a structured store error and the limit readout.
+    #[tokio::test]
+    async fn the_column_byte_bound_admits_1024_and_refuses_1025() {
+        for (size, admitted) in [(1024usize, true), (1025, false)] {
+            let scratch = Scratch::new();
+            let db = scratch.groups("groups.db");
+            let agent = Uuid::from_u128(0x577_4000_0000_0000_0000_0000_0000_0000);
+            let gid = Uuid::from_u128(0x577_5000_0000_0000_0000_0000_0000_0000);
+            let rol = Uuid::from_u128(0x577_6000_0000_0000_0000_0000_0000_0000);
+            let nil = Uuid::nil();
+            let mut wide = rol.to_string();
+            wide.extend(std::iter::repeat_n('a', size - rol.to_string().len()));
+            let sql = format!(
+                "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID) \
+                 VALUES ('{gid}','q577-wide','{nil}');
+                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+                 VALUES ('{gid}','{rol}','Land','8');
+                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+                 VALUES ('{gid}','{wide}','Unheld','0');
+                 INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+                 VALUES ('{gid}','{agent}','{rol}');
+                 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+                 VALUES ('{gid}','{rol}','{agent}');"
+            );
+            apply_sql(&db, &sql).await;
+            let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+            let read = client.memberships(agent).await;
+            if admitted {
+                assert_eq!(
+                    read.expect("a value at the bound is read"),
+                    BTreeMap::from([(gid, 8)])
+                );
+            } else {
+                assert!(
+                    matches!(read, Err(GridError::Store(_))),
+                    "a value one byte past the bound refuses: {read:?}"
+                );
+                assert!(ferroan_diag::render().contains("groups.column-bytes"));
+            }
+        }
+    }
+
+    /// The powers parser never panics on seeded text: signs, digits, spaces,
+    /// Unicode digits and corpus junk all answer `Some` or `None`.
+    #[test]
+    fn the_powers_parser_never_panics_on_seeded_text() {
+        let mut rng = FuzzRng(0x0577_0000_0000_0002);
+        for _ in 0..PURE_FUZZ_ROUNDS {
+            let mut text = String::new();
+            let len = rng.below(24);
+            for _ in 0..len {
+                text.push(match rng.below(5) {
+                    0 => (b'0' + (rng.next() as u8 % 10)) as char,
+                    1 => ['+', '-', ' '][ (rng.next() as usize) % 3],
+                    2 => ['\t', '\r', '\n'][(rng.next() as usize) % 3],
+                    3 => rng.pick_corpus().chars().next().unwrap_or('x'),
+                    _ => char::from_u32(0x660 + rng.below(10) as u32).unwrap_or('0'),
+                });
+            }
+            if let Some(value) = parse_powers(&text) {
+                // A parsed mask is a real u64 the text's digits carry; the
+                // rule itself is pinned by `power_text_follows_uint64_try_parse`.
+                assert!(text.contains(&value.to_string()[..1]));
+            }
+        }
+    }
+
+    /// The pure-function round count of this module's fuzzes.
+    const PURE_FUZZ_ROUNDS: usize = 4096;
 }
