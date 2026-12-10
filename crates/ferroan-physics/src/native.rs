@@ -9081,7 +9081,11 @@ mod tests {
         crate::ScenePrim {
             local,
             shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                half: [bits(size[0]) / 2.0, bits(size[1]) / 2.0, bits(size[2]) / 2.0],
+                half: [
+                    bits(size[0]) / 2.0,
+                    bits(size[1]) / 2.0,
+                    bits(size[2]) / 2.0,
+                ],
             }),
             position: [bits(start[0]), bits(start[1]), bits(start[2])],
             rotation: [
@@ -9186,7 +9190,13 @@ mod tests {
         }
         assert_eq!(
             calls,
-            vec![(None, true), (Some(10), false), (Some(20), true), (Some(30), false), (Some(45), true)],
+            vec![
+                (None, true),
+                (Some(10), false),
+                (Some(20), true),
+                (Some(30), false),
+                (Some(45), true)
+            ],
             "the recorded schedule"
         );
         let ground = hex_f32(fixture_word(recording, "ground_z"));
@@ -9309,7 +9319,10 @@ mod tests {
                     b.0.angular.map(f32::to_bits),
                     "{case} beat {index}: the call moved the spin"
                 );
-                assert_eq!(a.1, b.1, "{case} beat {index}: the call changed the awake count");
+                assert_eq!(
+                    a.1, b.1,
+                    "{case} beat {index}: the call changed the awake count"
+                );
             }
             // The control against the recording: exact bits on the matched
             // build, the drop's envelope elsewhere, the rule the field-swap
@@ -9335,10 +9348,7 @@ mod tests {
                         want.3,
                         "{case} beat {index} rotation"
                     );
-                    assert_eq!(
-                        *active as usize, want.4,
-                        "{case} beat {index} awake count"
-                    );
+                    assert_eq!(*active as usize, want.4, "{case} beat {index} awake count");
                 } else {
                     for axis in 0..3 {
                         assert!(
@@ -9399,9 +9409,7 @@ mod tests {
         assert_eq!(before.position, after.position, "the pose");
         assert_eq!(before.velocity, after.velocity, "the velocity");
         // The body still serves: one heartbeat wakes it and steps it down.
-        physics
-            .heartbeat(1.0 / 11.0)
-            .expect("the heartbeat");
+        physics.heartbeat(1.0 / 11.0).expect("the heartbeat");
         let fallen = physics
             .scene_prim_state(local)
             .expect("reads")

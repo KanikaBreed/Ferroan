@@ -828,11 +828,7 @@ impl Physics {
     /// `fixtures/jolt-record/float-on-water.txt`). The pin's
     /// `floatYN == 1` conversion, the script gate and the refusals are
     /// P4.G18.4's (Q533), which wires this seam.
-    pub fn set_scene_prim_float_on_water(
-        &self,
-        local: u32,
-        on: bool,
-    ) -> Result<(), NativeError> {
+    pub fn set_scene_prim_float_on_water(&self, local: u32, on: bool) -> Result<(), NativeError> {
         self.with_scene(move |scene| {
             scene.set_prim_float_on_water(local, on);
             Ok(())

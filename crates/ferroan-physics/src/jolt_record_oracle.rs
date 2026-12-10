@@ -708,7 +708,9 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(float.contains("source_lsl LSLSystemAPI.cs 12689-12693\n"));
     assert!(float.contains("source_water JoltScene.cs 3691-3695\n"));
     assert!(float.contains("source_water_backend JoltPhysicsBackend.cs 4604-4609\n"));
-    assert!(float.contains("source_not_ported BSPrim.cs 1113 BSCharacter.cs 630 ODEPrim.cs 3311\n"));
+    assert!(
+        float.contains("source_not_ported BSPrim.cs 1113 BSCharacter.cs 630 ODEPrim.cs 3311\n")
+    );
     assert_eq!(value(&float, "part_stores "), "none");
     assert_eq!(value(&float, "setter_base "), "1");
     assert_eq!(value(&float, "setter_owner "), "PhysicsActor");
@@ -729,7 +731,10 @@ fn drop_recording_keeps_the_pinned_structure() {
         .collect();
     assert_eq!(waters.len(), 2, "one water level per geometry");
     assert_eq!(waters[0], "41D80000", "the submerged water is 27 m");
-    assert_eq!(waters[1], "41AC0000", "the not-submerged water is the P3.2e 21.5 m");
+    assert_eq!(
+        waters[1], "41AC0000",
+        "the not-submerged water is the P3.2e 21.5 m"
+    );
     assert_eq!(
         float.lines().filter(|line| *line == "identical 1").count(),
         2,
