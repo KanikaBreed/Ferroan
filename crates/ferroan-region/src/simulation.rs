@@ -89,7 +89,7 @@
 //! session id.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     net::SocketAddr,
     sync::{
@@ -2698,14 +2698,26 @@ impl AgentFields {
     }
 }
 
-/// `AgentCircuitData.Unpack` of `children_seeds`. A missing or non-array value
-/// is empty. An entry that is not a map is skipped. A handle that does not
-/// parse is skipped. The first handle wins. A missing handle is zero.
+/// `AgentCircuitData.UnpackAgentCircuitData` of `children_seeds`. A missing or
+/// non-array value is empty. An entry that is not a map is skipped. A handle
+/// that does not parse is skipped. The first handle wins. A missing handle is
+/// zero.
+///
+/// The pin reads this array into a `Dictionary<ulong, string>` and tests each
+/// handle with `ContainsKey` (`AgentCircuitData.UnpackAgentCircuitData`,
+/// `AgentCircuitData.cs` 275–303 at Pin10), so its duplicate test is one hash
+/// lookup and the whole read is linear in the
+/// array. `seen` is that dictionary's key set: a handle enters it only when
+/// the entry is stored, because the pin adds the key inside the
+/// `TryGetValue("seed")` branch, so an entry with no seed leaves the handle
+/// free for a later entry that carries one. The order the list keeps is the
+/// order the array arrived in.
 fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
     };
     let mut seeds = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     for item in items {
         let Some(pair) = item.as_object() else {
             continue;
@@ -2722,12 +2734,13 @@ fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
             }
             None => 0,
         };
-        if seeds.iter().any(|(seen, _)| *seen == handle) {
+        if seen.contains(&handle) {
             continue;
         }
         let Some(seed) = pair.get("seed").and_then(Value::as_str) else {
             continue;
         };
+        seen.insert(handle);
         seeds.push((handle, seed.to_owned()));
     }
     seeds
@@ -2751,11 +2764,18 @@ fn osd_string(value: &Value) -> Option<String> {
 /// seed, or a seed that is not a string or a number, is stored with an empty
 /// seed. An empty result does not clear known regions; the caller replaces
 /// only when this is nonempty.
+///
+/// The pin reads this array into a `Dictionary<ulong, string>` and stores each
+/// handle with `TryAdd` (`ChildAgentDataUpdate.cs` 198–217 at Pin10), so the
+/// duplicate test is one hash lookup and the read is linear in the array.
+/// `seen` is that dictionary's key set; every parsed handle enters it, because
+/// the pin adds the key on both the seed and the no-seed branch.
 fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
     };
     let mut seeds = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     for item in items {
         let Some(pair) = item.as_object() else {
             continue;
@@ -2766,7 +2786,7 @@ fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
         let Ok(handle) = handle.trim().parse::<u64>() else {
             continue;
         };
-        if seeds.iter().any(|(seen, _)| *seen == handle) {
+        if !seen.insert(handle) {
             continue;
         }
         let seed = match pair.get("seed") {
@@ -6230,6 +6250,94 @@ mod tests {
             vec![(10, "one".to_string()), (11, "three".to_string())]
         );
         assert!(receiver.try_recv().is_err());
+    }
+
+    /// `child_seeds` keeps the pin's dictionary semantics while reading the
+    /// array once: the first seeded handle wins, an entry with no seed leaves
+    /// its handle free for a later entry that carries one, a missing handle is
+    /// zero, and an entry that is not a map is skipped. This guards the read's
+    /// shape and passes on either side of the fix; the bound on its length is
+    /// `the_seed_read_is_one_pass_over_the_array` below, and
+    /// `the_seed_dictionary_read_is_linear_in_the_inbound_array` in
+    /// `tests/region_inbound_fuzz.rs` drives the same body through the router.
+    #[test]
+    fn child_seeds_keep_the_pins_dictionary_semantics() {
+        let mut args = Map::new();
+        args.insert(
+            "children_seeds".to_string(),
+            json!([
+                {"handle": "5"},
+                {"handle": "5", "seed": "first"},
+                {"handle": "5", "seed": "later"},
+                {"handle": "x", "seed": "no"},
+                "not a map",
+                {"seed": "no handle"},
+                {"handle": "0", "seed": "zero"},
+                null
+            ]),
+        );
+        assert_eq!(
+            child_seeds(&args),
+            vec![(5, "first".to_string()), (0, "no handle".to_string())]
+        );
+        // A handle stored first stays stored: the later seed-less entry adds
+        // nothing, and the pin's `ContainsKey` answers the same.
+        args.insert(
+            "children_seeds".to_string(),
+            json!([{"handle": "5", "seed": "first"}, {"handle": "5"}]),
+        );
+        assert_eq!(child_seeds(&args), vec![(5, "first".to_string())]);
+        args.insert("children_seeds".to_string(), json!("not an array"));
+        assert!(child_seeds(&args).is_empty());
+        assert!(child_seeds(&Map::new()).is_empty());
+    }
+
+    /// The most `children_seeds` entries that fit under `http.post-body` with
+    /// the smallest shape `child_seeds` stores: a handle that parses and an
+    /// empty seed, 24 bytes plus the handle's digits each.
+    const SEED_ENTRIES: usize = 34_000;
+
+    /// The bound the read of that array must land on. One hash lookup per
+    /// entry is a few milliseconds; walking the stored list once per entry is
+    /// seconds, which is what this replaced. The bound is the linear read with
+    /// room for a loaded machine, and a fifth of what the walk cost.
+    const SEED_READ_BOUND: Duration = Duration::from_millis(500);
+
+    /// `child_seeds` and `agent_position_seeds` read the whole array in one
+    /// pass, the way the pin's `Dictionary<ulong, string>` does
+    /// (`AgentCircuitData.cs` 275–303 and `ChildAgentDataUpdate.cs` 198–217 at
+    /// Pin10). The array is outside input and its only ceiling is
+    /// `http.post-body`, so a read that walks the stored list per entry turns
+    /// one create into seconds of CPU. This times the read alone;
+    /// `the_seed_dictionary_read_is_linear_in_the_inbound_array` in
+    /// `tests/region_inbound_fuzz.rs` drives the same body through the router.
+    #[test]
+    fn the_seed_read_is_one_pass_over_the_array() {
+        let mut array = String::from("[");
+        for handle in 0..SEED_ENTRIES {
+            if handle > 0 {
+                array.push(',');
+            }
+            array.push_str(&format!("{{\"handle\":\"{handle}\",\"seed\":\"\"}}"));
+        }
+        array.push(']');
+        let document: Value =
+            serde_json::from_str(&format!("{{\"children_seeds\":{array}}}")).unwrap();
+        let args = document.as_object().unwrap().clone();
+        let started = std::time::Instant::now();
+        let read = child_seeds(&args);
+        let elapsed = started.elapsed();
+        assert_eq!(read.len(), SEED_ENTRIES);
+        println!("the seed read of {SEED_ENTRIES} entries took {elapsed:?}");
+        assert_eq!(read[0], (0, String::new()));
+        assert_eq!(
+            read[SEED_ENTRIES - 1],
+            ((SEED_ENTRIES - 1) as u64, String::new())
+        );
+        assert!(
+            elapsed < SEED_READ_BOUND,
+            "reading {SEED_ENTRIES} seed entries took {elapsed:?}, past {SEED_READ_BOUND:?}"
+        );
     }
 
     async fn delete_agent(
