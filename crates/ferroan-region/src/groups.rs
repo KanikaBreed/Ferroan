@@ -1970,19 +1970,27 @@ mod tests {
             "the seeded sweep compared {compared} texts against a decimal parse"
         );
 
-        // The decimal alphabet on its own, and long enough to pass `u64::MAX`:
-        // the seeded sweep reaches a twenty-digit run almost never, and the
-        // overflow answer is the one a saturating parser gets wrong.
+        // The decimal alphabet on its own, and half of it as a pure digit run of
+        // nineteen to twenty-five digits: a run of twenty or more is what a
+        // saturating parser gets wrong, and the seeded sweep above reaches one
+        // almost never.
         let mut digits = FuzzRng(0x0577_0000_0000_0003);
-        for _ in 0..DIGIT_FUZZ_ROUNDS {
+        for round in 0..DIGIT_FUZZ_ROUNDS {
             let mut text = String::new();
-            let len = 1 + digits.below(25);
-            for _ in 0..len {
-                text.push(match digits.below(8) {
-                    0..=5 => (b'0' + (digits.next() as u8 % 10)) as char,
-                    6 => ' ',
-                    _ => ['+', '-', '\t'][(digits.next() as usize) % 3],
-                });
+            if round % 2 == 0 {
+                let len = 19 + digits.below(7);
+                for _ in 0..len {
+                    text.push((b'0' + (digits.next() as u8 % 10)) as char);
+                }
+            } else {
+                let len = 1 + digits.below(12);
+                for _ in 0..len {
+                    text.push(match digits.below(8) {
+                        0..=5 => (b'0' + (digits.next() as u8 % 10)) as char,
+                        6 => ' ',
+                        _ => ['+', '-', '\t'][(digits.next() as usize) % 3],
+                    });
+                }
             }
             assert_decimal_parse(&text);
         }
