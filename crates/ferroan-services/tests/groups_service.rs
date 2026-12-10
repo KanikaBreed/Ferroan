@@ -417,6 +417,218 @@ async fn a_stored_id_with_a_tail_answers_the_recorded_record() {
     sealed.dir.assert_removed();
 }
 
+/// The block of one member of a `GETGROUPMEMBERS` reply, located by the
+/// `AgentID` the reply emits. The reply is a numbered list, so the block runs
+/// from the `<m-N` that opens it to the `</m-N` that closes it, and its fields
+/// are alphabetical — which is what makes the `IsOwner` and `OnlineStatus`
+/// after an `AgentID` belong to that member and not to its neighbour.
+fn member_block(reply: &str, principal: &str) -> String {
+    let needle = format!("<AgentID>{principal}</AgentID>");
+    let at = reply
+        .find(&needle)
+        .unwrap_or_else(|| panic!("the reply holds no {needle}"));
+    let open = reply[..at]
+        .rfind("<m-")
+        .expect("a block opens before the id");
+    let close = reply[at..]
+        .find("</m-")
+        .map(|offset| at + offset)
+        .expect("a block closes after the id");
+    reply[open..close].to_string()
+}
+
+/// One column, one case rule, four lookups. `group_members` folds the
+/// principal-id column with `id_key` at the two sites that build its lookups and
+/// at the two that read them (`service.rs` 384 and 392, 398 and 433), and the
+/// rule is the ASCII fold rather than Rust's Unicode `to_lowercase` because the
+/// pin's `StringComparer.OrdinalIgnoreCase` answers false for (`k`, U+212A) —
+/// measured under .NET 10.0.114 and recorded in `docs/found/Q33d.md`.
+///
+/// `one_case_rule_folds_the_comparison_and_both_lookup_keys` pins that rule as a
+/// free function, and its own doc names the gap this closes: a site restored to
+/// `to_lowercase` leaves it green, and so does the whole recorded replay,
+/// because all 96,929 bytes of `fixtures/groups/service.json` are ASCII. So each
+/// of the four sites is turned on from both sides here, with two principals one
+/// character apart — the ASCII `k` and U+212A KELVIN SIGN, 36 characters each —
+/// both made members of the group, and one role membership and one grid user
+/// written under the Kelvin spelling alone.
+///
+/// The member written under the ASCII `k` must hold **no** role and find **no**
+/// grid user, because the only rows that hold them are written under the Kelvin
+/// sign; a site that *builds* a lookup with `to_lowercase` merges the two
+/// spellings into one key and this turns red on `IsOwner` or `OnlineStatus`. The
+/// member written under the Kelvin sign must hold **both**, since its own rows
+/// key to themselves under either rule; a site that *reads* one with
+/// `to_lowercase` folds the key it looks up and not the one stored, finds
+/// nothing, and turns the same two fields red. Between the two members all four
+/// sites are caught from the side that catches them: a build site merges the two
+/// spellings into one key, which gives the ASCII member a role it does not hold
+/// and takes the Kelvin member's, so both members turn red; a read site
+/// folds only the key it looks up, which takes the Kelvin member's and leaves
+/// the ASCII member's alone, so one turns red.
+///
+/// The third member is the seed's own owner, asserted `IsOwner` true so the two
+/// answers above cannot both be satisfied by a reply that found no owner at all.
+#[tokio::test]
+async fn group_members_folds_one_column_by_one_rule_at_every_lookup() {
+    const EAST: &str = "00000000-0000-4000-8000-00000000000a";
+    const NOBODY: &str = "00000000-0000-4000-8000-ffffffffffff";
+    const OWNER: &str = "00000000-0000-4000-8000-000000000002";
+    const NIL: &str = "00000000-0000-0000-0000-000000000000";
+    /// The two spellings of one principal. `to_lowercase` folds the last
+    /// character of each onto the other; the pin's comparer does not.
+    const ASCII_K: &str = "00000000-0000-4000-8000-ff000000000k";
+    const KELVIN_K: &str = "00000000-0000-4000-8000-ff000000000\u{212a}";
+
+    let sealed = sealed("ferroan-groups-fold");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+
+    // The owners role the group names, read rather than written here: the role
+    // membership below must parse to the id `owner_role_of` answers, and
+    // `is_owner` compares the two.
+    let groups = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    let owner_role: String =
+        sqlx::query_scalar("select OwnerRoleID from os_groups_groups where GroupID = ?")
+            .bind(EAST)
+            .fetch_one(groups.sqlite().expect("a SQLite pool"))
+            .await
+            .expect("the owners role");
+    assert!(
+        !owner_role.is_empty(),
+        "the seeded group names no owners role"
+    );
+
+    // Two members, one character apart. Both are members of the group; the role
+    // membership and the grid user are written once each, under the Kelvin
+    // spelling, so the ASCII member can only reach them through a fold that
+    // merges the two and the Kelvin member reaches them under either.
+    for member in [ASCII_K, KELVIN_K] {
+        sqlx::query(
+            "insert into os_groups_membership (GroupID, PrincipalID, SelectedRoleID, \
+             Contribution, ListInProfile, AcceptNotices, AccessToken) \
+             values (?, ?, ?, 0, 1, 1, '')",
+        )
+        .bind(EAST)
+        .bind(member)
+        .bind(NIL)
+        .execute(groups.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the membership");
+    }
+    sqlx::query(
+        "insert into os_groups_rolemembership (GroupID, RoleID, PrincipalID) \
+         values (?, ?, ?)",
+    )
+    .bind(EAST)
+    .bind(&owner_role)
+    .bind(KELVIN_K)
+    .execute(groups.sqlite().expect("a SQLite pool"))
+    .await
+    .expect("the role membership");
+    groups.close().await;
+
+    // The grid user, through the store the seed writes with: `Online` is what
+    // `online_status` answers from, and the user id is bound as text, which is
+    // the column both lookup sites key on.
+    let users = Pool::open(
+        Backend::Sqlite,
+        &connection(&sealed.user_db),
+        &["GridUserStore"],
+    )
+    .await
+    .expect("a grid user pool");
+    let store = GridUserStore::open(users).expect("a grid user store");
+    store
+        .store(&GridUser {
+            user_id: KELVIN_K.to_owned(),
+            data: BTreeMap::from([("Online".to_string(), "True".to_string())]),
+        })
+        .await
+        .expect("store the grid user");
+    store.close().await;
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=GETGROUPMEMBERS&RequestingAgentID={NOBODY}&GroupID={EAST}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200, "the reply to the members read");
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    let reply = std::str::from_utf8(&bytes).expect("utf-8").to_string();
+
+    let ascii = member_block(&reply, ASCII_K);
+    let kelvin = member_block(&reply, KELVIN_K);
+    let owner = member_block(&reply, OWNER);
+    // Collected rather than asserted one at a time, so a revert reports every
+    // field it moves and not only the first one: a build site moves both members'
+    // answers and a read site the Kelvin member's.
+    let mut wrong: Vec<String> = Vec::new();
+    for (block, field, want, why) in [
+        (
+            &ascii,
+            "IsOwner",
+            "False",
+            "the member written under the ASCII k holds the owners role, and \
+             the only row that holds it is written under the Kelvin sign",
+        ),
+        (
+            &ascii,
+            "OnlineStatus",
+            "",
+            "the member written under the ASCII k found a grid user, and the \
+             only one is written under the Kelvin sign",
+        ),
+        (
+            &kelvin,
+            "IsOwner",
+            "True",
+            "the member written under the Kelvin sign holds no role, though the \
+             row that holds the owners role is written under its own spelling",
+        ),
+        (
+            &kelvin,
+            "OnlineStatus",
+            "Online",
+            "the member written under the Kelvin sign found no grid user, and the \
+             only one is written under its own spelling",
+        ),
+        (
+            &owner,
+            "IsOwner",
+            "True",
+            "the seeded owner is not an owner, so the four answers above would \
+             not be evidence of anything",
+        ),
+    ] {
+        let tag = format!("<{field}>{want}</{field}>");
+        if !block.contains(&tag) {
+            wrong.push(format!("{block} holds no {tag}: {why}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the four lookups over the principal-id column do not fold by one rule: \
+         {wrong:#?}"
+    );
+
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
 /// Whether the process reported a refusal of `id`. Every bound in this file
 /// promises a readout through `docs/LIMITS.md`, and a refusal that reports
 /// nothing is the same defect as no refusal at all once a grid is running: the

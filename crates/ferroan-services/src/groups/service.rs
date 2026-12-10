@@ -1027,10 +1027,12 @@ mod tests {
     /// not reproduced. Restoring `to_lowercase` in `id_key` turns this red on
     /// the first pair, `the two rules disagree on "K" vs "U+212A"`.
     ///
-    /// This test pins `id_key`'s rule, not the four call sites: a site restored
-    /// to Unicode `to_lowercase` still compiles and still passes here, which is
-    /// why the mutation for it is recorded as green, and the recorded replay
-    /// cannot show it either, because all 96,929 bytes of
+    /// This test pins `id_key`'s rule as a rule. The four call sites that use it
+    /// are pinned by `group_members_folds_one_column_by_one_rule_at_every_lookup`
+    /// in `tests/groups_service.rs`, which writes two principals one character
+    /// apart and turns each site on from both sides; a site restored to Unicode
+    /// `to_lowercase` turns that red, where this test and the recorded replay
+    /// stay green, the replay because all 96,929 bytes of
     /// `fixtures/groups/service.json` are ASCII.
     #[test]
     fn one_case_rule_folds_the_comparison_and_both_lookup_keys() {
