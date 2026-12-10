@@ -4442,22 +4442,38 @@ impl RegionScene {
     /// part's hits are on and the kind bits its physical, phantom and
     /// volume-detect state give. `None` for a part the scene does not hold, which
     /// covers `prim.IsRemoved` and a part that is welded into a linkset, because
-    /// the weld took its body and left `prims`.
+    /// the weld took its body and left `prims` — and for a linkset's root while
+    /// its body holds the weld's compound, because that body's hits are no
+    /// longer the root's alone.
     ///
     /// The pin answers a welded child's ray off its root's compound
     /// (`PartBody => IsWeldedChild ? _linkRoot._body : _body`, `JoltPrim.cs` 177)
-    /// and resolves the child's own sub-shape index in `RayCastBounded`
+    /// and resolves the part's own sub-shape index in `RayCastBounded`
     /// (`JoltPhysicsBackend.RayCasts.cs` 254–270, whose `partUserData` is the
-    /// part's local id, `JoltScene.cs` 2324). That resolution is P3.25's, with
-    /// the welded recording that pins it: Q173 cites `RaycastActor` from this row
-    /// and closes on the welded-child sit ray, and this row's text puts it there
+    /// part's local id, `JoltScene.cs` 2324): the root's own id is sub-shape 0,
+    /// because `RebuildCompoundNow` builds the compound with `kids[0]` carrying
+    /// `UserData = LocalID` (`JoltPrim.cs` 2099), so a ray at the root keeps the
+    /// root's sub-shape hits alone and a ray at a child keeps the child's
+    /// (`ClosestHits.Add`, 113). That resolution is P3.25's, with the welded
+    /// recording that pins it: Q173 cites `RaycastActor` from this row and
+    /// closes on the welded-child sit ray, and this row's text puts it there
     /// ("Budget arithmetic does not need a linkset. The welded-child sit ray is
     /// P3.25."). This row's fixture holds no welded linkset, so nothing here
-    /// compares the child index against the pin, and an actor ray at a welded
-    /// child answers no hits rather than the part's own shape. No production
-    /// caller reaches `raycast_actor` yet, so no live cast is affected.
+    /// compares the child index against the pin, and without the resolution an
+    /// actor ray at a welded child — or at the root, whose compound body would
+    /// answer every sub-shape's hits as the root's — answers no hits rather than
+    /// the part's own shape. No production caller reaches `raycast_actor` yet,
+    /// so no live cast is affected.
     pub(crate) fn prim_actor(&self, local: u32) -> Option<crate::ray_casts::PrimActor> {
         let held = self.prims.get(&local)?;
+        // A welded linkset's root is not answered either until P3.25 lands the
+        // pin's child-index resolution: its body holds the compound, so the
+        // cast's whole-body filter would keep every sub-shape's hits and label
+        // them the root's, where the pin keeps the root's own sub-shape alone
+        // (`RayCastBounded` 259–268, `ClosestHits.Add` 113, `JoltPrim.cs` 2099).
+        if !held.compound.is_null() {
+            return None;
+        }
         (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
             body: held.id,
             kind: held.kind,
@@ -12343,6 +12359,106 @@ mod tests {
             (cast.hits[0].position[2] - (again.position[2] + 0.5)).abs() < 1e-2,
             "{cast:?} against {again:?}"
         );
+    }
+
+    /// The root of a welded linkset is not answered by `raycast_actor` either,
+    /// until P3.25 lands the pin's child-index resolution. The pin casts the
+    /// root on its own sub-shape alone (`kids[0]` carries the root's
+    /// `LocalID`, `JoltPrim.cs` 2099; `RayCastBounded` 259–268 resolves it and
+    /// `ClosestHits.Add` 113 keeps only that sub-shape), while answering the
+    /// whole compound body here would keep every sub-shape's hits and label them
+    /// the root's. `prim_actor` therefore answers no body for a part whose body
+    /// holds a compound, as it already does for a welded child, and this test
+    /// pins the deferral end to end through the real entry: the same downward
+    /// ray hits the lone root's own top, answers nothing once the linkset is
+    /// welded — where answering the compound body would answer the child's
+    /// sub-shape hit, closer to the ray, as the root's — and answers again once
+    /// the delink's rebuild gives the root back its plain body.
+    #[test]
+    fn an_actor_ray_at_a_welded_root_answers_nothing_until_p3_25() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        // The child three metres straight above the root, so a ray down the
+        // column crosses the child's sub-shape first and the root's second.
+        let part = |local: u32, at: [f32; 3]| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(700, [128.0, 128.0, 40.0]), part(701, [128.0, 128.0, 43.0])]
+                )
+                .expect("sync"),
+            2
+        );
+        // The sit ray's own flag set: closest hit, physical parts.
+        let closest = crate::ray_casts::FILTER_CLOSEST_HIT | crate::ray_casts::FILTER_PHYSICAL;
+        let down = |physics: &crate::Physics, z: f32| {
+            physics
+                .raycast_actor(700, [128.0, 128.0, z], [0.0, 0.0, -1.0], 10.0, 4, closest)
+                .expect("cast")
+        };
+        // The lone root answers: placed, asleep, its top at 40.5 under a ray
+        // from 45, and the child's own body is passed through.
+        let before = down(&physics, 45.0);
+        assert_eq!(before.hits.len(), 1, "{before:?}");
+        assert_eq!(before.hits[0].id, 700, "{before:?}");
+        // The weld beat: the root's body becomes the compound and both fall.
+        assert!(physics.link_scene_prim(701, 700).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let root = physics.scene_prim_state(700).expect("read").expect("held");
+        assert!(root.body && !root.welded, "{root:?}");
+        let child = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(!child.body && child.welded, "{child:?}");
+        // The same column from five metres above the root now: the pin would
+        // answer the root's own top and pass the child's sub-shape through, and
+        // this row answers nothing until P3.25. The welded child is not answered
+        // either, as it was not before the weld.
+        let welded = down(&physics, root.position[2] + 5.0);
+        assert!(welded.hits.is_empty(), "{welded:?}");
+        let at_child = physics
+            .raycast_actor(
+                701,
+                [128.0, 128.0, root.position[2] + 5.0],
+                [0.0, 0.0, -1.0],
+                10.0,
+                4,
+                closest,
+            )
+            .expect("cast");
+        assert!(at_child.hits.is_empty(), "{at_child:?}");
+        // The delink gives the child back its body and marks the root; the next
+        // drain rebuilds the root from the part left, releasing the compound,
+        // and the ray answers the root's own top again.
+        assert!(physics.delink_scene_prim(701).expect("delink"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let again = physics.scene_prim_state(700).expect("read").expect("held");
+        assert!(again.body, "{again:?}");
+        let restored = down(&physics, again.position[2] + 5.0);
+        assert_eq!(restored.hits.len(), 1, "{restored:?}");
+        assert_eq!(restored.hits[0].id, 700, "{restored:?}");
     }
 
     /// The drain-time re-check of the nested-root refusal: `link_prim` sees a

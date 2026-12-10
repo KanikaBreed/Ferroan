@@ -751,8 +751,9 @@ impl Physics {
     /// `RaycastActor` (P3.17b): a ray against one part only, as ubODE's is. The
     /// part's kind must be in `flags`, back faces count unless
     /// `FILTER_BACK_FACE_CULL` is set, and the depth is from the caller's start
-    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is not answered;
-    /// the welded-child sit ray that uses it is P3.25.
+    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is not answered,
+    /// nor is the root whose body holds the weld's compound; the sit rays that
+    /// use this, welded child and root alike, are P3.25.
     pub fn raycast_actor(
         &self,
         local: u32,
