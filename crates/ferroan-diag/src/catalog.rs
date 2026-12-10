@@ -339,7 +339,9 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
 
-/// Bytes of substitution work one `Config::expand` pass may spend.
+/// Bytes of scan and substitution work one `Config::expand` pass may spend.
+/// The charge is on the scan, taken before the two searches run, so a value
+/// carrying no token is charged its whole length once.
 pub const CONFIG_EXPAND_WORK: &str = "config.expand-work";
 
 /// Bytes in one INI file, and in the text one substitution pass holds.
