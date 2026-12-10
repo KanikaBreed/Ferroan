@@ -1197,7 +1197,7 @@ mod tests {
             "  <Telehub>\n",
             "    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n    \
              <SpawnPoint>128,0,10</SpawnPoint>\n    <SpawnPoint>1,2,3</SpawnPoint>\n  </Telehub>\n",
-            "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
+            "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{'day_length':i9001}</data>\n  </Environment>\n",
             "  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n    \
              <AllowEnvironmentOverride>false</AllowEnvironmentOverride>\n  </Estate>\n",
         ));
@@ -1248,7 +1248,17 @@ mod tests {
         assert_eq!(settings.spawn_points[0].yaw, 128.0);
         assert_eq!(settings.spawn_points[1].distance, 3.0);
         let environment = parsed.environment.unwrap();
-        assert_eq!(environment.day_length, 14400);
+        // A value the default does not carry, in a document that is a map.
+        // Both halves matter. `ViewerEnvironment::new()` sets `day_length`
+        // 14400, so asserting that number held whether or not the section was
+        // ever read. And the payload used to be the brace-less
+        // `'day_length':i14400`, which is not an LLSD map at all: the pin's
+        // `FromOSD` returns at its `osd is not OSDMap map` guard
+        // (`ViewerEnvironment.cs` 333-334) and Ferroan's `apply_osd` at its
+        // `Osd::Map` let-else, so the environment kept every default and the
+        // assertion could not fail. Measured through `from_osd_string`: the
+        // brace-less form answers `day_length` 14400 and the braced one 9001.
+        assert_eq!(environment.day_length, 9001);
         assert!(estate.allow_direct_teleport);
         assert!(!estate.allow_environment_override);
     }
@@ -1403,13 +1413,13 @@ mod tests {
     #[test]
     fn an_unknown_paired_element_in_terrain_truncates_the_optional_sections() {
         // The `<data>` document parses to a real environment:
-        // `canonical_member_parses_every_field` reads `day_length` 14400 out of
-        // the same text. That is what makes the `is_none()` below an assertion
+        // `canonical_member_parses_every_field` reads a `day_length` out of
+        // the same shape of text and asserts one the default does not carry. That is what makes the `is_none()` below an assertion
         // about the truncation rather than about the payload -- an unparseable
         // body such as `abc` answers null whether or not the walk ever reaches
         // the element, so it cannot fail for the quirk this test names.
         let body = member(&format!(
-            "{}{}  <Terrain>\n{}\n    <Foo>x</Foo>\n  </Terrain>\n  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
+            "{}{}  <Terrain>\n{}\n    <Foo>x</Foo>\n  </Terrain>\n  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{{'day_length':i14400}}</data>\n  </Environment>\n",
             general(&scalar("AllowDamage", "true")),
             ground(""),
             scalar("WaterHeight", "30"),
@@ -1452,13 +1462,13 @@ mod tests {
         // `section_loop` stops at the first end element it meets, so the
         // unknown `<Foo>` pair ends the section at `</Foo>` and the `<data>`
         // below is never read. The document parses --
-        // `canonical_member_parses_every_field` reads `day_length` 14400 out of
-        // the same text -- and that is what makes `is_none()` an assertion
+        // `canonical_member_parses_every_field` reads a `day_length` out of
+        // the same shape of text and asserts one the default does not carry -- and that is what makes `is_none()` an assertion
         // about the early stop rather than about the payload: an unparseable
         // body such as `abc` answers null either way, so it cannot fail for the
         // quirk this test names.
         let body = member(&format!(
-            "{}{}{}  <Environment>\n    <Foo>x</Foo>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
+            "{}{}{}  <Environment>\n    <Foo>x</Foo>\n    <data>&lt;? llsd/notation ?&gt;{{'day_length':i14400}}</data>\n  </Environment>\n",
             general(&scalar("AllowDamage", "true")),
             ground(""),
             terrain("")
@@ -1500,7 +1510,7 @@ mod tests {
     #[test]
     fn estate_before_environment_never_runs_the_environment() {
         let body = member(&format!(
-            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{{'day_length':i14400}}</data>\n  </Environment>\n",
             general(""),
             ground(""),
             terrain("")
@@ -1691,7 +1701,7 @@ mod tests {
     #[test]
     fn the_last_data_element_wins_including_a_null() {
         let body = member(&format!(
-            "{}{}{}  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n    <data>nonsense</data>\n  </Environment>\n",
+            "{}{}{}  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{{'day_length':i14400}}</data>\n    <data>nonsense</data>\n  </Environment>\n",
             general(""),
             ground(""),
             terrain("")
