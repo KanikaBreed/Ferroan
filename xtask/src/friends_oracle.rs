@@ -119,6 +119,7 @@ pub fn parse(writing: bool) -> ExitCode {
         eprintln!("{label}: {action} failed: {status:?}");
         return ExitCode::FAILURE;
     }
+    println!("{label}: {action} passed against {revision}");
     ExitCode::SUCCESS
 }
 

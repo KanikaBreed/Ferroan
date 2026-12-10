@@ -57,9 +57,6 @@ static class ParseProbe
 
     static readonly string[] CultureLabels = ["InvariantCulture", "en-US"];
 
-    /// The JSON key each culture's answer block is written under.
-    static readonly string[] CultureBlocks = ["invariant", "en_us"];
-
     /// One spelling per line, in the order the recording keeps. Every entry is
     /// a shape the `bigint` ladder can be asked about; the labels name the
     /// shape, so a failure says which one moved. Every character outside ASCII
@@ -141,7 +138,9 @@ static class ParseProbe
                 return 1;
             }
 
-            var blocks = new object[CultureBlocks.Length];
+            // The two blocks are written under the fixed keys `invariant` and
+            // `en_us`, in the order `CultureLabels` names them.
+            var blocks = new object[Cultures.Length];
             for (var index = 0; index < blocks.Length; index++)
             {
                 blocks[index] = Block(answers[index]);

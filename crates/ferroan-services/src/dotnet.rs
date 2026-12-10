@@ -239,12 +239,6 @@ pub fn like_prefix_pattern(prefix: &str) -> String {
 #[cfg(test)]
 pub(crate) const RECORDED_FOLDS: usize = 29;
 
-/// The pin the recording is made at, `docs/REFERENCES.md`'s
-/// `OpenSim-Tranquillity` row. A fixture left at an older revision fails here
-/// rather than feeding the tests a stale answer.
-#[cfg(test)]
-pub(crate) const RECORDED_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
-
 /// One recorded `bigint` fold: a spelling, and what the pin's ladder answered
 /// for it.
 #[cfg(test)]
@@ -285,9 +279,12 @@ pub(crate) fn recorded_bigint_folds() -> Vec<RecordedFold> {
     const FIXTURE: &str = include_str!("../../../fixtures/friends/dotnet-parse.json");
     let parsed: serde_json::Value =
         serde_json::from_str(FIXTURE).expect("dotnet-parse.json is JSON");
+    // The same constant the crate's other fixture replays compare their
+    // `pin` field with, so a pin move fails this reader too and the recording
+    // is regenerated rather than left behind.
     assert_eq!(
         parsed["revision"].as_str(),
-        Some(RECORDED_REVISION),
+        Some(ferroan_http::REFERENCE_TRANQUILLITY_REVISION),
         "the recording is not made at the pin docs/REFERENCES.md names"
     );
     let cases = parsed["cases"]
