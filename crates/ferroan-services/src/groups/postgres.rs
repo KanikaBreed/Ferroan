@@ -104,10 +104,28 @@
 //! `delete_old_notices` swallow a statement error the same way and a
 //! connection error still propagates, as the framework's own split does
 //! (`dbcon.Open()` sits outside its `try`).
+//!
+//! Every read runs under the two bounds the pin does not have (Q577), shared
+//! with the SQLite store: `MAX_STORE_ROWS` rows per read
+//! (`groups.store-rows`) and `MAX_STORE_ROW_BYTES` of text bytes per read,
+//! counted per row before the row is decoded and across the rows it keeps
+//! (`groups.store-row-bytes`). A batch read's chunks share both counts: the
+//! kept-row count and the text total go into every chunk's read, and the row
+//! that would pass either across all of them is refused inside that chunk's
+//! read, before any chunk buffers past what the batch has kept. The plugin's `Get` keeps every row a `select`
+//! matches (`PGSQLGenericTableHandler.cs` 227-258, whose `DoQuery` 260-327
+//! keeps them); the version 6
+//! schema bounds its `uuid`, `integer` and `varchar` cells by type, but
+//! `Charter` and `Message` are unbounded `text`, and the database file is
+//! outside input. [`PgGroupsStore::fetch_rows`] streams the statement,
+//! measures the row's own text bytes in SQL and refuses past either bound
+//! with `StoreError::Limit`, reporting through its limit id. The writes bind
+//! what the caller gives them, uncapped, as the plugin's `Store` does.
 
 use std::collections::BTreeMap;
 
 use ferroan_db::{Backend, Pool};
+use futures_util::TryStreamExt;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
@@ -119,7 +137,7 @@ use super::model::{
     MEMBERSHIP, MembershipData, NOTICES, NoticeData, PRINCIPALS, PrincipalData, ROLEMEMBERSHIP,
     ROLES, RoleData, RoleMembershipData, Table, omv_uuid, search_pattern,
 };
-use super::store::StoreError;
+use super::store::{MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError, TEXT_BYTES};
 
 /// The PostgreSQL type of one column at `os_groups_Store` version 6, the
 /// set `PGSQLManager.CreateParameterValue` (200-243) converts a bound value
@@ -360,7 +378,7 @@ impl PgGroupsStore {
             "SELECT count(*) FROM {} WHERE \"Location\" = \"\"",
             self.table(&GROUPS)
         );
-        let rows = self.fetch_rows(&sql, &[]).await?;
+        let rows = self.fetch_single(&sql, &[]).await?;
         let row = rows
             .first()
             .ok_or_else(|| StoreError::Row("count(*) answered no row".to_string()))?;
@@ -862,9 +880,20 @@ impl PgGroupsStore {
     ) -> Result<Vec<GroupData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
             let binds: Vec<Bind> = chunk.iter().map(|id| Bind::Uuid(*id)).collect();
-            let rows = self.get_in(&GROUPS, "GroupID", &binds).await?;
+            // The batch is one logical read, so both bounds cover what it keeps
+            // across its chunks, not only what one statement answers (Q577,
+            // `groups.store-rows` and `groups.store-row-bytes`): the kept-row
+            // count and the text total go into the chunk's read and come back
+            // out of it, and the chunk's read refuses the row that would pass
+            // either across the two, so no chunk buffers past the counts the
+            // batch has kept.
+            let (rows, carried) = self
+                .get_in(&GROUPS, "GroupID", &binds, found.len(), bytes)
+                .await?;
+            bytes = carried;
             for row in &rows {
                 found.push(group_from_row(row)?);
             }
@@ -880,9 +909,16 @@ impl PgGroupsStore {
     ) -> Result<Vec<RoleData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
             let binds: Vec<Bind> = chunk.iter().map(|id| Bind::Uuid(*id)).collect();
-            let rows = self.get_in(&ROLES, "GroupID", &binds).await?;
+            // As `retrieve_groups_by_id`: both bounds cover the batch's kept
+            // rows and text across its chunks, carried into every chunk's read
+            // (Q577, `groups.store-rows` and `groups.store-row-bytes`).
+            let (rows, carried) = self
+                .get_in(&ROLES, "GroupID", &binds, found.len(), bytes)
+                .await?;
+            bytes = carried;
             for row in &rows {
                 found.push(role_from_row(row)?);
             }
@@ -945,15 +981,20 @@ impl PgGroupsStore {
     /// `Get(field, keys)` (201-225): the rows whose column is any of these
     /// keys, one parameter each. The handler's first test answers an empty
     /// key list with no rows and no statement (203-204); the port does the
-    /// same.
+    /// same. The kept row count and the text byte total of the read so far go
+    /// in, so a batch read's chunks share one row bound and one byte bound and
+    /// the read refuses inside the chunk the row that would pass either across
+    /// both.
     async fn get_in(
         &self,
         spec: &Table,
         field: &str,
         keys: &[Bind<'_>],
-    ) -> Result<Vec<PgRow>, StoreError> {
+        kept: usize,
+        total: u64,
+    ) -> Result<(Vec<PgRow>, u64), StoreError> {
         if keys.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), total));
         }
         let marks = (1..=keys.len())
             .map(|index| format!("${index}"))
@@ -965,7 +1006,7 @@ impl PgGroupsStore {
             self.table(spec),
             quote(field)
         );
-        self.fetch_rows(&sql, keys).await
+        self.fetch_rows_from(&sql, keys, kept, total).await
     }
 
     /// `Store` (366-470): the `UPDATE` of the declared fields and the `Data`
@@ -1110,7 +1151,7 @@ impl PgGroupsStore {
             .collect::<Vec<_>>()
             .join(" AND ");
         let sql = format!("SELECT count(*) FROM {} WHERE {terms}", self.table(spec));
-        let rows = self.fetch_rows(&sql, keys).await?;
+        let rows = self.fetch_single(&sql, keys).await?;
         let row = rows
             .first()
             .ok_or_else(|| StoreError::Row("count(*) answered no row".to_string()))?;
@@ -1136,19 +1177,106 @@ impl PgGroupsStore {
         rows.iter().map(map).collect()
     }
 
+    /// One projection statement, read one row at a time under both store
+    /// bounds (Q577): a row count past `MAX_STORE_ROWS` and a row's own, or
+    /// the read's running total of, text bytes past `MAX_STORE_ROW_BYTES`
+    /// refuse with `StoreError::Limit`, each reporting through its limit id
+    /// (`groups.store-rows`, `groups.store-row-bytes`). The statement comes
+    /// from [`projection`], which answers NULL for every measured cell of a
+    /// row past the byte bound, so a refused row's cells are never copied,
+    /// and the check runs before the row is decoded. The pin has no matching
+    /// bound: `PGSQLGenericTableHandler.Get` (227-258) hands the statement to
+    /// `DoQuery` (260-327), which keeps every row a `select` matches through
+    /// its `while (reader.Read())` loop (278) and `result.Add` (323), and the
+    /// database is outside input. The two `count(*)` statements answer one
+    /// row and go through [`Self::fetch_single`].
     async fn fetch_rows(&self, sql: &str, binds: &[Bind<'_>]) -> Result<Vec<PgRow>, StoreError> {
+        let (rows, _) = self.fetch_rows_from(sql, binds, 0, 0).await?;
+        Ok(rows)
+    }
+
+    /// [`Self::fetch_rows`] carrying one read's kept-row count and text-byte
+    /// total in and out. A batch read is one logical read cut into chunks, so
+    /// the row bound covers every chunk it keeps and not only the rows of one
+    /// statement (Q577, `groups.store-rows`) and the byte bound covers every
+    /// chunk's text (Q577, `groups.store-row-bytes`): the caller threads the
+    /// counts it has kept, and the read refuses the row that would pass either
+    /// across both, ahead of reading that row's bytes — the order a single read
+    /// answers them in, which is what `docs/LIMITS.md`'s `groups.store-rows`
+    /// documents.
+    async fn fetch_rows_from(
+        &self,
+        sql: &str,
+        binds: &[Bind<'_>],
+        kept: usize,
+        mut total: u64,
+    ) -> Result<(Vec<PgRow>, u64), StoreError> {
         let pool = self
             .pool
             .postgres()
             .ok_or(StoreError::Backend("postgres"))?;
-        let mut query = sqlx::query(sql);
-        for bind in binds {
-            query = match bind {
-                Bind::Uuid(value) => query.bind(*value),
-                Bind::Int(value) => query.bind(*value),
-                Bind::Text(value) => query.bind(*value),
-            };
+        let query = bind_all(sqlx::query(sql), binds);
+        let mut stream = query.fetch(pool);
+        let mut rows = Vec::new();
+        while let Some(row) = stream.try_next().await? {
+            // The count is what this read keeps across all of a batch's chunks,
+            // so the row that would pass `MAX_STORE_ROWS` with the rows already
+            // kept is refused here, before its cells are measured or decoded,
+            // reporting one more than the cap as the limit row documents. The
+            // caller only ever passes a count at or below the cap, so the sum
+            // cannot overflow.
+            if kept + rows.len() >= MAX_STORE_ROWS {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROWS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROWS as u64,
+                    (MAX_STORE_ROWS + 1) as u64,
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            // The row's own text, measured by PostgreSQL. The projection has
+            // already answered NULL for every measured cell of a row past the
+            // bound, so refusing here loses nothing the read keeps.
+            let declared = row
+                .try_get::<i64, _>(TEXT_BYTES)
+                .map_err(|error| StoreError::Row(error.to_string()))?;
+            if declared > MAX_STORE_ROW_BYTES as i64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROW_BYTES as u64,
+                    u64::try_from(declared).unwrap_or(u64::MAX),
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            total += u64::try_from(declared).unwrap_or(0);
+            if total > MAX_STORE_ROW_BYTES as u64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROW_BYTES as u64,
+                    total,
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            rows.push(row);
         }
+        Ok((rows, total))
+    }
+
+    /// One statement that answers a single `count(*)` row: the engine answers
+    /// one row whatever the table holds, so the read bounds do not apply and
+    /// the row is read as it is. The count statements never carry a
+    /// projection, so they cannot go through [`Self::fetch_rows`].
+    async fn fetch_single(&self, sql: &str, binds: &[Bind<'_>]) -> Result<Vec<PgRow>, StoreError> {
+        let pool = self
+            .pool
+            .postgres()
+            .ok_or(StoreError::Backend("postgres"))?;
+        let query = bind_all(sqlx::query(sql), binds);
         Ok(query.fetch_all(pool).await?)
     }
 
@@ -1157,14 +1285,7 @@ impl PgGroupsStore {
             .pool
             .postgres()
             .ok_or(StoreError::Backend("postgres"))?;
-        let mut query = sqlx::query(sql);
-        for bind in binds {
-            query = match bind {
-                Bind::Uuid(value) => query.bind(*value),
-                Bind::Int(value) => query.bind(*value),
-                Bind::Text(value) => query.bind(*value),
-            };
-        }
+        let query = bind_all(sqlx::query(sql), binds);
         Ok(query.execute(pool).await?.rows_affected())
     }
 
@@ -1195,6 +1316,21 @@ impl PgGroupsStore {
         }
         Ok(())
     }
+}
+
+/// Bind every value of one statement, in order.
+fn bind_all<'a>(
+    mut query: sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    binds: &[Bind<'a>],
+) -> sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    for bind in binds {
+        query = match bind {
+            Bind::Uuid(value) => query.bind(*value),
+            Bind::Int(value) => query.bind(*value),
+            Bind::Text(value) => query.bind(*value),
+        };
+    }
+    query
 }
 
 /// `First<T>` as the plugin's callers read it (`PGSQLGroupsData.cs` 66-69):
@@ -1259,12 +1395,51 @@ fn quote(name: &str) -> String {
 /// (the recorded Q33a rendering decision). A SQL NULL stays the empty
 /// string, as `reader[col].ToString()` of a `DBNull` answers
 /// (`PGSQLGenericTableHandler.cs` 315-320).
+///
+/// The text columns the engine does not bound by type carry the row bound
+/// (Q577): each is wrapped in a `CASE WHEN` that answers NULL once the row's
+/// own measured total passes `MAX_STORE_ROW_BYTES`, and the total rides along
+/// as [`TEXT_BYTES`], the column [`PgGroupsStore::fetch_rows`] checks before
+/// it decodes the row. The `uuid`, `integer` and `timestamp` renderings are
+/// bounded by their types and are not measured; a kept row's values are the
+/// ones the pin reads.
 fn projection(spec: &Table) -> String {
+    let total = measured_bytes(spec);
+    let columns = spec
+        .columns
+        .iter()
+        .map(|column| {
+            if pg_column(spec, column) == PgColumn::Text {
+                format!(
+                    "CASE WHEN ({total}) <= {MAX_STORE_ROW_BYTES} THEN CAST({} AS TEXT) END AS {}",
+                    quote(column),
+                    quote(column)
+                )
+            } else {
+                format!("CAST({} AS TEXT) AS {}", quote(column), quote(column))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{columns}, ({total}) AS {TEXT_BYTES}")
+}
+
+/// The bytes of one row's text cells, as PostgreSQL measures them: the sum of
+/// the octet lengths of every cell the projection answers from a text column.
+/// The `::bigint` casts keep the sum out of `integer` overflow, and every
+/// table has at least one text column, so the sum is never empty.
+fn measured_bytes(spec: &Table) -> String {
     spec.columns
         .iter()
-        .map(|column| format!("CAST({} AS TEXT) AS {}", quote(column), quote(column)))
+        .filter(|column| pg_column(spec, column) == PgColumn::Text)
+        .map(|column| {
+            format!(
+                "coalesce(octet_length(CAST({} AS TEXT)), 0)::bigint",
+                quote(column)
+            )
+        })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(" + ")
 }
 
 /// `PGSQLManager.CreateParameterValue` (213-217) on an `integer` column:
@@ -1530,13 +1705,38 @@ mod tests {
     }
 
     /// Every column casts to text, quoted, so the read renders what the
-    /// plugin's declared-type conversion answers through `ToString()`.
+    /// plugin's declared-type conversion answers through `ToString()`. The
+    /// row bound (Q577) wraps each unbounded text cell in a `CASE WHEN` that
+    /// answers NULL once the row's measured total passes
+    /// `MAX_STORE_ROW_BYTES`, and carries the total as `ferroan_text_bytes`.
     #[test]
     fn projection_casts_every_column_to_text() {
         let projection = projection(&GROUPS);
         assert!(projection.starts_with("CAST(\"GroupID\" AS TEXT) AS \"GroupID\""));
-        assert!(projection.ends_with("CAST(\"OwnerRoleID\" AS TEXT) AS \"OwnerRoleID\""));
-        assert_eq!(projection.matches("CAST(").count(), GROUPS.columns.len());
+        assert!(projection.contains("CAST(\"OwnerRoleID\" AS TEXT) AS \"OwnerRoleID\", ("));
+        assert!(projection.ends_with(&format!(") AS {TEXT_BYTES}")));
+        for column in GROUPS.columns {
+            let quoted = format!("\"{column}\"");
+            assert_eq!(
+                projection.matches(&format!(" AS {quoted}")).count(),
+                1,
+                "column {column} aliases exactly once"
+            );
+        }
+        for column in GROUPS
+            .columns
+            .iter()
+            .filter(|column| pg_column(&GROUPS, column) == PgColumn::Text)
+        {
+            let wrapped = format!("THEN CAST(\"{column}\" AS TEXT) END AS \"{column}\"");
+            assert!(
+                projection.contains(&wrapped),
+                "text column {column} rides the row bound"
+            );
+            assert!(projection.contains(&format!(
+                "coalesce(octet_length(CAST(\"{column}\" AS TEXT)), 0)::bigint"
+            )));
+        }
         assert!(!projection.contains("INTEGER"));
     }
 }
