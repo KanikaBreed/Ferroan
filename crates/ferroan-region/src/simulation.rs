@@ -2701,10 +2701,14 @@ impl AgentFields {
 /// The duplicate test both readers of `children_seeds` make against the handles
 /// stored so far, and the claim the second one makes with it.
 ///
-/// The pin makes the test as one `Dictionary.ContainsKey`
-/// (`AgentCircuitData.cs` 291 at Pin10) and stores with `TryAdd`
-/// (`ChildAgentDataUpdate.cs` 210 at Pin10), so an entry costs one hash lookup
-/// and the whole read is one pass over the array.
+/// The pin makes the test as one dictionary operation in each of its two
+/// readers: `ChildrenCapSeeds.ContainsKey(handle)` in
+/// `AgentCircuitData.UnpackAgentCircuitData` (`AgentCircuitData.cs` 291 at
+/// Pin10) and `ChildrenCapSeeds.TryAdd(handle, …)` in `AgentPosition.Unpack`
+/// (`ChildAgentDataUpdate.cs` 210 and 212 at Pin10), both against a
+/// `Dictionary<ulong, string>` declared at `AgentCircuitData.cs` 67 and
+/// `ChildAgentDataUpdate.cs` 98. An entry therefore costs one hash lookup and
+/// the whole read is one pass over the array.
 ///
 /// Both readers reach their duplicate test through one of these two functions
 /// and nowhere else, which is what makes that provable without a clock. The
@@ -6580,11 +6584,13 @@ mod tests {
                 assert_eq!(seeds.len(), entries, "{name}");
                 assert_eq!(
                     tests, entries,
-                    "{name} made {tests} duplicate tests over {entries} entries. The pin tests \
-                     each handle with one `Dictionary.ContainsKey` and this read makes one call \
-                     of the seam per entry, so a count below the entries read means the duplicate \
-                     test is somewhere else — the scan of the stored handles is what this \
-                     replaced, and it is quadratic in an outside count."
+                    "{name} made {tests} duplicate tests over {entries} entries. The pin does its \
+                     duplicate test in one dictionary operation, `ContainsKey` in \
+                     `AgentCircuitData.UnpackAgentCircuitData` and `TryAdd` in \
+                     `AgentPosition.Unpack`, and this read makes one call of the seam per entry, \
+                     so a count below the entries read means the duplicate test is somewhere \
+                     else — the scan of the stored handles is what this replaced, and it is \
+                     quadratic in an outside count."
                 );
             }
         }
