@@ -197,8 +197,11 @@ fn a_post_at_the_module_port_becomes_the_queued_request() {
             let call = parse_call(&body).expect("the post body parses");
             assert_eq!(call.method, "llRemoteData");
             let outcome = module
-                .handle_request(&call, &mut |milliseconds| {
-                    thread::sleep(Duration::from_millis(u64::try_from(milliseconds).unwrap_or(1)))
+                // One millisecond per poll rather than the pin's 300: the
+                // poll count is what the assertions read, and sleeping the real
+                // interval costs nine seconds in the tests that time out.
+                .handle_request(&call, &mut |_| {
+                    thread::sleep(Duration::from_millis(1));
                 })
                 .unwrap();
             let XmlRpcOutcome::Reply(XmlRpcReply::Answered {

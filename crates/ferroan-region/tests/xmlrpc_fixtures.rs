@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use ferroan_region::xmlrpc::{
     FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT, NOT_FOUND_WARNING,
     REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS, REMOVE_COMPLETED_WARNING, RemoveOutcome,
-    ReplyError, ReplyMatch, RpcRequest, Throw, XmlRpcConfig, XmlRpcModule, XmlRpcOutcome,
-    XmlRpcReply, construct_uuid, outbound_call, parse_call, port_from, try_parse_uuid,
+    OutboundCall, OutboundResult, ReplyError, ReplyMatch, RpcRequest, Throw, XmlRpcConfig,
+    XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid, outbound_call,
+    parse_call, port_from, try_parse_uuid,
 };
 use sha2::{Digest, Sha256};
 use serde_json::Value;
@@ -506,9 +507,10 @@ fn post_and_answer(
     };
 
     let outcome = module
-        .handle_request(&call, &mut |milliseconds| {
-            std::thread::sleep(Duration::from_millis(u64::try_from(milliseconds).unwrap_or(1)))
-        })
+        // One millisecond per poll rather than the pin's 300: the poll count is
+        // what the assertions read, and sleeping the real interval costs nine
+        // seconds in the tests that time out.
+        .handle_request(&call, &mut |_| std::thread::sleep(Duration::from_millis(1)))
         .unwrap();
     let (drained, matched) = rx
         .recv_timeout(Duration::from_secs(10))
@@ -680,6 +682,92 @@ fn removing_an_unknown_completed_request_reports_the_pin_error() {
     );
 }
 
+/// A channel-matched reply scans `m_rpcPendingResponses` and keeps going, so
+/// the entry it answers is the **last** one on that channel rather than the
+/// first. Two requests share one channel here, which is the only way the
+/// difference is observable.
+#[test]
+fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
+    let module = std::sync::Arc::new(module_at(9100));
+    module
+        .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+        .unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+    let spawn = |body: String, tag: &'static str| {
+        let module = std::sync::Arc::clone(&module);
+        let sender = tx.clone();
+        // The first poll announces that this request is queued and the handler
+        // is inside the wait loop. Gating on that rather than sleeping keeps
+        // the queue order the order the two were posted, and keeps the test
+        // inside the handler's thirty-millisecond timeout.
+        let mut gate = Some(gate_tx.clone());
+        std::thread::spawn(move || {
+            let call = parse_call(body.as_bytes()).unwrap();
+            // One millisecond per poll, as in `post_and_answer`.
+            let outcome = module
+                .handle_request(&call, &mut |_: i64| {
+                    if let Some(gate) = gate.take() {
+                        let _ = gate.send(tag);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                })
+                .unwrap();
+            let _ = sender.send((tag, outcome));
+        })
+    };
+
+    let first = spawn(request_body(CHANNEL, "1", "alpha"), "first");
+    assert_eq!(gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "first");
+    let second = spawn(request_body(CHANNEL, "2", "beta"), "second");
+    assert_eq!(gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "second");
+
+    // The pump takes them in insertion order, so `m_rpcPendingResponses` holds
+    // alpha then beta.
+    let alpha = module.next_completed_request().expect("alpha queued");
+    let beta = module.next_completed_request().expect("beta queued");
+    assert_eq!(alpha.string_value, "alpha");
+    assert_eq!(beta.string_value, "beta");
+    assert_eq!(
+        module
+            .remote_data_reply(&CHANNEL.to_owned(), &Uuid::nil().to_string(), "pong", 7)
+            .unwrap(),
+        ReplyMatch::Matched
+    );
+
+    let mut answered = None;
+    let mut timed_out = None;
+    for _ in 0..2 {
+        let (tag, outcome) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        match outcome {
+            XmlRpcOutcome::Reply(XmlRpcReply::Answered {
+                string_value,
+                int_value,
+            }) => {
+                assert_eq!(string_value, "pong");
+                assert_eq!(int_value, 7);
+                assert!(answered.is_none(), "two requests answered");
+                answered = Some(tag);
+            }
+            XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+                code,
+                text,
+            }) => {
+                assert_eq!(code, FAULT_CODE);
+                assert_eq!(text, FAULT_SCRIPT_TIMEOUT);
+                assert!(timed_out.is_none(), "two requests timed out");
+                timed_out = Some(tag);
+            }
+            other => panic!("unexpected outcome {other:?}"),
+        }
+    }
+    assert_eq!(answered, Some("second"), "the scan must take the last match");
+    assert_eq!(timed_out, Some("first"));
+    first.join().unwrap();
+    second.join().unwrap();
+}
+
 // ---------------------------------------------------------------- outbound
 
 #[test]
@@ -714,6 +802,105 @@ fn a_refused_destination_answers_the_zero_uuid() {
         assert!(recorded.contains("sent=0"), "{case}: {recorded}");
         assert!(recorded.contains("drained=False"), "{case}: {recorded}");
     }
+}
+
+/// The outbound lifecycle the pin records: a fault reply answers `Sdata` and
+/// `Idata`, a destination nothing listens on leaves the exception in `Sdata`
+/// and `Idata` untouched, and `CancelSRDRequests` then
+/// `RemoveCompletedSRDRequest` leave nothing behind and log nothing.
+#[test]
+fn the_outbound_lifecycle_matches_the_pin() {
+    let item = uuid_str(ITEM);
+    let pong = || {
+        OutboundResult::Members(vec![
+            ("StringValue".to_owned(), XmlValue::Text("pong".to_owned())),
+            ("IntValue".to_owned(), XmlValue::Number(7)),
+        ])
+    };
+    let mut send = |_: OutboundCall| pong();
+
+    // `SendRemoteDataRequest.SendRequest` (772-779) reads a fault reply into the
+    // same two fields as an ordinary one, in the same order.
+    let module = module_at(9100);
+    let id = module
+        .send_remote_data(
+            1,
+            item,
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            &mut |_| {
+                OutboundResult::Members(vec![
+                    ("faultCode".to_owned(), XmlValue::Number(-1)),
+                    ("faultString".to_owned(), XmlValue::Text("boom".to_owned())),
+                ])
+            },
+        )
+        .unwrap();
+    let done = module.next_completed_send().expect("the send finished");
+    assert_eq!(done.id, id);
+    assert!(done.finished);
+    assert_eq!(done.sdata, "boom");
+    assert_eq!(done.idata, -1);
+    let recorded = line_of("send-fault-reply");
+    assert!(recorded.contains("sdata=boom"), "{recorded}");
+    assert!(recorded.contains("idata=-1"), "{recorded}");
+    assert!(recorded.contains("finished=True"), "{recorded}");
+
+    // `CancelSRDRequests` (439-452) removes the entry, so nothing drains; a
+    // second send for the same item still completes; and removing an id that is
+    // no longer there logs nothing, unlike `RemoveCompletedRequest`.
+    let module = module_at(9100);
+    let id = module
+        .send_remote_data(1, item, CHANNEL, "http://example.invalid/rpc", 3, "ping", &Default::default(), &mut send)
+        .unwrap();
+    assert_ne!(id, Uuid::nil());
+    assert_eq!(module.cancel_sends(item), 1);
+    assert_eq!(module.next_completed_send(), None);
+    let again = module
+        .send_remote_data(1, item, CHANNEL, "http://example.invalid/rpc", 3, "ping", &Default::default(), &mut send)
+        .unwrap();
+    assert_ne!(again, id, "the second send is a new request");
+    let drained = module.next_completed_send().expect("the second send finished");
+    assert_eq!(drained.id, again);
+    assert_eq!(drained.sdata, "pong");
+    module.remove_completed_send(drained.id);
+    module.remove_completed_send(Uuid::nil());
+    assert_eq!(module.next_completed_send(), None);
+    let recorded = line_of("srd-cancel-and-remove");
+    assert!(recorded.contains("id-not-zero=True"), "{recorded}");
+    assert!(recorded.contains("cancel-threw=none"), "{recorded}");
+    assert!(recorded.contains("cancelled-drains-null=True"), "{recorded}");
+    assert!(recorded.contains("redrained-sdata=pong"), "{recorded}");
+    assert!(recorded.contains("logs=none"), "{recorded}");
+
+    // A destination nothing listens on: the exception text becomes `Sdata` and
+    // `Idata` stays where the caller put it. `xmlrpc_wire.rs` drives the same
+    // case over a socket nothing is bound to.
+    let module = module_at(9100);
+    let id = module
+        .send_remote_data(
+            1,
+            item,
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            &mut |_| OutboundResult::Failed("connection refused".to_owned()),
+        )
+        .unwrap();
+    let failed = module.next_completed_send().expect("the send finished");
+    assert_eq!(failed.id, id);
+    assert!(failed.finished);
+    assert!(!failed.sdata.is_empty());
+    assert_eq!(failed.idata, 3);
+    let recorded = line_of("send-connection-refused");
+    assert!(recorded.contains("finished=True"), "{recorded}");
+    assert!(recorded.contains("sdata-nonempty=True"), "{recorded}");
+    assert!(recorded.contains("idata=3"), "{recorded}");
 }
 
 // ------------------------------------------------------- uuid spellings
