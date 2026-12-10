@@ -30,6 +30,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
+| [`ferroan-modules`](crates/ferroan-modules/README.md) | Map tiles and dynamic textures: the vector draw list, its pre-encode bitmap and the encoders that store them | 5 | Skeleton; the draw-command parameters land here (Q602) |
 
 Other tools are not crates: the [live harness guide](tools/live/README.md), the [Tranquillity capture patch](tools/capture/README.md), and the C# oracles under `tools/*-oracle`, each with its own README.
 
@@ -50,7 +51,6 @@ The circuit answers `AgentWearablesRequest` after four seconds with the seated w
 | Crate | Purpose | Phase |
 | --- | --- | --- |
 | `ferroan-assets` | The new asset backend: catalog, storage plugins (SeaweedFS, S3, local files), checks, integrity, import and sync ([ASSET_SYSTEM.md](docs/ASSET_SYSTEM.md)) | 1 |
-| `ferroan-modules` | Land, estates, groups, inventory transfer, map, dynamic textures | 5 |
 
 ## Where code comes from
 
