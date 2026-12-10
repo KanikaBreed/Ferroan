@@ -47,9 +47,8 @@
 // that magnitude, and the change the announce rule measures is therefore exactly
 // 1.0, which its `> 1.0` refuses. A recording written in round numbers cannot
 // tell that from an implementation that rounded the product or compared with >=.
-// A `sent`
-// line is one ControllingClient.SendHealth call in order, and its absence is the
-// pin's silence. `raise` lines are the batches the two triggers were handed, and
+// A `sent` line is one ControllingClient.SendHealth call in order, and its absence
+// is the pin's silence. `raise` lines are the batches the two triggers were handed, and
 // both triggers get the same List instance (5828 and 5844), so the adjust case's
 // two lines differ only if the handler changed the amount between them.
 //
@@ -60,7 +59,8 @@
 // from a recording. It is proved on the Ferroan side by a delivery that is a
 // handler thread; docs/found/Q572.md records the gap.
 //
-// The Rust replay is the `oracle` module in crates/ferroan-scene/src/health.rs.
+// The Rust replay is crates/ferroan-scene/tests/health_oracle.rs, which reads this
+// file through include_str! and compares every line the set writes.
 
 using OpenSim.Region.PhysicsModules.SharedBase;
 
