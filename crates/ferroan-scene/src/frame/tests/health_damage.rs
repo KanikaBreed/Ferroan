@@ -5,13 +5,18 @@
 //!
 //! Every test here drives the public frame API and reads the presence's own
 //! viewer's feed, so what is checked is the packet the viewer would be sent, not
-//! a counter. The pin's numbers are in [Q572's found entry](../../../../../docs/found/Q572.md)
-//! and the C# recording beside them.
+//! a counter. The one exception is
+//! `the_scene_reads_the_caller_it_was_handed_on_its_own_request_path`, which
+//! drives `Scene::apply_damage` itself: the public API takes no thread, so the
+//! caller id the frame captures is its own and can never match an installed
+//! script thread's from outside. The pin's numbers are in
+//! [Q572's found entry](../../../../../docs/found/Q572.md) and the C# recording
+//! beside them.
 
 use super::*;
 use crate::health::{
-    Contact, ContactPart, DamageBatch, DamageEntry, DamageListener, DamageOutcome, DamagePosted,
-    TYPE_GENERIC, TYPE_IMPACT, collision_damage,
+    Contact, ContactPart, DamageBatch, DamageDone, DamageEntry, DamageListener, DamageOutcome,
+    DamagePosted, ON_DAMAGE_WAIT_MS, TYPE_GENERIC, TYPE_IMPACT, collision_damage,
 };
 use std::sync::Mutex;
 
@@ -447,4 +452,88 @@ fn the_wait_is_skipped_only_on_the_scripts_own_thread() {
         !may_wait_for(script, Some(script)),
         "the script thread's own damage does not wait"
     );
+}
+
+/// A delivery that posts one handler and never signals it, so the completion stays
+/// above zero and the door's bound is the only thing that ends the wait. Nothing
+/// adjusts the batch, which is what the pin's `posted > 0` and an unfinished
+/// handler leave (1888–1890).
+struct Silent;
+
+impl DamageListener for Silent {
+    fn avatar_damage(&self, _agent: Uuid, _batch: &DamageBatch) -> DamagePosted {
+        let done = DamageDone::new();
+        done.add_count();
+        DamagePosted::new(1, done)
+    }
+
+    fn avatar_damage_applied(&self, _agent: Uuid, _batch: &DamageBatch) {}
+
+    fn avatar_kill(&self, _killer_local_id: u32, _agent: Uuid) {}
+}
+
+/// A scene with one vulnerable presence and `delivery` installed as its
+/// delivery, and the script thread the frame's own start installs (4729–4742).
+fn damaged_scene(delivery: Arc<dyn DamageListener>) -> (Scene, Arc<ScriptThread>) {
+    let mut scene = object_scene(
+        Vec::new(),
+        crate::culling::settings(true, true, 5000.0, 32.0),
+    );
+    let mut avatar = Avatar::new(AGENT, pose_at([0.0, 0.0, 22.0]), false);
+    // 598: a presence starts invulnerable and the guard at 5822 takes the batch.
+    avatar.health.set_invulnerable(false);
+    scene.presences.insert(AGENT, avatar);
+    scene.damage_listener = Some(delivery);
+    let script = Arc::new(ScriptThread::start().expect("the script thread started"));
+    scene.script_clock.thread = Some(Arc::clone(&script));
+    (scene, script)
+}
+
+#[test]
+fn the_scene_reads_the_caller_it_was_handed_on_its_own_request_path() {
+    // `PhloxEngine.cs` 1877 on the line the frame thread runs. The helper test
+    // above covers the comparison, but reverting `Scene::apply_damage` to read
+    // `std::thread::current()` would still pass it: that is this test thread, not
+    // the script thread, and on the frame thread it is never the script thread,
+    // so the skip would be unreachable and every damage a script row raised would
+    // pay the whole bound on a handler that cannot run. Here the caller id is the
+    // installed script thread's and the door must come back at once; a caller the
+    // installed thread is not must pay the bound, so a `may_wait` that were always
+    // false fails the second half.
+    let (mut scene, script) = damaged_scene(Arc::new(Silent) as Arc<dyn DamageListener>);
+    let batch = || {
+        DamageBatch::new(vec![DamageEntry::new(
+            SOURCE,
+            OWNER,
+            77,
+            20.0,
+            TYPE_GENERIC,
+        )])
+    };
+
+    let started = Instant::now();
+    let outcome = scene
+        .apply_damage(AGENT, batch(), true, script.id())
+        .expect("the presence is there");
+    let skipped = started.elapsed();
+    assert!(
+        skipped < Duration::from_millis(200),
+        "the script thread's own damage waited {skipped:?} for a handler that never signals"
+    );
+    assert_eq!(outcome.send, Some(80.0), "the handler had not adjusted");
+
+    let other = std::thread::spawn(|| std::thread::current().id())
+        .join()
+        .expect("the thread answered its own id");
+    assert_ne!(other, script.id());
+    let started = Instant::now();
+    let outcome = scene
+        .apply_damage(AGENT, batch(), true, other)
+        .expect("the presence is there");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(ON_DAMAGE_WAIT_MS),
+        "the wait ended after {waited:?}, short of the {ON_DAMAGE_WAIT_MS} ms bound"
+    );
+    assert_eq!(outcome.send, Some(60.0), "the second batch lands on 80");
 }

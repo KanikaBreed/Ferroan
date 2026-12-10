@@ -2886,6 +2886,52 @@ mod tests {
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
 
+    /// `serve` installs the stored `AllowDamage` on the frame beside the damage
+    /// door (Q572), and the frame answers the read the script rows will make.
+    ///
+    /// The call itself is read off the source for the reason
+    /// `serve_installs_the_region_reprioritization` reads its own: the scene starts
+    /// the flag false (`RegionSettings.cs` 148–152 is the pin's stored default too,
+    /// and Ferroan's scene default matches it), so a region that stored `false`
+    /// reads back `false` whether the call ran or not and no runtime assertion can
+    /// tell the two apart. What the call must hand the scene is the stored row's own
+    /// flag rather than a literal, which is the half a wrong implementation gets
+    /// wrong. The second half is behavioural and covers the request the install
+    /// makes: a stored `true` reads back `true`, and the readout the script rows
+    /// will use is the frame's.
+    #[tokio::test]
+    async fn serve_installs_the_stored_allow_damage() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        let call = body
+            .find("frame.allow_damage(")
+            .map(|start| &body[start..])
+            .expect("serve installs the region flag");
+        assert!(
+            call.contains("settings.allow_damage"),
+            "serve must pass the stored row's flag, not a literal"
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert!(!frame.allow_damage(None).unwrap().wait().await.unwrap());
+        frame
+            .allow_damage(Some(true))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert!(
+            frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the flag the script rows read is the one that was installed"
+        );
+    }
+
     /// The region process applies the document stored in a C#-written settings
     /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
     #[tokio::test]
