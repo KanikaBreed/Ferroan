@@ -1864,7 +1864,9 @@ impl TerrainFrame {
     /// that reads positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051), as
     /// `RegionConfig` read it. The region calls this once at startup, before
     /// logins; zero leaves the D42 hard cap as the only bound a link runs
-    /// into (Q71).
+    /// into, and a value above the cap is clamped to it where the bound is
+    /// applied (`link.rs`'s `effective_capacity`), because the store refuses
+    /// to reload a linkset past the cap (Q71).
     pub fn set_linkset_capacity(&self, capacity: u32) {
         self.objects.set_linkset_capacity(capacity);
     }

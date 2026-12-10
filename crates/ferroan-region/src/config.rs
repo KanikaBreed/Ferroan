@@ -244,7 +244,12 @@ pub struct RegionConfig {
     /// region's own `LinksetPrims` in its Regions.ini section when that reads
     /// positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051). A negative value
     /// leaves the C# `> 0` gate open, so it reads 0, and the D42 hard cap of
-    /// `MAX_LINKSET_PRIMS` stands as the only bound (Q71).
+    /// `MAX_LINKSET_PRIMS` stands as the only bound (Q71). A positive value
+    /// above the cap stays as configured here, but the bound clamps it to the
+    /// cap where a link runs (`ferroan-scene`'s `effective_capacity`): the
+    /// store refuses to reload and the backup refuses to write a linkset past
+    /// the cap, so an unclamped runtime merge would persist a store the next
+    /// start cannot load.
     pub linkset_prims: u32,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.

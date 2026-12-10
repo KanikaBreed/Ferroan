@@ -402,14 +402,20 @@ fn link_merge(
 }
 
 /// The bound `LinkPartsToGroup` checks: the configured linkset capacity when
-/// it is positive, and the D42 hard cap otherwise. The pin's capacity is
-/// `[Startup] LinksetPrims` (`Scene.cs` 1048) replaced by the region's own
-/// `LinksetPrims` from its Regions.ini section when that reads positive
-/// (`RegionInfo.cs` 683, `Scene.cs` 1049–1051); the region config resolves
-/// that override into `capacity` (Q71).
+/// it is positive, clamped to the D42 hard cap, and the hard cap otherwise.
+/// The pin's capacity is `[Startup] LinksetPrims` (`Scene.cs` 1048) replaced
+/// by the region's own `LinksetPrims` from its Regions.ini section when that
+/// reads positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051); the region
+/// config resolves that override into `capacity` (Q71). A configured value
+/// above the hard cap is clamped to it, because the store refuses to load
+/// (`objects.rs`'s `enforce`) and the backup refuses to write
+/// (`persist.rs`'s `check_counts`) a linkset past `MAX_LINKSET_PRIMS`: an
+/// unclamped runtime merge past the cap would persist a store the next start
+/// cannot load. The refusal reports the capped bound through
+/// `region.linkset-prims`.
 fn effective_capacity(capacity: u32) -> u64 {
     if capacity > 0 {
-        u64::from(capacity)
+        u64::from(capacity).min(MAX_LINKSET_PRIMS)
     } else {
         MAX_LINKSET_PRIMS
     }
@@ -1673,6 +1679,53 @@ mod tests {
     fn the_runtime_link_capacity_reads_the_hard_cap_when_the_setting_is_zero() {
         assert_eq!(effective_capacity(0), MAX_LINKSET_PRIMS);
         assert_eq!(effective_capacity(7), 7);
+    }
+
+    /// A configured capacity above the D42 hard cap clamps to it: the store
+    /// refuses to reload and the backup refuses to write a linkset past the
+    /// cap, so the runtime bound never sits above it (Q71 review FIX).
+    #[test]
+    fn a_configured_capacity_above_the_hard_cap_clamps_to_it() {
+        assert_eq!(
+            effective_capacity(MAX_LINKSET_PRIMS as u32),
+            MAX_LINKSET_PRIMS
+        );
+        assert_eq!(
+            effective_capacity(MAX_LINKSET_PRIMS as u32 + 1),
+            MAX_LINKSET_PRIMS
+        );
+        assert_eq!(effective_capacity(20_000), MAX_LINKSET_PRIMS);
+        assert_eq!(effective_capacity(u32::MAX), MAX_LINKSET_PRIMS);
+        // Below the cap the configured value stands, unchanged.
+        assert_eq!(
+            effective_capacity(MAX_LINKSET_PRIMS as u32 - 1),
+            MAX_LINKSET_PRIMS - 1
+        );
+    }
+
+    /// The clamp reaches the merge: a configured capacity past the hard cap
+    /// still refuses a child that would take the merged group over it, where
+    /// the unclamped value merged it — the review's failure was a merged
+    /// 10,001-part linkset persisted, then refused on load by the store's own
+    /// bound. Exactly at the cap the child merges, so the clamp does not sit
+    /// below the hard cap (Q71 review FIX).
+    #[test]
+    fn a_capacity_above_the_hard_cap_still_refuses_the_over_cap_merge() {
+        // One parent plus a 10,000-part child is 10,001: over the capped
+        // bound even though the setting reads 20,000.
+        let ids: Vec<u32> = (2..=10_001).collect();
+        let child = group(&ids, owner());
+        let plan = plan_link(vec![part(1, owner())], vec![child], 20_000, true);
+        assert_eq!(plan.group.parts.len(), 1);
+        assert_eq!(plan.refused.len(), 1);
+        assert_eq!(plan.refused[0].parts.len(), 10_000);
+        // One parent plus a 9,999-part child is 10,000: exactly at the cap,
+        // and the refusal reads `>`, so it merges.
+        let ids: Vec<u32> = (2..=10_000).collect();
+        let child = group(&ids, owner());
+        let plan = plan_link(vec![part(1, owner())], vec![child], 20_000, true);
+        assert_eq!(plan.group.parts.len(), 10_000);
+        assert!(plan.refused.is_empty());
     }
 
     #[test]
