@@ -38,10 +38,12 @@ use ferroan_scripting::{LslValue, iw_format_string_with};
 const STATUS_BYTES: u64 = 16 * 1024;
 
 /// The peak this test allows itself, in KiB. Measured on the charge-legal
-/// input below: 7428 KiB guarded, 356256 KiB with the guard unable to fire,
+/// input below: 7428 KiB guarded, 356288 KiB with the guard unable to fire,
 /// a 48x ratio, so 32 MiB sits 4.4x above what the walk costs and 10.9x below
-/// what one unguarded pass costs (docs/found/Q348.md carries both readings and
-/// the `prlimit` ladder).
+/// what one unguarded pass costs. The mutation read 356256 KiB on its first
+/// run and 356288 on its second, the allocator's noise between them; the
+/// figures docs/found/Q348.md and the commit carry are the second's. The
+/// `prlimit` ladder is there too.
 const PEAK_CEILING_KIB: u64 = 32_768;
 
 /// The process's high-water mark in KiB, or `u64::MAX` when the kernel gave
@@ -78,10 +80,12 @@ fn one_replacement_pass_allocates_nothing_past_the_bound() {
          ceiling below would prove nothing"
     );
 
-    // The charge-legal worst case: 349000 occurrences of `{0}` are
-    // 1047000 bytes, and with the 1023-unit member text the call charges
-    // 1048023 against `script.format-bytes`' 1048576 (executor.rs,
-    // `FORMAT_BUDGET`). One unguarded pass over it leaves 357027000 units.
+    // The charge-legal worst case: 349000 occurrences of `{0}` are 1047000
+    // bytes and one member's text is 1023 more, so the boundary charges that
+    // member's 48-byte block with them — 1048071 against
+    // `script.format-bytes`' 1048576 (`FORMAT_BUDGET`, `format_entries_charge`
+    // at executor.rs 4195-4211) — with 505 bytes to spare. One unguarded pass
+    // over the format leaves 357027000 units.
     let format = "{0}".repeat(349_000);
     let value = LslValue::Str("a".repeat(1023));
     let outcome = iw_format_string_with(&format, &[value], &|| 0u64, true, false);

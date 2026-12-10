@@ -112,9 +112,10 @@
 //! over a format of `{i}` repeats leaves the string 341 times its own
 //! length — a check placed after the pass bounds the result the pin returns
 //! and nothing at all about what the pass allocated to build it
-//! (docs/found/Q348.md measures both sides). The walk's peak is therefore
-//! the charged format text plus the bound, and no replacement can allocate
-//! past the bound plus one cut value.
+//! (docs/found/Q348.md measures both sides). The walk's own peak is therefore
+//! the charged format text plus the bound: a pass runs only when the result it
+//! would leave fits the bound, so the walk never builds the string the bound
+//! discards.
 //!
 //! # Divergences
 //!
