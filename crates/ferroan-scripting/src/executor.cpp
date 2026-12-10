@@ -1551,7 +1551,16 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // cross a live arena; this walk's refusals stop the script, the way a pin's
 // kill does, so the release stands here instead. The engine's own readers'
 // raises — a wrong-typed element, a key that will not render — are the
-// exception neither the walk nor the JSON marshalling covers.
+// exception neither the walk nor the JSON marshalling covers. This release
+// covers the refusing argument's arena alone: a later argument's refusal
+// would cross an earlier argument's built arena, and the raises inside
+// `scene_invoke` after a successful walk — the closure's refused push, a
+// throw, an internal error, the push refusal's re-raise — cross the
+// trampoline's own live arenas. Both stay open until a binding carries a
+// list, and D181's Notes name them and the guard that closes them: a
+// per-call arena registry drained before every raise and cleared at the
+// call's entry, so an engine reader's raise cannot leave a dead vector for
+// a later drain to free.
 void scene_list_refuse(lua_State *L, std::vector<FerroanSceneElement> &out,
                        const char *msg) {
     std::vector<FerroanSceneElement>().swap(out);
