@@ -1666,25 +1666,41 @@ fn scrub(text: &str) -> String {
 /// credential; the token is bounded by the first whitespace, so the scan
 /// cannot reach into the prose that follows it. A `host:port` authority
 /// carries no `@` in either place and stays as written.
+///
+/// A `:` at or after the authority's end is not a userinfo separator — the
+/// URL's own path or the prose the first whitespace ended carries it — so
+/// that occurrence holds no credential, and slicing to it would run backwards.
+/// The scan goes on to the next `://`, so a credential a later URL in the same
+/// line carries is still cut.
 fn url_credential(text: &str) -> Option<(&str, &str)> {
-    let scheme = text.find("://")?;
-    let after = &text[scheme + 3..];
-    let colon = after.find(':')?;
-    let token = after.find(char::is_whitespace).unwrap_or(after.len());
-    let end = after
-        .find(['/', '?', '#'])
-        .unwrap_or(after.len())
-        .min(token);
-    let authority = &after[colon + 1..end];
-    let mark = match authority.rfind('@') {
-        Some(mark) => colon + 1 + mark,
-        None => colon + 1 + after[colon + 1..token].rfind('@')?,
-    };
-    let pass = &after[colon + 1..mark];
-    if pass.is_empty() {
-        return None;
+    let mut from = 0;
+    while let Some(offset) = text[from..].find("://") {
+        let scheme = from + offset;
+        let after = &text[scheme + 3..];
+        let token = after.find(char::is_whitespace).unwrap_or(after.len());
+        let end = after
+            .find(['/', '?', '#'])
+            .unwrap_or(after.len())
+            .min(token);
+        // The colon must sit inside the authority, or the slices below run
+        // backwards: `end` is at or below `token`, so this one test keeps both
+        // of them inside the authority and the token.
+        if let Some(colon) = after.find(':').filter(|colon| *colon < end) {
+            let authority = &after[colon + 1..end];
+            let mark = authority
+                .rfind('@')
+                .or_else(|| after[colon + 1..token].rfind('@'))
+                .map(|mark| colon + 1 + mark);
+            if let Some(mark) = mark {
+                let pass = &after[colon + 1..mark];
+                if !pass.is_empty() {
+                    return Some((&text[..scheme + 3 + colon + 1], &after[mark..]));
+                }
+            }
+        }
+        from = scheme + 3;
     }
-    Some((&text[..scheme + 3 + colon + 1], &after[mark..]))
+    None
 }
 
 /// The scrubber keeps a credential out of every panic message the oracle's
@@ -1805,6 +1821,32 @@ fn scrub_redacts_every_credential_spelling() {
         scrub(bare),
         bare,
         "a host:port authority carries no credential and stays as written"
+    );
+
+    // A `:` at or after the authority's end — the URL's own path, or prose the
+    // first whitespace ended — is not a userinfo separator. Slicing to it runs
+    // backwards, so such a `://` holds no credential and stays as written; and
+    // because the scan goes on to the next `://`, a credential a later URL in
+    // the same line carries is still cut.
+    for line in [
+        "connector failed: mysql://a/b:c (tail)".to_string(),
+        "connector failed: foo:// bar:baz (tail)".to_string(),
+    ] {
+        assert_eq!(
+            scrub(&line),
+            line,
+            "a :// whose colon sits past the authority's end stays as written"
+        );
+    }
+    let later = "connector failed: mysql://a/b:c then mysql://ferroan:hunter2@127.0.0.1:13306/ferroan (tail)";
+    let later_scrubbed = scrub(later);
+    assert!(
+        !later_scrubbed.contains("hunter2"),
+        "the scrubber left a credential a later URL carries: {later_scrubbed}"
+    );
+    assert!(
+        later_scrubbed.contains("mysql://a/b:c"),
+        "the scrubber cut at the first URL's path colon: {later_scrubbed}"
     );
 }
 
