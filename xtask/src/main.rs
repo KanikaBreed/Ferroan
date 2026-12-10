@@ -185,6 +185,7 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod http_oracle;
+mod inventory_pg;
 mod inventory_probe;
 mod jolt;
 mod licence;
@@ -199,6 +200,7 @@ mod nodelay;
 mod oar;
 mod oracle;
 mod oracle_reference;
+mod ossl_builtins;
 mod owner_lookups;
 mod persist;
 mod personal_paths;
@@ -334,6 +336,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
+       cargo xtask oar-settings generate|verify
        cargo xtask wind generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -427,6 +430,12 @@ fn main() -> ExitCode {
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
+        ["oar-settings", "generate"] => {
+            access_oracle::run("oar-settings", "OarSettingsOracle", true)
+        }
+        ["oar-settings", "verify"] => {
+            access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
@@ -590,6 +599,7 @@ fn main() -> ExitCode {
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -634,6 +644,8 @@ fn main() -> ExitCode {
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["ossl-builtins", "generate"] => ossl_builtins::generate(),
+        ["ossl-builtins", "verify"] => ossl_builtins::verify(),
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
@@ -680,6 +692,12 @@ fn check(docs_only: bool) -> ExitCode {
     if docs_only {
         return ExitCode::SUCCESS;
     }
+    // The golden-fixtures feature carries the test-only part of the
+    // scripting shim (P4.27a): `SavedThread` and the shim's saved entries
+    // restore and run a saved thread on the calling thread. It is off by
+    // default so an ordinary library consumer cannot reach it; the check
+    // runs clippy and the tests with it on, and the plain build stays
+    // gate-free.
     // The conformance feature carries the test-only part of the scripting
     // shim (P4.28a1). It is off by default so an ordinary library consumer
     // cannot reach it; the check runs clippy and the tests with it on, and
@@ -692,7 +710,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--all-targets",
             "--locked",
             "--features",
-            "ferroan-scripting/conformance",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
             "--",
             "-D",
             "warnings",
@@ -702,7 +720,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--locked",
             "--features",
-            "ferroan-scripting/conformance",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
@@ -928,12 +946,23 @@ mod tests {
         let live = fs::read_to_string(root.join(".github/workflows/live.yml")).unwrap();
         let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
         assert_eq!(live.matches("name: live (ubuntu-latest)").count(), 1);
-        assert!(ci.contains("name: checks (${{ matrix.os }})"));
-        // Linux is its own job so the service containers stay off Windows and
-        // macOS. The job name is still the required check `checks (ubuntu-latest)`.
-        assert_eq!(ci.matches("name: checks (ubuntu-latest)").count(), 1);
-        assert!(ci.contains("os: [windows-latest, macos-latest]"));
-        assert!(!ci.contains("ubuntu-latest, windows-latest, macos-latest"));
+        // One job per platform, each named after its required check. Linux keeps
+        // the service containers; Windows and macOS are skipped (reported as
+        // passed) on a docs-only pull request, and macOS runs only nightly and on
+        // a manual run.
+        for name in ["ubuntu-latest", "windows-latest", "macos-latest"] {
+            assert_eq!(
+                ci.matches(&format!("name: checks ({name})")).count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(!ci.contains("matrix.os"));
+        let macos = ci.split("name: checks (macos-latest)").nth(1).unwrap();
+        let macos = macos.split("\n  checks-").next().unwrap();
+        assert!(macos.contains(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+        ));
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(
             live.matches("name: Build images and smoke the example grid")
@@ -1027,6 +1056,8 @@ mod tests {
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run prim-arrival grid --region ferroan\n",
             "       cargo xtask live run prim-arrival grid --physics basicphysics\n",
             "       cargo xtask live run material-override grid --physics basicphysics\n",
@@ -1041,6 +1072,8 @@ mod tests {
             "       cargo xtask live run rez-prim grid --physics basicphysics\n",
             "       cargo xtask live run rez-ray grid --region ferroan\n",
             "       cargo xtask live run rez-ray grid --physics basicphysics\n",
+            "       cargo xtask live run perm-deny grid --region ferroan\n",
+            "       cargo xtask live run perm-deny grid --physics basicphysics\n",
             "       cargo xtask live run edit-transform grid --region ferroan\n",
             "       cargo xtask live run edit-transform grid --physics basicphysics\n",
             "       cargo xtask live run edit-linkset grid --region ferroan\n",

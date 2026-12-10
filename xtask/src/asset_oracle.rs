@@ -17,7 +17,7 @@ pub fn verify(fixture_dir: Option<PathBuf>) -> ExitCode {
     run(false, fixture_dir)
 }
 
-struct PluginCross {
+pub(crate) struct PluginCross {
     label: &'static str,
     artifacts: &'static str,
     project: &'static str,
@@ -185,7 +185,7 @@ fn library_control(reference: &Path) -> PathBuf {
     )
 }
 
-const INVENTORY_CROSS: PluginCross = PluginCross {
+pub(crate) const INVENTORY_CROSS: PluginCross = PluginCross {
     label: "inventory",
     artifacts: ".scratch/inventory-oracle/artifacts",
     project: "tools/inventory-oracle/InventoryOracle.csproj",
@@ -630,7 +630,7 @@ pub fn avatar_appearance(writing: bool) -> ExitCode {
     }
 }
 
-fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, String), ExitCode> {
+pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, String), ExitCode> {
     let root = crate::repo_root();
     let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
         Ok(path) => path,

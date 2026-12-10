@@ -68,6 +68,7 @@ use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
 };
 use ferroan_region::source_hop::{HopEnv, HopLogin, HopPresence};
+use ferroan_region::staff::StaffGate;
 use ferroan_region::status::{
     RegionMeters, StatusState, metrics_router, region_router, with_request_counts,
 };
@@ -573,6 +574,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         stopped_circuits,
         StartGate::new(),
         hop,
+        simulation.staff_gate(),
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {
@@ -1143,6 +1145,9 @@ struct DispatchCtx {
     /// Account, group and alias lookups, and the creator-name cache the
     /// circuit's `UUIDNameRequest` answers from.
     owners: ferroan_region::owners::RegionOwners,
+    /// The estate staff and god flags, sharing the admission level cache.
+    /// The login flow reads the viewer-god flag from it at attach.
+    staff: StaffGate,
 }
 
 fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
@@ -1512,6 +1517,7 @@ fn edits_of(edits: Vec<ObjectEdit>) -> Vec<ferroan_scene::PrimEdit> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_circuits(
     circuit: CircuitServer,
     config: RegionConfig,
@@ -1520,6 +1526,8 @@ async fn dispatch_circuits(
     stop: watch::Receiver<bool>,
     started: Arc<StartGate>,
     hop: HopEnv,
+    // Shared with the admission gate: the level cache and the estate store.
+    staff: StaffGate,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -1548,6 +1556,7 @@ async fn dispatch_circuits(
         started,
         hop,
         owners,
+        staff,
     };
     tracing::debug!(
         alias = ctx.owners.alias_enabled(),
@@ -1664,6 +1673,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         mut stop,
         clients,
         hop,
+        staff,
         ..
     } = ctx;
     let LifecycleClients {
@@ -1722,6 +1732,13 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             agent.return_slot.is_child(),
             &members,
         );
+        // `GodController`'s initial `IsViewerUIGod`, built at the same point
+        // as the C# presence (`ScenePresence.cs` 1208–1218). The account
+        // lookup runs for every grid-god candidate, estate staff included,
+        // as C# fetches the account for every presence, and shares the
+        // admission cache; a failure reads as no level.
+        let god_level = staff.god_level(expect.agent_id).await;
+        let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -1743,6 +1760,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     groups: group_powers.clone(),
                     ..ferroan_scene::DeleteRights::default()
                 },
+                viewer_god,
             };
             let attached = match frame.attach(expect.agent_id, link) {
                 Ok(pending) => pending.wait().await.ok(),
@@ -1809,6 +1827,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             session_id: expect.session_id,
             secure_session_id: agent.secure_session_id,
             circuit_code: expect.circuit_code,
+            caps_path: agent.caps_path.clone(),
             first_name: agent.first_name.clone(),
             last_name: agent.last_name.clone(),
             viewer: agent.viewer.clone(),
@@ -2517,6 +2536,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         // Attach registers the viewer. Edit still needs a seated presence;
@@ -2952,6 +2972,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -3046,6 +3067,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -3400,6 +3422,7 @@ mod tests {
         tasks: Vec<tokio::task::AbortHandle>,
         started: Arc<StartGate>,
         users: Arc<Mutex<std::collections::HashMap<String, String>>>,
+        account_hits: Arc<std::sync::atomic::AtomicUsize>,
     }
     impl Drop for Harness {
         fn drop(&mut self) {
@@ -3443,6 +3466,23 @@ mod tests {
                 report_gate,
                 login_wait,
                 None,
+                false,
+            )
+            .await
+        }
+
+        /// The god-account harness: grid gods allowed with `automatic_gods`
+        /// and the account service answering level 200 for every agent, as
+        /// the attach path's viewer-god fetch expects.
+        async fn with_god_account(scene: Option<Arc<TerrainFrame>>) -> Self {
+            Self::with_scene(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                true,
             )
             .await
         }
@@ -3454,6 +3494,7 @@ mod tests {
             report_gate: Option<Arc<tokio::sync::Semaphore>>,
             login_wait: Duration,
             scene: Option<Arc<TerrainFrame>>,
+            god_account: bool,
         ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
@@ -3469,6 +3510,8 @@ mod tests {
             let logout_gate = Arc::clone(&hold_next_logout);
             let users = Arc::new(Mutex::new(std::collections::HashMap::new()));
             let service_users = users.clone();
+            let account_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let service_hits = account_hits.clone();
             let app = axum::Router::new().fallback(move |body: String| {
                 let fields = ferroan_http::parse_query_string(&body).unwrap();
                 let method = match &fields["METHOD"] { Field::Str(s) => s.clone(), _ => panic!() };
@@ -3481,6 +3524,7 @@ mod tests {
                 let online = service_online.clone();
                 let fail_logout = fail_logout.clone();
                 let users = service_users.clone();
+                let service_hits = service_hits.clone();
                 async move {
                     if let Some(release) = hold { let _ = release.await; }
                     if method == "report" && let Some(gate) = report_gate {
@@ -3497,6 +3541,9 @@ mod tests {
                         format!("<ServerResponse><result type=\"List\"><UserID>{user}</UserID><RegionID>00000000-0000-0000-0000-000000000000</RegionID></result></ServerResponse>")
                     } else if method == "getgriduserinfo" {
                         "<ServerResponse><result type=\"List\"><Online>True</Online><LastRegionID>00000000-0000-4000-8000-000000000900</LastRegionID><LastPosition>&lt;1, 2, 3&gt;</LastPosition><LastLookAt>&lt;0, 1, 0&gt;</LastLookAt></result></ServerResponse>".to_string()
+                    } else if method == "getaccount" {
+                        service_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        "<ServerResponse><result type=\"List\"><UserLevel>200</UserLevel></result></ServerResponse>".to_string()
                     } else if (method == "logout" && fail_logout.load(std::sync::atomic::Ordering::Relaxed))
                         || (fail_grid_user && method == "loggedout")
                         || (fail_arrival && matches!(method.as_str(), "report" | "setposition"))
@@ -3510,8 +3557,15 @@ mod tests {
             let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let service = format!("http://{}", mock.local_addr().unwrap());
             let mock = tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
+            let god_settings = if god_account {
+                format!(
+                    "[Permissions]\nallow_grid_gods=true\nautomatic_gods=true\n[UserAccountService]\nUserAccountServerURI={service}\n"
+                )
+            } else {
+                String::new()
+            };
             let config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n"
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}"
             )).unwrap();
             let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
@@ -3556,6 +3610,7 @@ mod tests {
                 stopped,
                 Arc::clone(&started),
                 hop,
+                state.staff_gate(),
             ));
             let tasks = vec![
                 mock.abort_handle(),
@@ -3577,6 +3632,7 @@ mod tests {
                 tasks,
                 started,
                 users,
+                account_hits,
             }
         }
 
@@ -3948,6 +4004,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(frame.clone()),
+            false,
         )
         .await;
         let previous_id = frame.allocate_local_id();
@@ -4093,6 +4150,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
+            false,
         )
         .await;
         // The values `serve` installs from Regions.ini.
@@ -4180,6 +4238,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
+            false,
         )
         .await;
         let first = harness.admit(false, false).await;
@@ -4262,6 +4321,57 @@ mod tests {
         );
     }
 
+    /// The attach path wires the GodController's initial viewer-god flag end
+    /// to end: `serve_agent` fetches the account level for the grid-god
+    /// candidate — the fixture agent is the estate owner here, as C# fetches
+    /// the account for every presence (`ScenePresence.cs` 1208–1218) and
+    /// applies the level to every agent (`GodController.cs` 138) —
+    /// `viewer_ui_god` fills the flag, and the frame's link carries it for
+    /// the hide checks. A replacement attach for the same agent then reads
+    /// the cached level: the account service saw one fetch.
+    #[tokio::test]
+    async fn the_attach_path_fetches_and_caches_the_viewer_god_level() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_god_account(Some(Arc::clone(&frame))).await;
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let old = open(&harness, first).await;
+        wait_packet(&old, RegionHandshake::ID).await;
+        movement(&old, first, 2).await;
+        wait_arrival(&old).await;
+        assert_eq!(
+            scene_until(&frame, |f| f.viewer_god(agent).unwrap(), Option::is_some).await,
+            Some(true),
+            "a grid-god estate owner keeps the viewer-god flag on the link"
+        );
+        assert_eq!(
+            harness
+                .account_hits
+                .load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "the first attach fetched the account level once"
+        );
+        // The replacement re-runs the same attach steps for the same agent.
+        let second = harness.admit(true, false).await;
+        wait_packet(&old, DisableSimulator::ID).await;
+        let socket = open(&harness, second).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, second, 2).await;
+        wait_arrival(&socket).await;
+        assert_eq!(
+            scene_until(&frame, |f| f.viewer_god(agent).unwrap(), Option::is_some).await,
+            Some(true)
+        );
+        assert_eq!(
+            harness
+                .account_hits
+                .load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "the second attach read the cached level"
+        );
+        harness.finish().await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_replaced_login_removes_the_old_presence_before_the_new_one_posts() {
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
@@ -4272,6 +4382,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
+            false,
         )
         .await;
         let first = harness.admit(false, false).await;
@@ -4431,6 +4542,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
+            false,
         )
         .await;
         let first = harness.admit(false, false).await;
@@ -5548,6 +5660,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5630,6 +5743,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5761,6 +5875,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5906,6 +6021,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5989,6 +6105,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -6150,6 +6267,7 @@ mod tests {
                         }),
                         teleport_flags: 1 << 7,
                         rights: ferroan_scene::DeleteRights::default(),
+                        viewer_god: false,
                     },
                 )
                 .unwrap()
@@ -6351,6 +6469,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -6507,6 +6626,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         let watcher = Uuid::from_u128(91);
         let watcher_link = ferroan_scene::ViewerLink {
@@ -6516,6 +6636,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -6664,6 +6785,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()

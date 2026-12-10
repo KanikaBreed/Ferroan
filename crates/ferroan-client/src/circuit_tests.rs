@@ -877,6 +877,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
         }),
         teleport_flags: 1 << 7,
         rights: ferroan_scene::DeleteRights::default(),
+        viewer_god: false,
     };
     let local_id = frame
         .attach(expect.agent_id, link)
