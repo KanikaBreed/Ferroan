@@ -32,14 +32,16 @@ own summary:
 
 ```
 86 readings from 45 logs
-  199 candidate lines committed, 86 parsed, 113 dropped: 0 not three tab-separated fields,
-  113 not a reading of this array, 0 not of 34000 entries
+  199 candidate lines committed, 86 parsed, 113 dropped: 0 not three tab-separated fields, 113 not a reading of this array, 0 not of 34000 entries
   fixed (69): widest 60.0192 from .scratch/r7/c12-seed-release.log
   scan  (17): lowest 637.1509 from .scratch/k32-final-walks.log
   geometric mean of the two extremes: 195.5538 -> bound 195
   widest fixed under bound: 3.25x
   lowest scan over bound:   3.27x
 ```
+
+The block is the test's own output verbatim, including the one long line the
+drop breakdown prints.
 
 and asserts that the bound it derived is `SEED_READ_RATIO`. The test is the
 derivation and not a copy of its answer, so the constant cannot drift away from
