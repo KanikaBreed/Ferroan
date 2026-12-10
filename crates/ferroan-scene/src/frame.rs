@@ -568,6 +568,15 @@ pub struct ViewerLink {
     /// attach. `is_god` and `friend_roots` stay unset in production, as in
     /// Pin8: god mode is not granted, and the friend path is dead through TB96.
     pub rights: DeleteRights,
+    /// `ScenePresence.IsViewerUIGod`, the viewer's parcel-hide exception
+    /// (`GodController.cs` 129): the region sets it at attach from the
+    /// controller's initial `viewergodlevel`, which `automatic_gods` without
+    /// `implicit_gods` fills with the rights level. A viewer marked here is
+    /// never hidden from, and a subject marked here crosses a border without
+    /// losing the avatars on its parcels. The runtime viewer toggle
+    /// (`RequestGodlikePowers`), the child `GodData` sync and `IsGod` itself
+    /// are not ported on this row; they stay with a GodController row.
+    pub viewer_god: bool,
 }
 
 /// God, group powers and friend modify grants for `CanDeleteObject`.
@@ -661,6 +670,10 @@ enum Request {
     Read {
         agent: Uuid,
         reply: oneshot::Sender<Option<Presence>>,
+    },
+    ViewerGod {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<bool>>,
     },
     Motion {
         agent: Uuid,
@@ -2433,6 +2446,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `ScenePresence.IsViewerUIGod` as the attach path stored it on the
+    /// viewer's link; the frame's hide checks read the same flag
+    /// (`viewer_is_god`). `None` when no viewer carries that agent. This
+    /// does not take an inbound slot.
+    pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerGod { agent, reply })?;
+        Ok(answer)
+    }
+
     pub fn frames(&self) -> Result<Pending<u64>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Frames { reply })?;
@@ -2764,6 +2787,14 @@ fn answer(
         }
         Request::Read { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.pose));
+        }
+        Request::ViewerGod { agent, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| viewer.link.viewer_god),
+            );
         }
         Request::Motion { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.body.view()));
@@ -4000,8 +4031,12 @@ fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
 /// does not touch the actor (a name or a description,
 /// `SceneObjectPart.cs` 1152–1157) leaves a falling body where it has
 /// fallen. A root whose parts changed only friction or restitution gives the
-/// bodies the new material in place (`JoltPrim.cs` 1382–1432). Any other
-/// changed root loses the bodies it had and gets the ones its parts make now.
+/// bodies the new material in place (`JoltPrim.cs` 1382–1432). A root whose
+/// parts changed only their size or shape re-cooks them where they are
+/// (`JoltPrim.cs` 1141–1168): a lone part keeps its body and its handle, a
+/// welded part keeps its place in its root's compound, and the old shape's
+/// contacts go with the swap. Any other changed root loses the bodies it had
+/// and gets the ones its parts make now.
 fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let roots = if all {
         scene.objects.physics_roots()
@@ -4014,6 +4049,7 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let mut remove = Vec::new();
     let mut place = Vec::new();
     let mut materials = Vec::new();
+    let mut recook = Vec::new();
     for root in roots {
         let prims = scene.objects.physics_prims(root);
         if let Some(old) = scene.physics_placed.remove(&root) {
@@ -4031,6 +4067,22 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
                 scene.physics_placed.insert(root, prims);
                 continue;
             }
+            if shape_only(&old, &prims) {
+                // `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168) re-cook
+                // the part where it is: a lone part keeps its body and its
+                // handle, and a welded part keeps its place in its root's
+                // compound, whose rebuild replaces the root's body. The old
+                // shape's contacts go with the swap, so what the old geometry
+                // was touching is reported no more.
+                recook.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was.shape != now.shape)
+                        .map(|(_, now)| *now),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
             remove.extend(old.iter().map(|prim| prim.local));
         }
         if !prims.is_empty() {
@@ -4042,6 +4094,22 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
         && let Err(error) = physics.set_scene_prim_materials(materials)
     {
         log::error!("ferroan-scene: physics materials: {error}");
+    }
+    if !recook.is_empty() {
+        // The re-cook's own count is the readout for a part the guard refused:
+        // `JoltPrim.Size` returns before the assignment, so that part keeps the
+        // geometry the worker placed it with while `physics_placed` above already
+        // carries the new shape. The warning is what the placement below makes for
+        // the same shortfall, so a refused re-cook is not silent.
+        let wanted = recook.len();
+        match physics.recook_scene_prims(recook) {
+            Ok(applied) if applied < wanted => log::warn!(
+                "ferroan-scene: {applied} of {wanted} prims re-cooked in place; \
+                 the rest keep the geometry the physics scene placed them with"
+            ),
+            Ok(_) => {}
+            Err(error) => log::error!("ferroan-scene: physics re-cook: {error}"),
+        }
     }
     if remove.is_empty() && place.is_empty() {
         return;
@@ -4065,6 +4133,26 @@ fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
                 restitution: now.restitution,
                 ..*was
             } == *now
+        })
+}
+
+/// Whether `now` is `was` with the same parts in the same order, every part
+/// carrying the same pose, flags, material and dynamics, and at least one
+/// part's shape changed: its size or its profile, which is what
+/// `JoltPrim.Size` and `JoltPrim.Shape` (`JoltPrim.cs` 1141–1168) set. Such a
+/// root re-cooks where it is instead of losing the bodies it has.
+fn shape_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
+    was.len() == now.len()
+        && now.iter().any(|now| {
+            was.iter()
+                .any(|was| was.local == now.local && was.shape != now.shape)
+        })
+        && was.iter().zip(now).all(|(was, now)| {
+            was.local == now.local
+                && ferroan_physics::ScenePrim {
+                    shape: now.shape,
+                    ..*was
+                } == *now
         })
 }
 
@@ -4826,9 +4914,20 @@ impl Scene {
         }
     }
 
-    /// `ParcelHideThisAvatar`: the hide bit stored with the subject's parcel,
-    /// and the viewer's parcel id differs. The subject's own viewer shares
-    /// the id. `IsViewerUIGod` is not stored; a viewer here is not one.
+    /// `ScenePresence.IsViewerUIGod` for the hide checks. The flag lives on
+    /// the viewer's link, set at attach from the GodController's initial
+    /// `viewergodlevel`; an agent without a link is not one.
+    fn viewer_is_god(&self, agent: Uuid) -> bool {
+        self.viewers
+            .get(&agent)
+            .is_some_and(|viewer| viewer.link.viewer_god)
+    }
+
+    /// `ParcelHideThisAvatar` with the viewer's god exception: the hide bit
+    /// stored with the subject's parcel, the viewer's parcel id differs, and
+    /// the viewer is not `IsViewerUIGod` (`ScenePresence.cs` 2522 and the
+    /// other hide checks). The subject's own viewer shares the id. The
+    /// subject's own god flag does not lift this: C# reads the receiver's.
     fn hides_from(&self, subject: Uuid, viewer: Uuid) -> bool {
         if subject == viewer {
             return false;
@@ -4842,6 +4941,9 @@ impl Scene {
         let Some(parcel_id) = subject_avatar.parcel else {
             return false;
         };
+        if self.viewer_is_god(viewer) {
+            return false;
+        }
         self.presences.get(&viewer).and_then(|avatar| avatar.parcel) != Some(parcel_id)
     }
 
@@ -4888,8 +4990,10 @@ impl Scene {
 
     /// `ParcelCrossCheck` for a parcel id that changed (`ScenePresence.cs`
     /// 7455–7570). `check` is false: this is a crossing, not a flag edit.
-    /// `IsViewerUIGod` is not stored, so each god test takes the other
-    /// branch. A child subject returns. `viewsToSendme` skips a child.
+    /// The god tests read `IsViewerUIGod`: a viewer marked as a god is not
+    /// killed on the crossing, and a god subject keeps the avatars on its
+    /// parcels and is shown to everyone it passes. A child subject returns.
+    /// `viewsToSendme` skips a child.
     fn parcel_cross_check(
         &self,
         subject: Uuid,
@@ -4925,13 +5029,18 @@ impl Scene {
         let mut kills_me = Vec::new();
         let mut views_to = Vec::new();
         let mut views_me = Vec::new();
+        let subject_god = self.viewer_is_god(subject);
         let previous_known = previous_hide && !previous.is_nil();
         if current_hide {
             if previous_known {
                 for (agent, parcel, child) in &others {
                     if *parcel == Some(previous) {
-                        kills_to.push(*agent);
-                        kills_me.push((*agent, *child));
+                        if !self.viewer_is_god(*agent) {
+                            kills_to.push(*agent);
+                        }
+                        if !subject_god {
+                            kills_me.push((*agent, *child));
+                        }
                     }
                     if *parcel == Some(current) {
                         views_to.push(*agent);
@@ -4940,7 +5049,7 @@ impl Scene {
                 }
             } else {
                 for (agent, parcel, child) in &others {
-                    if *parcel != Some(current) {
+                    if !self.viewer_is_god(*agent) && *parcel != Some(current) {
                         kills_to.push(*agent);
                     } else {
                         views_me.push((*agent, *child));
@@ -4949,7 +5058,7 @@ impl Scene {
             }
         } else if previous_known {
             for (agent, parcel, child) in &others {
-                if *parcel == Some(previous) {
+                if !subject_god && *parcel == Some(previous) {
                     kills_me.push((*agent, *child));
                 } else {
                     views_to.push(*agent);
@@ -4974,14 +5083,15 @@ impl Scene {
         }
     }
 
-    /// `HasMovedAway(true)` (`ScenePresence.cs` 7580–7595): when the leaver's
+    /// `HasMovedAway(true)` (`ScenePresence.cs` 7586–7605): when the leaver's
     /// parcel hides, every other root on that parcel is killed on the
-    /// leaver's viewer. No god is stored, so the god return is not taken.
+    /// leaver's viewer. A god leaver returns first (`IsViewerUIGod`), so it
+    /// keeps the avatars on its parcels.
     fn kill_same_parcel_on_leaver(&self, leaver: Uuid) {
         let Some(avatar) = self.presences.get(&leaver) else {
             return;
         };
-        if !avatar.parcel_hide {
+        if !avatar.parcel_hide || self.viewer_is_god(leaver) {
             return;
         }
         let Some(parcel) = avatar.parcel else {
@@ -6683,6 +6793,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
+            viewer_god: false,
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -8212,6 +8323,349 @@ mod tests {
         assert_eq!(top.id, root);
     }
 
+    /// Q137: the frame's routing decision. `sync_prim_bodies` compares each root
+    /// against the parts it placed last and sends a root whose parts changed only
+    /// their size or shape to `Physics::recook_scene_prims`, so the body the worker
+    /// holds is not lost (`JoltPrim.Size` and `Shape` 1141–1168, `Rebuild`
+    /// 960–984). `shape_only` is that comparison, and a part's own shape is the one
+    /// field a re-cook may change: a pose, a material, a parent or a part count
+    /// takes the remove-and-place path, where the body is new anyway.
+    #[test]
+    fn only_a_shape_change_is_the_one_the_worker_recooks() {
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let root = scene.objects.physics_roots()[0];
+        let was = scene.objects.physics_prims(root);
+        assert_eq!(was.len(), 1, "the group is one part");
+
+        // The same part at the same pose and the same material with a different
+        // shape: the size a resize leaves behind.
+        let mut now = was.clone();
+        now[0].shape = ferroan_physics::ScenePrimShape::Bounds {
+            half: [0.5, 0.5, 0.25],
+        };
+        assert!(
+            super::shape_only(&was, &now),
+            "a size change is not a re-cook"
+        );
+
+        // Nothing changed is not a re-cook either.
+        assert!(
+            !super::shape_only(&was, &was),
+            "an unchanged part is not a re-cook"
+        );
+
+        // A pose, a material, a parent and a part count all take the
+        // remove-and-place path instead.
+        let mut moved = was.clone();
+        moved[0].position = [129.5, 64.5, 40.0];
+        assert!(!super::shape_only(&was, &moved), "a move is shape-only");
+        let mut rubbed = was.clone();
+        rubbed[0].friction = 0.9;
+        assert!(
+            !super::shape_only(&was, &rubbed),
+            "a material is shape-only"
+        );
+        let mut parented = was.clone();
+        parented[0].link_root = root + 1;
+        assert!(
+            !super::shape_only(&was, &parented),
+            "a parent is shape-only"
+        );
+        let mut dropped = was.clone();
+        dropped.pop();
+        assert!(
+            !super::shape_only(&was, &dropped),
+            "a lost part is shape-only"
+        );
+
+        // A pose and a shape together is not shape-only: the body would be
+        // replaced, and a re-cook would keep the pose the part was placed at.
+        let mut both = now;
+        both[0].position = [129.5, 64.5, 40.0];
+        assert!(
+            !super::shape_only(&was, &both),
+            "a move and a resize are shape-only"
+        );
+    }
+
+    /// Q137: the frame's re-cook branch, driven from the wire rather than from
+    /// the predicate. A viewer's `MultipleObjectUpdate` scale block reaches
+    /// `StoredObjects::apply_change` — `ClientChangeObject` and `doChangeObject`,
+    /// the one caller `HandleMultipleObjUpdate` has — which stamps the root
+    /// physics-dirty (`stamp_changed`), and the next hand-off compares it against
+    /// the parts the worker holds and, only their size having changed, sends it to
+    /// `Physics::recook_scene_prims` instead of removing the bodies and placing
+    /// new ones.
+    ///
+    /// The observation is the box's own, on the Q156 drop twelve heartbeats into
+    /// its fall: the fixture's `restore` ray, horizontal at the restore height,
+    /// misses while the body is where the fall left it, and the fixture's `top`
+    /// ray meets the top face. A re-cook keeps the body, its transform and its
+    /// handle and swaps the smaller shape onto it, so the top face drops by the
+    /// quarter metre the halved Z takes off and `restore` still misses. A remove
+    /// and a place would put a new body back at the pose the stored part still
+    /// carries — the restore height, because the scene never learns the body
+    /// fell — and `restore` would hit. The last edit is a position block, which is
+    /// not shape-only and does take the remove-and-place path, so the same ray
+    /// that missed above hits after it.
+    ///
+    /// The rays witness the transform's coarse side, and every recorded re-cook
+    /// case is static — `resize-cells.txt` reads back a velocity the recording
+    /// never changes — so the motion half of the promise needs this test's own
+    /// moving body. It is given a pure yaw spin about the vertical axis the
+    /// `top` ray runs down, which leaves every ray's geometry untouched, and
+    /// the actor readout — `scene_prim_state`, the pin's `JoltPrim` getters at
+    /// 1046–1075, 1571–1573 and 1594–1596 — requires the pose, the velocity
+    /// and the spin to be the same words they were before the edit. One more
+    /// heartbeat then has to find the body still falling from the pose the
+    /// resize left with the velocity it carried before: a re-cook that reset
+    /// the linear velocity, put the body into its hold or zeroed the saved
+    /// angular motion would stop that fall or change those words.
+    #[test]
+    fn a_scale_edit_recooks_the_body_the_fall_left() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+
+        // The resize recording's filter, with the terrain out of it, so a ray
+        // answers on the box and not on the ground under it.
+        let resize = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let filter: u32 = resize
+            .lines()
+            .find_map(|line| line.strip_prefix("filter "))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the resize recording carries its filter");
+        // `ray <name> origin <x y z> dir <x y z> len <d>`: the origin is words
+        // 3 to 5, the direction 7 to 9 and the length word 11.
+        let cast = |name: &str| {
+            let words: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bit = |at: usize| f32::from_bits(u32::from_str_radix(words[at], 16).unwrap());
+            physics
+                .scene_rays(
+                    [bit(3), bit(4), bit(5)],
+                    [bit(7), bit(8), bit(9)],
+                    bit(11),
+                    filter,
+                    4,
+                )
+                .expect("the closest-hit query")
+        };
+
+        // The body is where the fall left it.
+        assert!(
+            cast("restore").is_empty(),
+            "the box never left its restore height"
+        );
+        let before = cast("top");
+        assert_eq!(before.len(), 1, "the fixture's top ray meets one body");
+
+        // The body is twelve heartbeats into a fall the fixture's own rays pin
+        // to Pin9's trajectory, carrying that fall's speed. Give it the spin a
+        // re-cook must not lose — pure yaw about the vertical axis the `top`
+        // ray runs down, so the ray's geometry is untouched — and read the
+        // actor's state before the edit: the velocity it carries into the
+        // re-cook is the fall's speed, and the spin is the one just set.
+        let local = scene.objects.physics_prims(root)[0].local;
+        assert!(
+            physics
+                .set_scene_prim_angular(local, [0.0, 0.0, 2.0])
+                .expect("the spin setter answers"),
+            "the worker does not hold the part the spin was set on"
+        );
+        let carried = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the falling box");
+        assert!(
+            carried.velocity[2] < -1.0,
+            "the box was not falling into the re-cook: {:?}",
+            carried.velocity
+        );
+        assert_eq!(
+            carried.angular,
+            [0.0, 0.0, 2.0],
+            "the spin did not reach the body the fall is in"
+        );
+
+        // `ObjectChangeType.Scale`: the twelve bytes of `Vector3` a viewer sends,
+        // the box half as tall and untouched in X and Y.
+        let mut block = Vec::new();
+        for axis in [1.0f32, 1.0, 0.5] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        let decision = crate::object_change::EditDecision {
+            can_edit: true,
+            can_move: true,
+            can_entry: true,
+        };
+        let change = crate::object_change::decode(4, &block).expect("a scale block");
+        assert!(
+            scene.objects.apply_change(root, change, decision).changed,
+            "the scale block was not applied"
+        );
+
+        // The hand-off re-cooks: the body keeps its handle and its transform,
+        // and the shape swapped onto it is the smaller one.
+        sync_prim_bodies(&physics, &mut scene, false);
+        let after = cast("top");
+        assert_eq!(after.len(), 1, "the resized body is gone");
+        assert_eq!(
+            after[0].body, before[0].body,
+            "the re-cook replaced the body"
+        );
+        // The block scales the one-metre box `box_group` places by 0.5 in z
+        // and leaves x and y: the top face sits half a metre above the centre
+        // before the edit and a quarter of a metre above it after, and no
+        // heartbeat steps between the two casts, so the face drops the quarter
+        // metre the block asked for and does not merely drop. A re-cook that
+        // shrank the body by another amount, scaled an axis the block left at
+        // 1, or moved the body down without shrinking it passes nothing here.
+        let shrink = before[0].point[2] - after[0].point[2];
+        assert!(
+            (shrink - 0.25).abs() < 1e-4,
+            "the resize moved the top face down {shrink:.6} m, not the quarter metre the scale block asked for: {:?} then {:?}",
+            before[0].point,
+            after[0].point
+        );
+        assert!(
+            cast("restore").is_empty(),
+            "the body was placed again at its restore height"
+        );
+
+        // The re-cook's promise is that the body keeps its transform and its
+        // motion, and the actor readout answers it word for word: the pose,
+        // the velocity and the spin are the same words they were before the
+        // edit. `Rebuild` swaps the shape with `recomputeMass: false`
+        // (`JoltPrim.cs` 960–984), and Jolt's `SetShape` touches neither the
+        // translation, which only a shape's centre-of-mass shift would move,
+        // nor any of the motion state; the mass is the one thing the swap
+        // changes, and the lone test in `native.rs` witnesses that.
+        let recooked = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the resized box");
+        assert_eq!(
+            recooked.position, carried.position,
+            "the re-cook moved the body"
+        );
+        assert_eq!(
+            recooked.velocity, carried.velocity,
+            "the re-cook changed the velocity the fall gave the body"
+        );
+        assert_eq!(
+            recooked.angular, carried.angular,
+            "the re-cook changed the body's saved spin"
+        );
+
+        // One more heartbeat, and the body is still falling from the pose the
+        // resize left with the velocity it carried before. The drop is the
+        // carried speed times the step, bracketed wide of the gravity Jolt
+        // adds between the two reads — a few percent of a step about a metre
+        // long — and narrow of the zero a reset velocity leaves, the half a
+        // halved one leaves, and the stopped fall a body put into its hold
+        // would leave. The fixture's top ray sees the same fall.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let stepped = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the stepped box");
+        let drop = recooked.position[2] - stepped.position[2];
+        assert!(
+            stepped.velocity[2] < 0.0,
+            "the body was no longer falling after the step: {:?}",
+            stepped.velocity
+        );
+        // The step adds the gravity the fall carries — the velocity is strictly
+        // faster down than the one the re-cook preserved — so a body put into
+        // a hold that drifts at its old speed without accelerating fails here
+        // too, and not only the ones a zeroing leaves.
+        assert!(
+            stepped.velocity[2] < carried.velocity[2],
+            "the step did not add gravity to the preserved velocity: {:?} then {:?}",
+            carried.velocity,
+            stepped.velocity
+        );
+        let step_metres = carried.velocity[2].abs() / 11.0;
+        assert!(
+            drop > 0.75 * step_metres && drop < 1.5 * step_metres + 0.1,
+            "the body did not fall the distance its carried velocity covers in one step: {drop} m against {} m/s carried",
+            carried.velocity[2].abs()
+        );
+        let moved = cast("top");
+        assert_eq!(moved.len(), 1, "the resized body left the top ray");
+        assert_eq!(moved[0].body, after[0].body, "the step replaced the body");
+        assert!(
+            moved[0].point[2] < after[0].point[2],
+            "the top ray did not see the body fall past the resize: {:?} then {:?}",
+            after[0].point,
+            moved[0].point
+        );
+
+        // A position block is not shape-only, so the same hand-off removes the
+        // body and places a new one where the stored part now is — the restore
+        // height, a metre east of where it was placed — and the ray that missed
+        // above hits it. The block has to move the root: the scene still holds
+        // it at the position it was placed at, because the scene never learns
+        // the body fell, so a block naming that position again would leave the
+        // parts unchanged and the hand-off would do nothing at all.
+        let mut block = Vec::new();
+        for axis in [129.5f32, 64.5, 40.0] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        let change = crate::object_change::decode(1, &block).expect("a position block");
+        assert!(
+            scene.objects.apply_change(root, change, decision).changed,
+            "the position block was not applied"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert_eq!(
+            cast("restore").len(),
+            1,
+            "the remove-and-place path did not put the body back"
+        );
+    }
+
     /// Q77 review: a successful crossing must release the crossed linkset's
     /// physics bodies too. C#'s silent `DeleteSceneObject`
     /// (`EntityTransferModule.cs` 2978–2988 at Pin9) closes the group, and
@@ -8391,6 +8845,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
+            viewer_god: false,
         };
         let local_id = frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         (local_id, feed, seeds)
@@ -8920,11 +9375,30 @@ mod tests {
         open_viewer_flags(scene, agent, open, 1 << 7)
     }
 
+    /// A viewer attached with `IsViewerUIGod`: the parcel-hide exception.
+    fn open_viewer_god(
+        scene: &mut Scene,
+        agent: Uuid,
+        open: bool,
+    ) -> (Arc<ViewerFeed>, Arc<AtomicBool>) {
+        open_viewer_god_flags(scene, agent, open, 1 << 7, true)
+    }
+
     fn open_viewer_flags(
         scene: &mut Scene,
         agent: Uuid,
         open: bool,
         teleport_flags: u32,
+    ) -> (Arc<ViewerFeed>, Arc<AtomicBool>) {
+        open_viewer_god_flags(scene, agent, open, teleport_flags, false)
+    }
+
+    fn open_viewer_god_flags(
+        scene: &mut Scene,
+        agent: Uuid,
+        open: bool,
+        teleport_flags: u32,
+        god: bool,
     ) -> (Arc<ViewerFeed>, Arc<AtomicBool>) {
         let feed = Arc::new(ViewerFeed::new(scene.board.clone()));
         let circuit_open = Arc::new(AtomicBool::new(open));
@@ -8935,6 +9409,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags,
             rights: DeleteRights::default(),
+            viewer_god: god,
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -10314,6 +10789,198 @@ mod tests {
         assert!(!scene.presences[&leaving].parcel_hide);
     }
 
+    /// The viewer-side `IsViewerUIGod` exception (`ScenePresence.cs` 2522 and
+    /// the other hide checks): a god viewer is sent the hidden avatar's full
+    /// update, appearance and animations instead of a kill, at arrival, in
+    /// `SendInitialData` and in the animation pack. The subject's own god
+    /// flag does not lift the hide: C# reads the receiver's flag.
+    #[tokio::test]
+    async fn a_viewer_god_sees_the_hidden_avatar_and_a_god_subject_stays_hidden() {
+        let parcels = Arc::new(region_parcel_map().await);
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        assert!(parcels.at_metres(128.0, 128.0).unwrap().see_avs);
+        let mut scene = scene_with(&parcels);
+        let god = Uuid::from_u128(90);
+        let plain = Uuid::from_u128(91);
+        let hidden_one = Uuid::from_u128(92);
+        let (god_feed, _) = open_viewer_god(&mut scene, god, true);
+        let (plain_feed, _) = open_viewer(&mut scene, plain, true);
+        // The subject is a god too: its own flag must not lift the hide.
+        let (hidden_feed, _) = open_viewer_god(&mut scene, hidden_one, true);
+        arrive_in(&mut scene, hidden_one, [10.0, 2.0, 25.0]);
+        let hidden_local = scene.viewers[&hidden_one].local_id;
+        // Arrival: the god viewer is shown the avatar, the plain one killed.
+        assert_eq!(
+            packet_kinds(&god_feed),
+            [
+                ('F', hidden_one.as_u128()),
+                ('A', hidden_one.as_u128()),
+                ('M', hidden_one.as_u128())
+            ]
+        );
+        assert_eq!(
+            packet_kinds(&plain_feed),
+            [('F', hidden_one.as_u128()), ('K', u128::from(hidden_local))]
+        );
+        let _ = god_feed.take_avatar_packets(usize::MAX);
+        let _ = plain_feed.take_avatar_packets(usize::MAX);
+        let _ = hidden_feed.take_avatar_packets(usize::MAX);
+        // `SendInitialData` for the god viewer: the same show, no kill.
+        scene.send_initial_data(god);
+        assert_eq!(
+            packet_kinds(&god_feed),
+            [
+                ('F', hidden_one.as_u128()),
+                ('A', hidden_one.as_u128()),
+                ('M', hidden_one.as_u128())
+            ]
+        );
+        // The animation pack reaches the god viewer, not the plain one.
+        let dance = Uuid::from_u128(0xda);
+        apply(
+            Inbound::Animations {
+                agent: hidden_one,
+                changes: vec![(dance, true)],
+            },
+            &mut scene,
+        );
+        scene.send_animation_packs();
+        assert_eq!(packet_kinds(&god_feed), [('M', hidden_one.as_u128())]);
+        assert!(packet_kinds(&plain_feed).is_empty());
+        // The hide reads the receiver's flag: the god subject stays hidden
+        // from the plain viewer.
+        assert!(!scene.hides_from(hidden_one, god));
+        assert!(scene.hides_from(hidden_one, plain));
+    }
+
+    /// `ParcelCrossCheck`'s subject god test (`ScenePresence.cs` 7531): a god
+    /// walker leaving a hidden parcel is not killed on the avatar it left,
+    /// and it is shown to the one it passes (`viewsToSendto`). A plain
+    /// walker takes the kill on the avatar it left and sends none.
+    #[tokio::test]
+    async fn a_god_walker_keeps_the_hidden_avatar_and_is_shown_to_the_one_it_leaves() {
+        let parcels = Arc::new(region_parcel_map().await);
+        let hidden = parcels.at_metres(10.0, 2.0).unwrap();
+        let shown = parcels.at_metres(128.0, 128.0).unwrap();
+        assert!(!hidden.see_avs);
+        assert!(shown.see_avs);
+        for god_walker in [true, false] {
+            let mut scene = scene_with(&parcels);
+            let walker = Uuid::from_u128(93);
+            let left_behind = Uuid::from_u128(94);
+            let (walker_feed, _) = if god_walker {
+                open_viewer_god(&mut scene, walker, true)
+            } else {
+                open_viewer(&mut scene, walker, true)
+            };
+            let (left_feed, _) = open_viewer(&mut scene, left_behind, true);
+            arrive_in(&mut scene, walker, [10.0, 2.0, 25.0]);
+            arrive_in(&mut scene, left_behind, [11.0, 2.0, 25.0]);
+            let left_local = scene.viewers[&left_behind].local_id;
+            let _ = walker_feed.take_avatar_packets(usize::MAX);
+            let _ = left_feed.take_avatar_packets(usize::MAX);
+            arm_initial(&mut scene, walker);
+            let _ = walker_feed.take_avatar_packets(usize::MAX);
+            let _ = left_feed.take_avatar_packets(usize::MAX);
+            // Walk off the hidden parcel.
+            scene.presences.get_mut(&walker).unwrap().pose.position = [128.0, 128.0, 25.0];
+            note_parcel_crossings(&mut scene);
+            if god_walker {
+                // The god keeps the avatar it left: no kill reaches it, and
+                // the walker is shown to the one it passed.
+                assert!(packet_kinds(&walker_feed).is_empty());
+                assert_eq!(
+                    packet_kinds(&left_feed),
+                    [
+                        ('F', walker.as_u128()),
+                        ('A', walker.as_u128()),
+                        ('M', walker.as_u128())
+                    ]
+                );
+            } else {
+                // The plain walker loses the avatar it left, and sends none.
+                assert_eq!(packet_kinds(&walker_feed), [('K', u128::from(left_local))]);
+                assert!(packet_kinds(&left_feed).is_empty());
+            }
+        }
+    }
+
+    /// `ParcelCrossCheck`'s viewer god test on a crossing in
+    /// (`ScenePresence.cs` 7482–7489): the plain outside viewer is killed on
+    /// the walker, the god outside viewer is not (`!p.IsViewerUIGod`), and
+    /// the walker sees the god avatar (`viewsToSendme`).
+    #[tokio::test]
+    async fn a_god_outside_viewer_is_not_killed_when_a_walker_crosses_in() {
+        let parcels = Arc::new(region_parcel_map().await);
+        let hidden = parcels.at_metres(10.0, 2.0).unwrap();
+        let shown = parcels.at_metres(128.0, 128.0).unwrap();
+        assert!(!hidden.see_avs);
+        assert!(shown.see_avs);
+        let mut scene = scene_with(&parcels);
+        let walker = Uuid::from_u128(95);
+        let god_out = Uuid::from_u128(96);
+        let plain_out = Uuid::from_u128(97);
+        let (walker_feed, _) = open_viewer(&mut scene, walker, true);
+        let (god_feed, _) = open_viewer_god(&mut scene, god_out, true);
+        let (plain_feed, _) = open_viewer(&mut scene, plain_out, true);
+        // All three stand on the visible parcel; the walker crosses in.
+        arrive_in(&mut scene, walker, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, god_out, [130.0, 128.0, 25.0]);
+        arrive_in(&mut scene, plain_out, [132.0, 128.0, 25.0]);
+        let walker_local = scene.viewers[&walker].local_id;
+        let _ = walker_feed.take_avatar_packets(usize::MAX);
+        let _ = god_feed.take_avatar_packets(usize::MAX);
+        let _ = plain_feed.take_avatar_packets(usize::MAX);
+        arm_initial(&mut scene, walker);
+        let _ = walker_feed.take_avatar_packets(usize::MAX);
+        let _ = god_feed.take_avatar_packets(usize::MAX);
+        let _ = plain_feed.take_avatar_packets(usize::MAX);
+        // Walk onto the hidden parcel.
+        scene.presences.get_mut(&walker).unwrap().pose.position = [10.0, 2.0, 25.0];
+        note_parcel_crossings(&mut scene);
+        assert_eq!(packet_kinds(&plain_feed), [('K', u128::from(walker_local))]);
+        assert!(packet_kinds(&god_feed).is_empty());
+        assert_eq!(
+            packet_kinds(&walker_feed),
+            [
+                ('F', god_out.as_u128()),
+                ('A', god_out.as_u128()),
+                ('M', god_out.as_u128())
+            ]
+        );
+    }
+
+    /// `HasMovedAway(true)` (`ScenePresence.cs` 7592): a god leaver returns
+    /// before the same-parcel kills, so it keeps the avatars on its hidden
+    /// parcel. A plain leaver is killed on them.
+    #[tokio::test]
+    async fn a_god_leaver_keeps_the_avatars_on_its_hidden_parcel() {
+        let parcels = Arc::new(region_parcel_map().await);
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        for god_leaver in [true, false] {
+            let mut scene = scene_with(&parcels);
+            let leaver = Uuid::from_u128(98);
+            let same_parcel = Uuid::from_u128(99);
+            let (leaver_feed, _) = if god_leaver {
+                open_viewer_god(&mut scene, leaver, true)
+            } else {
+                open_viewer(&mut scene, leaver, true)
+            };
+            let (same_feed, _) = open_viewer(&mut scene, same_parcel, true);
+            arrive_in(&mut scene, leaver, [10.0, 2.0, 25.0]);
+            arrive_in(&mut scene, same_parcel, [11.0, 2.0, 25.0]);
+            let same_local = scene.viewers[&same_parcel].local_id;
+            let _ = leaver_feed.take_avatar_packets(usize::MAX);
+            let _ = same_feed.take_avatar_packets(usize::MAX);
+            scene.kill_same_parcel_on_leaver(leaver);
+            if god_leaver {
+                assert!(packet_kinds(&leaver_feed).is_empty());
+            } else {
+                assert_eq!(packet_kinds(&leaver_feed), [('K', u128::from(same_local))]);
+            }
+        }
+    }
+
     /// `HasMovedAway(true)` kills every other root on the leaver's hidden
     /// parcel, on the leaver's viewer. The provisional child flag keeps the
     /// parcel (`EntityTransferModule.cs` 1418). The near hop then clears it,
@@ -11298,6 +11965,7 @@ mod tests {
             look: look_of("closed"),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
+            viewer_god: false,
         };
         frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         feed
