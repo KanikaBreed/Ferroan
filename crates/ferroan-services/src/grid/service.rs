@@ -57,6 +57,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 
+use crate::dotnet::convert_i32;
 use crate::regions::{RegionData, RegionFlag, RegionStore, RegionStoreError};
 
 use super::wire::{
@@ -514,12 +515,16 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
 /// cell is the pin's `KeyNotFoundException` and one that does not convert is
 /// its `FormatException` or `OverflowException`, all of which reach the
 /// handler's catch as the bare failure. D161's folding applies to the store's
-/// five flag lists, not to these reads.
+/// five flag lists, not to these reads. The conversion runs through
+/// `crate::dotnet::convert_i32`, the probed `Convert.ToInt32`, and not Rust's
+/// `trim().parse()`: `str::trim` strips the Unicode whitespace the parser
+/// refuses and keeps the trailing NUL it accepts, so a migrated row's cell
+/// would read where the pin throws and throw where the pin answers.
 fn row_flags(row: &RegionData, field: &'static str) -> Result<i32, GridServiceError> {
     match row.data().get(field) {
         None => Err(GridServiceError::MissingCell { field }),
         Some(None) => Ok(0),
-        Some(Some(text)) => match text.trim().parse::<i32>() {
+        Some(Some(text)) => match convert_i32(text) {
             Ok(value) => Ok(value),
             Err(_) => Err(GridServiceError::Flags { field }),
         },
@@ -725,6 +730,42 @@ mod tests {
                 .await,
             Err(GridServiceError::MissingCell { field: "flags" })
         ));
+    }
+
+    #[test]
+    fn the_flags_cell_carries_the_probed_conversion_edges() {
+        // Convert.ToInt32's probed edges (dotnet.rs): only the U+0009-U+000D
+        // and U+0020 whitespace, a trailing NUL after the digits converts, and
+        // no thousands separator - where Rust's trim().parse() strips the
+        // Unicode whitespace the parser refuses and keeps the NUL it accepts,
+        // answering the opposite in both directions.
+        let cell = |text: &str| {
+            RegionData::new(
+                Uuid::from_u128(31),
+                Uuid::nil(),
+                "Flags Edge".into(),
+                4352,
+                5376,
+                256,
+                256,
+                data(&[("flags", Some(text))]),
+            )
+        };
+        for accepted in ["4", " 4 ", "+4", "0004", "4\0"] {
+            assert!(
+                matches!(row_flags(&cell(accepted), "flags"), Ok(4)),
+                "{accepted:?}"
+            );
+        }
+        for refused in ["\u{a0}4", "4\0 ", "3000000000", "1,024", "4x", ""] {
+            assert!(
+                matches!(
+                    row_flags(&cell(refused), "flags"),
+                    Err(GridServiceError::Flags { field: "flags" })
+                ),
+                "{refused:?}"
+            );
+        }
     }
 
     #[tokio::test]
