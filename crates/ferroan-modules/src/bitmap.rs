@@ -28,6 +28,18 @@ pub struct Bitmap {
 /// its edge at the same number, so this is not a second bound on the terrain:
 /// it is the bound on the bitmap the renderers allocate, which is the same
 /// square. A wider request is refused before any pixel is allocated.
+///
+/// That square already has a limit id and a readout, and this constant
+/// deliberately has no second one. `terrain.edge` is the same 4096 metres,
+/// listed in `docs/LIMITS.md` and reported by `ferroan_scene`'s `check_edge`,
+/// in `crates/ferroan-scene/src/height.rs` 383-395, with this value as the
+/// configured edge and the side it saw as the observed one. No region can
+/// outrun it: `RegionConfig` refuses a `SizeX` or `SizeY` other than 256, in
+/// `crates/ferroan-region/src/config.rs` 418-423. A row of its own here would
+/// count one bound twice, and the only way to reach this refusal is a caller
+/// that handed `Terrain` an edge the heightmap decoder had already refused.
+/// The refusal is not silent: `TileFailure::Dimensions` carries the width and
+/// the height that were asked for.
 pub const MAX_EDGE: i32 = 4096;
 
 impl Bitmap {
