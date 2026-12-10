@@ -97,9 +97,13 @@ pub struct WindPacket {
 }
 
 /// The marker for a Nini getter throw. The pin's `GetInt`, `GetFloat` and
-/// `GetBoolean` throw on text they cannot read, which leaves the region
-/// without the module (WindModule.cs 439–440); the Ferroan caller turns the
-/// throw into a module that stays inert, with an error line.
+/// `GetBoolean` throw on text they cannot read, and nothing catches it on the
+/// way out, so at the pin the throw ends that region's startup: `WindModule.cs`
+/// 439's own comment reads it as leaving the region without the module, and the
+/// guard below it is what keeps a `[Weather]` value from getting there
+/// (docs/found/Q570.md). The Ferroan caller turns the throw into a module that
+/// stays inert, with an error line — the region starts, the console answers and
+/// the wind is absent, which is hardening and not parity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfigThrow;
 
@@ -361,8 +365,10 @@ pub struct WindModule {
     enabled: bool,
     ready: bool,
     in_update: bool,
-    /// Set when a Nini getter threw during `Initialise`: the pin's module
-    /// loader leaves the region without the module, and this one stays inert.
+    /// Set when a Nini getter threw during `Initialise`. At the pin that throw
+    /// is caught by nothing, so it ends the region's startup; this module stays
+    /// inert instead and the region comes up without its wind
+    /// (docs/found/Q570.md).
     config_failed: bool,
     desired_plugin: String,
     available_plugins: BTreeMap<String, Box<dyn WindModelPlugin>>,
@@ -1127,7 +1133,9 @@ fn create_wind_volumes(config: &Config, clock: Option<ClockMs>) -> WindVolumeSto
 
 /// The `[Weather]` count keys, read the way WindModule.cs 441–452 reads them:
 /// `GetString` plus `int.TryParse` with the integer styles, because Nini's own
-/// `GetInt` would throw and leave the region without a wind module. A value
+/// `GetInt` would throw. The pin's comment at 439 reads that as leaving the
+/// region without a wind module; in fact the throw ends that region's startup,
+/// because nothing catches it on the way out (docs/found/Q570.md). A value
 /// that is not a whole number takes the key's default instead, with a warning.
 fn read_count(config: &Config, key: &str, fallback: i32) -> i32 {
     let Some(text) = config.get("Weather", key) else {
