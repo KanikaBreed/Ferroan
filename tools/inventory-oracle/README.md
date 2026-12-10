@@ -29,3 +29,16 @@ A read returns `{rows:[...], count}` and a write returns the bool the plugin ans
 The two `*_units` and `*_utf8_hex` fields of a store reply are read back from the object the plugin mutated, which is where the pin's length cut is visible before it reaches the database. `cut` runs the pin's own `String.Substring(0, 64)` for a folder name and `Util.TruncateUtf16` for an item name and description, and reports the UTF-8 bytes, because a lone high surrogate a `Substring` cut leaves is stored as U+FFFD (TB82). `gesture-asset-type` reports `(int)AssetType.Gesture` from the pin's own enum.
 
 A field name that is not one of the table's columns makes SQLite refuse the statement, and the program exits 1 with the exception type and message on stderr. The Rust store refuses that name before it builds a statement, and reports it as `StoreError::Field`.
+
+## The `service` mode
+
+The same project and the same artifacts directory also build the `POST /xinventory` suite, a second argument shape on one dll:
+
+```sh
+cargo xtask inventory service-generate   # runs the pin and writes fixtures/inventory/service.json
+cargo xtask inventory service-verify     # runs the pin again and compares the committed fixture
+```
+
+`Service.cs` runs the pin's `XInventoryService` and `XInventoryConnectorPostHandler` on a loopback `BaseHttpServer`, seeds the `XInventoryStore` tables through the plugin's own `StoreFolder` and `StoreItem`, posts every case the dispatcher reaches, and records each reply's status, content type and bytes, the `X-SecondLife-Shard` refusal, and a snapshot of both tables. It compiles the pin's `XInventoryInConnector.cs`, `ServerConnector.cs` and `ControlPlaneAccess.cs` into the oracle project the way `tools/friends-oracle` compiles its handler, because the handlers project itself references DLLs the oracle does not need; nothing from that checkout is copied into this repository. `cargo xtask inventory service-generate` writes the fixture and `service-verify` re-runs the pin and compares the whole file. SQLite reads in a rowid order the seed steps fix, so the comparison canonicalises nothing.
+
+The run starts from the committed `fixtures/db/sqlite/XInventoryStore.db`, which the pin's store does not migrate, so `FERROAN_INVENTORY_SQLITE_DIR` has to name that directory and the program refuses without it. `crates/ferroan-services/tests/inventory_service.rs` replays the same fixture against Ferroan and compares byte for byte; the bounds the pin does not have (`inventory.multi-ids`, `inventory.reply-rows`, `http.query-bytes`) are not fixture steps, because the pin succeeds where Ferroan refuses, and have their own Rust tests.

@@ -1,0 +1,457 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Replay the pinned `POST /xinventory` observations.
+//!
+//! [tools/inventory-oracle](../../../tools/inventory-oracle/README.md) runs the
+//! pin's `XInventoryService` and `XInventoryConnectorPostHandler` on a real
+//! HTTP server over SQLite, the one backend the Q28a store speaks, and records
+//! every reply and both tables. These tests send the same bodies to Ferroan and
+//! compare. Nothing here is a Ferroan round trip: the expected bytes and rows
+//! come from C#.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, header};
+use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
+use ferroan_services::InventoryHttp;
+use serde_json::{Value, json};
+use sqlx::Row;
+use tower::ServiceExt;
+
+fn config(connection: &str) -> Config {
+    let mut config = Config::default();
+    config.set(
+        "InventoryService",
+        "LocalServiceModule",
+        "OpenSim.Services.InventoryService.dll:XInventoryService",
+    );
+    config.set(
+        "InventoryService",
+        "StorageProvider",
+        "OpenSim.Data.SQLite.dll",
+    );
+    config.set("InventoryService", "ConnectionString", connection);
+    config
+}
+
+fn fixture() -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/inventory")
+        .join("service.json");
+    let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["pin"], ferroan_http::REFERENCE_TRANQUILLITY_REVISION);
+    assert_eq!(value["suite"].as_str().unwrap(), "inventory");
+    assert_eq!(value["backend"].as_str().unwrap(), "sqlite");
+    value
+}
+
+/// A fresh copy of the committed schema, the file the oracle seeds and this
+/// replays against, so both sides read the same rows.
+async fn open() -> (InventoryHttp, Pool, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-inventory");
+    let path = dir.path().join("XInventoryStore.db");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/db/sqlite/XInventoryStore.db");
+    std::fs::copy(&source, &path).unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let http = InventoryHttp::open(&config(&connection)).await.unwrap();
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    (http, pool, dir)
+}
+
+#[tokio::test]
+async fn sqlite_inventory_http_matches_the_pin() {
+    let (http, pool, dir) = open().await;
+    replay(&http, &pool, &fixture()).await;
+    // The service opened the pool from configuration; close it before the
+    // guard removes the folder, and fail on a leftover (docs/TESTING.md).
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+/// The fixture's lowercase hex, back to bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("a hex pair")
+        })
+        .collect()
+}
+
+/// Every recorded step, in order: the clears and seeds, then each POST with its
+/// reply, then the snapshot a step recorded. The last comparison is the rows the
+/// whole run leaves behind, which is also the proof that no read wrote.
+async fn replay(http: &InventoryHttp, pool: &Pool, fixture: &Value) {
+    let router = http.clone().into_router();
+    for step in fixture["steps"].as_array().expect("steps") {
+        let label = step["label"].as_str().expect("label");
+        match step["kind"].as_str().expect("kind") {
+            "sql" => {
+                sqlx::query(step["sql"].as_str().expect("sql"))
+                    .execute(pool.sqlite().expect("a SQLite pool"))
+                    .await
+                    .expect("the recorded statement");
+            }
+            "post" => {
+                let mut request = Request::post("/xinventory")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+                if step["shard"].as_bool().expect("shard") {
+                    request = request.header("X-SecondLife-Shard", "fixture");
+                }
+                let response = router
+                    .clone()
+                    .oneshot(
+                        request
+                            .body(Body::from(step["body"].as_str().expect("body").to_owned()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status().as_u16() as u64,
+                    step["status"].as_u64().expect("status"),
+                    "{label}"
+                );
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    step["contentType"].as_str().expect("contentType"),
+                    "{label}"
+                );
+                let body = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+                    .await
+                    .unwrap();
+                // SQLite reads in a fixed order the seed steps fix, so the reply
+                // is compared byte for byte with nothing normalised away.
+                let expected = unhex(step["reply"].as_str().expect("reply"));
+                assert_eq!(body, expected, "{label}");
+            }
+            other => panic!("{label}: unknown step kind {other}"),
+        }
+        if let Some(table) = step.get("table") {
+            assert_eq!(snapshot(pool).await, *table, "{label}");
+        }
+    }
+    assert_eq!(
+        snapshot(pool).await,
+        fixture["rows"],
+        "the rows the run leaves behind"
+    );
+}
+
+const FOLDER_SELECT: &str = "select cast(folderName as text) as folderName, cast(type as text) as type, cast(version as text) as version, cast(folderID as text) as folderID, cast(agentID as text) as agentID, cast(parentFolderID as text) as parentFolderID from inventoryfolders order by folderID";
+
+const ITEM_SELECT: &str = "select cast(assetID as text) as assetID, cast(assetType as text) as assetType, cast(inventoryName as text) as inventoryName, cast(inventoryDescription as text) as inventoryDescription, cast(inventoryNextPermissions as text) as inventoryNextPermissions, cast(inventoryCurrentPermissions as text) as inventoryCurrentPermissions, cast(invType as text) as invType, cast(creatorID as text) as creatorID, cast(inventoryBasePermissions as text) as inventoryBasePermissions, cast(inventoryEveryOnePermissions as text) as inventoryEveryOnePermissions, cast(salePrice as text) as salePrice, cast(saleType as text) as saleType, cast(creationDate as text) as creationDate, cast(groupID as text) as groupID, cast(groupOwned as text) as groupOwned, cast(flags as text) as flags, cast(inventoryID as text) as inventoryID, cast(parentFolderID as text) as parentFolderID, cast(avatarID as text) as avatarID, cast(inventoryGroupPermissions as text) as inventoryGroupPermissions, cast(experienceID as text) as experienceID from inventoryitems order by inventoryID";
+
+const FOLDER_COLUMNS: &[&str] = &[
+    "folderName",
+    "type",
+    "version",
+    "folderID",
+    "agentID",
+    "parentFolderID",
+];
+
+const ITEM_COLUMNS: &[&str] = &[
+    "assetID",
+    "assetType",
+    "inventoryName",
+    "inventoryDescription",
+    "inventoryNextPermissions",
+    "inventoryCurrentPermissions",
+    "invType",
+    "creatorID",
+    "inventoryBasePermissions",
+    "inventoryEveryOnePermissions",
+    "salePrice",
+    "saleType",
+    "creationDate",
+    "groupID",
+    "groupOwned",
+    "flags",
+    "inventoryID",
+    "parentFolderID",
+    "avatarID",
+    "inventoryGroupPermissions",
+    "experienceID",
+];
+
+/// Both tables as the oracle reads them: every column cast to text and read
+/// with an `ORDER BY`, a NULL cell as the empty string. The order is the
+/// statement's, not the engine's, so the snapshot is the rows.
+async fn snapshot(pool: &Pool) -> Value {
+    json!({
+        "folders": rows(pool, FOLDER_SELECT, FOLDER_COLUMNS).await,
+        "items": rows(pool, ITEM_SELECT, ITEM_COLUMNS).await,
+    })
+}
+
+async fn rows(pool: &Pool, sql: &str, columns: &[&str]) -> Value {
+    let found = sqlx::query(sql)
+        .fetch_all(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the snapshot");
+    Value::Array(
+        found
+            .iter()
+            .map(|row| {
+                let mut object = serde_json::Map::new();
+                for name in columns {
+                    let text: Option<String> = row.try_get(name).expect("a text column");
+                    object.insert((*name).to_string(), Value::String(text.unwrap_or_default()));
+                }
+                Value::Object(object)
+            })
+            .collect(),
+    )
+}
+
+/// `inventory.multi-ids`: a `COUNT` past the bound is refused before the pin's
+/// `UUID[]` allocation or its zero tail is fetched, and the `ITEMS` list of
+/// `GETMULTIPLEITEMS` past the same bound is refused too. The pin caps neither:
+/// it allocates `COUNT` uuids and runs `COUNT` reads, or one read per id. The
+/// refusal is the Failure document and the readout names the bound.
+#[tokio::test]
+async fn a_multi_id_read_past_the_bound_is_refused() {
+    let (http, pool, dir) = open().await;
+    let principal = "11111111-1111-4111-8111-111111111111";
+    let root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    seed_folder(&pool, root, "My Inventory", 8, 1, principal).await;
+    let router = http.clone().into_router();
+    // COUNT one past the bound, with a folder that would otherwise answer.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL={principal}&FOLDERS={root}&COUNT={}",
+                    ferroan_services::inventory::MAX_MULTI_IDS + 1
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        ferroan_services::inventory::FAILURE_XML,
+        "the COUNT bound answers the Failure document"
+    );
+    // The same bound on the `ITEMS` list, which has no COUNT: one id past it.
+    let ids = (0..=ferroan_services::inventory::MAX_MULTI_IDS)
+        .map(|index| format!("11111111-2222-4222-8222-22222222{index:04x}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let response = router
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=GETMULTIPLEITEMS&PRINCIPAL={principal}&ITEMS={ids}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        ferroan_services::inventory::FAILURE_XML,
+        "the ITEMS bound answers the Failure document"
+    );
+    assert!(
+        refused(ferroan_diag::INVENTORY_MULTI_IDS),
+        "inventory.multi-ids reported the refusal"
+    );
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+/// `inventory.reply-rows`: a reply carrying more rows than one store read may
+/// keep is refused, where the pin would build it. Two folders of 60,000 items
+/// each stay under the per-read `inventory.rows` bound and pass its sum, so
+/// removing the reply bound leaves this test red on the document and the
+/// readout. The rows are seeded with one statement, as the bound is about the
+/// reply and not about the seed.
+#[tokio::test]
+async fn a_reply_past_the_row_bound_is_refused() {
+    let (http, pool, dir) = open().await;
+    let principal = "11111111-1111-4111-8111-111111111111";
+    let first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    let second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    seed_folder(&pool, first, "First", 8, 1, principal).await;
+    seed_folder(&pool, second, "Second", 8, 1, principal).await;
+    // 60,000 items in each folder: under the 100,000 a single read keeps, and
+    // over the 100,000 rows one reply may carry once both are read. One
+    // statement, distinct ids across both folders, so the primary key holds.
+    sqlx::query(
+        "with recursive numbered(n) as (
+             select 1 union all select n + 1 from numbered where n < 120000
+         )
+         insert into inventoryitems (assetID, assetType, inventoryName, inventoryDescription,
+             inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID,
+             inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType,
+             creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID,
+             inventoryGroupPermissions, experienceID)
+         select '2a4880b6-b7a3-690a-2049-bfbe38eafb9f', 1, 'bulk', '', 0, 0, 0,
+             '2a4880b6-b7a3-690a-2049-bfbe38eafb9f', 0, 0, 0, 0, 1700000000,
+             '00000000-0000-0000-0000-000000000000', 0, 0,
+             printf('11111111-2222-4222-8222-%012d', n),
+             case when n <= 60000 then ? else ? end,
+             ?, 0, '00000000-0000-0000-0000-000000000000'
+         from numbered",
+    )
+    .bind(first)
+    .bind(second)
+    .bind(principal)
+    .execute(pool.sqlite().expect("a SQLite pool"))
+    .await
+    .unwrap();
+    let router = http.clone().into_router();
+    let response = router
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL={principal}&FOLDERS={first},{second}&COUNT=2"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        ferroan_services::inventory::FAILURE_XML,
+        "the reply-row bound answers the Failure document"
+    );
+    assert!(
+        refused(ferroan_diag::INVENTORY_REPLY_ROWS),
+        "inventory.reply-rows reported the refusal, and not inventory.rows"
+    );
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+/// `http.query-bytes`: a request body past the cap is refused before the
+/// handler reads a field of it. The pin's handler has no cap and answers
+/// Failure for a body it cannot parse, so this bound is Ferroan's own and
+/// `docs/LIMITS.md` lists it.
+#[tokio::test]
+async fn a_body_past_the_query_limit_is_refused() {
+    let (http, pool, dir) = open().await;
+    let closer = http.closer();
+    let body = "x".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
+    let response = http
+        .into_router()
+        .oneshot(Request::post("/xinventory").body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    assert!(
+        refused(ferroan_diag::HTTP_QUERY_BYTES),
+        "http.query-bytes reported the refusal, and the handler did not read the body"
+    );
+    closer.close().await;
+    pool.close().await;
+    dir.assert_removed();
+}
+
+/// `AllowllHTTPRequestIn` in the section, which is where `ServiceAuth.Create`
+/// reads it after `[Network]`: the shard header is served instead of refused.
+/// The fixture's "shard refused" step covers the other answer, the default.
+/// The served document is compared with the same request sent without the
+/// header against this same seeded store, not with a fixture step: the fixture
+/// replies were recorded against its own seed, and a reply from another state
+/// would not be the pin's bytes for this one.
+#[tokio::test]
+async fn a_script_header_is_served_when_the_section_allows_it() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-inventory-shard");
+    let path = dir.path().join("XInventoryStore.db");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/db/sqlite/XInventoryStore.db");
+    std::fs::copy(&source, &path).unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let mut cfg = config(&connection);
+    cfg.set("InventoryService", "AllowllHTTPRequestIn", "true");
+    let http = InventoryHttp::open(&cfg).await.unwrap();
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    let principal = "11111111-1111-4111-8111-111111111111";
+    let root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    seed_folder(&pool, root, "My Inventory", 8, 1, principal).await;
+    let body = format!("METHOD=GETROOTFOLDER&PRINCIPAL={principal}");
+    let plain = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let shard = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/xinventory")
+                .header("X-SecondLife-Shard", "fixture")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 200);
+    assert_eq!(
+        shard.status(),
+        200,
+        "the allowed shard header is served, not refused with 403"
+    );
+    let plain_body = to_bytes(plain.into_body(), 1024).await.unwrap();
+    let shard_body = to_bytes(shard.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        shard_body, plain_body,
+        "the served reply is the document the headerless request got"
+    );
+    assert_ne!(
+        plain_body,
+        ferroan_services::inventory::FAILURE_XML,
+        "the seeded root was served, not a Failure"
+    );
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+/// One folder row, as the fixture's seeds write it.
+async fn seed_folder(pool: &Pool, id: &str, name: &str, kind: i32, version: i32, agent: &str) {
+    sqlx::query(
+        "insert into inventoryfolders (folderName, type, version, folderID, agentID, parentFolderID) values (?, ?, ?, ?, ?, '00000000-0000-0000-0000-000000000000')",
+    )
+    .bind(name)
+    .bind(kind)
+    .bind(version)
+    .bind(id)
+    .bind(agent)
+    .execute(pool.sqlite().expect("a SQLite pool"))
+    .await
+    .unwrap();
+}
+
+/// Whether a limit id reported a refusal through ferroan-diag, the readout
+/// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
+/// each of the ids these tests cross is crossed by exactly one of them, so the
+/// id's presence is that test's own.
+fn refused(id: &str) -> bool {
+    ferroan_diag::metrics().contains(&format!(
+        "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
+    ))
+}

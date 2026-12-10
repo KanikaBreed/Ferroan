@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // One IXInventoryData call against a database Tranquillity already migrated,
-// or one length cut the pinned store code performs. stdout is one JSON object;
-// the connection string stays in the environment. Keys are the XInventoryStore
-// column names, so a reply reads like the row it came from.
+// one length cut the pinned store code performs, or the whole POST /xinventory
+// suite the pinned service and connector handler answer. The store operations
+// write one JSON object to stdout and keep the connection string in the
+// environment; the `service` mode writes the fixture and keys are the
+// XInventoryStore column names, so a reply reads like the row it came from.
 
 using System.Text;
 using System.Text.Json;
@@ -21,9 +23,29 @@ const string Operations = "get-folder|get-folders|get-items|store-folder|store-i
     + "delete-folder|delete-folders|delete-item|delete-items|move-item|move-folder|"
     + "get-active-gestures|get-asset-permissions|gesture-asset-type|cut";
 
+// The suite mode: `service generate|verify <pin> <port> <fixture>`, which runs
+// the pinned XInventoryService and XInventoryConnectorPostHandler on a
+// loopback server and records or checks every reply.
+if (args.Length == 5
+    && args[0] == "service"
+    && args[1] is ("generate" or "verify")
+    && ushort.TryParse(args[3], out var servicePort)
+    && servicePort != 0)
+{
+    try
+    {
+        return InventoryServiceCases.Run(args[1], args[2], servicePort, args[4]);
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 if (args.Length != 1 || !IsOperation(args[0]))
 {
-    Console.Error.WriteLine($"usage: InventoryOracle <{Operations}>");
+    Console.Error.WriteLine($"usage: InventoryOracle <{Operations}>|service generate|verify <pin> <port> <fixture>");
     return 2;
 }
 
