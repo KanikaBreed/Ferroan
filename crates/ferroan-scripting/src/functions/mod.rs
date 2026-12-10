@@ -93,6 +93,9 @@
 mod dotnet_tables;
 mod net;
 mod omv;
+// The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
+// engine; the module doc carries the pin's bodies, the shouts and the stops.
+mod regex;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -108,6 +111,11 @@ pub(crate) use strings::{
     char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
     int_to_char, ordinal_at, replace_sub_string_entry, reverse_string, string_length, string_trim,
     sub_string_index, sub_string_index_iw_entry, to_lower, to_upper,
+};
+
+pub(crate) use regex::{
+    RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string, os_regex_is_match,
+    os_replace_string,
 };
 
 use std::collections::HashSet;

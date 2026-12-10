@@ -119,8 +119,8 @@
 //! answer; the region's default is that the parcel allows the script.
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, Refusal, RegionSink, RegionStart, ScheduleError,
-    ScriptThread, StartRouting,
+    CHANGED_REGION_START, EngineLayout, GateFacts, HostSay, ItemFacts, Refusal, RegionSink,
+    RegionStart, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -241,6 +241,9 @@ impl RegionScriptOutcome {
 /// (`SceneObjectPartInventory.cs` 551-553). A compile refusal on a script
 /// the region routes to YEngine is [`RegionScriptOutcome::YEngineOnly`];
 /// every other failure is [`RegionScriptOutcome::Refused`].
+///
+/// `facts` are the OSSL gate's host and item facts for the session
+/// ([`gate_facts`], Q347), which the script thread holds for every drive.
 pub(crate) fn decide(
     thread: &ScriptThread,
     item: RegionScriptItem,
@@ -249,13 +252,14 @@ pub(crate) fn decide(
     sink: RegionSink,
     flags: u32,
     layout: EngineLayout,
+    facts: Option<GateFacts>,
 ) -> RegionScriptOutcome {
     let routing = StartRouting {
         object: item.part_id,
         flags,
         layout,
     };
-    match thread.region_start(
+    match thread.region_start_with(
         item.item_id,
         item.asset_id,
         source,
@@ -263,6 +267,7 @@ pub(crate) fn decide(
         parcel_allows,
         sink,
         routing,
+        facts,
     ) {
         Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
         Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
@@ -286,6 +291,56 @@ pub(crate) fn stored_item(
             }
             return part.items.iter().find(|item| item.item_id == item_id);
         }
+    }
+    None
+}
+
+/// The OSSL gate's host and item facts for one stored item (Q347). The pin
+/// reads them at the call, off the script's host and its inventory row
+/// (`LSLSystemAPI.cs` 11746-11749): `m_host` is the `SceneObjectPart` the
+/// item sits in, so the host owner is the part's `OwnerID` (what
+/// `llGetOwner` answers, 1793) and the host position is the part's
+/// `AbsolutePosition` — its world pose through the group's root, the one
+/// [`crate::obb::world_pose`] gives. The item facts are the stored row's
+/// owner, creator (through [`crate::object_properties::creator_uuid`], the
+/// `CreatorIdentification` text the pin's `TaskInventoryItem.CreatorID`
+/// carries), group and current permissions.
+///
+/// `None` when the part or the group's root is gone: the caller does not
+/// start those items anyway, and a session that somehow runs without its
+/// part drives with the nil host and no item, which refuses the grants the
+/// part would have answered.
+pub(crate) fn gate_facts(
+    groups: &[ObjectGroup],
+    part_id: Uuid,
+    item: &InventoryItem,
+) -> Option<GateFacts> {
+    for group in groups {
+        let Some(part) = group.parts.iter().find(|part| part.uuid == part_id) else {
+            continue;
+        };
+        let Some(root) = group.parts.iter().find(|part| part.parent_id == 0) else {
+            continue;
+        };
+        let pose = crate::obb::world_pose(
+            part.group_position,
+            part.rotation,
+            part.offset,
+            part.shape.scale,
+            part.parent_id,
+            root.group_position,
+            root.rotation,
+        );
+        return Some(GateFacts {
+            host_owner: part.owner_id,
+            host_position: pose.position,
+            item: Some(ItemFacts {
+                owner_id: item.owner_id,
+                creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+                group_id: item.group_id,
+                current_permissions: item.current_permissions,
+            }),
+        });
     }
     None
 }

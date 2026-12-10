@@ -104,7 +104,9 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
+use crate::region_start::{
+    RegionScriptItem, RegionScriptOutcome, decide, gate_facts, stored_item,
+};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -1554,7 +1556,7 @@ impl TerrainFrame {
         // from the region's config before anything runs; a value the gate
         // refuses throws out of the module's `Initialise`, and the region
         // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
-        let ossl = OsslGate::new(&frame_physics.config)?;
+        let ossl = Arc::new(OsslGate::new(&frame_physics.config)?);
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -3474,7 +3476,9 @@ fn answer(
                         Some(stored) if !stored.running => RegionScriptOutcome::Stopped,
                         Some(_) if source.is_empty() => RegionScriptOutcome::MissingAsset,
                         // The stored item's flags carry its saved engine
-                        // choice, read with the source and the layout.
+                        // choice, read with the source and the layout, and
+                        // its part and row carry the OSSL gate's host and
+                        // item facts for the session (Q347).
                         Some(stored) => decide(
                             thread,
                             item,
@@ -3483,6 +3487,7 @@ fn answer(
                             sink,
                             stored.flags,
                             layout,
+                            gate_facts(&scene.objects.groups, item.part_id, stored),
                         ),
                     }
                 }
@@ -4411,7 +4416,7 @@ fn restore_held(
 /// the denial text is the gate's own, so the only refusals left are a
 /// stopped thread or a full command queue, neither possible before the first
 /// command; either is logged.
-fn install_ossl_gate(thread: &ScriptThread, gate: &OsslGate) {
+fn install_ossl_gate(thread: &ScriptThread, gate: &Arc<OsslGate>) {
     if let Err(error) = thread.set_ossl_gate(gate) {
         log::error!("ferroan-scene: the OSSL gate did not reach the script thread: {error}");
     }
@@ -4432,7 +4437,7 @@ fn run(
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
     frame_physics: FramePhysics,
-    ossl: OsslGate,
+    ossl: Arc<OsslGate>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini

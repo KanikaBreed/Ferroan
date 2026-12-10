@@ -328,6 +328,8 @@ pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
 pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Code points one `iwMatchString` culture-aware comparison decodes or compares.
+pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

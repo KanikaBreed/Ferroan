@@ -121,7 +121,7 @@ use crate::executor::{
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceRun, run_conformance};
-use crate::ossl_gate::{OsslError, OsslGate};
+use crate::ossl_gate::{GateFacts, OsslError, OsslGate};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
@@ -327,6 +327,9 @@ enum Command {
         /// The part, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: StartRouting,
+        /// The host and item facts the OSSL gate reads for this session's
+        /// gated calls (Q347). `None` drives with the nil host and no item.
+        facts: Option<GateFacts>,
         reply: Sender<Result<RegionStart, ScheduleError>>,
     },
     /// The record of the region-start session `item` keeps, if it is held.
@@ -471,9 +474,12 @@ enum Command {
     },
     /// The OSSL gate's master switch for the scripts this thread runs from
     /// now on (Q418): `None` on, `Some` the gate's denial text. The reply is
-    /// whether the shim took it.
+    /// whether the shim took it. `gate` is the region's gate itself (Q347),
+    /// stored for the per-function checks the `os*` rows make; `None` clears
+    /// it, as a thread that never got a gate runs with the switch on.
     Ossl {
         denial: Option<String>,
+        gate: Option<Arc<OsslGate>>,
         reply: Sender<bool>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
@@ -776,6 +782,12 @@ struct RegionHeld {
     asset: Uuid,
     sink: RegionSink,
     state: RegionStart,
+    /// The host and item facts the OSSL gate reads for this session's gated
+    /// calls (Q347), set around every drive. `None` is a restored thread,
+    /// whose payload carries no facts: it drives with the nil host and no
+    /// item, which refuses the owner and creator grants those reads would
+    /// have answered.
+    facts: Option<GateFacts>,
 }
 
 /// The clock ticks one engine sleep of seconds makes, whole milliseconds up.
@@ -899,7 +911,7 @@ fn drive_held(
         sim_fps: account.region_fps(),
         time_dilation: account.region_time_dilation(),
     };
-    match executor::region_continue(&mut held.session, clock) {
+    match executor::region_continue(&mut held.session, clock, held.facts) {
         Ok(mut state) => {
             state.paused = false;
             hand_says(&mut held.sink, &state);
@@ -1689,6 +1701,31 @@ impl ScriptThread {
         sink: RegionSink,
         routing: StartRouting,
     ) -> Result<RegionStart, ScheduleError> {
+        self.region_start_with(item, asset, source, change, run, sink, routing, None)
+    }
+
+    /// [`Self::region_start`] with the OSSL gate facts (Q347).
+    ///
+    /// `facts` are the host and item the pin's gate reads for this session's
+    /// gated `os*` calls (`OsslGate.cs` 121): the prim's owner, its position
+    /// and the item's identity. The thread holds them for the session and
+    /// sets them around every drive; `None` — a caller that holds no facts —
+    /// drives with the nil host and no item, which refuses the owner and
+    /// creator grants those reads would have answered and leaves the threat
+    /// test and the `Allow_` lines standing. The region frame builds them
+    /// from the part and the item as it rezzes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_with(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        facts: Option<GateFacts>,
+    ) -> Result<RegionStart, ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
             refuse(
@@ -1710,6 +1747,7 @@ impl ScriptThread {
             run,
             sink,
             routing,
+            facts,
             reply,
         })?;
         body_tx
@@ -1811,20 +1849,33 @@ impl ScriptThread {
     /// an `os*` name that no row has bound yet kills the script with the
     /// gate's exact text, the pin's `TerminateWithError` stop, through the
     /// same path as any other kill. While it is true, that call answers as
-    /// Phlox answers a function it does not implement. The threat levels
-    /// and `Allow_` lines are each function's own row. A thread that never
-    /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
-    /// does. Commands run in order, so a script started after this returns
-    /// sees it. The region frame (`ferroan-scene`) calls this with the gate
-    /// read from the region ini as soon as it starts the thread.
-    pub fn set_ossl_gate(&self, gate: &OsslGate) -> Result<(), ScheduleError> {
+    /// Phlox answers a function it does not implement.
+    ///
+    /// The gate itself is stored on the thread beside the denial text
+    /// (Q347): the `os*` rows that bind a body run its `OsslCheck` line
+    /// against it — the master switch first, then the threat level and the
+    /// `Allow_` and `Creators_` lines — with the session's [`GateFacts`] as
+    /// the host and item. A denial there stops the script with the same text
+    /// the placeholders' does. A thread that never gets a gate runs with the
+    /// switch on, as the pin's `OsslGate(null)` does. Commands run in order,
+    /// so a script started after this returns sees it. The region frame
+    /// (`ferroan-scene`) calls this with the gate read from the region ini
+    /// as soon as it starts the thread.
+    pub fn set_ossl_gate(&self, gate: &Arc<OsslGate>) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,
             Err(OsslError::Denied { message }) => Some(message),
             Err(other) => return Err(ScheduleError::Engine(other.to_string())),
         };
         let (reply, rx) = mpsc::channel();
-        match self.send_reserved(Command::Ossl { denial, reply }, Slot::Command) {
+        match self.send_reserved(
+            Command::Ossl {
+                denial,
+                gate: Some(Arc::clone(gate)),
+                reply,
+            },
+            Slot::Command,
+        ) {
             Ok(()) => {}
             Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
             Err(_) => return Err(ScheduleError::Closed),
@@ -2207,6 +2258,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 run,
                 mut sink,
                 routing,
+                facts,
                 reply,
             } => {
                 let result = match source.recv() {
@@ -2229,7 +2281,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 sim_fps: account.region_fps(),
                                 time_dilation: account.region_time_dilation(),
                             };
-                            match executor::region_open(&source, change, run, clock) {
+                            match executor::region_open(&source, change, run, clock, facts) {
                                 Ok((session, mut state)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
@@ -2251,6 +2303,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             asset,
                                             sink,
                                             state: state.clone(),
+                                            facts,
                                         },
                                     );
                                     Ok(state)
@@ -2392,6 +2445,11 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             asset,
                                             sink,
                                             state: state.clone(),
+                                            // A restored thread carries no
+                                            // facts: its payload holds the
+                                            // engine state, not the prim's
+                                            // identity (Q347).
+                                            facts: None,
                                         },
                                     );
                                     Ok(state)
@@ -2510,8 +2568,12 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
                 publish(account.report(per_frame_factor, update_time_factor));
             }
-            Command::Ossl { denial, reply } => {
+            Command::Ossl { denial, gate, reply } => {
                 note(&ran);
+                // The gate itself for the per-function checks the `os*` rows
+                // make (Q347), then the master switch's text for the
+                // shim's placeholders (Q418).
+                executor::store_ossl_gate(gate);
                 let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
             }
             Command::Clock { reply } => {
@@ -3570,8 +3632,14 @@ mod tests {
             time_dilation: account.region_time_dilation(),
         };
         let open = |source: &[u8]| {
-            let (session, state) =
-                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+            let (session, state) = executor::region_open(
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                clock,
+                None,
+            )
+            .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };
@@ -3596,6 +3664,7 @@ mod tests {
                 asset: asset(40),
                 sink: slow_sink,
                 state: slow_state,
+                facts: None,
             },
         );
         started.insert(
@@ -3607,6 +3676,7 @@ mod tests {
                 asset: asset(41),
                 sink,
                 state,
+                facts: None,
             },
         );
         // Both sleeps were served: both sessions are runnable, the slow one

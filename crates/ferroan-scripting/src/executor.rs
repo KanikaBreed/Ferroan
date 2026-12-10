@@ -24,13 +24,17 @@
 //! sleep and wakes it.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
 
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
@@ -705,6 +709,50 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     code == 0
 }
 
+thread_local! {
+    /// The region's OSSL gate, stored when the script thread's `Ossl`
+    /// command carries it (Q347). [`set_ossl_denial`] beside it carries the
+    /// master switch's text to the shim's placeholders; the per-function
+    /// checks read this. A thread that never got a gate runs with the switch
+    /// on, as the pin's `OsslGate(null)` does.
+    static OSSL_GATE: RefCell<Option<Arc<OsslGate>>> = const { RefCell::new(None) };
+    /// The held session's host and item facts, set around each drive. The
+    /// nil default stands for a script whose facts the thread does not hold
+    /// (a restored thread, a default-script run).
+    static OSSL_FACTS: RefCell<GateFacts> = RefCell::new(GateFacts::default());
+}
+
+/// Stores the region's gate for the `os*` calls this thread runs from now on
+/// (Q347). `None` clears it. The script thread calls this from its `Ossl`
+/// command handler, in the order the commands arrive, so a script started
+/// after [`ScriptThread::set_ossl_gate`] returns sees it.
+pub(crate) fn store_ossl_gate(gate: Option<Arc<OsslGate>>) {
+    OSSL_GATE.with(|slot| *slot.borrow_mut() = gate);
+}
+
+/// Sets the held session's facts for the drives that follow, until the next
+/// call (Q347). `None` restores the nil default. The script thread calls this
+/// around each drive, which runs on that thread.
+pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
+    OSSL_FACTS.with(|slot| *slot.borrow_mut() = facts.unwrap_or_default());
+}
+
+/// One `os*` body's gate line — the pin's `OsslCheck`, the master switch
+/// first and then the per-function test (`OsslGate.cs` 115-128, 133-247).
+/// `Err` carries the exact text the pin throws, and the caller turns it into
+/// the script stop. The world is [`NoWorld`]: the estate, parcel and god
+/// tokens need Phase 5 data, and a call allowed only for one of them is
+/// refused with the pin's text, as the gate's own row records.
+fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    let facts = OSSL_FACTS.with(|slot| *slot.borrow());
+    gate.check_call(level, function, &facts.call_context(), &NoWorld)
+        .map_err(|error| error.to_string())
+}
+
 /// Open one fresh region start of a loaded prim's LSL item through the shim
 /// and keep it.
 ///
@@ -715,7 +763,24 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
 /// through the reference asset text conversion ([`asset_text`]) before it is
 /// compiled. A first drive that faults reports the says it made before the
 /// fault with it ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `facts` are the session's OSSL gate facts (Q347), in place for the drives
+/// inside this call and cleared once they are: a later drive that is not this
+/// session's must not read a stale session's host.
 pub(crate) fn region_open(
+    source: &[u8],
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+) -> Result<(RegionSession, RegionStart), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_open_inner(source, change, run, clock);
+    set_drive_facts(None);
+    result
+}
+
+fn region_open_inner(
     source: &[u8],
     change: i32,
     run: bool,
@@ -838,7 +903,21 @@ pub(crate) fn region_open(
 /// ran to its end. The script thread owns the session. A drive that faults
 /// reports the says it made before the fault with it ([`RegionFault`]),
 /// and a kill reports itself as one.
+///
+/// `facts` are the session's OSSL gate facts (Q347), in place for the drive
+/// and cleared once it is, as [`region_open`] holds them.
 pub(crate) fn region_continue(
+    session: &mut RegionSession,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+) -> Result<RegionStart, RegionFault> {
+    set_drive_facts(facts);
+    let result = region_continue_inner(session, clock);
+    set_drive_facts(None);
+    result
+}
+
+fn region_continue_inner(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
 ) -> Result<RegionStart, RegionFault> {
@@ -2931,6 +3010,316 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
         let n = msg.len().min(err_cap - 1);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
+    }
+}
+
+// ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
+//
+// The bodies are Rust, in `src/functions/regex.rs`, and this entry is the
+// D123 boundary that marshals the Lua values, the gate line the `os*` bodies
+// open with, and the block shapes the shim pushes. The ids, the status codes
+// and the shout kinds match the constants in `executor.cpp`.
+
+/// The element tags a [`FerroanRegexList`] carries.
+const REGEX_LIST_STR: c_int = 0;
+const REGEX_LIST_INT: c_int = 1;
+
+/// One `osMatchString` list element, mirroring `FerroanRegexElement` in
+/// `executor.cpp`. A string element's bytes live in the block
+/// [`FerroanRegexList`] carries, as the JSON list's do.
+#[repr(C)]
+pub struct FerroanRegexElement {
+    /// [`REGEX_LIST_STR`] or [`REGEX_LIST_INT`].
+    pub tag: c_int,
+    /// The integer element's value.
+    pub int_value: c_int,
+    /// The string element's bytes, into the block's strings arena.
+    pub str: *const u8,
+    /// The string element's byte count; zero never dereferences the pointer.
+    pub str_len: usize,
+}
+
+/// The list block [`ferroan_regex_call`] returns for `osMatchString`,
+/// mirroring `FerroanJsonList`'s shape: the elements pointing into one
+/// strings arena, both vectors' counts and capacities carried so the shim
+/// can free the whole block with [`ferroan_regex_list_free`] after it
+/// pushed the table.
+#[repr(C)]
+pub struct FerroanRegexList {
+    /// The element array.
+    pub elements: *const FerroanRegexElement,
+    /// The element count.
+    pub element_count: usize,
+    /// The element array's capacity.
+    pub element_cap: usize,
+    /// The strings arena.
+    pub strings: *const u8,
+    /// The arena's byte count.
+    pub strings_len: usize,
+    /// The arena's capacity.
+    pub strings_cap: usize,
+}
+
+/// The function ids [`ferroan_regex_call`] takes. They match the
+/// `FERROAN_REGEX_*` defines in `executor.cpp`.
+pub(crate) const REGEX_OS_MATCH_STRING: c_int = 0;
+pub(crate) const REGEX_OS_REGEX_IS_MATCH: c_int = 1;
+pub(crate) const REGEX_OS_REPLACE_STRING: c_int = 2;
+pub(crate) const REGEX_IW_MATCH_STRING: c_int = 3;
+
+/// The status codes [`ferroan_regex_call`] returns.
+pub(crate) const REGEX_OK_INT: c_int = 0;
+pub(crate) const REGEX_OK_STR: c_int = 1;
+pub(crate) const REGEX_OK_LIST: c_int = 2;
+/// The script dies: the shim marks the fault with `err`'s text and raises a
+/// Lua error, the path the pin's uncaught exception and the gate's denial
+/// take (Q336, Q418). `err` carries the text.
+pub(crate) const REGEX_KILL: c_int = 3;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const REGEX_INTERNAL: c_int = 4;
+
+/// The shout kinds, matching the shim's constants: none, the timeout
+/// ("regex timed out") and the invalid pattern ("Possible invalid regular
+/// expression detected."). The shim prefixes `Script error: ` and speaks it
+/// on the debug channel before the result.
+pub(crate) const REGEX_SHOUT_NONE: c_int = 0;
+pub(crate) const REGEX_SHOUT_TIMEOUT: c_int = 1;
+pub(crate) const REGEX_SHOUT_INVALID: c_int = 2;
+
+/// One regex call: `func` is a [`REGEX_*`] id, the argument block is a
+/// [`FerroanPureArgs`] (the ids know which slots the call uses), and the out
+/// pointers follow the contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanPureArgs` whose
+/// string pointers and lengths the shim has bounds-checked, and `int_result`,
+/// `out`, `out_len`, `out_cap`, `list`, `shout`, `err` and `err_cap` are
+/// valid for writing per the contract. The shim calls this on the script
+/// thread; the gate and the facts it reads are thread-locals of that thread,
+/// so the call sees the session it drives.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_regex_call(
+    func: c_int,
+    args: *const FerroanPureArgs,
+    int_result: *mut c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    list: *mut *mut FerroanRegexList,
+    shout: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::{
+        RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string, os_regex_is_match,
+        os_replace_string,
+    };
+
+    if args.is_null() {
+        write_err(err, err_cap, "regex call without arguments");
+        return REGEX_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the string slots it declares hold the bytes
+    // the shim read off the Lua stack.
+    let args = unsafe { &*args };
+    let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
+        if args.str_count == want_strs && args.int_count == want_ints {
+            Ok(())
+        } else {
+            write_err(err, err_cap, "regex call argument count");
+            Err(REGEX_INTERNAL)
+        }
+    };
+    let str_at = |i: usize| -> &'static [u8] {
+        // SAFETY: `checked` ran first and guarantees the slot is present;
+        // the shim filled every present slot with a pointer and a length
+        // that bounds the bytes, and the block outlives the call.
+        unsafe { std::slice::from_raw_parts(args.str_ptr[i], args.str_len[i]) }
+    };
+    let int_at = |i: usize| -> c_int {
+        // `ints` is a plain array inside the block the caller owns for
+        // the call, and `checked` ran first.
+        args.ints[i]
+    };
+
+    // The pin's `OsslCheck` line each `os*` body opens with (12382, 12420,
+    // 13110); `iwMatchString` (15636) carries none. A denial is the script
+    // stop, and `err` carries the text the pin throws.
+    let gate = match func {
+        REGEX_OS_MATCH_STRING => Some((ThreatLevel::VeryLow, "osMatchString")),
+        REGEX_OS_REGEX_IS_MATCH => Some((ThreatLevel::Low, "osRegexIsMatch")),
+        REGEX_OS_REPLACE_STRING => Some((ThreatLevel::VeryLow, "osReplaceString")),
+        _ => None,
+    };
+    if let Some((level, name)) = gate
+        && let Err(denial) = ossl_check(level, name)
+    {
+        write_err(err, err_cap, &denial);
+        return REGEX_KILL;
+    }
+
+    let call = match func {
+        REGEX_OS_MATCH_STRING => {
+            checked(2, 1).map(|()| os_match_string(str_at(0), str_at(1), int_at(0)))
+        }
+        REGEX_OS_REGEX_IS_MATCH => {
+            checked(2, 0).map(|()| os_regex_is_match(str_at(0), str_at(1)))
+        }
+        REGEX_OS_REPLACE_STRING => checked(3, 2).map(|()| {
+            os_replace_string(str_at(0), str_at(1), str_at(2), int_at(0), int_at(1))
+        }),
+        REGEX_IW_MATCH_STRING => {
+            checked(2, 1).map(|()| iw_match_string(str_at(0), str_at(1), int_at(0)))
+        }
+        _ => {
+            write_err(err, err_cap, "regex call without a function id");
+            return REGEX_INTERNAL;
+        }
+    };
+    let call = match call {
+        Ok(call) => call,
+        Err(status) => return status,
+    };
+
+    // The shout the pin raises inside the call, before the value exists;
+    // the shim speaks it first and pushes the result after.
+    let kind = match call.shout {
+        None => REGEX_SHOUT_NONE,
+        Some(Shout::Timeout) => REGEX_SHOUT_TIMEOUT,
+        Some(Shout::Invalid) => REGEX_SHOUT_INVALID,
+    };
+    if shout.is_null() {
+        if kind != REGEX_SHOUT_NONE {
+            write_err(err, err_cap, "regex call without a shout slot");
+            return REGEX_INTERNAL;
+        }
+    } else {
+        // SAFETY: the caller passes a writable `shout` for every status.
+        unsafe { *shout = kind };
+    }
+
+    match call.outcome {
+        RegexOutcome::Int(value) => {
+            if int_result.is_null() {
+                write_err(err, err_cap, "regex call without an integer result");
+                return REGEX_INTERNAL;
+            }
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            REGEX_OK_INT
+        }
+        RegexOutcome::Str(value) => {
+            if out.is_null() || out_len.is_null() || out_cap.is_null() {
+                write_err(err, err_cap, "regex call without a string result");
+                return REGEX_INTERNAL;
+            }
+            let mut value = std::mem::ManuallyDrop::new(value);
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block
+            // with `ferroan_pure_free_string` — the same `Vec<u8>` layout
+            // this pushes — using the length and capacity this writes.
+            unsafe {
+                *out = value.as_mut_ptr();
+                *out_len = value.len();
+                *out_cap = value.capacity();
+            }
+            PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            REGEX_OK_STR
+        }
+        RegexOutcome::List(entries) => {
+            if list.is_null() {
+                write_err(err, err_cap, "regex call without a list slot");
+                return REGEX_INTERNAL;
+            }
+            // The strings one concatenation, then the elements pointing
+            // into it, as `ferroan_json_2_list` builds its block.
+            let mut strings: Vec<u8> = Vec::new();
+            let mut spans: Vec<(usize, usize)> = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                match entry {
+                    RegexListEntry::Str(text) => {
+                        spans.push((strings.len(), text.len()));
+                        strings.extend_from_slice(text);
+                    }
+                    RegexListEntry::Int(_) => spans.push((0, 0)),
+                }
+            }
+            let base = strings.as_ptr();
+            let mut elements: Vec<FerroanRegexElement> = Vec::with_capacity(entries.len());
+            for (entry, (offset, len)) in entries.iter().zip(spans) {
+                elements.push(match entry {
+                    RegexListEntry::Int(value) => FerroanRegexElement {
+                        tag: REGEX_LIST_INT,
+                        int_value: *value,
+                        str: ptr::null(),
+                        str_len: 0,
+                    },
+                    RegexListEntry::Str(_) => FerroanRegexElement {
+                        tag: REGEX_LIST_STR,
+                        int_value: 0,
+                        // The pointer names `offset` bytes of the strings
+                        // arena below, which outlives the element block's
+                        // life. An empty element never dereferences it,
+                        // and the shim pushes `""` for it.
+                        str: base.wrapping_add(offset),
+                        str_len: len,
+                    },
+                });
+            }
+            let strings = std::mem::ManuallyDrop::new(strings);
+            let elements = std::mem::ManuallyDrop::new(elements);
+            let block = FerroanRegexList {
+                elements: elements.as_ptr(),
+                element_count: elements.len(),
+                element_cap: elements.capacity(),
+                strings: strings.as_ptr(),
+                strings_len: strings.len(),
+                strings_cap: strings.capacity(),
+            };
+            // SAFETY: the caller receives the one block and frees it with
+            // `ferroan_regex_list_free` using the counts and capacities
+            // this writes.
+            unsafe { *list = Box::into_raw(Box::new(block)) };
+            REGEX_OK_LIST
+        }
+        RegexOutcome::Die(text) => {
+            write_err(err, err_cap, &text);
+            REGEX_KILL
+        }
+    }
+}
+
+/// Frees the block [`ferroan_regex_call`] wrote.
+///
+/// # Safety
+///
+/// `list` is exactly the pointer the last call wrote, and it is freed at most
+/// once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the
+    // capacities came from one `ferroan_regex_call` return, that the shim
+    // finished reading the elements, and that no other call frees the
+    // block. The element and string vectors are the ones this module
+    // pushed; their pointers are plain data with no drop glue.
+    unsafe {
+        let list = *Box::from_raw(list);
+        drop(Vec::from_raw_parts(
+            list.elements as *mut FerroanRegexElement,
+            list.element_count,
+            list.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            list.strings as *mut u8,
+            list.strings_len,
+            list.strings_cap,
+        ));
     }
 }
 

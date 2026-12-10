@@ -926,7 +926,7 @@ fn mapped(src: &[u8], upper: bool) -> Vec<u8> {
 /// way. The runs between those encodings decode with U+FFFD for each
 /// invalid sequence, the replacement .NET `Encoding.UTF8` uses; an LSL
 /// string arrives as valid UTF-8.
-fn units(src: &[u8]) -> Vec<u16> {
+pub(crate) fn units(src: &[u8]) -> Vec<u16> {
     let mut out = Vec::with_capacity(src.len());
     let mut run_start = 0usize;
     let mut i = 0usize;
@@ -982,7 +982,7 @@ fn push_text_units(out: &mut Vec<u16>, run: &[u8]) {
 /// byte .NET's UTF-8 encoder writes for an unpaired surrogate, happens
 /// only where strict UTF-8 is required: the say and print path in the
 /// shim, which is where the pin's chat bytes come from too.
-fn bytes(units: &[u16]) -> Vec<u8> {
+pub(crate) fn bytes(units: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0usize;
     while i < units.len() {

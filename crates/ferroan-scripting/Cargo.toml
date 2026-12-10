@@ -27,6 +27,7 @@ golden-fixtures = []
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-regex = { path = "../ferroan-regex" }
 md-5 = "0.10.6"
 tracing = "0.1"
 uuid = "1.27.0"

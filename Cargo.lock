@@ -634,6 +634,7 @@ dependencies = [
  "ferroan-diag",
  "ferroan-physics",
  "ferroan-protocol",
+ "ferroan-regex",
  "ferroan-testkit",
  "md-5",
  "serde_json",
