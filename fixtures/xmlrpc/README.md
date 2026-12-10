@@ -13,7 +13,7 @@ oracle's test server answered with, kept because what the pin's
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 44 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 45 ids).
 
 ## The response bodies
 
@@ -94,7 +94,7 @@ send with the handler's own recorded array-shape bytes
 
 ## The cases with no body
 
-Two of the forty-four record a line and no file, because what they measure is
+Two of the forty-five record a line and no file, because what they measure is
 what the pin refused rather than what it wrote.
 
 | Line | What it records |

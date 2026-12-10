@@ -49,7 +49,12 @@ contradicted a first reading:
   (OutboundUrlFilter.cs 432-463) resolves `url.Host` whatever it is;
   `send-ftp-exception-port` records the endpoint exception `127.0.0.1:21`
   letting the same destination through, which matches only if `Uri.Port`
-  answers ftp's registered default, 21.
+  answers ftp's registered default, 21. `send-refused-unregistered-scheme`
+  measures the grammar itself: a scheme is RFC 3986's
+  `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`, and
+  `x+y-z.w://127.0.0.1/x` — unregistered, carrying all three other
+  characters at a blacklisted host — is refused like the rest
+  (`id-zero=True sent=0 drained=False`).
 - **`IntValue` goes out as a string.** `SendRequest` (714) stores
   `Convert.ToString(Idata)`, so the outbound member is `<string>3</string>`
   where the inbound one is `<i4>5</i4>`.
