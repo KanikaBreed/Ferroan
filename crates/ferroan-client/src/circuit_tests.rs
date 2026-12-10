@@ -547,6 +547,105 @@ async fn the_wind_bucket_gates_the_wind_packet() {
     assert_eq!(wind_layers(&io.sent.lock().unwrap()).len(), 1);
 }
 
+/// The wind update waits on the same reliable-window stall as the overlay, at
+/// the same bound. `drain_wind`'s `unacked.len() <= ACK_STALL` is the land loop's
+/// comparison (circuit.rs 1433 against 1370), so a `<` there would hold a wind
+/// update at exactly the bound where the land path lets its overlay through, and
+/// neither wind test would notice: both run with a window the handshake leaves
+/// under the stall. This one fills the window past the stall, holds the update,
+/// then acknowledges the lowest sequences until the window holds exactly
+/// `ACK_STALL` and the update leaves - the boundary the comparison is written
+/// with. `a_full_reliable_window_holds_the_overlay` is the land half of the same
+/// shape and does not reach the boundary either.
+#[tokio::test(start_paused = true)]
+async fn a_full_reliable_window_holds_the_wind_update_to_the_same_bound() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(WindSource::default());
+    let mut state = State::new(captured_config(), wind_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+    }
+    io.sent.lock().unwrap().clear();
+    complete(&mut state, &io, &expect, 1).await;
+    assert!(
+        state.unacked.len() > ACK_STALL,
+        "the window is past the stall before the update arrives: {}",
+        state.unacked.len()
+    );
+
+    // The frame's wind update arrives and the stall holds it.
+    let mut data = vec![0x08u8, 0x01, 16, 0x37];
+    data.extend_from_slice(&[0u8; 64]);
+    source
+        .packet
+        .lock()
+        .unwrap()
+        .replace(ferroan_scene::wind::WindPacket {
+            kind: 0x37,
+            data: data.clone(),
+        });
+    state.maintain(&io).await.unwrap();
+    assert!(state.pending_wind.is_some(), "the update is queued");
+    state.advance_throttle(Duration::from_millis(200));
+    state.maintain(&io).await.unwrap();
+    assert!(
+        state.pending_wind.is_some(),
+        "the stall holds a queued wind update"
+    );
+    assert!(
+        wind_layers(&io.sent.lock().unwrap()).is_empty(),
+        "a stalled wind update does not leave"
+    );
+
+    // Acknowledge the lowest sequences until the window holds exactly the bound.
+    // The fillers own the first `ACK_STALL + 1` sequences and the handshake's own
+    // reliable packets come after them, so `1..=need` are all in the window; an
+    // absent sequence is a no-op in `acknowledge` either way.
+    let need = (state.unacked.len() - ACK_STALL) as u32;
+    state.unacked.acknowledge(1..=need);
+    assert_eq!(
+        state.unacked.len(),
+        ACK_STALL,
+        "the window is at the bound, not past it"
+    );
+
+    // At exactly the bound the update leaves. The release is observed at
+    // `drain_wind` itself rather than through `maintain`, because `maintain`
+    // drains Land before Wind (circuit.rs 1182 ahead of 1184) and the handshake
+    // leaves land packets queued: the first of them takes the last slot, the
+    // window goes back past the bound, and the wind update is held for reasons
+    // that have nothing to do with its own comparison. A `<` in `drain_wind`
+    // holds it here, and this assertion is the one that goes red.
+    state.advance_throttle(Duration::from_secs(1));
+    state.drain_wind(&io, peer()).await.unwrap();
+    assert!(
+        state.pending_wind.is_none(),
+        "the wind update leaves at exactly ACK_STALL, with the window at {}",
+        state.unacked.len()
+    );
+    let wind = wind_layers(&io.sent.lock().unwrap());
+    assert_eq!(wind.len(), 1, "one wind update left the circuit");
+    assert!(wind[0].reliable(), "it leaves reliable, like the pin's");
+    assert!(
+        state.unacked.payload(wind[0].sequence).is_some(),
+        "and it waits for its ack in the window it just left through"
+    );
+}
+
 /// The overlay waits on Land with the same reliable-window stall as terrain.
 #[tokio::test(start_paused = true)]
 async fn a_full_reliable_window_holds_the_overlay() {
