@@ -5481,6 +5481,81 @@ mod inertia_tests {
         assert!(cleared_view.raw.phys_inertia.is_none());
     }
 
+    /// The store/clear boundary is the pin's strict `TotalMass < 0`
+    /// (`SceneObjectGroup.SetInertiaData`, `SceneObjectGroup.cs` 6583–6586):
+    /// a zero mass stores, and only a negative mass nulls. The other set
+    /// tests use 500.0 and −1.0, on which `<` and `<=` answer identically, so
+    /// the boundary at exactly zero needs its own case. This test replays the
+    /// probe's `zero-mass` and `negative-half` sets from the fixture at
+    /// runtime: the stored value is read from each case's recorded `stored`
+    /// (the zero value, and null) and the cell text from the recorded
+    /// `store_cell` (the zero mass's full cell, and the empty string).
+    #[test]
+    fn a_zero_mass_set_stores_and_a_negative_half_set_clears() {
+        let mut root_part = case_part([40.0, 40.0, 30.5], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0009);
+        let (scene, root) = admit(vec![root_part]);
+        let fixture = fixture();
+        let sets = fixture["sets"].as_array().unwrap();
+        let zero = sets
+            .iter()
+            .find(|set| set["name"] == "zero-mass")
+            .expect("the probe recorded a zero-mass set");
+        let half = sets
+            .iter()
+            .find(|set| set["name"] == "negative-half")
+            .expect("the probe recorded a negative-half set");
+        let from_input = |case: &serde_json::Value| PhysicsInertia {
+            mass: le(case["input"]["mass"].as_str().unwrap()),
+            center: le3(&case["input"]["center"]),
+            inertia: le3(&case["input"]["inertia"]),
+            rotation: le4(&case["input"]["aux"]),
+        };
+        // A zero mass stores: the pin nulled only below zero, and the probe
+        // recorded the value and the full cell for it.
+        let zero_data = from_input(zero);
+        assert_eq!(scene.set_inertia_data(root, &zero_data), Some(root));
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "neither set dirties the group, as the recorded flag says"
+        );
+        let view = scene.view(root).expect("root view").part;
+        let stored = &zero["stored"];
+        assert_eq!(
+            view.phys_inertia,
+            Some(PhysicsInertia {
+                mass: le(stored["mass"].as_str().unwrap()),
+                center: le3(&stored["center"]),
+                inertia: le3(&stored["inertia"]),
+                rotation: le4(&stored["aux"]),
+            }),
+            "the zero-mass set stores the recorded value — the boundary is `< 0`, not `<= 0`"
+        );
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            Some(zero["store_cell"].as_str().unwrap()),
+            "the stored cell is the pin's recorded ToXml2 for the zero mass"
+        );
+        // A negative mass clears: the recorded `negative-half` (mass −0.5)
+        // stored null and the empty cell.
+        let half_data = from_input(half);
+        assert!(
+            half_data.mass < 0.0,
+            "the fixture's negative-half input is the clearing mass"
+        );
+        assert_eq!(scene.set_inertia_data(root, &half_data), Some(root));
+        let cleared = scene.view(root).expect("root view").part;
+        assert!(
+            cleared.phys_inertia.is_none(),
+            "the negative-half set clears"
+        );
+        assert!(cleared.raw.phys_inertia.is_none());
+        assert!(half["stored"].is_null(), "the fixture recorded the clear");
+        assert_eq!(half["store_cell"].as_str().unwrap(), "");
+        assert_eq!(scene.changed_ticks_for_test(root), 0);
+    }
+
     /// The take and copy paths serialize the group the pin serializes:
     /// `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
     /// for every part of the take, copy and OAR, and `SceneObjectPart.Copy`'s
