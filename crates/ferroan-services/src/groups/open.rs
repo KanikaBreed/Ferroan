@@ -85,17 +85,16 @@ impl GroupsHttp {
         connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
         require_no_secret_key(config).map_err(GroupsOpenError::Config)?;
 
-        // `GroupsServiceBase` 46-70: `[Groups]` overrides `[DatabaseService]`,
-        // and `[GridUserService]` overrides both for the user store. A key that
-        // is present wins, even when its value is empty, as Nini's `GetString`
-        // does; only an absent key falls through.
-        let (provider, connection) = store_settings(config, SECTION);
+        // `GroupsServiceBase` 46-92: `[Groups]` overrides `[DatabaseService]`,
+        // and `[GridUserService]` then overrides what `[Groups]` left. A key
+        // that is present wins, even when its value is empty, as Nini's
+        // `GetString` does; only an absent key falls through.
+        let ((provider, connection), (user_provider, user_connection)) = plugin_settings(config);
         let backend = groups_backend(&provider)?;
         let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
         let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
         let store = GroupsStore::new(pool, &realm)?;
 
-        let (user_provider, user_connection) = store_settings(config, "GridUserService");
         let user_backend = griduser_backend(&user_provider)?;
         let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
         let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
@@ -105,14 +104,45 @@ impl GroupsHttp {
     }
 }
 
-/// `GroupsServiceBase` 46-70 for one of the two plugins: `[DatabaseService]`
-/// first, then `section` over it.
-fn store_settings(config: &Config, section: &str) -> (String, String) {
+/// `GroupsServiceBase` 46-92: the two plugins' `StorageProvider` and
+/// `ConnectionString`, the groups pair first. One function, and the one `open`
+/// calls, so that the inheritance the test below reads is the inheritance the
+/// connector uses: a private function `open` does not call is a build error
+/// under this workspace's warnings as errors, so the pair cannot be quietly
+/// re-derived from `[DatabaseService]` at the call site.
+fn plugin_settings(config: &Config) -> ((String, String), (String, String)) {
+    let groups = groups_settings(config);
+    let users = grid_user_settings(config, (&groups.0, &groups.1));
+    (groups, users)
+}
+
+/// `GroupsServiceBase` 51-69 for the groups plugin: `[DatabaseService]` first,
+/// then `[Groups]` over it.
+fn groups_settings(config: &Config) -> (String, String) {
     let provider = setting(config, "DatabaseService", "StorageProvider", "");
     let connection = setting(config, "DatabaseService", "ConnectionString", "");
     (
-        setting(config, section, "StorageProvider", &provider),
-        setting(config, section, "ConnectionString", &connection),
+        setting(config, SECTION, "StorageProvider", &provider),
+        setting(config, SECTION, "ConnectionString", &connection),
+    )
+}
+
+/// `GroupsServiceBase` 84-90 for the grid-user plugin: `[GridUserService]` over
+/// **the two values `[Groups]` resolved**, which is what the pin holds in
+/// `dllName` and `connString` when it reaches that block. The pin's own comment
+/// at 82 says the section "overrides [DatabaseService]", but the code overrides
+/// what `[Groups]` left at 66-67, so a `[Groups] ConnectionString` or
+/// `StorageProvider` with no `[GridUserService]` key of its own carries over to
+/// the user store — the shipped `GridServer.ini.example` carries only
+/// `LocalServiceModule` under `[GridUserService]`, and the pin therefore reads
+/// grid users from the groups database and answers an empty `OnlineStatus` for
+/// every member. `Realm` does **not** carry over: `usersRealm` keeps its own
+/// `"GridUser"` default (45) and only `[GridUserService]` changes it (89).
+fn grid_user_settings(config: &Config, groups: (&str, &str)) -> (String, String) {
+    let (provider, connection) = groups;
+    (
+        setting(config, "GridUserService", "StorageProvider", provider),
+        setting(config, "GridUserService", "ConnectionString", connection),
     )
 }
 
@@ -178,8 +208,9 @@ fn require_no_secret_key(config: &Config) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// `[Groups]` overrides `[DatabaseService]`, and `[GridUserService]`
-    /// overrides both for the user store (`GroupsServiceBase.cs` 46-90).
+    /// `[Groups]` overrides `[DatabaseService]`, and a `[GridUserService]` key
+    /// of its own overrides what `[Groups]` left (`GroupsServiceBase.cs`
+    /// 46-90).
     #[test]
     fn the_two_plugins_take_their_own_sections() {
         let config = Config::parse(
@@ -190,10 +221,9 @@ mod tests {
              [GridUserService]\nConnectionString=from-griduser\n",
         )
         .expect("config");
-        let (provider, connection) = store_settings(&config, SECTION);
+        let ((provider, connection), (user_provider, user_connection)) = plugin_settings(&config);
         assert!(provider.contains("SQLite"));
         assert_eq!(connection, "from-groups");
-        let (user_provider, user_connection) = store_settings(&config, "GridUserService");
         assert!(user_provider.contains("SQLite"));
         assert_eq!(user_connection, "from-griduser");
         assert_eq!(setting(&config, SECTION, "Realm", DEFAULT_REALM), "myrealm");
@@ -201,6 +231,66 @@ mod tests {
             setting(&config, "GridUserService", "Realm", USER_REALM),
             USER_REALM
         );
+    }
+
+    /// A `[GridUserService]` with no key of its own takes the two values
+    /// `[Groups]` resolved, not `[DatabaseService]`'s — the inheritance the
+    /// pin's comment at 82 does not describe and its code at 87-88 does
+    /// (`GroupsServiceBase.cs` 66-67 then 84-90). Reading the user store from
+    /// `[DatabaseService]` here would open a database with no grid users in it,
+    /// so every member's `OnlineStatus` would answer empty where the pin reads
+    /// the groups database and answers `Online`, `unknown` or a date, and the
+    /// `GETGROUPMEMBERS` bytes would differ.
+    ///
+    /// The first case is the shipped `GridServer.ini.example`'s shape, whose
+    /// `[GridUserService]` carries only `LocalServiceModule`. Both tests read
+    /// `plugin_settings`, the one function `open` calls, so the inheritance is
+    /// pinned where the connector takes it and not only in the helper.
+    #[test]
+    fn the_grid_user_store_inherits_the_groups_settings() {
+        let config = Config::parse(
+            "[DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=URI=file:database-service.db\n\
+             [Groups]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=URI=file:groups.db\nRealm=myrealm\n\
+             [GridUserService]\nLocalServiceModule=OpenSim.GridUserServer.dll\n",
+        )
+        .expect("config");
+        let ((_provider, connection), (user_provider, user_connection)) = plugin_settings(&config);
+        assert_eq!(connection, "URI=file:groups.db");
+        assert!(user_provider.contains("SQLite"));
+        assert_eq!(user_connection, "URI=file:groups.db");
+        // The realm does not inherit: `[Groups] Realm` is the groups store's.
+        assert_eq!(setting(&config, SECTION, "Realm", DEFAULT_REALM), "myrealm");
+        assert_eq!(
+            setting(&config, "GridUserService", "Realm", USER_REALM),
+            USER_REALM
+        );
+
+        // With no `[Groups]` section at all, the inheritance is
+        // `[DatabaseService]`'s own values, which is what the pin resolves to
+        // when `groupsConfig` is null (63-69).
+        let config = Config::parse(
+            "[DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=URI=file:database-service.db\n\
+             [Groups]\nStorageProvider=OpenSim.Data.SQLite.dll\n",
+        )
+        .expect("config");
+        let ((_provider, connection), (user_provider, user_connection)) = plugin_settings(&config);
+        assert_eq!(connection, "URI=file:database-service.db");
+        assert_eq!(user_connection, "URI=file:database-service.db");
+        assert!(user_provider.contains("SQLite"));
+
+        // An empty `[Groups]` value is a value, so it carries over as empty and
+        // does not fall back to `[DatabaseService]`'s.
+        let config = Config::parse(
+            "[DatabaseService]\nConnectionString=URI=file:database-service.db\n\
+             [Groups]\nConnectionString=\n",
+        )
+        .expect("config");
+        let ((_provider, connection), (_user_provider, user_connection)) = plugin_settings(&config);
+        assert_eq!(connection, "");
+        assert_eq!(user_connection, "");
     }
 
     /// A key that is set refuses to start, and the message does not carry the
