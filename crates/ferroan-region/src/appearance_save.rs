@@ -64,6 +64,7 @@
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::set_appearance::AppearanceSave;
 use ferroan_services::avatar::{AvatarAppearance, AvatarData};
+use ferroan_services::parse_i32;
 
 use crate::grid::{GridError, service_fields, service_form};
 
@@ -152,12 +153,15 @@ fn record(reply: &FieldMap) -> Result<AvatarAppearance, SaveError> {
     // writer builds from the appearance and sets 1 (215) — so no pinned
     // behaviour backs a default here, and writing one back would corrupt the
     // stored row. A missing or unparseable `AvatarType` therefore fails the
-    // save (`SaveError::Record`, which `run` logs).
+    // save (`SaveError::Record`, which `run` logs). The parse is the pin's
+    // `Int32.TryParse` itself (`ferroan_services::parse_i32`): it strips the
+    // edges .NET's integer parsers strip — the whitespace U+0009 through
+    // U+000D and U+0020, then trailing NULs, then the whitespace again — and
+    // no others, so a value padded with the Unicode whitespace .NET refuses
+    // (`char::is_whitespace` counts it, the parsers do not) fails the save
+    // rather than being trimmed and written back.
     let avatar_type = match data.get("AvatarType") {
-        Some(field) => field_text(field)?
-            .trim()
-            .parse()
-            .map_err(|_| SaveError::Record)?,
+        Some(field) => parse_i32(&field_text(field)?).ok_or(SaveError::Record)?,
         None => return Err(SaveError::Record),
     };
     let mut fields = Vec::with_capacity(data.len());
@@ -250,6 +254,36 @@ mod tests {
             Err(SaveError::Record)
         ));
         assert!(matches!(record(&row(None)), Err(SaveError::Record)));
+    }
+
+    /// The pin's `Int32.TryParse` edges decide what counts as unparseable:
+    /// the ASCII-space padding and the trailing NUL parse here as they parse
+    /// there (probed on .NET 10, `crates/ferroan-services/src/dotnet.rs`),
+    /// and a value padded with the Unicode whitespace .NET's integer parsers
+    /// refuse fails the save instead of being trimmed and written back.
+    #[test]
+    fn the_avatar_type_parse_uses_the_pinned_int32_edges() {
+        let reply = |avatar_type: &str| -> FieldMap {
+            FieldMap::from([(
+                "result".into(),
+                Field::Map(FieldMap::from_iter([
+                    ("AvatarType".into(), Field::Str(avatar_type.to_owned())),
+                    ("Serial".into(), Field::Str("0".into())),
+                ])),
+            )])
+        };
+        for ok in [" 1 ", "\t1\r\n", "1\0", "0001"] {
+            assert!(
+                matches!(record(&reply(ok)), Ok(_)),
+                "{ok:?}: the pin parses it, so the save must continue"
+            );
+        }
+        for refused in ["1\u{a0}", "\u{a0}1", "1\u{200b}", "\0 1", "1,024"] {
+            assert!(
+                matches!(record(&reply(refused)), Err(SaveError::Record)),
+                "{refused:?}: the pin refuses it, so the save must fail"
+            );
+        }
     }
 
     use std::sync::{Arc, Mutex};
