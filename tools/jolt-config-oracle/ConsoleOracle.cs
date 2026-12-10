@@ -268,6 +268,14 @@ static class ConsoleOracle
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-in", new[] { "jolt", "heights", "30", "40" }, true, 12.5));
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-round", new[] { "jolt", "heights", "2.5", "40" }, true, 12.5));
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-out", new[] { "jolt", "heights", "255.7", "10" }, true, 0.0));
+            // The range guard at JoltScene.cs 791 covers both axes on both
+            // sides: 255.7 rounds to cell 256, one past the Y edge, and each
+            // negative token rounds to -6, below its own axis's lower bound,
+            // while the other axis stays inside the region. Each case is
+            // refused by its own bound, reads no cell and prints NaN.
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-out-y", new[] { "jolt", "heights", "30", "255.7" }, true, 12.5));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-neg-y", new[] { "jolt", "heights", "30", "-5.5" }, true, 12.5));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-neg-x", new[] { "jolt", "heights", "-5.5", "40" }, true, 12.5));
             // The pinned (int)Math.Round cast saturates on .NET 10: NaN
             // converts to 0, so both tokens read cell 0 and the second
             // case proves the y token parses on its own.

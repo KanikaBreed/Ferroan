@@ -1057,6 +1057,26 @@ mod tests {
         .expect("heights");
         assert!(lines[2].contains("NaN"));
         assert!(map.reads.borrow().is_empty());
+        // The same guard on the Y edge and on both lower bounds: 255.7
+        // rounds to cell 256, one past the Y edge; -5.5 rounds to -6, below
+        // the lower bound of its own axis. Each token keeps the other axis
+        // inside the region, so only that bound can refuse it; none reads a
+        // cell and the (b) line prints NaN.
+        for (x_token, y_token) in [("30", "255.7"), ("30", "-5.5"), ("-5.5", "40")] {
+            map.reads.borrow_mut().clear();
+            let mut backend = RecordingBackend::new();
+            let lines = terrain_command_lines(
+                &words(&["jolt", "heights", x_token, y_token]),
+                &scene,
+                &mut backend,
+            )
+            .expect("heights");
+            assert!(lines[2].contains("NaN"), "heights {x_token} {y_token}");
+            assert!(
+                map.reads.borrow().is_empty(),
+                "heights {x_token} {y_token} read a cell"
+            );
+        }
         // A missing heightmap reads nothing.
         let scene = TerrainProbeScene {
             size_x: 256,

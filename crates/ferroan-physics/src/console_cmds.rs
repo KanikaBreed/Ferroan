@@ -692,6 +692,27 @@ fn terrain_fixture_cases(region: &str) -> Vec<(&'static str, String)> {
         ),
         heights(
             region,
+            "terrain-heights-out-y",
+            &["jolt", "heights", "30", "255.7"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-neg-y",
+            &["jolt", "heights", "30", "-5.5"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-neg-x",
+            &["jolt", "heights", "-5.5", "40"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
             "terrain-heights-nan",
             &["jolt", "heights", "NaN", "NaN"],
             true,
@@ -1760,10 +1781,27 @@ mod tests {
             payload.contains("  (a) Jolt heightfield raycast : MISS - NO terrain collision here\n")
         );
         assert!(payload.contains("[JOLT SCENE] heights at (300.0,40.0):\n"));
+        // The region-size guard covers both axes on both sides: 255.7 on Y
+        // rounds to cell 256, one past the Y edge with X inside, and each
+        // negative token rounds to -6, below its own axis's lower bound.
+        // Each is refused by its own bound — the cast still happens and
+        // answers its own script — no cell is read and (b) prints NaN.
+        assert!(payload.contains("case terrain-heights-out-y "));
+        assert!(payload.contains("case terrain-heights-neg-y "));
+        assert!(payload.contains("case terrain-heights-neg-x "));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (30.0,255.7):\n  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)\n  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 12.500\n"
+        ));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (30.0,-5.5):\n  (a) Jolt heightfield raycast : MISS - NO terrain collision here\n  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 12.500\n"
+        ));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (-5.5,40.0):\n  (a) Jolt heightfield raycast : MISS - NO terrain collision here\n  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 12.500\n"
+        ));
         assert!(payload.contains(
             "  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.\n"
         ));
-        assert_eq!(payload.matches("case terrain-").count(), 32);
+        assert_eq!(payload.matches("case terrain-").count(), 35);
 
         let (north, north_window) = charframe_record("North", 10, None);
         let (south, south_window) = charframe_record("South", 3, Some("2"));
