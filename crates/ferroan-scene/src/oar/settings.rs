@@ -238,6 +238,16 @@ pub enum OarEstateWrite {
 /// walk that completes runs the tail's settings-visible half: for each
 /// scene a member resolved to, a live telehub that no loaded object matched
 /// is zeroed and its spawn points cleared, with no save.
+///
+/// A walk error does not discard the members the walk read before it. The
+/// pin calls `LoadRegionSettings` inline in the walk loop
+/// (`ArchiveReadRequest.cs` 503-506), so by the time a later member throws,
+/// an earlier settings member has stored its environment, saved the region
+/// settings, written the estate and sent the handshake; the walk's catch
+/// logs "Aborting load…" and returns (524-530), which skips the tail. The
+/// retained members before the error are therefore applied in order, the
+/// walk error stays the report's error, and the tail is skipped — the same
+/// applied-before-the-abort rule `load_oar_assets` models for its batches.
 pub async fn load_oar_settings(
     pool: &Pool,
     root: &SimulatorRegion,
@@ -257,11 +267,10 @@ pub async fn load_oar_settings(
     );
     let mut outcomes = Vec::new();
     let mut report = report;
-    if report.error.is_some() {
-        return OarSettingsLoad { report, outcomes };
-    }
     // The keep predicate decided retention during the walk; the same
-    // predicate over the entries picks the members out again, in order.
+    // predicate over the entries picks the members out again, in order. The
+    // entries stop at the walk error, so this loop applies exactly the
+    // members the pin applied before its catch returned.
     let retained: Vec<usize> = report
         .entries
         .iter()
@@ -282,15 +291,16 @@ pub async fn load_oar_settings(
     }
     // The DearchiveRegion tail: one context per scene any member resolved
     // to, created at dispatch before the member ran, `--merge` included,
-    // and skipped only by a walk abort. The tail loads the scene's parcels
-    // and objects — none in an archive this loader keeps — and
-    // `LoadObjects`' last check then finds the live telehub missing when
-    // it is not the zero UUID: it logs a warning, zeroes the telehub and
-    // clears the spawn points, with no `Save`, so the stored row keeps
-    // what the member saved. The objects branch that could find a telehub
-    // among the loaded objects and skip the reset belongs to another item;
-    // a settings load matches C# for archives without objects.
-    if abort.is_none() {
+    // and skipped by a walk abort or a walk error — the pin's catch returns
+    // before the tail either way. The tail loads the scene's parcels and
+    // objects — none in an archive this loader keeps — and `LoadObjects`'
+    // last check then finds the live telehub missing when it is not the
+    // zero UUID: it logs a warning, zeroes the telehub and clears the spawn
+    // points, with no `Save`, so the stored row keeps what the member
+    // saved. The objects branch that could find a telehub among the loaded
+    // objects and skip the reset belongs to another item; a settings load
+    // matches C# for archives without objects.
+    if abort.is_none() && report.error.is_none() {
         let mut scenes: Vec<Uuid> = Vec::new();
         for entry in &report.entries {
             if let Some(scene) = entry.scene_id
