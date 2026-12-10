@@ -949,8 +949,22 @@ pub fn read_finite(
 /// Display writes `inf` and `-inf` where the pin's recorded warning text
 /// writes `Infinity` and `-Infinity` (the wind oracle's `read_finite` cases),
 /// so the non-finite branches keep that recorded text; the finite half is
-/// [`dotnet_general_text`], which is the pin's general format for every value,
+/// [`dotnet_general_text`], the pin's general format — the shortest
+/// round-trippable digits, with the exponent forms Display never writes — and
 /// not only the small defaults Display happens to match (docs/found/Q570.md).
+///
+/// The two non-finite spellings are two of the pin's own paths, not one string
+/// rendered two ways. This warning reaches the operator through
+/// `ILogger.LogWarning`, whose formatter writes `Infinity` under every culture
+/// (measured on .NET 10.0.15 with Microsoft.Extensions.Logging 10.0.15 under
+/// the invariant culture and under en-US alike), while the general format is
+/// culture-sensitive: `String.Format` writes `∞` under en-US and `Infinity`
+/// under the invariant one. [`dotnet_general_text`] follows the en-US capture
+/// `fixtures/format-numbers/literals.json` records, and no path that reaches an
+/// operator hands it a non-finite value — the module refuses one at
+/// WindModule.cs 604–610 before the console echoes it — so the two infinity
+/// rows of `dotnet_general_text_matches_the_strings_measured_on_net_10` pin the
+/// port against that capture and not against a line an operator can produce.
 pub(crate) fn dotnet_float_text(value: f32) -> String {
     if value.is_nan() {
         "NaN".to_string()
@@ -1495,7 +1509,12 @@ mod tests {
         // Measured on .NET 10 (en-US) on 2026-12-10 and recorded in
         // docs/found/Q570.md; the same edges the format-numbers fixture
         // records through tools/format-oracle (its `1E-05` and the
-        // 3.4E+38 class of cases).
+        // 3.4E+38 class of cases). The two infinity rows are that fixture's
+        // own captures rather than this port's opinion: the `{0}` cases whose
+        // argument is the f32 bits `7F800000` and `FF800000`, which
+        // `string.Format` wrote as `∞` and `-∞` under en-US and which
+        // `crates/ferroan-format/tests/oracle_fixtures.rs` replays against
+        // ferroan-format's render, row by row.
         assert_eq!(dotnet_general_text(1e20), "1E+20");
         assert_eq!(dotnet_general_text(-1e20), "-1E+20");
         assert_eq!(dotnet_general_text(1e9), "1E+09");
