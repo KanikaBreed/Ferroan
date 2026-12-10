@@ -1070,6 +1070,77 @@ fn drop_recording_keeps_the_pinned_structure() {
             "{line}"
         );
     }
+    // P3.88 (Q575): the float-on-water recording. The probes are the
+    // no-op setter facts the pin measured at runtime, the schedule is the
+    // calls the called runs executed, and both geometries carry the
+    // measured identity against the control run.
+    assert!(manifest.lines().any(|line| line == "float-on-water"));
+    let float = std::fs::read_to_string(root.join("float-on-water.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!float.contains(banned), "{banned}");
+    }
+    assert!(float.len() < 65_536);
+    assert_eq!(value(&float, "format "), "1");
+    assert_eq!(value(&float, "channel "), "harness");
+    assert_eq!(value(&float, "scenario "), "float-on-water");
+    assert_eq!(value(&float, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&float, "reads "), "2");
+    assert_eq!(value(&float, "rate_hz "), "11");
+    assert_eq!(value(&float, "physics_rate_hz "), "0");
+    assert_eq!(value(&float, "warmup "), "1");
+    assert!(float.contains("source_part SceneObjectPart.cs 3791-3797\n"));
+    assert!(float.contains("source_setter PhysicsActor.cs 523\n"));
+    assert!(float.contains("source_lsl LSLSystemAPI.cs 12689-12693\n"));
+    assert!(float.contains("source_water JoltScene.cs 3691-3695\n"));
+    assert!(float.contains("source_water_backend JoltPhysicsBackend.cs 4604-4609\n"));
+    assert!(
+        float.contains("source_not_ported BSPrim.cs 1113 BSCharacter.cs 630 ODEPrim.cs 3311\n")
+    );
+    assert_eq!(value(&float, "part_stores "), "none");
+    assert_eq!(value(&float, "setter_base "), "1");
+    assert_eq!(value(&float, "setter_owner "), "PhysicsActor");
+    assert_eq!(value(&float, "setter_get "), "none");
+    assert_eq!(value(&float, "calls_made "), "5");
+    assert!(float.contains("call setup 1\n"));
+    assert!(float.contains("call 10 0\n"));
+    assert!(float.contains("call 20 1\n"));
+    assert!(float.contains("call 30 2\n"));
+    assert!(float.contains("call 45 1\n"));
+    let float_beats: usize = value(&float, "beats ").parse().unwrap();
+    assert_eq!(float_beats, 66, "6 s at 11 Hz");
+    assert!(float.contains("case submerged\n"));
+    assert!(float.contains("case above\n"));
+    let waters: Vec<&str> = float
+        .lines()
+        .filter_map(|line| line.strip_prefix("water "))
+        .collect();
+    assert_eq!(waters.len(), 2, "one water level per geometry");
+    assert_eq!(waters[0], "41D80000", "the submerged water is 27 m");
+    assert_eq!(
+        waters[1], "41AC0000",
+        "the not-submerged water is the P3.2e 21.5 m"
+    );
+    assert_eq!(
+        float.lines().filter(|line| *line == "identical 1").count(),
+        2,
+        "both geometries measured identity"
+    );
+    assert_eq!(
+        float.lines().filter(|line| *line == "slept 1").count(),
+        2,
+        "both boxes slept"
+    );
+    let float_beat_lines: Vec<&str> = float
+        .lines()
+        .filter(|line| line.starts_with("beat "))
+        .collect();
+    assert_eq!(float_beat_lines.len(), float_beats * 2, "two traces");
+    for (offset, line) in float_beat_lines.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("beat {}", offset % float_beats)),
+            "{line}"
+        );
+    }
     let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!targets.contains(banned), "{banned}");
