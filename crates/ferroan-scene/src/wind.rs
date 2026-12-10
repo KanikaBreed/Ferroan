@@ -2281,6 +2281,108 @@ mod tests {
     }
 
     #[test]
+    fn the_weather_clear_object_form_acts_with_no_region_selected() {
+        // WindModule.cs 522-542: the guard is `ConsoleScene() == null && !byObject`,
+        // so `weather clear object <uuid>` acts with no region selected while a
+        // handle clear does not, and the pin's comment above the method names the
+        // exception ("a UUID names one object"). The fixture's `clear` scenario
+        // records what `WindVolumeConsole.Clear` answers for the object form -
+        // "Removed 1 wind volume(s) made by object 00000007-... in R." is one of
+        // its 28 lines, replayed by `the_console_clear_scenario_matches_the_pin` -
+        // but that scenario drives `Clear` directly with no `ConsoleTarget`, so the
+        // module-level branch is not in it. Nothing else pinned `&& !by_object`:
+        // dropping it would refuse every no-region object clear, a state change on
+        // a command an operator can run with no region selected, and leave every
+        // test green. The self-review's check 4 found the hole; this test and the
+        // handle-clear contrast below close it.
+        let mut module = WindModule::new(&config("[Wind]\n[Weather]\nenabled = true\n"), "R", None);
+        // The fixture's own two creator UUIDs, spelled the way it spells them, so
+        // the line asserted below is the recorded line and not a rendering of a
+        // number this test chose. `Uuid::from_u128(7)` is a different UUID and
+        // prints `00000000-0000-0000-0000-000000000007`.
+        let creator = Uuid::parse_str("00000007-0000-0000-0000-000000000000")
+            .expect("the fixture's creator UUID");
+        let other = Uuid::parse_str("00000009-0000-0000-0000-000000000000")
+            .expect("the fixture's second creator UUID");
+        for object in [creator, other] {
+            module.wind_volumes().create(
+                object,
+                Uuid::nil(),
+                &WindVolumeSpec {
+                    shape: WindVolumeShape::Sphere,
+                    center: [1.0, 2.0, 3.0],
+                    radius: 4.0,
+                    falloff_start: 0.5,
+                    height: 0.0,
+                    lifetime_seconds: 60.0,
+                    velocity: [1.0, 0.0, 0.0],
+                },
+            );
+        }
+        assert_eq!(module.wind_volumes().count(), 2);
+
+        let object_word = |text: &str| -> Vec<String> {
+            vec![
+                "weather".to_string(),
+                "clear".to_string(),
+                "object".to_string(),
+                text.to_string(),
+            ]
+        };
+
+        // The object form acts with no region selected: the fixture's own line,
+        // and the store's read-back shows that creator's volume gone and the
+        // other's left.
+        let out = module.handle_weather_clear(
+            &object_word(&creator.to_string()),
+            ConsoleTarget::NoRegion,
+        );
+        assert_eq!(
+            out,
+            vec![
+                "Removed 1 wind volume(s) made by object 00000007-0000-0000-0000-000000000000 in R."
+                    .to_string()
+            ]
+        );
+        assert_eq!(module.wind_volumes().count(), 1);
+        let left = module.wind_volumes().list(Uuid::nil());
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].creator_object, other, "the other object's volume stayed");
+
+        // The same target, the same command, one word different: a handle is
+        // refused, with the guard line and nothing removed.
+        let out = module.handle_weather_clear(
+            &[
+                "weather".to_string(),
+                "clear".to_string(),
+                "2".to_string(),
+            ],
+            ConsoleTarget::NoRegion,
+        );
+        assert_eq!(
+            out,
+            vec![
+                "Please change to a specific region first (change region <name>); weather clear acts on one region."
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            module.wind_volumes().count(),
+            1,
+            "the refused clear changed nothing"
+        );
+
+        // Another region selected: the object form is silent as well, because
+        // `ConsoleRegionIsMine` answers first.
+        let out = module.handle_weather_clear(
+            &object_word(&other.to_string()),
+            ConsoleTarget::OtherRegion,
+        );
+        assert!(out.is_empty());
+        assert_eq!(module.wind_volumes().count(), 1);
+    }
+
+    #[test]
     fn the_command_list_matches_the_pin_registration() {
         let module = WindModule::new(&live_config(), "R", None);
         let commands = module.console_commands();
