@@ -75,9 +75,9 @@
 //! the pin's exception here: the connector's `catch` answers Failure for it.
 //!
 //! The write half (P1.5e) answers the pin's own answers, bugs included, and
-//! the two departures are recorded:
+//! the kept pin bug and the two bounds Ferroan adds are recorded:
 //!
-//! - `ParentIsTrashOrLost` (925–951) tests the starting folder, not the
+//! - `ParentIsTrashOrLost` (925–950) tests the starting folder, not the
 //!   parent, for Lost And Found inside the walk, so a folder under Lost And
 //!   Found is never trash-or-lost and cannot be deleted or purged through the
 //!   connector's default (TB284). It is ported as written; the fixture
@@ -85,6 +85,15 @@
 //! - The walk has no depth at the pin and loops forever on a parent cycle.
 //!   Ferroan bounds it at [`MAX_PARENT_WALK`] parent reads (`inventory.parent-walk`)
 //!   and answers the walk's root answer, false, past the bound.
+//! - The purge's recursion has no depth or cycle guard at the pin and
+//!   overflows its stack on a subfolder cycle the walk does not catch: a
+//!   Trash-headed one passes the walk's Trash leg, and `DELETEFOLDERS` with
+//!   `ONLYIFTRASH=false` skips the walk entirely (TB286). Ferroan bounds the
+//!   descent at [`MAX_PURGE_DEPTH`] nested levels (`inventory.purge-depth`)
+//!   and refuses the branch past the bound with false; the callers discard
+//!   the refusal and delete the row, as the pin discards the recursion's
+//!   answer, so the cycle's rows are removed and the method still answers
+//!   true.
 //!
 //! `CreateUserInventory` runs under one of 64 lock stripes (127–144): which
 //! stripe a principal lands on is not observable, so the stripe is a fixed
