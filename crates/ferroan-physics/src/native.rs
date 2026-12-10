@@ -21,7 +21,7 @@
 //    SetBodyPartMaterial 2661-2690, SetShapeDensity 2721-2745,
 //    SetBodyGravityFactor 2782-2795)
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
-//   (ClosestHits 59-153, RayCastLimited and RayCastBounded 222-341)
+//   (ClosestHits 59-153, RayCastLimited, RayCastBody and RayCastBounded 222-362)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (non-push AddForce 2185-2192, CreateBodyInternal 569-640,
 //    PhysicalDensity and LoneMass 1291-1322, OwnVolume, ShapeMassFactorOf
@@ -66,10 +66,13 @@
 // `SAFETY` comment covers that whole call.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod avatar;
 mod ellipsoid;
 mod shapes;
 
 pub use shapes::{CompoundChild, ShapeId, ShapeStore};
+
+pub use avatar::SceneCharacterState;
 
 use std::cell::Cell;
 use std::error::Error;
@@ -81,11 +84,11 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
 
 use oxijolt_sys::{
-    JPH_Activation_DontActivate, JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction,
-    JPH_Body_GetID, JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity,
-    JPH_Body_GetRestitution, JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic,
-    JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
-    JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
+    JPH_Activation_DontActivate, JPH_BackFaceMode_CollideWithBackFaces,
+    JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction, JPH_Body_GetID,
+    JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity, JPH_Body_GetRestitution,
+    JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic, JPH_BodyCreationSettings_Create3,
+    JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetAngularVelocity,
     JPH_BodyCreationSettings_SetFriction, JPH_BodyCreationSettings_SetGravityFactor,
     JPH_BodyCreationSettings_SetIsSensor, JPH_BodyCreationSettings_SetLinearDamping,
@@ -108,7 +111,7 @@ use oxijolt_sys::{
     JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
     JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
     JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
     JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
@@ -147,6 +150,7 @@ use oxijolt_sys::{
 
 use crate::jolt_config::BasicForces;
 use crate::materials::PrimSet;
+use crate::ray_budget::{RayCastBudget, RayCastStatus, RayClock};
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
 ///
@@ -408,6 +412,15 @@ const REGION_MAX_BODY_PAIRS: u32 = 65_536;
 const REGION_MAX_CONTACT_CONSTRAINTS: u32 = 16_384;
 /// `PhysicsScratchBytes`.
 const SCRATCH_BYTES: u32 = 8 * 1024 * 1024;
+/// The characters the scene stores. A Ferroan bound: Pin9's `_characters`
+/// is a `HandleTable` that doubles its slot array when full
+/// (`JoltPhysicsBackend.cs` 5388-5420) and `CreateCharacter` has no count
+/// check, so an arrival flood would grow a controller, two cooked capsule
+/// shapes and a query marker per character without limit. 256 matches the
+/// depth this crate gives its other per-scene queues
+/// (`physics.request-queue`); removal frees a slot, so the bound counts
+/// live characters, not arrivals. Reported as `physics.scene-characters`.
+const REGION_MAX_CHARACTERS: usize = 256;
 /// `JoltMaxJobs` and `JoltMaxBarriers`.
 const JOB_MAX: u32 = 2048;
 const JOB_BARRIERS: u32 = 8;
@@ -463,14 +476,22 @@ const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// `JoltConfig.MaxPhysicsStepRate`.
 const MAX_PHYSICS_STEP_RATE: f32 = 1000.0;
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
-/// `QueryFilter` (`IPhysicsBackend.cs`). `Default` is the analytic cast's mask.
-const QUERY_TERRAIN: u32 = 1 << 0;
-const QUERY_STATIC: u32 = 1 << 1;
-const QUERY_DYNAMIC: u32 = 1 << 2;
-const QUERY_AVATAR: u32 = 1 << 3;
-const QUERY_SENSOR: u32 = 1 << 4;
+/// `QueryFilter` (`IPhysicsBackend.cs` 217–229): the layer mask a cast's filter
+/// carries, `None = 0` and `Default` the analytic cast's mask. One set of values
+/// for the mask `ray_casts::to_query_filter` builds and for the filter the
+/// native query opens with.
+pub(crate) const QUERY_TERRAIN: u32 = 1 << 0;
+pub(crate) const QUERY_STATIC: u32 = 1 << 1;
+pub(crate) const QUERY_DYNAMIC: u32 = 1 << 2;
+pub(crate) const QUERY_AVATAR: u32 = 1 << 3;
+pub(crate) const QUERY_SENSOR: u32 = 1 << 4;
+/// `QueryFilter.Default`: terrain, static, dynamic and avatar, phantom and
+/// sensor excluded. The four-argument `RaycastWorld` casts with it
+/// (`JoltScene.cs` 2276, 2254–2255).
+pub(crate) const QUERY_DEFAULT_BITS: u32 =
+    QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR;
 #[cfg(test)]
-const QUERY_DEFAULT: u32 = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR;
+const QUERY_DEFAULT: u32 = QUERY_DEFAULT_BITS;
 /// `CoincidentEpsilonSq`. Same body and this distance squared collapse to one hit.
 const COINCIDENT_EPSILON_SQ: f32 = 1.0e-6;
 /// A shorter direction, or a non-positive distance, is no hit.
@@ -501,6 +522,15 @@ pub(crate) struct SceneSettings {
     /// `JoltPrim.MaterialTableFor` (`JoltPrim.cs` 113–114) selects the
     /// preset table with. InWorldz is the default.
     pub(crate) basic_forces: BasicForces,
+    /// `[Jolt] AvatarInternalEdgeRemoval`: the character settings'
+    /// `EnhancedInternalEdgeRemoval` (`JoltPhysicsBackend.cs` 3044).
+    pub(crate) avatar_enhanced_edge_removal: bool,
+    /// `[Jolt] AvatarPushMaxSpeed`: the push cap, and the allowance a new
+    /// character starts with (`JoltPhysicsBackend.cs` 3077, 4033).
+    pub(crate) avatar_push_max_speed: f32,
+    /// `[Jolt] AvatarPushRecovery`: the allowance refill per second
+    /// (`JoltPhysicsBackend.cs` 4040).
+    pub(crate) avatar_push_recovery: f32,
 }
 
 impl SceneSettings {
@@ -511,6 +541,9 @@ impl SceneSettings {
         max_bodies: REGION_MAX_BODIES,
         two_sided_meshes: false,
         basic_forces: BasicForces::InWorldz,
+        avatar_enhanced_edge_removal: false,
+        avatar_push_max_speed: 100.0,
+        avatar_push_recovery: 5.0,
     };
 
     /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
@@ -529,6 +562,9 @@ impl SceneSettings {
             max_bodies,
             two_sided_meshes: false,
             basic_forces: BasicForces::InWorldz,
+            avatar_enhanced_edge_removal: false,
+            avatar_push_max_speed: 100.0,
+            avatar_push_recovery: 5.0,
         })
     }
 
@@ -544,6 +580,22 @@ impl SceneSettings {
     pub(crate) fn with_basic_forces(self, basic_forces: BasicForces) -> Self {
         Self {
             basic_forces,
+            ..self
+        }
+    }
+
+    /// The same settings with the `[Jolt]` avatar keys as given
+    /// (`ToBackendSettings`, `JoltPhysicsBackend.cs` 890).
+    pub(crate) fn with_avatar(
+        self,
+        edge_removal: bool,
+        push_max_speed: f32,
+        push_recovery: f32,
+    ) -> Self {
+        Self {
+            avatar_enhanced_edge_removal: edge_removal,
+            avatar_push_max_speed: push_max_speed,
+            avatar_push_recovery: push_recovery,
             ..self
         }
     }
@@ -638,6 +690,12 @@ struct HeldPrim {
     weld: Option<WeldPart>,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
+    /// The part's `RayFilterFlags` kind bits (`JoltScene.cs` 2303–2307):
+    /// physical or nonphysical, plus phantom and volume detect. [`RaycastActor`]
+    /// answers a part only when its kind is in the flags the caller asked for,
+    /// so the bits are kept from the placed part rather than read back off the
+    /// body, whose layer does not say which of the two a static part was.
+    kind: u32,
     /// The actor's stored material and gravity fields, which the live setters
     /// read and write (`JoltPrim.cs` 1292–1309, 1382–1400 and 1436–1447).
     actor: ActorFields,
@@ -698,6 +756,8 @@ struct WeldedChild {
     local: u32,
     shape: *mut JPH_Shape,
     part: WeldPart,
+    /// The child's own [`HeldPrim::kind`], which the weld moves here with it.
+    kind: u32,
     /// The child actor's stored fields (`JoltPrim` of the child), which its
     /// own setters read and write.
     actor: ActorFields,
@@ -1123,7 +1183,8 @@ pub struct ScenePrimState {
 /// count: the compound is one more registered shape than its parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneCounts {
-    /// Terrain, the restored prims and the stock boxes.
+    /// Terrain, the restored prims, the stock boxes and the characters'
+    /// query markers.
     pub bodies: usize,
     /// Every registered shape: the terrain wrapper, each part's own, each
     /// welded child's, and each compound.
@@ -1646,6 +1707,15 @@ pub(crate) struct RegionScene {
     /// The roots a link or a delink marked since the last
     /// [`Self::drain_dirty_links`], in the order each was first marked.
     dirty_links: Vec<DirtyLink>,
+    /// The characters in creation order (`_characterList`, stepped before
+    /// every `Update2`).
+    characters: Vec<avatar::CharacterEntry>,
+    /// The character handle table (`_characters`), separate from `slots`:
+    /// the first character is 16777216 whatever the body table holds.
+    char_slots: HandleSlots,
+    /// `_removedBodyIds` (2244): bodies destroyed since the last character
+    /// phase, so a character standing on one finds its ground again.
+    removed_ids: std::collections::HashSet<u32>,
     /// The body handle table the query hits report.
     slots: HandleSlots,
     settings: SceneSettings,
@@ -1692,6 +1762,9 @@ impl RegionScene {
             dirty_roots: Vec::new(),
             dirty_seen: std::collections::BTreeSet::new(),
             dirty_links: Vec::new(),
+            characters: Vec::new(),
+            char_slots: HandleSlots::default(),
+            removed_ids: std::collections::HashSet::new(),
             slots: HandleSlots::default(),
             settings,
             deterministic: created.deterministic,
@@ -1953,6 +2026,15 @@ impl RegionScene {
             law.set_step_seconds(delta_time / collision_steps.max(1) as f32);
         }
         let _guard = system_lock();
+        // Phase 1 of Step (`JoltPhysicsBackend.cs` 5131-5147): every
+        // controller is stepped BEFORE the solve, so it sees the world at
+        // frame start, and each query marker is synced to the just-stepped
+        // pose. The lock spans the phase as it spans the `Update2` below:
+        // `ExtendedUpdate` draws on joltc's process-global `s_TempAllocator`
+        // (joltc.cpp 8745) while `Update2` draws on the scene's, and every
+        // Jolt entry point in this repo runs under this lock, so no two calls
+        // ever share the global allocator.
+        self.step_characters(delta_time);
         // SAFETY: `system`, `temp` and `jobs` are the pointers `new` stored.
         // `collision_steps` is 6 or the `CollisionStepsAt` result, at least 1.
         // The physics thread holds the lock, so create and destroy do not run.
@@ -1981,9 +2063,10 @@ impl RegionScene {
     /// Refuses a box or prim past the configured table. Pin9 counts terrain
     /// as a body and `CreateAndAddBody` refuses past `MaxBodies`
     /// (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is held whether
-    /// or not `SetTerrain` has run yet.
+    /// or not `SetTerrain` has run yet, and each character's query marker
+    /// counts as the C# `_bodies` table counts its marker record.
     fn held_bodies(&self) -> usize {
-        self.more_bodies.len() + self.prims.len()
+        self.more_bodies.len() + self.prims.len() + self.marker_count()
     }
 
     fn admit_body(&self) -> Result<(), NativeError> {
@@ -2255,6 +2338,7 @@ impl RegionScene {
                     JPH_Shape_Destroy(held.compound);
                 }
             }
+            self.note_removed_body(held.id);
             self.release_handle(held.id);
             self.retire_wants(held.id);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
@@ -2263,6 +2347,7 @@ impl RegionScene {
                 local,
                 shape: held.shape,
                 part,
+                kind: held.kind,
                 actor: held.actor,
                 place: held.place,
                 offset,
@@ -2420,6 +2505,7 @@ impl RegionScene {
                 Some(compound)
             };
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
+            self.note_removed_body(old_id);
             self.release_handle(old_id);
             if let Some(law) = self.sink.law() {
                 law.clear_parts(old_id);
@@ -2831,6 +2917,11 @@ impl RegionScene {
                             pending: prim.dynamics.is_some(),
                             weld,
                             link_root: prim.link_root,
+                            kind: crate::ray_casts::kind_bits(
+                                prim.physical,
+                                prim.phantom,
+                                prim.sensor,
+                            ),
                             actor,
                             place,
                         },
@@ -3250,6 +3341,30 @@ impl RegionScene {
     /// tables on one run.
     pub(crate) fn set_basic_forces(&mut self, behaviour: BasicForces) {
         self.settings.basic_forces = behaviour;
+    }
+
+    /// `PhysicsActor.FloatOnWater` (`PhysicsActor.cs` 541 at Pin10, 523 at
+    /// Pin9): the virtual setter that does nothing.
+    /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
+    /// sends the flag to the part's actor only —
+    /// `pa.FloatOnWater = (floatYN == 1)` — and the Jolt module overrides
+    /// neither this setter nor the character's; Ferroan runs Jolt only (D9).
+    /// The BulletS implementations (`BSPrim.cs` 1113, `BSCharacter.cs` 630)
+    /// and ubODE's (`ODEPrim.cs` 3311) are not ported, and that is the
+    /// reason P3.88 (Q575) is a no-op: the flag is stored nowhere and
+    /// persisted nowhere, so a call — a second call, a clear, or a non-one
+    /// int — leaves every body bit-identical to the same prim without it,
+    /// submerged or not, at any water level
+    /// (`fixtures/jolt-record/float-on-water.txt`). The `floatYN == 1`
+    /// conversion, the script gate and the refusals are P4.G18.4's (Q533),
+    /// which wires [`crate::thread::Physics::set_scene_prim_float_on_water`].
+    pub(crate) fn set_prim_float_on_water(&mut self, local: u32, on: bool) {
+        // The pin's setter discards the flag (`{ set { return; } }`), and a
+        // part whose `PhysActor` is null runs no setter at all
+        // (`SceneObjectPart.cs` 3791–3797). Both branches change nothing;
+        // that is the measured behavior the replay pins.
+        let actor = self.stored_actor(local);
+        let _ = (actor, on);
     }
 
     /// `JoltPrim.Density` (`JoltPrim.cs` 1292–1309) on a placed part: a
@@ -3701,6 +3816,7 @@ impl RegionScene {
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
         }
         Self::destroy_held_shapes(&held, &_guard);
+        self.note_removed_body(held.id);
         self.release_handle(held.id);
         self.note(format!("RemoveBody prim user={local:X}"));
         true
@@ -3846,7 +3962,7 @@ impl RegionScene {
         };
         // The root's actor fields now and the child's place on the object,
         // copied out before the scene is edited.
-        let (root_part, offset, relative, shape, part, actor, mut place) =
+        let (root_part, offset, relative, shape, part, kind, actor, mut place) =
             match self.prims.get(&root) {
                 Some(held) => match self.current_part(held) {
                     Some(root_part) => {
@@ -3859,6 +3975,7 @@ impl RegionScene {
                             child.relative,
                             child.shape,
                             child.part,
+                            child.kind,
                             child.actor,
                             child.place,
                         )
@@ -3960,6 +4077,7 @@ impl RegionScene {
                 pending: true,
                 weld: Some(moved),
                 link_root: local,
+                kind,
                 actor,
                 place,
             },
@@ -4689,6 +4807,11 @@ impl RegionScene {
     /// compound it is scaled over is a shape the cook registered in its own
     /// right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), which is why the
     /// recording's lone counts at two metres are four shapes and not three.
+    /// A character's query marker is a body in the same count — the pin's
+    /// `CreateCharacter` adds it through `CreateAndAddBody`
+    /// (`JoltPhysicsBackend.cs` 3091–3123) and `RemoveCharacter` destroys it
+    /// (3774–3782) — and not a shape: `BuildStandingCapsule` (3744–3758)
+    /// registers no handle-table entry.
     pub(crate) fn scene_counts(&self) -> SceneCounts {
         let terrain = usize::from(self.terrain_body != INVALID_BODY);
         let mut shapes = terrain + self.more_shapes.len();
@@ -4704,7 +4827,7 @@ impl RegionScene {
                     .count();
         }
         SceneCounts {
-            bodies: terrain + self.prims.len() + self.more_bodies.len(),
+            bodies: terrain + self.held_bodies(),
             shapes,
         }
     }
@@ -4882,21 +5005,29 @@ impl RegionScene {
         Ok(n)
     }
 
-    /// `RayCastLimited` with `RayCastBudget.None`
-    /// (`JoltPhysicsBackend.RayCasts.cs` 222–224, 234–305, 316–341). A convex
-    /// shape is not solid, so a ray that starts inside a box goes on to what
-    /// lies beyond. The collector keeps the closest `hits.len()` hits, collapses
-    /// coincident hits on one body, and stops Jolt past the furthest kept hit
-    /// once it is full. Past `stop`, the cast is cut short and keeps nothing. Kept hits are sorted by fraction.
+    /// `RayCastLimited` and `RayCastBody` (`JoltPhysicsBackend.RayCasts.cs`
+    /// 222–233, `RayCastBounded` 236–363). A convex shape is not solid, so a ray
+    /// that starts inside a box goes on to what lies beyond. The collector keeps
+    /// the closest `hits.len()` hits, collapses coincident hits on one body, and
+    /// stops Jolt past the furthest kept hit once it is full. Past `stop`, the
+    /// cast is cut short and keeps nothing. Kept hits are sorted by fraction.
+    ///
+    /// The budget is admitted, read and charged here, inside the native lock and
+    /// in Pin9's order: the input checks and the body resolution answer before
+    /// the budget is read, so neither counts a cast nor reads its clock; a
+    /// refused cast is counted and not charged; and [`RayCastBudget::None`] is
+    /// counted nowhere but is still cut short at the simulator budget's time.
     pub(crate) fn ray_cast_limited(
         &mut self,
         origin: [f32; 3],
         direction: [f32; 3],
         max_distance: f32,
         stop: CastStop,
+        account: &mut crate::ray_casts::RayCastAccount<'_>,
         hits: &mut [SceneRayHit],
     ) -> Result<LimitedCast, NativeError> {
         let filter = stop.filter;
+        // `_system == null || hits.Length == 0` (240).
         if hits.is_empty() || hits.len() > RAY_COLLECT_CAP {
             return Ok(LimitedCast::default());
         }
@@ -4918,24 +5049,47 @@ impl RegionScene {
             hits.len()
         ));
         let _guard = system_lock();
+        // `TryResolve(onlyBody, ...)` (254–258), before the budget is read: a
+        // cast on a body the scene no longer holds is not counted. The pin's
+        // `partUserData` resolution (259–269) is not ported here: it reads a
+        // welded compound's child index, which this row's recording cannot
+        // reach and which P3.25 lands with it (see `RegionScene::prim_actor`).
+        if stop.only_body != INVALID_BODY && !self.handles.contains_key(&stop.only_body) {
+            self.note(format!("RayCastLimited body gone body={}", stop.only_body));
+            return Ok(LimitedCast::default());
+        }
+        // `Casts++`, then `used >= allowed` refuses (277–284).
+        let Some(admission) = account.budgets.begin_cast(stop.budget, account.config) else {
+            self.note(format!(
+                "RayCastLimited refused budget={:?} used={} allowed={}",
+                stop.budget,
+                account.budgets.used(stop.budget),
+                crate::ray_budget::allowed_ticks(stop.budget, account.config)
+            ));
+            return Ok(LimitedCast {
+                status: RayCastStatus::Refused,
+                ..LimitedCast::default()
+            });
+        };
         // `long start = clock.GetTimestamp()` and `start + (allowed - used)`
         // run after the lock is taken, so time spent waiting for it is not
         // charged to this cast.
-        let started = std::time::Instant::now();
-        let deadline = started.checked_add(stop.budget).unwrap_or(started);
+        let started = account.clock.now();
+        let deadline = admission.deadline_after(started);
         // SAFETY:
         // Ownership: the filter object is created for this call and destroyed
         // before it returns. The collector lives on this stack frame. The query
         // pointer belongs to `system`.
         // Lifetime: joltc calls `on_ray_limited` only inside `CastRay2`, before
         // this frame returns, and the filter bits stay on the stack until the
-        // filter is destroyed.
+        // filter is destroyed. The collector's clock pointer is `account.clock`,
+        // which the caller outlives this call.
         // Threading: the physics thread holds `system_lock` across the cast and
         // the normal reads. The callbacks run on this thread and take no lock.
         // Bounds: the collector writes at most `hits.len()` (at most
         // [`RAY_COLLECT_CAP`]) results into its fixed array, and this call
         // copies at most that many into `hits`.
-        let cast = unsafe {
+        let mut cast = unsafe {
             cast_limited(
                 self.system,
                 self.bodies,
@@ -4946,6 +5100,9 @@ impl RegionScene {
                     filter: stop.filter,
                     max_tested: stop.max_tested,
                     deadline,
+                    clock: account.clock,
+                    only_body: stop.only_body,
+                    back_faces: stop.back_faces,
                 },
                 hits,
             )?
@@ -4954,11 +5111,63 @@ impl RegionScene {
             self.resolve_hit(hit);
         }
         if cast.cut_short {
+            account.budgets.note_cut_short(stop.budget);
+            cast.status = RayCastStatus::CutShort;
             self.note("RayCastLimited cut short");
         } else {
             self.note(format!("RayCastLimited hits={}", cast.kept));
         }
+        // `long spent = clock.GetTimestamp() - start;` and the three totals
+        // (354–360). `RayCastBudget.None` returns before it, so it is charged
+        // nowhere; a refused cast never read the clock.
+        if stop.budget != RayCastBudget::None {
+            let spent = account.clock.now().saturating_sub(started);
+            account.budgets.charge(stop.budget, spent);
+            cast.spent = spent;
+        }
         Ok(cast)
+    }
+
+    /// `RaycastActor`'s part lookup (`JoltScene.cs` 2296–2307): the body the
+    /// part's hits are on and the kind bits its physical, phantom and
+    /// volume-detect state give. `None` for a part the scene does not hold, which
+    /// covers `prim.IsRemoved` and a part that is welded into a linkset, because
+    /// the weld took its body and left `prims` — and for a linkset's root while
+    /// its body holds the weld's compound, because that body's hits are no
+    /// longer the root's alone.
+    ///
+    /// The pin answers a welded child's ray off its root's compound
+    /// (`PartBody => IsWeldedChild ? _linkRoot._body : _body`, `JoltPrim.cs` 177)
+    /// and resolves the part's own sub-shape index in `RayCastBounded`
+    /// (`JoltPhysicsBackend.RayCasts.cs` 254–270, whose `partUserData` is the
+    /// part's local id, `JoltScene.cs` 2324): the root's own id is sub-shape 0,
+    /// because `RebuildCompoundNow` builds the compound with `kids[0]` carrying
+    /// `UserData = LocalID` (`JoltPrim.cs` 2099), so a ray at the root keeps the
+    /// root's sub-shape hits alone and a ray at a child keeps the child's
+    /// (`ClosestHits.Add`, 113). That resolution is P3.25's, with the welded
+    /// recording that pins it: Q173 cites `RaycastActor` from this row and
+    /// closes on the welded-child sit ray, and this row's text puts it there
+    /// ("Budget arithmetic does not need a linkset. The welded-child sit ray is
+    /// P3.25."). This row's fixture holds no welded linkset, so nothing here
+    /// compares the child index against the pin, and without the resolution an
+    /// actor ray at a welded child — or at the root, whose compound body would
+    /// answer every sub-shape's hits as the root's — answers no hits rather than
+    /// the part's own shape. No production caller reaches `raycast_actor` yet,
+    /// so no live cast is affected.
+    pub(crate) fn prim_actor(&self, local: u32) -> Option<crate::ray_casts::PrimActor> {
+        let held = self.prims.get(&local)?;
+        // A welded linkset's root is not answered either until P3.25 lands the
+        // pin's child-index resolution: its body holds the compound, so the
+        // cast's whole-body filter would keep every sub-shape's hits and label
+        // them the root's, where the pin keeps the root's own sub-shape alone
+        // (`RayCastBounded` 259–268, `ClosestHits.Add` 113, `JoltPrim.cs` 2099).
+        if !held.compound.is_null() {
+            return None;
+        }
+        (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
+            body: held.id,
+            kind: held.kind,
+        })
     }
 
     /// One static analytic prim. The cylinder's body rotation is the quarter
@@ -5032,7 +5241,9 @@ impl Drop for RegionScene {
         let _guard = system_lock();
         // SAFETY:
         // Ownership: each pointer was created for this value, and this is the
-        // one destroy. Bodies are removed before shapes. The listener is
+        // one destroy. Each character's marker body, controller and two
+        // shapes are destroyed first, in `RemoveCharacter`'s order; bodies
+        // are removed before shapes. The listener is
         // cleared before it is destroyed. The system destroy deletes the three
         // layer tables. Null pointers are skipped.
         // Lifetime: nothing reads the pointers after this call. The listener
@@ -5045,6 +5256,14 @@ impl Drop for RegionScene {
         // They do not index a layer.
         unsafe {
             if !self.bodies.is_null() {
+                for entry in &self.characters {
+                    if entry.marker != 0 {
+                        JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, entry.marker);
+                    }
+                    JPH_CharacterBase_Destroy(entry.character.cast());
+                    JPH_Shape_Destroy(entry.wrapper);
+                    JPH_Shape_Destroy(entry.inner);
+                }
                 for held in self.prims.values() {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 }
@@ -6148,25 +6367,43 @@ unsafe fn cast_all(
     Ok(bucket.count)
 }
 
-/// The layer filter of [`RegionScene::ray_cast_limited`] and when it stops:
-/// `RayCastMaxTestedHits` reported hits, or the clock past the remaining
-/// ray-cast time. The time starts once the cast holds the native lock, as
-/// Pin9 reads `start` inside `lock (_simLock)`
+/// The layer filter of [`RegionScene::ray_cast_limited`], the budget it is
+/// charged to and when it stops: `RayCastMaxTestedHits` reported hits, or the
+/// clock past the remaining ray-cast time. The time starts once the cast holds
+/// the native lock, as Pin9 reads `start` inside `lock (_simLock)`
 /// (`JoltPhysicsBackend.RayCasts.cs` 249 and 287–290).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CastStop {
+    /// The `QueryFilter` layer mask. Zero with [`Self::only_body`] valid, as
+    /// `RayCastBody` passes `QueryFilter.None` and lets the collector take that
+    /// body's hits alone (232, 310).
     pub filter: u32,
     pub max_tested: u32,
-    pub budget: std::time::Duration,
+    /// Which per-heartbeat allowance the cast is charged to.
+    pub budget: RayCastBudget,
+    /// `RayCastBody`'s one body: the native body id, or [`INVALID_BODY`] for
+    /// every layer. The pin's second argument, `partUserData` (2324), which
+    /// picks the compound child a hit must carry on a welded linkset, is not
+    /// carried: P3.25 lands that resolution with the recording that pins it
+    /// (see [`RegionScene::prim_actor`]).
+    pub only_body: u32,
+    /// `RaycastActor`'s `backFaces` (2323): back faces count unless the caller
+    /// asked to cull them.
+    pub back_faces: bool,
 }
 
 /// The layer filter and the collector's stop conditions once the cast holds
 /// the native lock.
-#[derive(Clone, Copy, Debug)]
-struct Limits {
+struct Limits<'a> {
     filter: u32,
     max_tested: u32,
-    deadline: std::time::Instant,
+    /// `start + (allowed - used)`, in clock ticks (290).
+    deadline: i64,
+    /// The budget's clock. Every hit reads it, as `ClosestHits.Add` does, so a
+    /// driven clock charges the cast for the readings it takes.
+    clock: &'a dyn RayClock,
+    only_body: u32,
+    back_faces: bool,
 }
 
 /// What [`RegionScene::ray_cast_limited`] kept.
@@ -6176,6 +6413,12 @@ pub(crate) struct LimitedCast {
     pub kept: usize,
     /// `RayCastStatus.CutShort`: nothing is kept.
     pub cut_short: bool,
+    /// `RayCastStatus`: [`RayCastStatus::Refused`] answers no hits and reads no
+    /// clock, and [`RayCastStatus::Ok`] is what an input refusal answers.
+    pub status: RayCastStatus,
+    /// What the cast charged its budget, in clock ticks. Zero when it was
+    /// refused, and when it is charged to no budget.
+    pub spent: i64,
 }
 
 /// Jolt's `CastRayCollector` starts at `1 + FLT_EPSILON`. Returning it leaves
@@ -6183,20 +6426,29 @@ pub(crate) struct LimitedCast {
 const INITIAL_EARLY_OUT: f32 = 1.0 + f32::EPSILON;
 
 /// `ClosestHits` (`JoltPhysicsBackend.RayCasts.cs` 62–153).
-struct ClosestBucket {
+struct ClosestBucket<'a> {
     origin: [f32; 3],
     ray_dir: [f32; 3],
     want: usize,
     max_tested: u32,
     tested: u32,
-    deadline: std::time::Instant,
+    deadline: i64,
+    /// The budget's clock, as a raw pointer because the native callback that
+    /// calls [`ClosestBucket::add`] takes no Rust reference. See
+    /// [`ClosestBucket::past_deadline`] for what keeps it valid.
+    clock: *const (dyn RayClock + 'a),
+    /// `RayCastBody`: only hits on this native body count (77–83, 113).
+    /// [`INVALID_BODY`] is every body. The pin's `ByPart` half, which narrows
+    /// this body's hits to one compound child, is P3.25's with the welded
+    /// recording that pins it.
+    only_body: u32,
     cut_short: bool,
     early_out: f32,
     kept: [JPH_RayCastResult; RAY_COLLECT_CAP],
     count: usize,
 }
 
-impl ClosestBucket {
+impl ClosestBucket<'_> {
     fn point(&self, fraction: f32) -> [f32; 3] {
         std::array::from_fn(|axis| self.origin[axis] + self.ray_dir[axis] * fraction)
     }
@@ -6211,12 +6463,35 @@ impl ClosestBucket {
         far
     }
 
+    /// Whether the clock is past the deadline. A separate call so the `||` in
+    /// [`ClosestBucket::add`] short-circuits as Pin9's does and a hit past the
+    /// tested-hits limit reads no clock.
+    ///
+    /// SAFETY:
+    /// Ownership: `clock` points at the `&dyn RayClock` the caller of
+    /// [`RegionScene::ray_cast_limited`] holds; nothing here takes or frees it.
+    /// Lifetime: the bucket lives on `cast_limited`'s stack frame and joltc calls
+    /// the callback only inside `JPH_NarrowPhaseQuery_CastRay2`, before that frame
+    /// returns, so the clock outlives every reading.
+    /// Threading: the callback runs on the physics thread inside the cast, which
+    /// holds `system_lock`, and the clock takes no lock.
+    /// Bounds: one `i64` read and one comparison.
+    fn past_deadline(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { (*self.clock).now() > self.deadline }
+    }
+
     /// `ClosestHits.Add`. Returns the new early-out fraction.
     fn add(&mut self, result: JPH_RayCastResult) -> f32 {
         self.tested = self.tested.saturating_add(1);
-        if self.tested > self.max_tested || std::time::Instant::now() > self.deadline {
+        if self.tested > self.max_tested || self.past_deadline() {
             self.cut_short = true;
             self.early_out = -f32::MAX;
+            return self.early_out;
+        }
+        // Another body: passed through, and the early-out stays where it was
+        // (113–114).
+        if self.only_body != INVALID_BODY && result.bodyID != self.only_body {
             return self.early_out;
         }
         let point = self.point(result.fraction);
@@ -6277,14 +6552,23 @@ unsafe fn cast_limited(
     origin: [f32; 3],
     ray_dir: JPH_Vec3,
     max_distance: f32,
-    stop: Limits,
+    stop: Limits<'_>,
     out: &mut [SceneRayHit],
 ) -> Result<LimitedCast, NativeError> {
     let mut bits = stop.filter;
-    let object_filter = open_query_filter(&mut bits)?;
+    // `IntPtr objectFilter = onlyBody.IsValid ? IntPtr.Zero : FilterFor(filter).Handle;`
+    // (310): a one-body cast sees every layer and the collector takes that body's
+    // hits alone, so no filter object is created.
+    let object_filter = if stop.only_body == INVALID_BODY {
+        Some(open_query_filter(&mut bits)?)
+    } else {
+        None
+    };
     let query = JPH_PhysicsSystem_GetNarrowPhaseQuery(system);
     if query.is_null() {
-        JPH_ObjectLayerFilter_Destroy(object_filter);
+        if let Some(filter) = object_filter {
+            JPH_ObjectLayerFilter_Destroy(filter);
+        }
         return Err(NativeError::System);
     }
     let origin_v = JPH_Vec3 {
@@ -6292,9 +6576,18 @@ unsafe fn cast_limited(
         y: origin[1],
         z: origin[2],
     };
+    // `var settings = new RayCastSettings { TreatConvexAsSolid = false };` and,
+    // for `RaycastActor`'s `backFaces`, both back-face modes set to collide with
+    // back faces (303–308). A convex shape is not solid, so a ray that starts
+    // inside a box goes on to what lies beyond.
+    let back = if stop.back_faces {
+        JPH_BackFaceMode_CollideWithBackFaces
+    } else {
+        JPH_BackFaceMode_IgnoreBackFaces
+    };
     let settings = JPH_RayCastSettings {
-        backFaceModeTriangles: JPH_BackFaceMode_IgnoreBackFaces,
-        backFaceModeConvex: JPH_BackFaceMode_IgnoreBackFaces,
+        backFaceModeTriangles: back,
+        backFaceModeConvex: back,
         treatConvexAsSolid: false,
     };
     let mut bucket = ClosestBucket {
@@ -6304,6 +6597,8 @@ unsafe fn cast_limited(
         max_tested: stop.max_tested,
         tested: 0,
         deadline: stop.deadline,
+        clock: std::ptr::from_ref(stop.clock),
+        only_body: stop.only_body,
         cut_short: false,
         early_out: INITIAL_EARLY_OUT,
         kept: [JPH_RayCastResult {
@@ -6319,17 +6614,19 @@ unsafe fn cast_limited(
         &ray_dir,
         &settings,
         Some(on_ray_limited),
-        (&mut bucket as *mut ClosestBucket).cast(),
+        (&mut bucket as *mut ClosestBucket<'_>).cast(),
         std::ptr::null(),
-        object_filter,
+        object_filter.map_or(std::ptr::null_mut(), |filter| filter),
         std::ptr::null(),
         std::ptr::null(),
     );
-    JPH_ObjectLayerFilter_Destroy(object_filter);
+    if let Some(filter) = object_filter {
+        JPH_ObjectLayerFilter_Destroy(filter);
+    }
     if bucket.cut_short {
         return Ok(LimitedCast {
-            kept: 0,
             cut_short: true,
+            ..LimitedCast::default()
         });
     }
     let kept = &mut bucket.kept[..bucket.count];
@@ -6343,7 +6640,7 @@ unsafe fn cast_limited(
     }
     Ok(LimitedCast {
         kept: bucket.count,
-        cut_short: false,
+        ..LimitedCast::default()
     })
 }
 
@@ -9368,6 +9665,518 @@ mod tests {
         }
     }
 
+    // The three read-backs of one run: the per-beat trace, the mass at the
+    // creation read and the mass at the end read. The alias keeps the
+    // helper's signature inside clippy's type-complexity bound, the
+    // factoring the lint itself names.
+    type FloatOnWaterRun = Result<(Vec<(SceneBodyState, bool)>, f32, f32), NativeError>;
+
+    /// One float-on-water case's scene, as the recording's harness ran it:
+    /// the terrain, the course init water, the warm-up step, the case water
+    /// through `SetWaterLevel`'s counterpart, the box placed the way the
+    /// frame places it, the optional call schedule — the setup call before
+    /// the first step and one per beat — and the trace of placed prims.
+    /// Returns the trace and the mass the backend holds for the box before
+    /// the calls and after them: a call that changed the mass without
+    /// moving the trace — density or buoyancy stored and applied — fails
+    /// the second read, and free fall does not depend on the mass.
+    #[allow(clippy::too_many_arguments)]
+    fn float_on_water_run(
+        scene: &mut RegionScene,
+        prim: &crate::ScenePrim,
+        heartbeat: f32,
+        water_init: f32,
+        water: f32,
+        water_backend: u32,
+        ground: f32,
+        calls: &[(Option<usize>, bool)],
+        beats: usize,
+    ) -> FloatOnWaterRun {
+        scene.set_height_map(&level_map(ground))?;
+        // The course init water, then the warm-up step the harness runs
+        // before Setup, then the case water as its own input, before the
+        // box's first step.
+        scene.set_water_height(water_init)?;
+        scene.update(heartbeat, 6)?;
+        scene.set_water_height(water)?;
+        assert_eq!(
+            scene.water_height().to_bits(),
+            water_backend,
+            "the water reads back at the recorded backend level"
+        );
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(prim)),
+            1,
+            "the box is placed"
+        );
+        let created = scene
+            .prim_read(prim.local)
+            .and_then(|read| read.mass)
+            .expect("the placed box has a backend mass");
+        // The setup call, before the first step, as the harness's Setup ran
+        // the real `SceneObjectPart.SetFloatOnWater`.
+        for (beat, on) in calls {
+            if beat.is_none() {
+                scene.set_prim_float_on_water(prim.local, *on);
+            }
+        }
+        let mut out = Vec::with_capacity(beats);
+        for beat in 0..beats {
+            for (call_beat, on) in calls {
+                if *call_beat == Some(beat) {
+                    scene.set_prim_float_on_water(prim.local, *on);
+                }
+            }
+            scene.activate_more();
+            scene.update(heartbeat, 6)?;
+            let states = scene.read_prims()?;
+            assert_eq!(states.len(), 1, "one placed prim");
+            out.push((states[0].1, states[0].2));
+        }
+        let ended = scene
+            .prim_read(prim.local)
+            .and_then(|read| read.mass)
+            .expect("the placed box has a backend mass");
+        Ok((out, created, ended))
+    }
+
+    /// The recording's box as a placed prim: the analytic box at the
+    /// recorded half extents, the recorded dynamics and material.
+    fn float_on_water_prim(recording: &str) -> crate::ScenePrim {
+        let local: u32 = fixture_word(recording, "box_local")
+            .parse()
+            .expect("box local");
+        let size = fixture_bits(recording, "size");
+        let start = fixture_bits(recording, "pos");
+        let mut rotation_words = fixture_word(recording, "rotation").split_whitespace();
+        let rotation: [u32; 4] = std::array::from_fn(|_| {
+            u32::from_str_radix(rotation_words.next().expect("a rotation word"), 16)
+                .expect("hex float")
+        });
+        let bits = |word: u32| f32::from_bits(word);
+        crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    bits(size[0]) / 2.0,
+                    bits(size[1]) / 2.0,
+                    bits(size[2]) / 2.0,
+                ],
+            }),
+            position: [bits(start[0]), bits(start[1]), bits(start[2])],
+            rotation: [
+                bits(rotation[0]),
+                bits(rotation[1]),
+                bits(rotation[2]),
+                bits(rotation[3]),
+            ],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: hex_f32(fixture_word(recording, "density")),
+                gravity_modifier: hex_f32(fixture_word(recording, "gravity_modifier")),
+                buoyancy: hex_f32(fixture_word(recording, "buoyancy")),
+            }),
+            link_root: local,
+            friction: hex_f32(fixture_word(recording, "friction")),
+            restitution: hex_f32(fixture_word(recording, "restitution")),
+        }
+    }
+
+    /// P3.88 (Q575): float on water — the call the pin's Jolt module leaves
+    /// a no-op, measured. The recording (`float-on-water.txt`, Pin9) runs
+    /// the real compiled `SceneObjectPart.SetFloatOnWater`
+    /// (`SceneObjectPart.cs` 3791-3797) against the harness's own `JoltPrim`
+    /// actor: a part from the region-restore constructor holds the box's
+    /// actor, and the method runs before the first step (1), at beat 10 (0,
+    /// the clear), beat 20 (1, the second call), beat 30 (2, a non-one int
+    /// the pin's `== 1` conversion makes false) and beat 45 (1, at rest).
+    /// The control run never receives a call; C# verified the two are bit
+    /// identical sample by sample before writing (`identical 1`), and the
+    /// probes pin the runtime facts of the no-op setter: `FloatOnWater`
+    /// resolves to the `PhysicsActor` base virtual
+    /// (`PhysicsActor.cs` 523, no override in the Jolt chain), the setter
+    /// has no getter, and `SceneObjectPart` holds no member named for the
+    /// flag — it is stored nowhere and persisted nowhere, so a second call
+    /// and a clear change nothing.
+    ///
+    /// The replay mirrors the chain: the box is placed through `sync_prims`
+    /// as the frame places it, the water goes in through `set_water_height`
+    /// (`SetWaterLevel`, the P3.2e runtime input) at the course init level
+    /// and then the case level, and the calls go in through
+    /// `set_prim_float_on_water`, the ported actor setter the worker seam
+    /// forwards to. Both geometries replay: submerged (water 27 m, above
+    /// the box) and not submerged (water 21.5 m, the P3.2e swap value,
+    /// below the ground). The called run and the control run must equal
+    /// each other bit for bit — the host independent claim — and the
+    /// control must match the recorded trace: exact bits on the linux-x64
+    /// matched build (D150), the drop's envelope elsewhere for the
+    /// contact-solver beats, the rule the field-swap replay carries. The
+    /// mass the backend holds reads back at the recorded bits, so the
+    /// placed box is the recording's box. The two geometries are compared
+    /// against each other after the loop as well — the recorded traces are
+    /// byte-identical and the control runs bit-identical, the
+    /// cross-geometry check the guide's and the found record's claim rests
+    /// on, which no per-case comparison sees.
+    #[test]
+    fn the_float_on_water_call_leaves_the_body_bit_identical() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/float-on-water.txt");
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(fixture_word(recording, "format"), "1");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "scenario"), "float-on-water");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "warmup"), "1");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        assert_eq!(
+            hex_f32(fixture_word(recording, "heartbeat")).to_bits(),
+            heartbeat.to_bits(),
+            "the recording's heartbeat is 1/11"
+        );
+        assert_eq!(
+            hex_f32(fixture_word(recording, "gravity_z")).to_bits(),
+            GRAVITY_Z.to_bits(),
+            "the shipped gravity"
+        );
+        let beats: usize = fixture_word(recording, "beats").parse().expect("beats");
+        assert_eq!(beats, 66, "the recording ran 6 s at 11 Hz");
+        // The probes: the no-op setter facts the recording measured.
+        assert_eq!(fixture_word(recording, "part_stores"), "none");
+        assert_eq!(fixture_word(recording, "setter_base"), "1");
+        assert_eq!(fixture_word(recording, "setter_owner"), "PhysicsActor");
+        assert_eq!(fixture_word(recording, "setter_get"), "none");
+        assert_eq!(fixture_word(recording, "calls_made"), "5");
+        // The call schedule: the setup call before the first step, then one
+        // per beat. The pin's part method converts with `floatYN == 1`.
+        let mut calls: Vec<(Option<usize>, bool)> = Vec::new();
+        for line in recording.lines().filter(|line| line.starts_with("call ")) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(words.len(), 3, "{line}");
+            let beat = if words[1] == "setup" {
+                None
+            } else {
+                Some(words[1].parse().expect("call beat"))
+            };
+            let value: i32 = words[2].parse().expect("call value");
+            calls.push((beat, value == 1));
+        }
+        assert_eq!(
+            calls,
+            vec![
+                (None, true),
+                (Some(10), false),
+                (Some(20), true),
+                (Some(30), false),
+                (Some(45), true)
+            ],
+            "the recorded schedule"
+        );
+        let ground = hex_f32(fixture_word(recording, "ground_z"));
+        let mass = hex_f32(fixture_word(recording, "mass"));
+        let prim = float_on_water_prim(recording);
+        // One line per heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
+        type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
+        // One control sample's bits: position, velocity, rotation, spin and
+        // the awake flag, compared across the two geometries after the loop.
+        type ControlBeat = ([u32; 3], [u32; 3], [u32; 4], [u32; 3], usize);
+        // The cross-geometry facts the test guide and the found record state
+        // as measured, collected per case and asserted after the loop: the
+        // two recorded traces are byte-identical, and on this host the two
+        // control runs are bit-identical too. The oracle's `SameTrace` and
+        // the comparisons below each stay inside one case; nothing else
+        // sees across cases.
+        let mut recorded_beats: Vec<(&str, Vec<&str>)> = Vec::new();
+        let mut control_beats: Vec<(&str, Vec<ControlBeat>)> = Vec::new();
+        for case in ["submerged", "above"] {
+            let block = case_block(recording, case);
+            let water = hex_f32(fixture_word(block, "water"));
+            let water_init = hex_f32(fixture_word(block, "water_init"));
+            let water_backend = hex_f32(fixture_word(block, "water_backend")).to_bits();
+            assert_eq!(fixture_word(block, "identical"), "1", "{case}");
+            assert_eq!(fixture_word(block, "slept"), "1", "{case}");
+            let trace: Vec<Beat> = block
+                .lines()
+                .filter_map(|line| line.strip_prefix("beat "))
+                .map(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    assert_eq!(words.len(), 16, "{line}");
+                    assert_eq!(words[1], "pos");
+                    assert_eq!(words[5], "vel");
+                    assert_eq!(words[9], "quat");
+                    assert_eq!(words[14], "awake");
+                    let group = |from: usize, count: usize| -> Vec<u32> {
+                        words[from..from + count]
+                            .iter()
+                            .map(|word| u32::from_str_radix(word, 16).expect("hex"))
+                            .collect()
+                    };
+                    let pos = group(2, 3);
+                    let vel = group(6, 3);
+                    let quat = group(10, 4);
+                    (
+                        words[0].parse().expect("beat index"),
+                        [pos[0], pos[1], pos[2]],
+                        [vel[0], vel[1], vel[2]],
+                        [quat[0], quat[1], quat[2], quat[3]],
+                        words[15].parse().expect("awake"),
+                    )
+                })
+                .collect();
+            assert_eq!(trace.len(), beats, "{case}: the trace is the run");
+            recorded_beats.push((
+                case,
+                block
+                    .lines()
+                    .filter(|line| line.starts_with("beat "))
+                    .collect(),
+            ));
+            // The control never receives a call; the called run receives
+            // the recorded schedule.
+            let control = run_scene(move |scene| {
+                float_on_water_run(
+                    scene,
+                    &prim,
+                    heartbeat,
+                    water_init,
+                    water,
+                    water_backend,
+                    ground,
+                    &[],
+                    beats,
+                )
+            });
+            control_beats.push((
+                case,
+                control
+                    .0
+                    .iter()
+                    .map(|(state, active)| {
+                        (
+                            state.position.map(f32::to_bits),
+                            state.velocity.map(f32::to_bits),
+                            state.rotation.map(f32::to_bits),
+                            state.angular.map(f32::to_bits),
+                            *active as usize,
+                        )
+                    })
+                    .collect(),
+            ));
+            let called = run_scene({
+                let calls = calls.clone();
+                move |scene| {
+                    float_on_water_run(
+                        scene,
+                        &prim,
+                        heartbeat,
+                        water_init,
+                        water,
+                        water_backend,
+                        ground,
+                        &calls,
+                        beats,
+                    )
+                }
+            });
+            // The closing claim, host independent: the calls changed no bit
+            // of any sample, and the box is the recording's box in both —
+            // the mass at the creation read and at the end read, since free
+            // fall does not depend on the mass and a trace alone cannot see
+            // a stored-and-applied density.
+            assert_eq!(
+                control.1.to_bits(),
+                mass.to_bits(),
+                "{case}: the created mass"
+            );
+            assert_eq!(
+                control.2.to_bits(),
+                mass.to_bits(),
+                "{case}: the control mass at the end"
+            );
+            assert_eq!(
+                called.1.to_bits(),
+                mass.to_bits(),
+                "{case}: the called created mass"
+            );
+            assert_eq!(
+                called.2.to_bits(),
+                mass.to_bits(),
+                "{case}: the called mass at the end"
+            );
+            assert_eq!(control.0.len(), beats, "{case}: the control trace");
+            assert_eq!(called.0.len(), beats, "{case}: the called trace");
+            for (index, (a, b)) in control.0.iter().zip(&called.0).enumerate() {
+                assert_eq!(
+                    a.0.position.map(f32::to_bits),
+                    b.0.position.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the position"
+                );
+                assert_eq!(
+                    a.0.velocity.map(f32::to_bits),
+                    b.0.velocity.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the velocity"
+                );
+                assert_eq!(
+                    a.0.rotation.map(f32::to_bits),
+                    b.0.rotation.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the rotation"
+                );
+                assert_eq!(
+                    a.0.angular.map(f32::to_bits),
+                    b.0.angular.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the spin"
+                );
+                assert_eq!(
+                    a.1, b.1,
+                    "{case} beat {index}: the call changed the awake count"
+                );
+            }
+            // The control against the recording: exact bits on the matched
+            // build, the drop's envelope elsewhere, the rule the field-swap
+            // replay above carries for a box that woke and went through the
+            // contact solver.
+            let exact = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+            for (index, want) in trace.iter().enumerate() {
+                let (state, active) = &control.0[index];
+                assert_eq!(want.0, index, "{case}: the beats are consecutive");
+                if exact {
+                    assert_eq!(
+                        state.position.map(f32::to_bits),
+                        want.1,
+                        "{case} beat {index} position"
+                    );
+                    assert_eq!(
+                        state.velocity.map(f32::to_bits),
+                        want.2,
+                        "{case} beat {index} velocity"
+                    );
+                    assert_eq!(
+                        state.rotation.map(f32::to_bits),
+                        want.3,
+                        "{case} beat {index} rotation"
+                    );
+                    assert_eq!(*active as usize, want.4, "{case} beat {index} awake count");
+                } else {
+                    for axis in 0..3 {
+                        assert!(
+                            (state.position[axis] - f32::from_bits(want.1[axis])).abs() <= 0.001,
+                            "{case} beat {index} position {axis} was {}",
+                            state.position[axis]
+                        );
+                        assert!(
+                            (state.velocity[axis] - f32::from_bits(want.2[axis])).abs() <= 0.01,
+                            "{case} beat {index} velocity {axis} was {}",
+                            state.velocity[axis]
+                        );
+                    }
+                }
+            }
+        }
+        // The cross-geometry identity, asserted after both cases ran: the
+        // two recorded traces are byte-identical — the measured substance of
+        // the no-op, the water level moving nothing about a plain box — and
+        // the two control runs are bit-identical sample for sample on this
+        // host. A recording regenerated with diverging cases fails here even
+        // on the hosts where the per-case comparison is only the envelope.
+        let (case_a, recorded_a) = &recorded_beats[0];
+        let (case_b, recorded_b) = &recorded_beats[1];
+        assert_eq!(
+            recorded_a, recorded_b,
+            "the {case_a} and {case_b} recorded traces are byte-identical across geometries"
+        );
+        let (control_a, runs_a) = &control_beats[0];
+        let (control_b, runs_b) = &control_beats[1];
+        assert_eq!(
+            runs_a.len(),
+            runs_b.len(),
+            "the {control_a} and {control_b} control runs cover the same beats"
+        );
+        for (index, (a, b)) in runs_a.iter().zip(runs_b).enumerate() {
+            assert_eq!(
+                a.0, b.0,
+                "{control_a} vs {control_b} control beat {index}: position"
+            );
+            assert_eq!(
+                a.1, b.1,
+                "{control_a} vs {control_b} control beat {index}: velocity"
+            );
+            assert_eq!(
+                a.2, b.2,
+                "{control_a} vs {control_b} control beat {index}: rotation"
+            );
+            assert_eq!(
+                a.3, b.3,
+                "{control_a} vs {control_b} control beat {index}: spin"
+            );
+            assert_eq!(
+                a.4, b.4,
+                "{control_a} vs {control_b} control beat {index}: awake count"
+            );
+        }
+    }
+
+    /// P3.88 (Q575): the worker seam forwards the call to the scene and
+    /// answers for a placed part and one that is not placed alike — the
+    /// pin's part method runs nothing for a part with no actor
+    /// (`SceneObjectPart.cs` 3791-3797), and the actor's setter discards
+    /// the flag (`PhysicsActor.cs` 523). The placed prim is untouched by
+    /// both calls — same mass, same pose, same velocity — and still falls
+    /// on the next heartbeat, so a seam that froze the body, corrupted the
+    /// part or refused a call fails here.
+    #[test]
+    fn the_float_on_water_seam_answers_and_leaves_the_prim_serving() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/float-on-water.txt");
+        let prim = float_on_water_prim(recording);
+        let local = prim.local;
+        let start_z = prim.position[2];
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        physics
+            .sync_scene_prims(Vec::new(), vec![prim])
+            .expect("the box is placed");
+        let before = physics
+            .scene_prim_state(local)
+            .expect("reads")
+            .expect("the placed box");
+        physics
+            .set_scene_prim_float_on_water(local, true)
+            .expect("the placed call answers");
+        physics
+            .set_scene_prim_float_on_water(local.wrapping_add(1), false)
+            .expect("the unplaced call answers");
+        let after = physics
+            .scene_prim_state(local)
+            .expect("reads")
+            .expect("the placed box");
+        assert_eq!(before.mass.to_bits(), after.mass.to_bits(), "the mass");
+        assert_eq!(
+            before.body_mass.to_bits(),
+            after.body_mass.to_bits(),
+            "the backend mass"
+        );
+        assert_eq!(before.position, after.position, "the pose");
+        assert_eq!(before.velocity, after.velocity, "the velocity");
+        // The body still serves: one heartbeat wakes it and steps it down.
+        physics.heartbeat(1.0 / 11.0).expect("the heartbeat");
+        let fallen = physics
+            .scene_prim_state(local)
+            .expect("reads")
+            .expect("the placed box");
+        assert!(
+            fallen.position[2] < start_z - 0.01,
+            "the box fell: {} < {}",
+            fallen.position[2],
+            start_z
+        );
+    }
+
     /// P3.2e (Q114): the refusal of `set_height_map`'s `add_static_body`,
     /// driven on a real scene. The Pin9 recording
     /// `fixtures/jolt-record/terrain-refusal.txt` (`case filled`) pins the
@@ -11398,6 +12207,17 @@ mod tests {
             });
             held_rx.recv().expect("lock taken");
             let mut hits = [SceneRayHit::default(); 4];
+            let clock = crate::ray_budget::SystemClock::new();
+            let mut budgets = crate::ray_budget::RayBudgets::new();
+            let mut account = crate::ray_casts::RayCastAccount {
+                clock: &clock,
+                budgets: &mut budgets,
+                config: crate::ray_budget::RayBudgetConfig {
+                    script_ms: 5.0,
+                    simulator_ms: 5.0,
+                    frequency: clock.frequency(),
+                },
+            };
             let found = scene.ray_cast_limited(
                 [64.5, 64.5, 50.0],
                 [0.0, 0.0, -1.0],
@@ -11405,8 +12225,11 @@ mod tests {
                 CastStop {
                     filter: crate::camera_ray::CAMERA_FILTER_BITS,
                     max_tested: 1024,
-                    budget: std::time::Duration::from_millis(5),
+                    budget: crate::ray_budget::RayCastBudget::None,
+                    only_body: INVALID_BODY,
+                    back_faces: false,
                 },
+                &mut account,
                 &mut hits,
             )?;
             holder.join().expect("holder");
@@ -12854,6 +13677,203 @@ mod tests {
         );
     }
 
+    /// The kind bits a part was placed with survive the weld and the delink, so
+    /// `RaycastActor` still answers the part it is given once the linkset lets it
+    /// go. The pin reads the kind off the part itself (`JoltScene.cs`
+    /// 2303–2307), and a delinked part is a part again, so what this covers is
+    /// Ferroan's own bookkeeping across the weld rather than a second reading of
+    /// the pin: the bits are what the recording's `actor-kind` case pins, and no
+    /// recording in this row holds a welded linkset. A weld that dropped the
+    /// child's kind would leave the delinked part answering no ray under either
+    /// flag set, because `kind & flags` would be 0 for both.
+    #[test]
+    fn a_delinked_part_keeps_the_kind_it_was_placed_with() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        // Both parts are physical, which is what `link_prim` admits, and the
+        // child is also phantom: its kind carries `physical` and `phantom` and
+        // not `nonphysical`, so the two flag sets below differ on the kind alone.
+        let part = |local: u32, at: f32, phantom: bool| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(700, 128.0, false), part(701, 130.0, true)]
+                )
+                .expect("sync"),
+            2
+        );
+        assert!(physics.link_scene_prim(701, 700).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let welded = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(welded.welded && !welded.body, "{welded:?}");
+        assert!(physics.delink_scene_prim(701).expect("delink"));
+        let again = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(!again.welded && again.body, "{again:?}");
+        // A ray straight down onto the column the part was placed in, from 5 m
+        // above it. `closest` keeps the one hit, so what is asserted is which
+        // flag sets the part's kind answers at all: the first is refused before
+        // the cast and reads no clock, the second hits the part's own top.
+        let origin = [130.0, 128.0, 45.0];
+        let down = [0.0, 0.0, -1.0];
+        let closest = crate::ray_casts::FILTER_CLOSEST_HIT;
+        let refused = physics
+            .raycast_actor(
+                701,
+                origin,
+                down,
+                10.0,
+                4,
+                closest | crate::ray_casts::FILTER_NONPHYSICAL,
+            )
+            .expect("cast");
+        assert!(refused.hits.is_empty(), "{refused:?}");
+        let cast = physics
+            .raycast_actor(
+                701,
+                origin,
+                down,
+                10.0,
+                4,
+                closest | crate::ray_casts::FILTER_PHYSICAL,
+            )
+            .expect("cast");
+        assert_eq!(cast.hits.len(), 1, "{cast:?}");
+        assert_eq!(cast.hits[0].id, 701, "{cast:?}");
+        // Where the delink left the part, not where it was placed: both parts
+        // fell through the beat that welded them.
+        assert!(
+            (cast.hits[0].position[2] - (again.position[2] + 0.5)).abs() < 1e-2,
+            "{cast:?} against {again:?}"
+        );
+    }
+
+    /// The root of a welded linkset is not answered by `raycast_actor` either,
+    /// until P3.25 lands the pin's child-index resolution. The pin casts the
+    /// root on its own sub-shape alone (`kids[0]` carries the root's
+    /// `LocalID`, `JoltPrim.cs` 2099; `RayCastBounded` 259–268 resolves it and
+    /// `ClosestHits.Add` 113 keeps only that sub-shape), while answering the
+    /// whole compound body here would keep every sub-shape's hits and label them
+    /// the root's. `prim_actor` therefore answers no body for a part whose body
+    /// holds a compound, as it already does for a welded child, and this test
+    /// pins the deferral end to end through the real entry: the same downward
+    /// ray hits the lone root's own top, answers nothing once the linkset is
+    /// welded — where answering the compound body would answer the child's
+    /// sub-shape hit, closer to the ray, as the root's — and answers again once
+    /// the delink's rebuild gives the root back its plain body.
+    #[test]
+    fn an_actor_ray_at_a_welded_root_answers_nothing_until_p3_25() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        // The child three metres straight above the root, so a ray down the
+        // column crosses the child's sub-shape first and the root's second.
+        let part = |local: u32, at: [f32; 3]| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(700, [128.0, 128.0, 40.0]),
+                        part(701, [128.0, 128.0, 43.0])
+                    ]
+                )
+                .expect("sync"),
+            2
+        );
+        // The sit ray's own flag set: closest hit, physical parts.
+        let closest = crate::ray_casts::FILTER_CLOSEST_HIT | crate::ray_casts::FILTER_PHYSICAL;
+        let down = |physics: &crate::Physics, z: f32| {
+            physics
+                .raycast_actor(700, [128.0, 128.0, z], [0.0, 0.0, -1.0], 10.0, 4, closest)
+                .expect("cast")
+        };
+        // The lone root answers: placed, asleep, its top at 40.5 under a ray
+        // from 45, and the child's own body is passed through.
+        let before = down(&physics, 45.0);
+        assert_eq!(before.hits.len(), 1, "{before:?}");
+        assert_eq!(before.hits[0].id, 700, "{before:?}");
+        // The weld beat: the root's body becomes the compound and both fall.
+        assert!(physics.link_scene_prim(701, 700).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let root = physics.scene_prim_state(700).expect("read").expect("held");
+        assert!(root.body && !root.welded, "{root:?}");
+        let child = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(!child.body && child.welded, "{child:?}");
+        // The same column from five metres above the root now: the pin would
+        // answer the root's own top and pass the child's sub-shape through, and
+        // this row answers nothing until P3.25. The welded child is not answered
+        // either, as it was not before the weld.
+        let welded = down(&physics, root.position[2] + 5.0);
+        assert!(welded.hits.is_empty(), "{welded:?}");
+        let at_child = physics
+            .raycast_actor(
+                701,
+                [128.0, 128.0, root.position[2] + 5.0],
+                [0.0, 0.0, -1.0],
+                10.0,
+                4,
+                closest,
+            )
+            .expect("cast");
+        assert!(at_child.hits.is_empty(), "{at_child:?}");
+        // The delink gives the child back its body and marks the root; the next
+        // drain rebuilds the root from the part left, releasing the compound,
+        // and the ray answers the root's own top again.
+        assert!(physics.delink_scene_prim(701).expect("delink"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let again = physics.scene_prim_state(700).expect("read").expect("held");
+        assert!(again.body, "{again:?}");
+        let restored = down(&physics, again.position[2] + 5.0);
+        assert_eq!(restored.hits.len(), 1, "{restored:?}");
+        assert_eq!(restored.hits[0].id, 700, "{restored:?}");
+    }
+
     /// The drain-time re-check of the nested-root refusal: `link_prim` sees a
     /// part at link time only, and the weld waits for the drain, so one beat
     /// can link a child into a root and the root into another root. Both
@@ -13151,6 +14171,1397 @@ mod tests {
         assert!(root.body && !root.welded, "{root:?}");
         assert!((root.body_mass - 10.0).abs() < 1e-3, "{root:?}");
         assert_eq!(physics.scene_counts().expect("counts"), counts);
+    }
+
+    // ---- Q394: avatars against the two recordings ----
+    //
+    // `avatar-stand.txt` and `avatar-walk.txt` are the harness scenarios of
+    // the same names run at physics rate 0, one step per 1/11 s heartbeat, on
+    // the deterministic linux-x64 joltc the pin records. Each closes the
+    // ported `CreateCharacter` (3024), `StepCharacter` (4102) and
+    // `RemoveCharacter` (3760) against the recording: the terrain the scenario
+    // stands on, the descriptor and the native settings the port rebuilds,
+    // every state line (creation plus one per heartbeat) and every sample the
+    // harness read after its drain. D150 pins the bit-for-bit comparison on
+    // Linux x64; other hosts compare structure exactly and floats within
+    // 0.01 per axis, since the terrain tangent and the solver may round
+    // differently off the pin.
+
+    /// One `state` line of an avatar recording: every field as recorded.
+    struct AvatarState {
+        index: usize,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        asked: [u32; 3],
+        ground: Option<u32>,
+        terrain: bool,
+        supported: bool,
+        sliding: bool,
+        normal: [u32; 3],
+        gstate: String,
+        marker: [u32; 3],
+        marker_body: u32,
+        active: u32,
+        placed: bool,
+    }
+
+    /// One `sample` line: the harness's own read after the drain.
+    struct AvatarSample {
+        position: [u32; 3],
+        velocity: [u32; 3],
+        touching: bool,
+        active: u32,
+    }
+
+    /// One avatar recording: the provenance, the terrain rows, the descriptor
+    /// and settings block, the state lines and the sample lines.
+    struct AvatarRecording {
+        slope: f32,
+        frames: usize,
+        rows: Vec<u32>,
+        terrain_sha256: String,
+        fields: std::collections::BTreeMap<String, String>,
+        states: Vec<AvatarState>,
+        samples: Vec<AvatarSample>,
+    }
+
+    impl AvatarRecording {
+        fn parse(text: &str) -> Self {
+            let mut fields = std::collections::BTreeMap::new();
+            let mut rows = Vec::new();
+            let mut states = Vec::new();
+            let mut samples = Vec::new();
+            let mut slope = None;
+            let mut frames = None;
+            let mut terrain_sha256 = None;
+            for line in text.lines() {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                match words.first().copied() {
+                    Some("slope") => slope = Some(hex_f32(words[1])),
+                    Some("frames") => frames = Some(words[1].parse().expect("frames")),
+                    Some("terrain_sha256") => terrain_sha256 = Some(words[1].to_string()),
+                    Some("row") => rows.push(u32::from_str_radix(words[2], 16).expect("row bits")),
+                    Some("state") => states.push(parse_avatar_state(&words)),
+                    Some("sample") => samples.push(parse_avatar_sample(&words)),
+                    _ => {
+                        if let Some((key, rest)) = line.split_once(' ') {
+                            fields.insert(key.to_string(), rest.to_string());
+                        }
+                    }
+                }
+            }
+            let frames = frames.expect("frames");
+            // The duration line describes the span the stored lines cover:
+            // frames heartbeats at the recording's rate, exactly. A
+            // mid-run arrival's duration is the avatar's own span, not the
+            // scenario's whole run.
+            let duration: usize = fields
+                .get("duration")
+                .expect("duration")
+                .parse()
+                .expect("duration");
+            let rate_hz: usize = fields
+                .get("rate_hz")
+                .expect("rate_hz")
+                .parse()
+                .expect("rate_hz");
+            assert_eq!(frames, duration * rate_hz, "frames vs duration x rate_hz");
+            assert_eq!(rows.len(), 256, "terrain rows");
+            assert_eq!(states.len(), frames, "state lines");
+            assert_eq!(samples.len(), frames, "sample lines");
+            for (position, state) in states.iter().enumerate() {
+                assert_eq!(state.index, position, "state line order");
+            }
+            Self {
+                slope: slope.expect("slope"),
+                frames,
+                rows,
+                terrain_sha256: terrain_sha256.expect("terrain_sha256"),
+                fields,
+                states,
+                samples,
+            }
+        }
+
+        fn field(&self, key: &str) -> &str {
+            self.fields.get(key).expect(key).as_str()
+        }
+
+        fn field_default<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
+            self.fields.get(key).map(String::as_str).unwrap_or(default)
+        }
+
+        fn field_u32(&self, key: &str) -> u32 {
+            self.field(key)
+                .parse()
+                .unwrap_or_else(|e| panic!("{key}: {e}"))
+        }
+    }
+
+    fn parse_avatar_state(words: &[&str]) -> AvatarState {
+        let mut values = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        let mut at = 2;
+        while at < words.len() {
+            let key = words[at];
+            let count = if key == "marker" { 3 } else { 1 };
+            let end = (at + 1 + count).min(words.len());
+            values.entry(key).or_default().extend(&words[at + 1..end]);
+            at += 1 + count;
+        }
+        let one = |key: &str| {
+            values
+                .get(key)
+                .and_then(|taken| taken.first().copied())
+                .unwrap_or_else(|| panic!("state {key}"))
+        };
+        let hex = |key: &str| {
+            u32::from_str_radix(one(key), 16).unwrap_or_else(|e| panic!("state {key}: {e}"))
+        };
+        let flag = |key: &str| one(key) == "1";
+        let marker = values
+            .get("marker")
+            .expect("state marker")
+            .iter()
+            .map(|word| u32::from_str_radix(word, 16).expect("marker bits"))
+            .collect::<Vec<u32>>()
+            .try_into()
+            .expect("three marker bits");
+        AvatarState {
+            index: words[1].parse().expect("state index"),
+            position: [hex("px"), hex("py"), hex("pz")],
+            velocity: [hex("vx"), hex("vy"), hex("vz")],
+            asked: [hex("ax"), hex("ay"), hex("az")],
+            ground: if one("ground") == "none" {
+                None
+            } else {
+                Some(one("ground").parse().expect("ground handle"))
+            },
+            terrain: flag("terrain"),
+            supported: flag("supported"),
+            sliding: flag("sliding"),
+            normal: [hex("nx"), hex("ny"), hex("nz")],
+            gstate: one("gstate").to_string(),
+            marker,
+            marker_body: hex("marker_body"),
+            active: one("active").parse().expect("active"),
+            placed: flag("placed"),
+        }
+    }
+
+    fn parse_avatar_sample(words: &[&str]) -> AvatarSample {
+        assert_eq!(words[7], "touching", "sample shape");
+        assert_eq!(words[9], "active", "sample shape");
+        let hex = |at: usize| u32::from_str_radix(words[at], 16).expect("sample bits");
+        AvatarSample {
+            position: [hex(1), hex(2), hex(3)],
+            velocity: [hex(4), hex(5), hex(6)],
+            touching: words[8] == "1",
+            active: words[10].parse().expect("sample active"),
+        }
+    }
+
+    /// `Course.HeightAt` (Harness.cs 385-410) and its `Heightmap`: rows
+    /// constant in x, `z = y <= 40 ? 25 : 25 + (min(y, 100) - 40) * tan`,
+    /// with the tangent in C#'s left-to-right order and the level ground the
+    /// flat course uses.
+    fn course_map(slope: f32) -> Vec<f32> {
+        let mut map = vec![0.0f32; 256 * 256];
+        for y in 0..256 {
+            let z = course_height(y as f32, slope);
+            for x in 0..256 {
+                map[y * 256 + x] = z;
+            }
+        }
+        map
+    }
+
+    fn course_height(y: f32, slope_deg: f32) -> f32 {
+        if slope_deg <= 0.0 || y <= 40.0 {
+            return 25.0;
+        }
+        let tangent = (slope_deg * std::f32::consts::PI / 180.0).tan();
+        25.0 + (y.min(100.0) - 40.0) * tangent
+    }
+
+    /// `FloatMapSha256`: the map's little-endian floats, uppercase hex.
+    fn terrain_digest(map: &[f32]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for value in map {
+            hasher.update(value.to_le_bytes());
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect()
+    }
+
+    fn ground_state_name(state: u8) -> &'static str {
+        match state {
+            0 => "OnGround",
+            1 => "OnSteepGround",
+            2 => "NotSupported",
+            3 => "InAir",
+            other => panic!("ground state {other}"),
+        }
+    }
+
+    /// The pinned host compares bits (D150); other hosts compare each axis
+    /// within 0.01 — metres for the position and the marker, metres per
+    /// second for the velocities, one unit component for the normal — since
+    /// the terrain tangent and the solver may round differently off the pin.
+    /// Only the bit-for-bit path certifies the one-ulp asked-vs-moved
+    /// difference (404CCCC0 against 404CCCCD).
+    fn near_floats(label: &str, name: &str, got: [f32; 3], want: [u32; 3]) {
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for axis in 0..3 {
+            let want = f32::from_bits(want[axis]);
+            if pinned {
+                assert_eq!(
+                    got[axis].to_bits(),
+                    want.to_bits(),
+                    "{label} {name} axis {axis}"
+                );
+            } else {
+                assert!(
+                    (got[axis] - want).abs() <= 0.01,
+                    "{label} {name} axis {axis}: {} vs {want}",
+                    got[axis]
+                );
+            }
+        }
+    }
+
+    fn compare_avatar_state(
+        label: &str,
+        index: usize,
+        got: &SceneCharacterState,
+        want: &AvatarState,
+    ) {
+        // Handles, counts, flags and the ground state are platform-independent.
+        assert_eq!(
+            got.ground,
+            want.ground.unwrap_or(0),
+            "{label} state {index} ground"
+        );
+        assert_eq!(
+            got.ground_is_terrain, want.terrain,
+            "{label} state {index} terrain"
+        );
+        assert_eq!(
+            got.supported, want.supported,
+            "{label} state {index} supported"
+        );
+        assert_eq!(got.sliding, want.sliding, "{label} state {index} sliding");
+        assert_eq!(
+            ground_state_name(got.ground_state),
+            want.gstate,
+            "{label} state {index} gstate"
+        );
+        assert_eq!(
+            got.marker_body, want.marker_body,
+            "{label} state {index} marker_body"
+        );
+        assert_eq!(got.active, want.active, "{label} state {index} active");
+        assert_eq!(got.placed, want.placed, "{label} state {index} placed");
+        // The marker is copied to the controller's pose every step.
+        assert_eq!(
+            got.marker.map(f32::to_bits),
+            got.position.map(f32::to_bits),
+            "{label} state {index} marker sync"
+        );
+        near_floats(label, "position", got.position, want.position);
+        near_floats(label, "velocity", got.linear_velocity, want.velocity);
+        near_floats(label, "asked", got.asked_velocity, want.asked);
+        near_floats(label, "normal", got.ground_normal, want.normal);
+        near_floats(label, "marker", got.marker, want.marker);
+    }
+
+    fn compare_avatar_sample(
+        label: &str,
+        beat: usize,
+        got: &SceneCharacterState,
+        want: &AvatarSample,
+    ) {
+        assert_eq!(got.active, want.active, "{label} sample {beat} active");
+        assert_eq!(
+            got.supported, want.touching,
+            "{label} sample {beat} touching"
+        );
+        near_floats(label, "sample position", got.position, want.position);
+        near_floats(label, "sample velocity", got.linear_velocity, want.velocity);
+    }
+
+    /// The descriptor, the intent and the native settings the port rebuilds,
+    /// against the block the recorder took while the run was alive.
+    #[allow(clippy::too_many_arguments)]
+    fn compare_avatar_desc(
+        rec: &AvatarRecording,
+        desc: &crate::MarkerDesc,
+        desired: [f32; 3],
+        scene: &SceneSettings,
+        handle: u32,
+        marker_handle: u32,
+    ) {
+        let bits = |value: f32| format!("{:08X}", value.to_bits());
+        assert_eq!(rec.field("desc_half_height"), bits(desc.half_height));
+        assert_eq!(rec.field("desc_radius"), bits(desc.radius));
+        assert_eq!(
+            rec.field("desc_support_radius"),
+            bits(crate::character::at_least(0.01, desc.radius))
+        );
+        assert_eq!(rec.field("desc_mass"), bits(desc.mass));
+        assert_eq!(rec.field("desc_max_slope"), bits(desc.max_slope_angle));
+        assert_eq!(rec.field("desc_step_height"), bits(desc.step_height));
+        assert_eq!(rec.field("desc_push_strength"), bits(desc.push_strength));
+        assert_eq!(rec.field("desc_jump_speed"), bits(desc.jump_speed));
+        assert_eq!(rec.field("desc_user_data"), desc.user_data.to_string());
+        assert_eq!(
+            rec.field("desc_wants_contact_events"),
+            if desc.wants_contact_events { "1" } else { "0" }
+        );
+        assert_eq!(
+            rec.field("intent_desired"),
+            &format!(
+                "{} {} {}",
+                bits(desired[0]),
+                bits(desired[1]),
+                bits(desired[2])
+            )
+        );
+        assert_eq!(rec.field("intent_jump"), "0");
+        assert_eq!(rec.field("intent_flying"), "0");
+        assert_eq!(rec.field("carry"), "00000000 00000000 00000000");
+        assert_eq!(rec.field("push"), "00000000 00000000 00000000");
+        assert_eq!(rec.field_u32("character_handle"), handle);
+        assert_eq!(rec.field_u32("marker_handle"), marker_handle);
+        assert_eq!(rec.field("marker_layer"), "AvatarQuery");
+        assert_eq!(rec.field("marker_motion"), "Kinematic");
+        assert_eq!(rec.field("marker_user_data"), desc.user_data.to_string());
+        // The native settings the port rebuilds, field for field.
+        let settings = avatar::character_settings(desc, scene);
+        assert_eq!(rec.field("settings_up"), "00000000 00000000 3F800000");
+        assert_eq!(settings.base.up.x.to_bits(), 0);
+        assert_eq!(settings.base.up.y.to_bits(), 0);
+        assert_eq!(settings.base.up.z.to_bits(), 0x3F80_0000);
+        assert_eq!(
+            rec.field("settings_plane_normal"),
+            "00000000 00000000 3F800000"
+        );
+        assert_eq!(settings.base.supportingVolume.normal.x.to_bits(), 0);
+        assert_eq!(settings.base.supportingVolume.normal.y.to_bits(), 0);
+        assert_eq!(
+            settings.base.supportingVolume.normal.z.to_bits(),
+            0x3F80_0000
+        );
+        assert_eq!(
+            rec.field("settings_plane_distance"),
+            bits(settings.base.supportingVolume.distance)
+        );
+        assert_eq!(
+            rec.field("settings_edge_removal"),
+            if scene.avatar_enhanced_edge_removal {
+                "1"
+            } else {
+                "0"
+            }
+        );
+        assert_eq!(
+            rec.field("settings_max_strength"),
+            bits(settings.maxStrength)
+        );
+        assert_eq!(rec.field("push_cap"), bits(scene.avatar_push_max_speed));
+        assert_eq!(rec.field("push_recovery"), bits(scene.avatar_push_recovery));
+        // The first step's extended update: step-up and stick-to-floor both
+        // on in these recordings (nothing loose is in the way, gravity pulls
+        // down), over the binding's defaults for the four untouched fields.
+        let ext = avatar::extended_update(desc.step_height, true, true);
+        assert_eq!(
+            rec.field("ext_step_up"),
+            &format!(
+                "{} {} {}",
+                bits(ext.walkStairsStepUp.x),
+                bits(ext.walkStairsStepUp.y),
+                bits(ext.walkStairsStepUp.z)
+            )
+        );
+        assert_eq!(
+            rec.field("ext_step_down"),
+            &format!(
+                "{} {} {}",
+                bits(ext.stickToFloorStepDown.x),
+                bits(ext.stickToFloorStepDown.y),
+                bits(ext.stickToFloorStepDown.z)
+            )
+        );
+        assert_eq!(
+            rec.field("ext_min_step_forward"),
+            bits(ext.walkStairsMinStepForward)
+        );
+        assert_eq!(
+            rec.field("ext_step_forward_test"),
+            bits(ext.walkStairsStepForwardTest)
+        );
+        assert_eq!(
+            rec.field("ext_cos_angle"),
+            bits(ext.walkStairsCosAngleForwardContact)
+        );
+        assert_eq!(
+            rec.field("ext_step_down_extra"),
+            "00000000 00000000 00000000"
+        );
+        // The capsule's Y-to-Z turn.
+        let turn = quarter_turn_x();
+        assert_eq!(
+            rec.field("capsule_rotation"),
+            &format!(
+                "{} {} {} {}",
+                bits(turn.x),
+                bits(turn.y),
+                bits(turn.z),
+                bits(turn.w)
+            )
+        );
+    }
+
+    /// Drives one recorded avatar scenario through the real thread API and
+    /// closes every line of the recording: the terrain, the descriptor and
+    /// the settings the port rebuilds, every state line and every sample.
+    fn run_avatar_recording(name: &str, fixture: &str, x: f32, y: f32, target: [f32; 3]) {
+        let rec = AvatarRecording::parse(fixture);
+        assert_eq!(rec.field("scenario"), name);
+        assert_eq!(rec.field("rate_hz"), "11");
+        assert_eq!(rec.field("physics_rate_hz"), "0");
+        assert_eq!(rec.field("reads"), "2");
+        assert_eq!(rec.field("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(rec.field("heartbeat"), "1/11");
+
+        // The course the scenario stands or walks on, bit for bit.
+        let map = course_map(rec.slope);
+        for (row, bits) in rec.rows.iter().enumerate() {
+            assert_eq!(map[row * 256].to_bits(), *bits, "{name} terrain row {row}");
+        }
+        assert_eq!(
+            terrain_digest(&map),
+            rec.terrain_sha256,
+            "{name} terrain digest"
+        );
+
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&map).expect("terrain");
+        // The harness warms the terrain before the scenario's Setup.
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+
+        // The scene settings the engine builds from the same config.
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let scene = SceneSettings::new(jolt.gravity, jolt.max_bodies)
+            .expect("scene settings")
+            .with_two_sided_meshes(jolt.two_sided_mesh_collision)
+            .with_avatar(
+                jolt.avatar_enhanced_edge_removal,
+                jolt.avatar_push_max_speed,
+                jolt.avatar_push_recovery,
+            );
+
+        // The harness spawn: the course under the actor, the standing capsule
+        // half-height under that, one centimetre of air.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let spawn = [x, y, (course_height(y, rec.slope) + stand_half) + 0.01];
+        let desc = crate::marker_descriptor(crate::MarkerRequest {
+            position: spawn,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            size: crate::DEFAULT_AVATAR_SIZE,
+            jump_speed: jolt.avatar_jump_speed,
+            subscribed_ms: 100,
+            user_data: 1000,
+        });
+        let handle = physics.add_scene_character(desc).expect("character");
+        let factors = crate::SpeedFactors {
+            walk: jolt.avatar_walk_speed_factor,
+            run: jolt.avatar_run_speed_factor,
+            fly: jolt.avatar_fly_speed_factor,
+            fly_down: jolt.avatar_fly_down_speed_factor,
+        };
+        let desired = crate::desired_velocity(crate::Intent {
+            target,
+            flying: false,
+            always_run: false,
+            factors,
+        });
+        physics
+            .set_scene_character_movement(handle, desired, false, false)
+            .expect("movement");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "{name} character count");
+        let marker_handle = states[0].marker_handle;
+
+        compare_avatar_desc(&rec, &desc, desired, &scene, handle, marker_handle);
+
+        // State 0 is the state at creation, before the first heartbeat; state
+        // k is the state after heartbeat k-1; sample k is the harness read
+        // after heartbeat k.
+        compare_avatar_state(name, 0, &states[0], &rec.states[0]);
+        for beat in 0..rec.frames {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let states = physics.scene_character_states().expect("states");
+            assert_eq!(states.len(), 1, "{name} character count");
+            compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
+            if beat + 1 < rec.frames {
+                compare_avatar_state(name, beat + 1, &states[0], &rec.states[beat + 1]);
+            }
+        }
+
+        // The query marker is a query citizen: an avatar-filter ray from above
+        // sees it, and the terrain layer is filtered out.
+        let final_position = physics.scene_character_states().expect("states")[0].position;
+        let hit = physics
+            .scene_ray(
+                [
+                    final_position[0],
+                    final_position[1],
+                    final_position[2] + 2.0,
+                ],
+                [0.0, 0.0, -1.0],
+                10.0,
+                QUERY_AVATAR,
+            )
+            .expect("ray")
+            .unwrap_or_else(|| panic!("{name} marker ray missed"));
+        assert_eq!(hit.body, marker_handle, "{name} marker ray body");
+        assert_eq!(
+            hit.user_data,
+            u64::from(desc.user_data),
+            "{name} marker ray user data"
+        );
+    }
+
+    #[test]
+    fn avatar_stand_matches_the_recording() {
+        run_avatar_recording(
+            "avatar-stand",
+            include_str!("../../../fixtures/jolt-record/avatar-stand.txt"),
+            128.0,
+            70.0,
+            [0.0, 0.0, 0.0],
+        );
+    }
+
+    #[test]
+    fn avatar_walk_matches_the_recording() {
+        run_avatar_recording(
+            "avatar-walk",
+            include_str!("../../../fixtures/jolt-record/avatar-walk.txt"),
+            170.0,
+            60.0,
+            [4.096, 0.0, 0.0],
+        );
+    }
+
+    /// The placed set-out (4287-4292), `SetClear` (4335-4343) and the
+    /// post-set-out refresh (4312-4318), closed against the pin: the harness
+    /// adds the avatar at 1 s at the middle of a fixed 2 m cube, as
+    /// ScenePresence.StandUp places one with no clearance check, and Jolt's
+    /// character moves it out in the first step. The recording's first state
+    /// line is the set-out step: the avatar reports no speed for it (moved
+    /// zeroed, the placement's set-out), stands clear of the cube's face
+    /// (SetClear's nudge) and finds the terrain as its ground again (the
+    /// refresh). The avatar arrives mid-run, so the recording carries the
+    /// heartbeats before it in `arrival` and its states and samples are the
+    /// avatar's alone; the replay runs the same timeline.
+    #[test]
+    fn avatar_stand_up_inside_matches_the_recording() {
+        const NAME: &str = "avatar-stand-up-inside";
+        let rec = AvatarRecording::parse(include_str!(
+            "../../../fixtures/jolt-record/avatar-stand-up-inside.txt"
+        ));
+        assert_eq!(rec.field("scenario"), NAME);
+        assert_eq!(rec.field("rate_hz"), "11");
+        assert_eq!(rec.field("physics_rate_hz"), "0");
+        assert_eq!(rec.field("reads"), "2");
+        assert_eq!(rec.field("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(rec.field("heartbeat"), "1/11");
+        // The scenario adds the avatar at 1 s (AvatarHitScenarios.At), the
+        // 11th heartbeat of the 1/11 s run; the cube stands before it.
+        let arrival: usize = rec.field_default("arrival", "0").parse().expect("arrival");
+        assert_eq!(arrival, 11, "the avatar arrives at 1 s");
+
+        // The course the scenario stands on, bit for bit.
+        let map = course_map(rec.slope);
+        for (row, bits) in rec.rows.iter().enumerate() {
+            assert_eq!(map[row * 256].to_bits(), *bits, "{NAME} terrain row {row}");
+        }
+        assert_eq!(
+            terrain_digest(&map),
+            rec.terrain_sha256,
+            "{NAME} terrain digest"
+        );
+
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&map).expect("terrain");
+        // The harness warms the terrain before the scenario's Setup.
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+
+        // The scene settings the engine builds from the same config.
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let scene = SceneSettings::new(jolt.gravity, jolt.max_bodies)
+            .expect("scene settings")
+            .with_two_sided_meshes(jolt.two_sided_mesh_collision)
+            .with_avatar(
+                jolt.avatar_enhanced_edge_removal,
+                jolt.avatar_push_max_speed,
+                jolt.avatar_push_recovery,
+            );
+
+        // The fixed 2 m cube at the harness's first part id, the material a
+        // new prim gets, its base 1 cm over the level ground (170, 60).
+        let ground = course_height(60.0, rec.slope);
+        let cube = ScenePrim {
+            local: 1100,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [1.0; 3] }),
+            position: [170.0, 60.0, ground + 1.01],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            dynamics: None,
+            link_root: 1100,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![cube])
+                .expect("sync"),
+            1
+        );
+        for _ in 0..arrival {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+
+        // The harness spawn: the cube's middle, a metre over the ground. The
+        // avatar's feet there stand 5 cm under the terrain, and the pin's
+        // scene layer lifts an arrival whose centre sits below its terrain
+        // seat — terrainZ + standHalf + feetOffset, `ArrivalCentreZ` over
+        // `TryComputeUnbury` with no epsilon — onto that seat plus 1 cm:
+        // 25.0 + 1.05 + 0 + 0.01 = 26.06. The backend `CreateCharacter` this
+        // replay drives receives the lifted centre, so the descriptor is
+        // built there; the lift itself is the scene layer's and a later row
+        // ports it.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let asked_z = ground + 1.0;
+        let spawn_z = if asked_z < ground + stand_half {
+            ground + stand_half + 0.01
+        } else {
+            asked_z
+        };
+        let desc = crate::marker_descriptor(crate::MarkerRequest {
+            position: [170.0, 60.0, spawn_z],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            size: crate::DEFAULT_AVATAR_SIZE,
+            jump_speed: jolt.avatar_jump_speed,
+            subscribed_ms: 100,
+            user_data: 1000,
+        });
+        let handle = physics.add_scene_character(desc).expect("character");
+        let factors = crate::SpeedFactors {
+            walk: jolt.avatar_walk_speed_factor,
+            run: jolt.avatar_run_speed_factor,
+            fly: jolt.avatar_fly_speed_factor,
+            fly_down: jolt.avatar_fly_down_speed_factor,
+        };
+        // The scenario sets no target: the intent stays zero.
+        let desired = crate::desired_velocity(crate::Intent {
+            target: [0.0, 0.0, 0.0],
+            flying: false,
+            always_run: false,
+            factors,
+        });
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "{NAME} character count");
+        let marker_handle = states[0].marker_handle;
+        compare_avatar_desc(&rec, &desc, desired, &scene, handle, marker_handle);
+
+        // State 0 is the state at creation, before the first heartbeat; the
+        // first step is the set-out step.
+        compare_avatar_state(NAME, 0, &states[0], &rec.states[0]);
+        for beat in 0..rec.frames {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let states = physics.scene_character_states().expect("states");
+            assert_eq!(states.len(), 1, "{NAME} character count");
+            compare_avatar_sample(NAME, beat, &states[0], &rec.samples[beat]);
+            if beat + 1 < rec.frames {
+                compare_avatar_state(NAME, beat + 1, &states[0], &rec.states[beat + 1]);
+            }
+        }
+    }
+
+    /// The refusals and the lifecycle the thread API answers: a non-finite
+    /// position, an unusable orientation, a non-finite capsule or tuning
+    /// field (the pin's gap, TB276) and a non-finite desired velocity leave
+    /// the scene unchanged; a removed handle leaves and is refused again;
+    /// its slot is reissued with a new generation.
+    #[test]
+    fn character_refusals_and_lifecycle() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let descriptor = |position: [f32; 3], orientation: [f32; 4]| crate::MarkerDesc {
+            position,
+            orientation,
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        // A non-finite position and an unusable orientation are refused.
+        assert!(
+            physics
+                .add_scene_character(descriptor([f32::NAN, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+                .is_err()
+        );
+        assert!(
+            physics
+                .add_scene_character(descriptor([f32::INFINITY, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+                .is_err()
+        );
+        assert!(
+            physics
+                .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 0.0]))
+                .is_err()
+        );
+        // A non-finite capsule or tuning field is refused too — the pin
+        // guards only the position and the orientation (3037), and
+        // `JPH_CapsuleShape_Create` never returns null (joltc.cpp 2638-2644),
+        // so a NaN size would reach the controller and the broadphase
+        // (TRANQUILLITY_BUGS.md TB276). Each of these leaves the scene
+        // unchanged.
+        macro_rules! refuses {
+            ($field:ident, $value:expr) => {
+                let mut bad = descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]);
+                bad.$field = $value;
+                assert_eq!(
+                    physics.add_scene_character(bad),
+                    Err(crate::NativeError::Bounds),
+                    "{} is refused",
+                    stringify!($field)
+                );
+            };
+        }
+        refuses!(half_height, f32::NAN);
+        refuses!(radius, f32::NAN);
+        refuses!(mass, f32::NAN);
+        refuses!(friction, f32::NAN);
+        refuses!(max_slope_angle, f32::NAN);
+        refuses!(step_height, f32::NAN);
+        refuses!(push_strength, f32::NAN);
+        refuses!(jump_speed, f32::INFINITY);
+        assert!(physics.scene_character_states().expect("states").is_empty());
+        let first = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .expect("character");
+        let second = physics
+            .add_scene_character(descriptor([96.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .expect("character");
+        assert_eq!(first, 0x0100_0000);
+        assert_eq!(second, 0x0100_0001);
+        // Movement intent: a non-finite desired is refused; a known handle moves.
+        assert!(
+            physics
+                .set_scene_character_movement(first, [f32::NAN, 0.0, 0.0], false, false)
+                .is_err()
+        );
+        assert!(
+            physics
+                .set_scene_character_movement(0x0200_0000, [1.0, 0.0, 0.0], false, false)
+                .is_err()
+        );
+        physics
+            .set_scene_character_movement(first, [1.0, 0.0, 0.0], false, false)
+            .expect("movement");
+        // Steps run with both characters; both settle on the flat field.
+        for _ in 0..20 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        for state in &states {
+            assert!(state.supported, "settled");
+            assert_eq!(state.ground_state, 0);
+            assert_eq!(state.ground, 0x0100_0000, "terrain handle");
+            assert!(state.ground_is_terrain);
+            assert_eq!(state.user_data, 7);
+            assert!(state.marker_body != 0, "marker exists");
+        }
+        // Removal: the handle leaves, the other stays, and the slot is
+        // reissued with a new generation.
+        physics.remove_scene_character(first).expect("remove");
+        assert!(physics.remove_scene_character(first).is_err());
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert!(states[0].marker_handle != 0);
+        let third = physics
+            .add_scene_character(descriptor([128.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .expect("re-add");
+        assert_ne!(third, first);
+        assert_eq!(physics.scene_character_states().expect("states").len(), 2);
+    }
+
+    /// The ground-is-terrain flag: the pin reports false with no ground
+    /// record (4091-4092: `groundRec != null && …`). An airborne character in
+    /// a scene with no terrain yet has the invalid ground id, which equals the
+    /// scene's unset `terrain_body` — comparing the two alone would call the
+    /// missing terrain its own ground. The true half is the recordings' own
+    /// terrain states.
+    #[test]
+    fn ground_is_terrain_stays_false_without_terrain() {
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            };
+            scene.add_character(&desc).expect("character");
+            let states = scene.character_states().expect("states");
+            assert_eq!(states.len(), 1);
+            assert_eq!(states[0].ground, 0, "the invalid ground id has no handle");
+            assert!(
+                !states[0].ground_is_terrain,
+                "no terrain yet: the invalid ground id is not the terrain"
+            );
+            Ok(())
+        });
+    }
+
+    /// The removed-body note carries the pin's guard (2243:
+    /// `if (_characterList.Count > 0)`): prim churn before the first character
+    /// grows no set, and with a character the invalid id is still never noted
+    /// — the invalid-id clause is the only reason that note is dropped, so
+    /// removing it turns this test red. A valid note lands once a character
+    /// exists; that note is what the removed-ground guard reads.
+    #[test]
+    fn removed_bodies_are_not_noted_before_the_first_character() {
+        run_scene(|scene| {
+            scene.note_removed_body(7);
+            assert!(
+                scene.removed_ids.is_empty(),
+                "no character yet: the note is dropped"
+            );
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 9,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            scene.note_removed_body(7);
+            assert!(
+                scene.removed_ids.contains(&7),
+                "with a character the note lands"
+            );
+            scene.note_removed_body(super::INVALID_BODY);
+            assert!(
+                !scene.removed_ids.contains(&super::INVALID_BODY),
+                "the invalid id is never noted even with a character"
+            );
+            scene.remove_character(handle).expect("remove");
+            Ok(())
+        });
+    }
+
+    /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns the
+    /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582);
+    /// `CreateCharacter` keeps the character and counts the refusal
+    /// (`JoltPhysicsBackend.cs` 3099-3105). The character walks without its
+    /// marker, and the refusal is counted once through `physics.scene-bodies`.
+    #[test]
+    fn character_without_a_marker_still_walks() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 1\n",
+        )
+        .expect("ini");
+        let _lock = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let desc = crate::MarkerDesc {
+            position: [64.0, 64.0, 30.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let counts_before = physics.scene_counts().expect("counts");
+        let handle = physics.add_scene_character(desc).expect("character");
+        assert_eq!(handle, 0x0100_0000);
+        for _ in 0..10 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].marker_body, 0, "marker refused");
+        assert_eq!(states[0].marker_handle, 0);
+        assert_eq!(states[0].marker, [0.0; 3]);
+        assert!(
+            states[0].supported,
+            "the character walks without its marker"
+        );
+        assert_eq!(states[0].ground_state, 0);
+        assert_eq!(states[0].ground, 0x0100_0000, "terrain handle");
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - before,
+            1,
+            "one counted refusal"
+        );
+        let counts = physics.scene_counts().expect("counts");
+        assert_eq!(
+            counts.bodies, counts_before.bodies,
+            "the refused marker is not a body in the count"
+        );
+        assert_eq!(
+            counts.shapes, counts_before.shapes,
+            "the refused marker registers no shape"
+        );
+    }
+
+    /// The two live counts track the character's marker: the pin's
+    /// `CreateCharacter` adds the query marker to `_system.BodiesCount`
+    /// through `CreateAndAddBody` (`JoltPhysicsBackend.cs` 3091–3123) and
+    /// `RemoveCharacter` destroys it (3774–3782), while
+    /// `BuildStandingCapsule` (3744–3758) registers no shape. A character
+    /// with its marker therefore moves `scene_counts().bodies` by one and
+    /// leaves `shapes` alone, and removal drops the count back. The refused
+    /// marker — the full body table — is
+    /// `character_without_a_marker_still_walks`'s half.
+    #[test]
+    fn scene_counts_track_the_character_marker() {
+        run_scene(|scene| {
+            let before = scene.scene_counts();
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            let with_character = scene.scene_counts();
+            assert_eq!(
+                with_character.bodies,
+                before.bodies + 1,
+                "the marker is a body in the count"
+            );
+            assert_eq!(
+                with_character.shapes, before.shapes,
+                "the standing capsule registers no shape"
+            );
+            scene.remove_character(handle).expect("remove");
+            let after = scene.scene_counts();
+            assert_eq!(after.bodies, before.bodies, "removal drops the marker");
+            assert_eq!(after.shapes, before.shapes, "removal touches no shape");
+            Ok(())
+        });
+    }
+
+    /// Ferroan's bound on the character count (`physics.scene-characters`):
+    /// Pin9's `_characters` `HandleTable` doubles when full and
+    /// `CreateCharacter` has no count check (`JoltPhysicsBackend.cs`
+    /// 5388-5420), so the scene bounds live characters itself. The character
+    /// past the bound is refused with `Bounds` before any allocation, stores
+    /// nothing and counts one refusal; every marker fits the default body
+    /// table, so this bound is the character one and not the body one;
+    /// removal frees the slot, so the bound counts live characters, not
+    /// arrivals. The test drives the literal the `physics.scene-characters`
+    /// row states (256 live characters), not the constant under test, and
+    /// ties the constant to that literal: a change to `REGION_MAX_CHARACTERS`
+    /// or to the documented bound fails here instead of drifting silently.
+    #[test]
+    fn characters_past_the_bound_are_refused() {
+        assert_eq!(
+            super::REGION_MAX_CHARACTERS,
+            256,
+            "the constant is the bound docs/LIMITS.md states"
+        );
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let _lock = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_CHARACTERS);
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let descriptor = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let mut handles = Vec::new();
+        for index in 0..256 {
+            let position = [
+                8.0 + 6.0 * (index % 16) as f32,
+                8.0 + 6.0 * (index / 16) as f32,
+                30.0,
+            ];
+            handles.push(
+                physics
+                    .add_scene_character(descriptor(position))
+                    .expect("character"),
+            );
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 256);
+        assert!(
+            states.iter().all(|state| state.marker_body != 0),
+            "every marker fits the default body table"
+        );
+        // The character past the bound is refused as the bound, and nothing
+        // is stored for it.
+        assert_eq!(
+            physics.add_scene_character(descriptor([8.0, 8.0, 30.0])),
+            Err(crate::NativeError::Bounds),
+            "the refusal is the character bound"
+        );
+        assert_eq!(
+            physics.scene_character_states().expect("states").len(),
+            256,
+            "nothing is stored past the bound"
+        );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_CHARACTERS) - before,
+            1,
+            "one counted refusal"
+        );
+        // Removal frees the slot: the bound counts live characters, not
+        // arrivals.
+        physics.remove_scene_character(handles[0]).expect("remove");
+        physics
+            .add_scene_character(descriptor([8.0, 8.0, 30.0]))
+            .expect("re-add");
+        assert_eq!(physics.scene_character_states().expect("states").len(), 256);
+    }
+
+    /// The flying branch (4148-4164): full 3D control, ground gravity
+    /// disabled. The pinned harness has no flying scenario, so this closes
+    /// the branch structurally: the flyer's asked velocity is its intent
+    /// exactly, climb included, and it climbs, while a walker with the same
+    /// horizontal intent falls. Bit-for-bit closure against a pin-side flying
+    /// recording belongs to the flying row.
+    #[test]
+    fn a_flying_avatar_ignores_ground_gravity() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let descriptor = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let flyer = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0]))
+            .expect("flyer");
+        let walker = physics
+            .add_scene_character(descriptor([96.0, 64.0, 30.0]))
+            .expect("walker");
+        let desired = [1.0, -2.0, 3.0];
+        physics
+            .set_scene_character_movement(flyer, desired, false, true)
+            .expect("fly movement");
+        physics
+            .set_scene_character_movement(walker, [1.0, -2.0, 0.0], false, false)
+            .expect("walk movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        // The flyer: its intent is the velocity, climb included, and it
+        // rises. The asked velocity is a passthrough, so the bits are exact
+        // on every host.
+        assert_eq!(states[0].asked_velocity, desired);
+        assert!(states[0].position[2] > 30.0, "the flyer climbs");
+        assert!(!states[0].supported, "the flyer is not held");
+        assert_eq!(states[0].ground_state, 3, "the flyer is in the air");
+        // The walker with the same horizontal intent: gravity pulls its
+        // vertical down and it falls.
+        assert!(states[1].asked_velocity[2] < 0.0, "the walker falls");
+        assert!(states[1].position[2] < 30.0);
+    }
+
+    /// The jump branch (4185-4187): a jump starts only from walkable ground
+    /// and takes the descriptor's jump speed, and the pin's `JumpRequested`
+    /// is a one-step latch (`SetCharacterMovement` 3962 writes it,
+    /// `StepCharacter` 4239 clears it). The pinned harness has no jump
+    /// scenario, so — as for the flying branch — this closes it
+    /// structurally: the asked velocity on the jump step is the jump speed
+    /// less half a step of gravity (the jump replaces the walk velocity
+    /// before the ground hold, and the hold stays off while the jump is
+    /// asked, 4198-4206), the avatar leaves support, the next step
+    /// decelerates instead of jumping again, and the arc lands back on the
+    /// field. Bit-for-bit closure against a pin-side jump recording belongs
+    /// to the row that records one.
+    #[test]
+    fn a_jump_lifts_the_avatar_and_clears_its_latch() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let jump_speed = 4.0;
+        let descriptor = crate::MarkerDesc {
+            position: [64.0, 64.0, 26.06],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let character = physics.add_scene_character(descriptor).expect("character");
+        // Settle on the level field: the spawn is a centimetre over the
+        // seat, and a few heartbeats stand it on the ground.
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert!(states[0].supported, "it stands before the jump");
+        assert_eq!(states[0].ground_state, 0, "on the ground before the jump");
+        let grounded = states[0].position[2];
+
+        // The jump: no intent, the latch set, not flying.
+        physics
+            .set_scene_character_movement(character, [0.0, 0.0, 0.0], true, false)
+            .expect("jump movement");
+        physics.heartbeat(f64::from(dt)).expect("jump beat");
+        let states = physics.scene_character_states().expect("states");
+        // The asked velocity is the jump speed less half a step of gravity:
+        // the jump replaces the walk velocity before the ground hold, and
+        // the hold stays off while the jump is asked (4198-4206).
+        let gz = crate::jolt_config::load(&config, dt).config.gravity;
+        let asked = jump_speed + gz * dt * 0.5;
+        assert!(
+            (states[0].asked_velocity[2] - asked).abs() < 1e-4,
+            "the jump asks its speed less half a step of gravity: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(states[0].position[2] > grounded + 0.1, "the jump lifts it");
+        assert!(!states[0].supported, "the jump leaves support");
+        let jumped = states[0].asked_velocity[2];
+
+        // The latch is a one-step latch: the next step decelerates under
+        // gravity instead of jumping again.
+        physics
+            .set_scene_character_movement(character, [0.0, 0.0, 0.0], false, false)
+            .expect("walk movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        assert!(
+            states[0].asked_velocity[2] > 0.0 && states[0].asked_velocity[2] < jumped,
+            "the next step decelerates, it does not jump again: {:?}",
+            states[0].asked_velocity
+        );
+
+        // The arc lands: ten heartbeats carry it up, over and back onto the
+        // field (the flight is 2 * 3.554 / 9.81 s, under nine steps).
+        for _ in 0..10 {
+            physics.heartbeat(f64::from(dt)).expect("arc beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "the arc lands");
+        assert!(
+            (states[0].position[2] - grounded).abs() < 0.05,
+            "it lands where it stood: {:?}",
+            states[0].position
+        );
+    }
+
+    /// The removed-ground guard (4112-4114): the body an avatar stands on
+    /// left the scene since its last step. C#'s `RemoveBody` notes the id
+    /// (2244) and `StepCharacter` runs the ground search again, as after a
+    /// teleport (4108-4111). Without the refresh the avatar keeps the
+    /// destroyed body as its ground: held by it, it takes no gravity in this
+    /// step and hangs where the box was. With it, the search runs again over
+    /// the terrain 3 m below — out of its reach — finds no ground, and the
+    /// avatar falls this step, so the state line no longer holds the body
+    /// that left. The removal leaves through `remove_prim`, the note the
+    /// rebuild and weld paths share; a replacement at the same pose is not
+    /// an observable here because Jolt reissues the freed body id, which
+    /// makes the stale ground resolve to the new body's handle either way.
+    #[test]
+    fn a_removed_ground_body_no_longer_holds_the_avatar() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // A fixed 2 x 2 x 3 m box standing on the level field, its top 3 m
+        // up, so the terrain stays out of the refresh's reach after it goes.
+        let box_prim = ScenePrim {
+            local: 42,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [1.0, 1.0, 1.5],
+            }),
+            position: [170.0, 60.0, 26.5],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            dynamics: None,
+            link_root: 42,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![box_prim])
+                .expect("sync"),
+            1
+        );
+        let descriptor = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        // The avatar arrives on the box's top with a centimetre of air, as
+        // the harness spawn seat does.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        physics
+            .add_scene_character(descriptor([170.0, 60.0, 28.0 + stand_half + 0.01]))
+            .expect("character");
+        for _ in 0..20 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert!(states[0].supported, "settled on the box");
+        assert_eq!(states[0].ground_state, 0);
+        assert_ne!(states[0].ground, 0);
+        assert!(!states[0].ground_is_terrain, "the box is its ground");
+        let height = states[0].position[2];
+        // The box leaves through the scene's removal path, which notes its
+        // body id for the guard.
+        assert_eq!(
+            physics
+                .sync_scene_prims(vec![42], Vec::new())
+                .expect("sync"),
+            0
+        );
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        let state = &states[0];
+        assert_eq!(state.ground, 0, "the removed body is not its ground");
+        assert!(!state.supported, "the body that left does not hold it");
+        assert_ne!(state.ground_state, 0, "it is no longer on the ground");
+        assert!(
+            state.linear_velocity[2] < 0.0,
+            "it falls this step: {:?}",
+            state.linear_velocity
+        );
+        assert!(state.position[2] < height - 0.01, "it fell from {height}");
     }
 
     /// Q191 (P3.71): the hole a physical prim of shape type PRIM keeps. The

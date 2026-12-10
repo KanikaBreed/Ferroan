@@ -1070,6 +1070,77 @@ fn drop_recording_keeps_the_pinned_structure() {
             "{line}"
         );
     }
+    // P3.88 (Q575): the float-on-water recording. The probes are the
+    // no-op setter facts the pin measured at runtime, the schedule is the
+    // calls the called runs executed, and both geometries carry the
+    // measured identity against the control run.
+    assert!(manifest.lines().any(|line| line == "float-on-water"));
+    let float = std::fs::read_to_string(root.join("float-on-water.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!float.contains(banned), "{banned}");
+    }
+    assert!(float.len() < 65_536);
+    assert_eq!(value(&float, "format "), "1");
+    assert_eq!(value(&float, "channel "), "harness");
+    assert_eq!(value(&float, "scenario "), "float-on-water");
+    assert_eq!(value(&float, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&float, "reads "), "2");
+    assert_eq!(value(&float, "rate_hz "), "11");
+    assert_eq!(value(&float, "physics_rate_hz "), "0");
+    assert_eq!(value(&float, "warmup "), "1");
+    assert!(float.contains("source_part SceneObjectPart.cs 3791-3797\n"));
+    assert!(float.contains("source_setter PhysicsActor.cs 523\n"));
+    assert!(float.contains("source_lsl LSLSystemAPI.cs 12689-12693\n"));
+    assert!(float.contains("source_water JoltScene.cs 3691-3695\n"));
+    assert!(float.contains("source_water_backend JoltPhysicsBackend.cs 4604-4609\n"));
+    assert!(
+        float.contains("source_not_ported BSPrim.cs 1113 BSCharacter.cs 630 ODEPrim.cs 3311\n")
+    );
+    assert_eq!(value(&float, "part_stores "), "none");
+    assert_eq!(value(&float, "setter_base "), "1");
+    assert_eq!(value(&float, "setter_owner "), "PhysicsActor");
+    assert_eq!(value(&float, "setter_get "), "none");
+    assert_eq!(value(&float, "calls_made "), "5");
+    assert!(float.contains("call setup 1\n"));
+    assert!(float.contains("call 10 0\n"));
+    assert!(float.contains("call 20 1\n"));
+    assert!(float.contains("call 30 2\n"));
+    assert!(float.contains("call 45 1\n"));
+    let float_beats: usize = value(&float, "beats ").parse().unwrap();
+    assert_eq!(float_beats, 66, "6 s at 11 Hz");
+    assert!(float.contains("case submerged\n"));
+    assert!(float.contains("case above\n"));
+    let waters: Vec<&str> = float
+        .lines()
+        .filter_map(|line| line.strip_prefix("water "))
+        .collect();
+    assert_eq!(waters.len(), 2, "one water level per geometry");
+    assert_eq!(waters[0], "41D80000", "the submerged water is 27 m");
+    assert_eq!(
+        waters[1], "41AC0000",
+        "the not-submerged water is the P3.2e 21.5 m"
+    );
+    assert_eq!(
+        float.lines().filter(|line| *line == "identical 1").count(),
+        2,
+        "both geometries measured identity"
+    );
+    assert_eq!(
+        float.lines().filter(|line| *line == "slept 1").count(),
+        2,
+        "both boxes slept"
+    );
+    let float_beat_lines: Vec<&str> = float
+        .lines()
+        .filter(|line| line.starts_with("beat "))
+        .collect();
+    assert_eq!(float_beat_lines.len(), float_beats * 2, "two traces");
+    for (offset, line) in float_beat_lines.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("beat {}", offset % float_beats)),
+            "{line}"
+        );
+    }
     let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!targets.contains(banned), "{banned}");
@@ -1213,6 +1284,113 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(
         value(&live, "beats "),
         format!("0 1 {} {} {}", sleep, sleep + 1, sleep + 2)
+    );
+
+    // The P3.17b ray budget channel (RayBudgetsOracle.cs): three runs of the
+    // pinned entry points on a clock the recording drives, and for every cast its
+    // status, its hits, the ticks it charged and the whole counter set after it.
+    assert!(manifest.lines().any(|line| line == "ray-budgets"));
+    let budgets = std::fs::read_to_string(root.join("ray-budgets.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!budgets.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&budgets, "format "), "1");
+    assert_eq!(value(&budgets, "scenario "), "ray-budgets");
+    assert_eq!(value(&budgets, "baseline "), "det-886e0886-linux-x64");
+    // The provenance line, pinned as every other scenario's is: the pin's entry
+    // points, the clip and the collector the budget spends.
+    assert_eq!(
+        value(&budgets, "source "),
+        "JoltScene.cs 2241-2337 2411-2413 2415-2453 2461-2481 \
+         JoltPhysicsBackend.RayCasts.cs 44-171 173-385 RayCastTimeExceededException.cs 18-29"
+    );
+    // The clock the recording drives, and the clip its cases pin: the step is what
+    // a reading costs, the frequency what a tick is worth, and the margin and the
+    // two heights are JoltScene.cs 2411-2413.
+    assert_eq!(value(&budgets, "clock "), "step 250 frequency 1000000");
+    assert_eq!(value(&budgets, "clip "), "margin 8 min_z -128 max_z 10000");
+    assert_eq!(value(&budgets, "terrain "), "41C80000");
+    let count = |prefix: &str| {
+        budgets
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Eight shapes and eighteen casts in the default run, three shapes with five
+    // and four casts in the two spent-budget runs; a counters line after every
+    // cast and one per run.
+    assert_eq!(count("run "), 3);
+    assert_eq!(count("shape "), 14);
+    assert_eq!(count("cast "), 27);
+    assert_eq!(count("counters "), 30);
+    for name in ["default", "script-spent", "simulator-spent"] {
+        assert!(budgets.contains(&format!("run {name} ")), "{name}");
+    }
+    // Every ending the row names is in it: a cast that ran, one the budget
+    // refused, one cut short at its deadline, and one the module answered before
+    // the backend ever saw.
+    for status in [
+        " status ok ",
+        " status refused ",
+        " status cutshort ",
+        " status nocast ",
+    ] {
+        assert!(budgets.contains(status), "{status}");
+    }
+    // The pin's two messages (RayCastTimeExceededException.cs 22-27), and only
+    // those two: the four-argument entry throws, the five-argument one does not.
+    assert!(budgets.contains(
+        "message \"ray cast refused: the region has spent its ray cast time for this frame\""
+    ));
+    assert!(budgets.contains(
+        "message \"ray cast cut short: it ran past the region's ray cast time or the hits one cast may test\""
+    ));
+    assert_eq!(
+        budgets.matches(" message \"").count(),
+        3,
+        "only the thrown casts carry one"
+    );
+    // Both budgets are drawn apart, and each run is read on its own: the run whose
+    // script budget is spent cuts its script casts short and then refuses them
+    // while the five-argument entry still answers, and the mirror run does the
+    // other way round.
+    let between = |from: &str, to: Option<&str>| {
+        let start = budgets.find(from).unwrap_or_else(|| panic!("{from}"));
+        let end = match to {
+            Some(next) => budgets[start..].find(next).map(|at| start + at),
+            None => None,
+        };
+        budgets[start..end.unwrap_or(budgets.len())].to_owned()
+    };
+    let script_spent = between("run script-spent ", Some("run simulator-spent "));
+    assert!(
+        script_spent.contains("cast script-first entry script"),
+        "the cast is there"
+    );
+    assert!(
+        script_spent.contains("status cutshort hits 0 charged 500"),
+        "cut short first"
+    );
+    assert!(
+        script_spent.contains("status refused hits 0 charged 0 moved 0"),
+        "then refused"
+    );
+    assert!(
+        script_spent.contains("cast filtered-first entry filtered origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 401E status ok hits 3"),
+        "the simulator's budget still answers while the script's is spent"
+    );
+    let sim_spent = between("run simulator-spent ", None);
+    assert!(
+        sim_spent.contains("status cutshort hits 0 charged 500"),
+        "cut short first"
+    );
+    assert!(
+        sim_spent.contains("status refused hits 0 charged 0 moved 0"),
+        "then refused"
+    );
+    assert!(
+        sim_spent.contains("cast script-first entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status ok hits 3"),
+        "the script's budget still answers while the simulator's is spent"
     );
 
     // The P3.51 shape-type channel: PRIM_PHYSICS_SHAPE_TYPE through the scene

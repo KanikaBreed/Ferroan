@@ -54,6 +54,35 @@ use crate::{Budget, Entries, Llsd, LlsdError, MAP_ENTRY_COST, VALUE_COST};
 
 /// Deepest element nesting [`from_xml`] follows (`llsd.xml-depth`).
 const MAX_DEPTH: usize = 256;
+// The attribute count of one start tag, xmlns declarations included. The
+// pin's reader has no cap: `XmlTextReader` walks a tag's attributes in
+// linear time and `DeserializeLLSDXml` parses a 20,000-attribute document
+// in 8.7 ms (probe: attrs-20000-distinct, .NET 10.0.15, NuGet
+// UtopiaSkye.OpenMetaverse.StructuredData 1.2.9). This reader's duplicate
+// check walks the stored attributes of the tag per attribute, so the scan
+// grows as the square of the count while the input stays within the caps
+// its callers hold: 1,000 distinct attributes on one tag took 5 ms, 20,000
+// 1.5 s and 80,000 28.5 s on the debug build, and a 4.3 MB document (the
+// CAPS body cap is 8 MiB) did not finish inside 90 s. A tag holding more
+// than this is refused (docs/LIMITS.md, `llsd.xml-attrs`). An LLSD value
+// element carries no attributes at all in the encoder's output; the only
+// ones OpenMetaverse reads are `<binary encoding="base64">` and xmlns
+// declarations.
+const MAX_XML_ATTRS: usize = 256;
+// The total xmlns declarations the open elements of one document carry
+// together with the start tag being read (`llsd.xml-ns-decls`). Resolving
+// a prefixed qualified name walks the declarations in scope once per name,
+// so one tag's cost grows with the product of its attribute count and this
+// total: the `llsd.xml-attrs` and `llsd.xml-depth` bounds keep each factor
+// small but not the product. The unfixed reader took 3.4 s on a 1.15 MB
+// debug-build document — a 250-level chain of arrays declaring 128 xmlns
+// attributes per level, each level carrying 128 attributes prefixed with
+// that level's last declaration — with the attribute bound already in
+// place. The pin's reader keeps declarations natively and has no cap
+// (`XmlTextReader`). A document whose open elements carry more than this
+// many declarations is refused. The encoder writes no xmlns declarations,
+// and no oracle LLSD or CAPS fixture carries one.
+const MAX_NS_DECLS: usize = 64;
 
 /// Why `DeserializeLLSDXml` would have caught an exception.
 #[derive(Debug)]
@@ -650,6 +679,19 @@ impl<'a> Reader<'a> {
             if !spaced {
                 return Err(self.xml("attributes must be separated by white space"));
             }
+            // The duplicate check below walks the stored attributes of this
+            // tag, so the count is refused before the next attribute is
+            // read (docs/LIMITS.md, `llsd.xml-attrs`).
+            if attrs.len() >= MAX_XML_ATTRS {
+                ferroan_diag::refuse(
+                    ferroan_diag::LLSD_XML_ATTRS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_XML_ATTRS as u64,
+                    (attrs.len() + 1) as u64,
+                    "llsd.xml",
+                );
+                return Err(self.xml("too many attributes"));
+            }
             let key = self.name()?;
             self.skip_white();
             if !self.starts(b"=") {
@@ -674,6 +716,19 @@ impl<'a> Reader<'a> {
                 return Err(self.xml("duplicate attribute"));
             }
             if let Some(prefix) = key.strip_prefix("xmlns:") {
+                // Resolving a prefixed qualified name walks the
+                // declarations in scope, so the count is refused before
+                // the list grows (docs/LIMITS.md, `llsd.xml-ns-decls`).
+                if self.prefixes.len() >= MAX_NS_DECLS {
+                    ferroan_diag::refuse(
+                        ferroan_diag::LLSD_XML_NS_DECLS,
+                        ferroan_diag::Kind::Hard,
+                        MAX_NS_DECLS as u64,
+                        (self.prefixes.len() + 1) as u64,
+                        "llsd.xml",
+                    );
+                    return Err(self.xml("too many namespace declarations"));
+                }
                 self.budget.reserve(&mut self.prefixes, 1)?;
                 self.prefixes.push(prefix);
             }
@@ -1994,6 +2049,137 @@ mod tests {
         assert_eq!(
             read("<x><integer>1</integer></x>").unwrap(),
             Llsd::Integer(1)
+        );
+    }
+
+    /// The duplicate-attribute check walks the stored attributes of one
+    /// tag per attribute, so its cost grew as the square of the count while
+    /// the input stayed inside the caps the callers hold. The pin's reader
+    /// has no cap: `DeserializeLLSDXml` parses a 20,000-attribute document
+    /// in 8.7 ms (probe: attrs-20000-distinct, .NET 10.0.15). The unfixed
+    /// reader took 28.5 s at 80,000 attributes on a 789 KB document and did
+    /// not finish a 4.3 MB document inside 90 s.
+    #[test]
+    fn attribute_lists_past_the_cap_are_refused() {
+        let doc = |attrs: usize| {
+            let mut out = String::from("<llsd><string ");
+            for i in 0..attrs {
+                out.push_str(&format!("a{i}=\"\" "));
+            }
+            out.push_str(">x</string></llsd>");
+            out
+        };
+        // The cap itself parses: 256 attributes keep the value's text.
+        assert_eq!(read(&doc(256)).unwrap(), Llsd::String("x".into()));
+        // One past is refused before the scan can grow.
+        assert!(matches!(read(&doc(257)), Err(LlsdError::Xml(_))));
+        assert!(matches!(read(&doc(4096)), Err(LlsdError::Xml(_))));
+        // Every refusal reports the id (docs/LIMITS.md).
+        assert!(
+            ferroan_diag::metrics()
+                .contains("ferroan_limit_hits_total{limit=\"llsd.xml-attrs\",action=\"refuse\"}")
+        );
+    }
+
+    /// Resolving a prefixed qualified name walks the declarations in scope
+    /// once per name, so one tag's cost grew with the product of its
+    /// attribute count and that total: the unfixed reader took 3.4 s on a
+    /// 1.15 MB debug-build document (a 250-level chain, 128 declarations
+    /// per level, 128 attributes per level prefixed with the level's last
+    /// declaration) with the attribute bound in place. The pin's reader
+    /// keeps declarations natively and has no cap. The open elements and
+    /// the start tag being read now carry at most 64 declarations.
+    #[test]
+    fn namespace_declarations_past_the_cap_are_refused() {
+        let decls = |n: usize, extra: &str| {
+            let mut out = String::from("<llsd");
+            for i in 0..n {
+                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+            }
+            out.push_str(&format!(">{extra}</llsd>"));
+            out
+        };
+        // The cap itself parses; the value keeps its text.
+        assert_eq!(
+            from_xml(decls(64, "<string>x</string>").as_bytes()).unwrap(),
+            Llsd::String("x".into())
+        );
+        // One past is refused, and reports.
+        assert!(matches!(
+            from_xml(decls(65, "<string>x</string>").as_bytes()),
+            Err(LlsdError::Xml(_))
+        ));
+        assert!(matches!(
+            from_xml(decls(4096, "<string>x</string>").as_bytes()),
+            Err(LlsdError::Xml(_))
+        ));
+        // The count spans the open elements: 40 on the root and 25 on the
+        // child refuse the 65th.
+        let root: String = (0..40).map(|i| format!(" xmlns:p{i}=\"urn:x\"")).collect();
+        let child: String = (0..25).map(|i| format!(" xmlns:q{i}=\"urn:x\"")).collect();
+        let nested = format!("<llsd{root}><string{child}>x</string></llsd>");
+        assert!(matches!(
+            from_xml(nested.as_bytes()),
+            Err(LlsdError::Xml(_))
+        ));
+        assert!(
+            ferroan_diag::metrics().contains(
+                "ferroan_limit_hits_total{limit=\"llsd.xml-ns-decls\",action=\"refuse\"}"
+            )
+        );
+    }
+
+    /// The cap counts the declarations in scope, not the document's
+    /// total: `end_tag` releases the declarations of the element it
+    /// closes, and an empty element releases its own. A cumulative count
+    /// would refuse ordinary documents the pin accepts — the three below
+    /// carry 70, 70 and 66 declarations between them while never holding
+    /// more than 1, 1 and 64 in scope at one start tag. Results of
+    /// `DeserializeLLSDXml` from the NuGet build the pin ships
+    /// (UtopiaSkye.OpenMetaverse.StructuredData 1.2.9) on .NET 10.0.15,
+    /// read with the scratch C# probe (probe: nsdecl): an array of 70
+    /// strings "x", an array of 70 empty strings, an array of 3 strings
+    /// "x".
+    #[test]
+    fn closed_elements_release_their_namespace_declarations() {
+        // 70 sibling strings, each declaring one xmlns and closing: at
+        // most one declaration is in scope when the next opens.
+        let mut doc = String::from("<llsd><array>");
+        for i in 0..70 {
+            doc.push_str(&format!("<string xmlns:p{i}=\"urn:x\">x</string>"));
+        }
+        doc.push_str("</array></llsd>");
+        assert_eq!(
+            read(&doc).unwrap(),
+            Llsd::Array((0..70).map(|_| Llsd::String("x".into())).collect())
+        );
+        // The same with empty elements, which release their own
+        // declarations without an end tag; the pin reads each as the
+        // empty string.
+        let mut doc = String::from("<llsd><array>");
+        for i in 0..70 {
+            doc.push_str(&format!("<string xmlns:p{i}=\"urn:x\"/>"));
+        }
+        doc.push_str("</array></llsd>");
+        assert_eq!(
+            read(&doc).unwrap(),
+            Llsd::Array((0..70).map(|_| Llsd::String(String::new())).collect())
+        );
+        // 63 declarations on the root leave room for exactly one more in
+        // scope: each sibling declares one and closes, so the root's 63
+        // never accumulate. A cumulative count refuses the second sibling.
+        let mut doc = String::from("<llsd");
+        for i in 0..63 {
+            doc.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+        }
+        doc.push_str("><array>");
+        for i in 0..3 {
+            doc.push_str(&format!("<string xmlns:q{i}=\"urn:x\">x</string>"));
+        }
+        doc.push_str("</array></llsd>");
+        assert_eq!(
+            read(&doc).unwrap(),
+            Llsd::Array((0..3).map(|_| Llsd::String("x".into())).collect())
         );
     }
 
