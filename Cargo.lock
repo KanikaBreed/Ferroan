@@ -375,6 +375,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
+
+[[package]]
 name = "ferroan-bot"
 version = "0.1.0"
 dependencies = [
@@ -507,6 +513,16 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ferroan-modules"
+version = "0.1.0"
+dependencies = [
+ "ferroan-diag",
+ "pnj2k",
+ "sha2",
  "uuid",
 ]
 
@@ -1485,6 +1501,16 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "pnj2k"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebc16e48dee5b494f95212b50737bf7928a37e304ae444d1a3ee98362179d571"
+dependencies = [
+ "fearless_simd",
+ "thiserror",
+]
 
 [[package]]
 name = "potential_utf"

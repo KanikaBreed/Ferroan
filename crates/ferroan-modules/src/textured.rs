@@ -1,0 +1,646 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/LegacyMap/TexturedMapTileRenderer.cs
+//     (HSV, Initialise, HtmlToSKColor, fetchTexture, computeAverageColor, S,
+//      interpolateHSV, getHeight, TerrainToBitmap)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! `TexturedMapTileRenderer.TerrainToBitmap`: the renderer `TextureOnMapTile`
+//! true selects. Land is interpolated in HSV between the average colours of the
+//! four terrain textures, picked by a bilinear noise-modified height against the
+//! region's eight elevation levels. Water is the `MapColorWater` key.
+//!
+//! Four things here are not what a reader of the C# would first assume, and
+//! each is load-bearing:
+//!
+//! * `columnRatio` and `rowRatio` (338, 341) are **integer** divisions. Both
+//!   operands are `int`, so the ratio is 0 for every column but the last and 0
+//!   for every row but the last, where it is 1. Almost the whole tile therefore
+//!   takes its elevation levels from the south-west corner alone.
+//! * `interpolateHSV` takes `ref HSV c1` and shifts `c1`'s hue by 360 in place
+//!   (279-280). `hsv1` to `hsv4` are locals of `TerrainToBitmap`, outside both
+//!   loops, so the shift survives into every later cell. `hsv2` and `hsv4` are
+//!   only ever the second argument and are never shifted; `hsv1` and `hsv3` are
+//!   shifted by the pair that uses them first and again by the next.
+//! * The water branch's depth (426-434) is computed and never used. Line 436
+//!   writes `m_color_water` whatever the depth is.
+//! * `fetchTexture`'s `m_scene.AssetService.Get` (199) sits **outside** its try
+//!   (208-218), so a service that throws leaves the renderer and fails the whole
+//!   tile, while a missing asset, an empty one and an undecodable one each answer
+//!   the default colour.
+//!
+//! The JPEG 2000 decode is `pnj2k` where the pin uses CoreJ2K (211-212). A
+//! codestream pnj2k cannot read answers the default colour, as CoreJ2K's throw
+//! does. A codestream that decodes to more than `maptile.texture-samples`
+//! samples is refused instead: the pin has no bound, and past 2048 on a side its
+//! own `int` accumulator in `computeAverageColor` (229-242) wraps, so there is
+//! no correct number to reproduce. `docs/LIMITS.md` records the deviation.
+
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
+use crate::bitmap::Bitmap;
+use crate::colour::{BLANK_TEXTURE_UUID, DEFAULT_TERRAIN_TEXTURE_1, DEFAULT_TERRAIN_TEXTURE_2,
+                   DEFAULT_TERRAIN_TEXTURE_3, DEFAULT_TERRAIN_TEXTURE_4, Hsv, Rgba};
+use crate::map_tile::{Fetch, MapColours, Terrain, TileFailure};
+use crate::noise::interpolated_noise;
+
+/// The most samples one terrain texture may decode to. 2048 by 2048 is the
+/// largest square whose per-channel sum stays inside C#'s `int` in
+/// `computeAverageColor`: 2048² · 255 is 1,073,741,824, under 2³¹ − 1. A
+/// non-square image of the same area sums the same and is admitted.
+pub const MAX_TEXTURE_SAMPLES: u64 = 2048 * 2048;
+
+/// The renderer `TextureOnMapTile` true selects.
+///
+/// `mapping` is the pin's `m_mapping` (149): a texture id to its average colour,
+/// seeded in `Initialise` (165-170) with the four hardcoded SL 1.20 terrain
+/// textures at the four config colours and `Util.BLANK_TEXTURE_UUID` at white.
+/// A fresh renderer is built per tile (`MapImageModule.cs` 122-126), so the
+/// cache lives for one tile and `fetch` runs once per distinct id in it.
+pub struct Renderer<'f> {
+    water: Rgba,
+    land: [Rgba; 4],
+    mapping: HashMap<Uuid, Rgba>,
+    fetch: Fetch<'f>,
+}
+
+impl<'f> Renderer<'f> {
+    /// `TexturedMapTileRenderer.Initialise` (152-171), with the five colours
+    /// already read from their keys.
+    pub fn new(colours: &MapColours, fetch: Fetch<'f>) -> Renderer<'f> {
+        let mut mapping = HashMap::with_capacity(5);
+        mapping.insert(DEFAULT_TERRAIN_TEXTURE_1, colours.land[0]);
+        mapping.insert(DEFAULT_TERRAIN_TEXTURE_2, colours.land[1]);
+        mapping.insert(DEFAULT_TERRAIN_TEXTURE_3, colours.land[2]);
+        mapping.insert(DEFAULT_TERRAIN_TEXTURE_4, colours.land[3]);
+        mapping.insert(BLANK_TEXTURE_UUID, Rgba::WHITE);
+        Renderer {
+            water: colours.water,
+            land: colours.land,
+            mapping,
+            fetch,
+        }
+    }
+
+    /// `TexturedMapTileRenderer.TerrainToBitmap` (297-442).
+    pub fn render(&mut self, terrain: &Terrain) -> Result<Bitmap, TileFailure> {
+        let width = terrain.width;
+        let height = terrain.height;
+        // `x / (hm.Width - 1)` and `y / (hm.Height - 1)` are integer divisions
+        // (338, 341), so a one-cell map divides by zero. C# throws
+        // DivideByZeroException out of the renderer and `CreateMapTile` answers
+        // null; Ferroan reports the same outcome.
+        if width < 2 || height < 2 {
+            return Err(TileFailure::Dimensions { width, height });
+        }
+        let mut map =
+            Bitmap::new(width, height).ok_or(TileFailure::Dimensions { width, height })?;
+
+        // The four texture colours as HSVs (317-320), in the pin's order, so the
+        // fetch sequence matches. They are locals of this method exactly as
+        // `hsv1` to `hsv4` are in the pin, because `interpolateHSV` shifts the
+        // first of its two arguments in place and the shift outlives the call.
+        let land = self.land;
+        let mut hsv1 = Hsv::from_rgba(self.average_colour(terrain.terrain_textures[0], land[0])?);
+        let mut hsv2 = Hsv::from_rgba(self.average_colour(terrain.terrain_textures[1], land[1])?);
+        let mut hsv3 = Hsv::from_rgba(self.average_colour(terrain.terrain_textures[2], land[2])?);
+        let hsv4 = Hsv::from_rgba(self.average_colour(terrain.terrain_textures[3], land[3])?);
+
+        // `(float)settings.Elevation1NE` and its seven siblings (322-332).
+        // `terrain_start_heights` is Elevation1 and `terrain_height_ranges` is
+        // Elevation2, both in wire order SW, NW, SE, NE.
+        let start = terrain.start_heights.map(|level| level as f32);
+        let range = terrain.height_ranges.map(|level| level as f32);
+
+        // `(float)settings.WaterHeight` (334).
+        let water_height = terrain.water_height as f32;
+
+        for x in 0..width {
+            let column_ratio = (x / (width - 1)) as f32;
+            for y in 0..height {
+                let row_ratio = (y / (height - 1)) as f32;
+
+                // Y flip the coordinates for the bitmap: hf origin is lower
+                // left, bm origin is upper left (343-344).
+                let yr = (height - 1) - y;
+
+                let raw = get_height(terrain, x, y);
+                let heightvalue = if raw.is_infinite() || raw.is_nan() { 0.0 } else { raw };
+
+                if heightvalue > water_height {
+                    // A large-scale noise for the patches and a small-scale one
+                    // for the variation (352-361), both from
+                    // `TerrainUtil.InterpolatedNoise`. The pin's own
+                    // parenthesisation is kept: the sum is left associative and
+                    // each product binds tighter.
+                    let patches = smooth(smooth(
+                        (interpolated_noise(f64::from(x) / 8.0, f64::from(y) / 8.0) as f32)
+                            * 0.5
+                            + 0.5,
+                    ));
+                    let variation =
+                        interpolated_noise(f64::from(x + 33), f64::from(y + 43)) as f32;
+                    let hmod = ((heightvalue + variation * 1.5) + 1.5) + patches * 10.0;
+
+                    // The low and high levels for this point, interpolated
+                    // bilinearly over the four corners (363-372). With the
+                    // integer ratios above, every cell but the last row and
+                    // column takes the south-west corner's pair. The pin's sum
+                    // is left associative over four products, each of three.
+                    let low = ((start[0] * (1.0 - row_ratio)) * (1.0 - column_ratio)
+                        + (start[2] * (1.0 - row_ratio)) * column_ratio)
+                        + ((start[1] * row_ratio) * (1.0 - column_ratio)
+                            + (start[3] * row_ratio) * column_ratio);
+                    let high = ((range[0] * (1.0 - row_ratio)) * (1.0 - column_ratio)
+                        + (range[2] * (1.0 - row_ratio)) * column_ratio)
+                        + ((range[1] * row_ratio) * (1.0 - column_ratio)
+                            + (range[3] * row_ratio) * column_ratio);
+                    // Someone tried to fool us: high should be higher than low
+                    // every time (373-379).
+                    let (mut low, mut high) = (low, high);
+                    if high < low {
+                        std::mem::swap(&mut low, &mut high);
+                    }
+
+                    let mut chosen = if hmod <= low {
+                        hsv1
+                    } else if hmod >= high {
+                        hsv4
+                    } else {
+                        // Rescale to 0.0 - 1.0, then split at a third (386-393).
+                        let ratio = (hmod - low) / (high - low);
+                        if ratio < 1.0f32 / 3.0f32 {
+                            interpolate_hsv(&mut hsv1, hsv2, ratio * 3.0)
+                        } else if ratio < 2.0f32 / 3.0f32 {
+                            interpolate_hsv(&mut hsv2, hsv3, (ratio * 3.0) - 1.0)
+                        } else {
+                            interpolate_hsv(&mut hsv3, hsv4, (ratio * 3.0) - 2.0)
+                        }
+                    };
+
+                    // Shade the terrain for shadows (395-419).
+                    if x < width - 1 && y < height - 1 {
+                        let compare = get_height(terrain, x + 1, y + 1);
+                        let compare =
+                            if compare.is_infinite() || compare.is_nan() { 0.0 } else { compare };
+                        let mut hfdiff = heightvalue - compare;
+                        // Some random factor so "it looks good" (403).
+                        hfdiff *= 0.06;
+                        let highlightfactor = 0.18f32;
+                        if hfdiff > 0.02 {
+                            // The north-east is lower: desaturate and lighten.
+                            chosen.s = if chosen.s - (hfdiff * highlightfactor) > 0.0 {
+                                chosen.s - (hfdiff * highlightfactor)
+                            } else {
+                                0.0
+                            };
+                            chosen.v = if chosen.v + (hfdiff * highlightfactor) < 1.0 {
+                                chosen.v + (hfdiff * highlightfactor)
+                            } else {
+                                1.0
+                            };
+                        } else if hfdiff < -0.02 {
+                            // Here is lower than the north-east: desaturate and
+                            // blacken.
+                            chosen.s =
+                                if chosen.s + hfdiff > 0.0 { chosen.s + hfdiff } else { 0.0 };
+                            chosen.v =
+                                if chosen.v + hfdiff > 0.0 { chosen.v + hfdiff } else { 0.0 };
+                        }
+                    }
+
+                    map.set_pixel(x, yr, chosen.to_rgba());
+                } else {
+                    // Under the water level: paint water. The pin's depth
+                    // computation above this line (426-434) is dead.
+                    map.set_pixel(x, yr, self.water);
+                }
+            }
+        }
+
+        Ok(map)
+    }
+
+    /// `computeAverageColor(UUID textureID, SKColor defaultColor)` (247-261).
+    /// A zero id answers the default without being cached; a known id answers
+    /// from the mapping; anything else is fetched, averaged or defaulted, and
+    /// cached.
+    fn average_colour(&mut self, id: Uuid, default: Rgba) -> Result<Rgba, TileFailure> {
+        if id.is_nil() {
+            return Ok(default);
+        }
+        if let Some(colour) = self.mapping.get(&id) {
+            return Ok(*colour);
+        }
+        let colour = match (self.fetch)(id)? {
+            None => default,
+            Some(bytes) => decode_average_colour(&bytes)?.unwrap_or(default),
+        };
+        self.mapping.insert(id, colour);
+        Ok(colour)
+    }
+}
+
+/// `getHeight(ITerrainChannel hm, int x, int y)` (289-294).
+///
+/// The average of a cell and its three north-east neighbours, weighted .444,
+/// .222, .222 and .112, to smooth the jumps a heightmap can have. The pin
+/// computes it in `double`, because `.444` and its siblings are double literals
+/// and a `float` operand promotes, then casts the sum back to `float`.
+fn get_height(terrain: &Terrain, x: i32, y: i32) -> f32 {
+    if x < terrain.width - 1 && y < terrain.height - 1 {
+        (f64::from(terrain.cell(x, y)) * 0.444
+            + (f64::from(terrain.cell(x + 1, y)) + f64::from(terrain.cell(x, y + 1))) * 0.222
+            + f64::from(terrain.cell(x + 1, y + 1)) * 0.112) as f32
+    } else {
+        terrain.cell(x, y)
+    }
+}
+
+/// `S(float v)` (267-269): the smoothstep `3x² - 2x³`.
+fn smooth(v: f32) -> f32 {
+    v * v * (3.0 - 2.0 * v)
+}
+
+/// `interpolateHSV(ref HSV c1, ref HSV c2, float ratio)` (272-285).
+///
+/// `c1` is shifted by 360 in place so the two hues are on the same side of the
+/// circle, and the shift outlives the call because the caller's hue is a local
+/// of `TerrainToBitmap`. `c2` is never shifted. A ratio at or below 0 answers
+/// `c1` and at or above 1 answers `c2`, both before the shift.
+fn interpolate_hsv(c1: &mut Hsv, c2: Hsv, ratio: f32) -> Hsv {
+    if ratio <= 0.0 {
+        return *c1;
+    }
+    if ratio >= 1.0 {
+        return c2;
+    }
+    if c1.h - c2.h > 180.0 {
+        c1.h -= 360.0;
+    } else if c2.h - c1.h > 180.0 {
+        c1.h += 360.0;
+    }
+    Hsv {
+        h: c1.h * (1.0 - ratio) + c2.h * ratio,
+        s: c1.s * (1.0 - ratio) + c2.s * ratio,
+        v: c1.v * (1.0 - ratio) + c2.v * ratio,
+    }
+}
+
+/// `fetchTexture` plus `computeAverageColor(SKBitmap)` (197-243): decode a
+/// JPEG 2000 terrain texture and take the mean of its three channels.
+///
+/// `Ok(None)` is what the pin answers when CoreJ2K throws (214-218) or the asset
+/// is missing or empty (202-206): the caller then uses its default colour. An
+/// error is a Ferroan bound the pin does not have.
+fn decode_average_colour(bytes: &[u8]) -> Result<Option<Rgba>, TileFailure> {
+    use pnj2k::{Codestream, Decoder, DecodeRequest, Limits, Mode, decode::PixelFormat};
+
+    // `probe` reads the main header and allocates nothing, so the declared size
+    // is known before any pixel is. A codestream pnj2k cannot probe at all is
+    // the same case as one CoreJ2K cannot decode.
+    let info = match pnj2k::probe(bytes) {
+        Ok(info) => info,
+        Err(_) => return Ok(None),
+    };
+    let samples = u64::from(info.width) * u64::from(info.height);
+    if samples > MAX_TEXTURE_SAMPLES {
+        ferroan_diag::refuse(
+            ferroan_diag::MAPTILE_TEXTURE_SAMPLES,
+            ferroan_diag::Kind::Hard,
+            MAX_TEXTURE_SAMPLES,
+            samples,
+            "maptile",
+        );
+        return Err(TileFailure::TextureSamples {
+            configured: MAX_TEXTURE_SAMPLES,
+            observed: samples,
+        });
+    }
+
+    let limits = Limits::default()
+        .max_width(MAX_TEXTURE_SAMPLES as u32)
+        .max_height(MAX_TEXTURE_SAMPLES as u32)
+        .max_area(MAX_TEXTURE_SAMPLES);
+    let codestream = match Codestream::parse_with_limits(bytes, Mode::Lenient, limits) {
+        Ok(codestream) => codestream,
+        Err(_) => return Ok(None),
+    };
+    let mut decoder = Decoder::new();
+    let request = DecodeRequest::new().format(PixelFormat::Rgb8);
+    let image = match decoder.decode(&codestream, bytes, &request) {
+        Ok(image) => image,
+        Err(_) => return Ok(None),
+    };
+    let pixels = match image.as_u8() {
+        Some(pixels) => pixels,
+        None => return Ok(None),
+    };
+    // A buffer that is not exactly the image's own pixel count is a decode the
+    // pin's CoreJ2K would not have answered with a bitmap either, so it takes
+    // the default colour rather than averaging what is there.
+    let expected = usize::try_from(u64::from(image.width()) * u64::from(image.height()) * 3);
+    match expected {
+        Ok(expected) if pixels.len() == expected => {}
+        _ => return Ok(None),
+    }
+    Ok(Some(average_colour(pixels, image.width(), image.height())?))
+}
+
+/// `computeAverageColor(SKBitmap bmp)` (224-243).
+///
+/// The three sums are C# `int`s, so they wrap rather than saturate, and the
+/// division truncates toward zero. The final `(byte)` keeps the low eight bits.
+fn average_colour(pixels: &[u8], width: u32, height: u32) -> Result<Rgba, TileFailure> {
+    let count = u64::from(width) * u64::from(height);
+    if count == 0 {
+        // `pixels` is `bmp.Width * bmp.Height`, so a zero-size image divides by
+        // zero in the pin, outside `fetchTexture`'s try, and fails the tile.
+        return Err(TileFailure::Dimensions {
+            width: width as i32,
+            height: height as i32,
+        });
+    }
+    let mut red: i32 = 0;
+    let mut green: i32 = 0;
+    let mut blue: i32 = 0;
+    for &[red_byte, green_byte, blue_byte] in pixels.as_chunks::<3>().0 {
+        red = red.wrapping_add(i32::from(red_byte) & 0xff);
+        green = green.wrapping_add(i32::from(green_byte) & 0xff);
+        blue = blue.wrapping_add(i32::from(blue_byte) & 0xff);
+    }
+    let count = count as i32;
+    Ok(Rgba::rgb(
+        (red / count) as u8,
+        (green / count) as u8,
+        (blue / count) as u8,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    fn terrain(cells: Vec<f32>, width: i32, height: i32, water: f64) -> Terrain<'static> {
+        Terrain {
+            cells: Cow::Owned(cells),
+            width,
+            height,
+            water_height: water,
+            start_heights: [10.0; 4],
+            height_ranges: [60.0; 4],
+            terrain_textures: [Uuid::nil(); 4],
+        }
+    }
+
+    /// A renderer whose fetch answers nothing, so every texture takes its
+    /// default colour: the four config colours, which is what a stock region
+    /// with no terrain assets in the store gets.
+    fn no_fetch(id: Uuid) -> Result<Option<Vec<u8>>, TileFailure> {
+        let _ = id;
+        Ok(None)
+    }
+
+    #[test]
+    fn a_flat_region_above_water_is_land_and_never_water() {
+        // Every cell is 30, above the water level of 20, and all four elevation
+        // corners are the same, so low is 10 and high is 60 everywhere. The
+        // noise puts hmod between about 31.5 and 44.5, inside that range, so no
+        // cell answers land 1 or land 4 exactly and none is water.
+        let cells = vec![30.0f32; 4];
+        let mut renderer = Renderer::new(&MapColours::defaults(), &no_fetch);
+        let map = renderer.render(&terrain(cells, 2, 2, 20.0)).unwrap();
+        assert_eq!((map.width(), map.height()), (2, 2));
+        let water = MapColours::defaults().water;
+        let land_one = Hsv::from_rgba(default_land(0)).to_rgba();
+        let land_four = Hsv::from_rgba(default_land(3)).to_rgba();
+        for y in 0..2 {
+            for x in 0..2 {
+                let pixel = map.get_pixel(x, y).unwrap();
+                assert_ne!(pixel, water, "({x}, {y})");
+                assert_ne!(pixel, land_one, "({x}, {y})");
+                assert_ne!(pixel, land_four, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn water_is_the_key_whatever_the_depth() {
+        let cells = vec![0.0f32, 19.0, 19.9, 0.0];
+        let water = Rgba::rgb(0x1D, 0x47, 0x5F);
+        let mut renderer = Renderer::new(&MapColours::defaults(), &no_fetch);
+        let map = renderer.render(&terrain(cells, 2, 2, 20.0)).unwrap();
+        for y in 0..2 {
+            for x in 0..2 {
+                assert_eq!(map.get_pixel(x, y), Some(water));
+            }
+        }
+    }
+
+    #[test]
+    fn the_heightmap_is_flipped_in_y() {
+        // One high cell at the heightmap's (0, 0), the south-west corner, and
+        // water everywhere else. The corner is the last bitmap row.
+        let cells = vec![100.0f32, 0.0, 0.0, 0.0];
+        let water = MapColours::defaults().water;
+        let mut renderer = Renderer::new(&MapColours::defaults(), &no_fetch);
+        let map = renderer.render(&terrain(cells, 2, 2, 5.0)).unwrap();
+        assert_ne!(map.get_pixel(0, 1), Some(water));
+        assert_eq!(map.get_pixel(1, 1), Some(water));
+        assert_eq!(map.get_pixel(0, 0), Some(water));
+        assert_eq!(map.get_pixel(1, 0), Some(water));
+    }
+
+    #[test]
+    fn the_integer_column_ratio_leaves_only_the_last_column_at_the_east_corner() {
+        // `x / (hm.Width - 1)` and `y / (hm.Height - 1)` are integer divisions
+        // (338, 341), so in a 4-wide region columns 0 to 2 all take the
+        // south-west elevation pair and only column 3 takes the south-east one.
+        // A float ratio would blend across the tile and column 1 would take a
+        // third of the way to the east pair.
+        //
+        // The east, north and west corners are set at 999 so that a cell taking
+        // them is above every height the noise can produce and answers land 1
+        // exactly, while a cell taking the south-west pair at 10 to 60 is
+        // interpolated. The terrain is flat at 35, so `getHeight` of the
+        // north-east neighbour is the cell itself and no shadow runs.
+        let width = 4i32;
+        let mut renderer = Renderer::new(&MapColours::defaults(), &no_fetch);
+        let terrain = Terrain {
+            cells: Cow::Owned(vec![35.0f32; (width * 2) as usize]),
+            width,
+            height: 2,
+            water_height: 5.0,
+            start_heights: [10.0, 999.0, 999.0, 999.0],
+            height_ranges: [60.0, 999.0, 999.0, 999.0],
+            terrain_textures: [Uuid::nil(); 4],
+        };
+        let map = renderer.render(&terrain).unwrap();
+        let land_one = Hsv::from_rgba(default_land(0)).to_rgba();
+        // Column 3, row 0: the south-east pair is 999 to 999, every height is
+        // at or below its low, so the colour is land 1 and nothing else.
+        assert_eq!(map.get_pixel(3, 1), Some(land_one));
+        // Column 1, row 0: the south-west pair is 10 to 60 and the height is
+        // above both, so the colour is an interpolation. A float column ratio
+        // of 1/3 would put the low at 339.7 and answer land 1 here too.
+        assert_ne!(map.get_pixel(1, 1), Some(land_one));
+        assert_ne!(map.get_pixel(0, 1), Some(land_one));
+        assert_ne!(map.get_pixel(2, 1), Some(land_one));
+    }
+
+    #[test]
+    fn a_one_cell_map_is_refused_rather_than_dividing_by_zero() {
+        let mut renderer = Renderer::new(&MapColours::defaults(), &no_fetch);
+        let error = renderer.render(&terrain(vec![30.0f32], 1, 1, 5.0)).err().unwrap();
+        assert_eq!(error, TileFailure::Dimensions { width: 1, height: 1 });
+    }
+
+    #[test]
+    fn a_zero_texture_id_takes_its_default_and_is_not_fetched() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let fetch = |id: Uuid| {
+            seen.borrow_mut().push(id);
+            Ok(None)
+        };
+        let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
+        let colour = renderer.average_colour(Uuid::nil(), Rgba::rgb(1, 2, 3)).unwrap();
+        assert_eq!(colour, Rgba::rgb(1, 2, 3));
+        assert!(seen.borrow().is_empty(), "a zero id must not reach the asset service");
+    }
+
+    #[test]
+    fn the_five_seeded_ids_answer_without_a_fetch() {
+        let colours = MapColours::defaults();
+        let fetch = |_id: Uuid| -> Result<Option<Vec<u8>>, TileFailure> {
+            Err(TileFailure::AssetService { id: Uuid::nil() })
+        };
+        let mut renderer = Renderer::new(&colours, &fetch);
+        for (id, expected) in [
+            (DEFAULT_TERRAIN_TEXTURE_1, colours.land[0]),
+            (DEFAULT_TERRAIN_TEXTURE_2, colours.land[1]),
+            (DEFAULT_TERRAIN_TEXTURE_3, colours.land[2]),
+            (DEFAULT_TERRAIN_TEXTURE_4, colours.land[3]),
+            (BLANK_TEXTURE_UUID, Rgba::WHITE),
+        ] {
+            assert_eq!(renderer.average_colour(id, Rgba::rgb(9, 9, 9)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn an_unknown_id_is_fetched_once_and_then_cached() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let calls = std::cell::Cell::new(0usize);
+        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> {
+            calls.set(calls.get() + 1);
+            Ok(Some(solid_codestream(40, 80, 120)))
+        };
+        let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
+        let first = renderer.average_colour(id, Rgba::rgb(9, 9, 9)).unwrap();
+        let second = renderer.average_colour(id, Rgba::rgb(9, 9, 9)).unwrap();
+        // A lossless codestream of one colour, so the mean is that colour.
+        assert_eq!(first, Rgba::rgb(40, 80, 120));
+        assert_eq!(first, second);
+        assert_eq!(calls.get(), 1, "the pin caches the average it computed");
+    }
+
+    #[test]
+    fn a_missing_asset_answers_the_default_and_is_cached() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555556").unwrap();
+        let default = Rgba::rgb(7, 8, 9);
+        let calls = std::cell::Cell::new(0usize);
+        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> {
+            calls.set(calls.get() + 1);
+            Ok(None)
+        };
+        let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
+        assert_eq!(renderer.average_colour(id, default).unwrap(), default);
+        assert_eq!(renderer.average_colour(id, Rgba::rgb(1, 1, 1)).unwrap(), default);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn an_undecodable_asset_answers_the_default_rather_than_failing_the_tile() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555557").unwrap();
+        let default = Rgba::rgb(7, 8, 9);
+        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> {
+            Ok(Some(vec![0x99u8; 64]))
+        };
+        let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
+        assert_eq!(renderer.average_colour(id, default).unwrap(), default);
+    }
+
+    #[test]
+    fn a_service_that_throws_fails_the_tile() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555558").unwrap();
+        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> {
+            Err(TileFailure::AssetService { id })
+        };
+        let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
+        let error = renderer
+            .average_colour(Uuid::parse_str("99999999-9999-9999-9999-999999999999").unwrap(), Rgba::BLACK)
+            .err()
+            .unwrap();
+        assert!(matches!(error, TileFailure::AssetService { .. }));
+    }
+
+    #[test]
+    fn the_average_of_a_known_texture_is_the_mean_of_its_channels() {
+        // Two red and two blue pixels: the mean is (127, 0, 127).
+        let pixels = [255u8, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255];
+        let colour = average_colour(&pixels, 2, 2).unwrap();
+        assert_eq!(colour, Rgba::rgb(127, 0, 127));
+        // A zero-size image divides by zero in the pin.
+        assert!(average_colour(&[], 0, 0).is_err());
+    }
+
+    fn default_land(index: usize) -> Rgba {
+        MapColours::defaults().land[index]
+    }
+
+    /// A lossless 2 by 2 JPEG 2000 codestream of one colour, encoded by `pnj2k`
+    /// itself. This test is about the renderer's cache and about a decode that
+    /// round trips; the decoder's parity with the pin's CoreJ2K is proved by
+    /// `fixtures/maptile`, which the C# oracle decodes on its own side.
+    fn solid_codestream(red: u8, green: u8, blue: u8) -> Vec<u8> {
+        use pnj2k::{EncodeParams, Encoder, ImageRef};
+        let params = EncodeParams::builder()
+            .reversible(true)
+            .build()
+            .expect("a reversible Part 1 profile builds");
+        let pixels = [
+            red, green, blue, red, green, blue, red, green, blue, red, green, blue,
+        ];
+        Encoder::new(params)
+            .encode(&ImageRef::new(&pixels, 2, 2, 6, 3))
+            .expect("a lossless 2 by 2 encodes")
+    }
+}

@@ -19,6 +19,7 @@ members = [
     "crates/ferroan-scripting",
     "crates/ferroan-regex",
     "crates/ferroan-format",
+    "crates/ferroan-modules",
     "tools/bot",
     "tools/script-link",
     "xtask",

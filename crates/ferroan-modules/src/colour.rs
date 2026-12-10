@@ -1,0 +1,358 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/LegacyMap/TexturedMapTileRenderer.cs
+//     (HtmlToSKColor, the HSV struct, defaultTerrainTexture1 to 4)
+//   Source/OpenSim.Framework/Util.cs (BLANK_TEXTURE_UUID)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! Colours: the HTML key form both renderers read, and the HSV round trip the
+//! textured renderer interpolates land colours through.
+//!
+//! Both files carry the pin's own `HtmlToSKColor`, byte for byte the same, so
+//! one Rust copy serves both.
+
+use std::fmt;
+
+use uuid::Uuid;
+
+/// One `SKColor`: eight bits a channel, in that order, as `SetPixel` stores it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgba {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub alpha: u8,
+}
+
+impl Rgba {
+    /// `new SKColor(r, g, b, 255)`, the only constructor either renderer uses.
+    pub const fn rgb(red: u8, green: u8, blue: u8) -> Rgba {
+        Rgba { red, green, blue, alpha: 255 }
+    }
+
+    /// `SKColors.White`, the colour the blank texture maps to.
+    pub const WHITE: Rgba = Rgba { red: 255, green: 255, blue: 255, alpha: 255 };
+
+    /// `SKColors.Black`, the colour a corrupted-terrain warning writes.
+    pub const BLACK: Rgba = Rgba { red: 0, green: 0, blue: 0, alpha: 255 };
+}
+
+/// `MapImageModule`'s `HtmlToSKColor` and `TexturedMapTileRenderer`'s, which
+/// are the same method.
+///
+/// A value that is not `#` followed by exactly six characters is opaque black,
+/// as the pin's own fallback. A value that is, but whose pairs are not hex
+/// digits, is an error: C#'s `byte.Parse(..., NumberStyles.HexNumber)` throws
+/// `FormatException`, and neither renderer catches it, so the throw reaches
+/// `MapImageModule.CreateMapTile`'s `catch (Exception)` and the whole tile comes
+/// back null. Ferroan reports it instead of drawing a black tile.
+pub fn html_to_rgba(text: &str) -> Result<Rgba, ColourError> {
+    let bytes = text.as_bytes();
+    if bytes.first() == Some(&b'#') && bytes.len() == 7 {
+        let red = hex_pair(&bytes[1..3]).ok_or_else(|| bad(text))?;
+        let green = hex_pair(&bytes[3..5]).ok_or_else(|| bad(text))?;
+        let blue = hex_pair(&bytes[5..7]).ok_or_else(|| bad(text))?;
+        return Ok(Rgba::rgb(red, green, blue));
+    }
+    Ok(Rgba::BLACK)
+}
+
+/// The key as it was read. It is configuration text, not a secret, and an
+/// operator needs to know which of the five it is.
+fn bad(text: &str) -> ColourError {
+    ColourError {
+        value: text.to_string(),
+    }
+}
+
+/// A colour key the pin's `byte.Parse` refuses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColourError {
+    /// The key as it was read, which is configuration text and not a secret.
+    pub value: String,
+}
+
+impl fmt::Display for ColourError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "map colour {:?} is not #RRGGBB",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for ColourError {}
+
+/// Two hex digits, as `byte.Parse` with `NumberStyles.HexNumber` reads them.
+/// That style allows one or two digits and nothing else: no sign, no space, no
+/// `0x`. The substring is always two characters here, so a non-digit is the
+/// only failure.
+fn hex_pair(pair: &[u8]) -> Option<u8> {
+    let mut value: u8 = 0;
+    for &digit in pair {
+        let nibble = match digit {
+            b'0'..=b'9' => digit - b'0',
+            b'a'..=b'f' => digit - b'a' + 10,
+            b'A'..=b'F' => digit - b'A' + 10,
+            _ => return None,
+        };
+        value = value.wrapping_mul(16).wrapping_add(nibble);
+    }
+    Some(value)
+}
+
+/// `TexturedMapTileRenderer`'s `HSV`: hue, saturation and value, the space the
+/// renderer interpolates the four land colours in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hsv {
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+}
+
+impl Hsv {
+    /// `new HSV(SKColor c)`. Every figure is the pin's, including the order of
+    /// the `max == r`, `max == g` tests and the `h += 360` fold.
+    pub fn from_rgba(colour: Rgba) -> Hsv {
+        let r = colour.red as f32 / 255.0;
+        let g = colour.green as f32 / 255.0;
+        let b = colour.blue as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let diff = max - min;
+
+        let mut h = if max == min {
+            0.0
+        } else if max == r {
+            (g - b) / diff * 60.0
+        } else if max == g {
+            (b - r) / diff * 60.0 + 120.0
+        } else {
+            (r - g) / diff * 60.0 + 240.0
+        };
+        if h < 0.0 {
+            h += 360.0;
+        }
+
+        let s = if max == 0.0 { 0.0 } else { diff / max };
+
+        Hsv { h, s, v: max }
+    }
+
+    /// `HSV.toColor()`.
+    ///
+    /// The sector is `(int)f % 6` on a truncated hue, so a negative hue takes
+    /// C#'s truncated remainder and lands in the `default` arm, which is not
+    /// the same colour as any of arms 0 to 4 in order. The pin reaches a
+    /// negative hue because `interpolateHSV` shifts one side's hue by 360 and
+    /// the renderer never re-folds it. Rust's `%` on `i32` truncates the same
+    /// way, so the arms line up without a correction.
+    pub fn to_rgba(self) -> Rgba {
+        let mut f = self.h / 60.0;
+        let sector = f32_to_i32(f) % 6;
+        f -= f32_to_i32(f) as f32;
+        let pi = clamp_byte(f32_to_i32(self.v * (1.0 - self.s) * 255.0));
+        let qi = clamp_byte(f32_to_i32(self.v * (1.0 - self.s * f) * 255.0));
+        let ti = clamp_byte(f32_to_i32(self.v * (1.0 - (1.0 - f) * self.s) * 255.0));
+        let vi = clamp_byte(f32_to_i32(self.v * 255.0));
+
+        let (red, green, blue) = match sector {
+            0 => (vi, ti, pi),
+            1 => (qi, vi, pi),
+            2 => (pi, vi, ti),
+            3 => (pi, qi, vi),
+            4 => (ti, pi, vi),
+            _ => (vi, pi, qi),
+        };
+        Rgba::rgb(red, green, blue)
+    }
+}
+
+/// C#'s unchecked `float` to `int` conversion: NaN is 0, the value truncates
+/// toward zero, and a magnitude past `i32`'s range is the x64 hardware's
+/// `0x80000000`. Rust's own `as` saturates to `i32::MAX` on the positive side
+/// instead, so the two differ exactly where the pin's arithmetic cannot reach.
+pub(crate) fn f32_to_i32(value: f32) -> i32 {
+    if value.is_nan() {
+        0
+    } else if value >= 2147483648.0 {
+        // The x64 hardware's integer indefinite value, `0x80000000`. Rust's
+        // `as` saturates to `i32::MAX` here, which is the one difference.
+        i32::MIN
+    } else {
+        // Truncation toward zero. Below `i32::MIN` Rust saturates to
+        // `i32::MIN`, which is what the hardware gives too.
+        value as i32
+    }
+}
+
+fn clamp_byte(value: i32) -> u8 {
+    if value < 0 {
+        0
+    } else if value > 255 {
+        255
+    } else {
+        value as u8
+    }
+}
+
+/// The four hardcoded terrain UUIDs the textured renderer seeds its mapping
+/// with, "some hardcoded terrain UUIDs that work with SL 1.20 (the four default
+/// textures and `Blank`)" (`TexturedMapTileRenderer.cs` 128-133). They are not
+/// the same four as `RegionSettings.DEFAULT_TERRAIN_TEXTURE_1` to `_4`, which
+/// is what a region row holds when its column is zero, so a stock region's
+/// textures are fetched and averaged and only these four take a config colour
+/// without a fetch.
+pub const DEFAULT_TERRAIN_TEXTURE_1: Uuid =
+    uuid::uuid!("0bc58228-74a0-7e83-89bc-5c23464bcec5");
+pub const DEFAULT_TERRAIN_TEXTURE_2: Uuid =
+    uuid::uuid!("63338ede-0037-c4fd-855b-015d77112fc8");
+pub const DEFAULT_TERRAIN_TEXTURE_3: Uuid =
+    uuid::uuid!("303cd381-8560-7579-23f1-f0a880799740");
+pub const DEFAULT_TERRAIN_TEXTURE_4: Uuid =
+    uuid::uuid!("53a2f406-4895-1d13-d541-d2e3b86bc19c");
+
+/// `Util.BLANK_TEXTURE_UUID` (`Util.cs` 271), which the mapping seeds to white.
+pub const BLANK_TEXTURE_UUID: Uuid = uuid::uuid!("5748decc-f629-461c-9a36-a35a221fe21f");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_well_formed_key_reads_three_hex_pairs() {
+        assert_eq!(
+            html_to_rgba("#1D475F").unwrap(),
+            Rgba::rgb(0x1D, 0x47, 0x5F)
+        );
+        assert_eq!(
+            html_to_rgba("#A58976").unwrap(),
+            Rgba::rgb(0xA5, 0x89, 0x76)
+        );
+        assert_eq!(html_to_rgba("#a58976").unwrap(), html_to_rgba("#A58976").unwrap());
+        // The pin's own fallback: anything else is opaque black, not an error.
+        assert_eq!(html_to_rgba("").unwrap(), Rgba::BLACK);
+        assert_eq!(html_to_rgba("#1D475").unwrap(), Rgba::BLACK);
+        assert_eq!(html_to_rgba("#1D475FF").unwrap(), Rgba::BLACK);
+        assert_eq!(html_to_rgba("1D475F").unwrap(), Rgba::BLACK);
+        assert_eq!(html_to_rgba("black").unwrap(), Rgba::BLACK);
+    }
+
+    #[test]
+    fn a_non_digit_pair_is_the_exception_the_pin_throws() {
+        // `byte.Parse` with HexNumber takes one or two digits and nothing else.
+        assert!(html_to_rgba("#GGGGGG").is_err());
+        assert!(html_to_rgba("#-1FFFF").is_err());
+        assert!(html_to_rgba("# 1FFFF").is_err());
+        assert!(html_to_rgba("#0x1FFF").is_err());
+        // A single digit in the pair position is still two characters here, so
+        // it is a non-digit pair, not a short one.
+        assert!(html_to_rgba("#1 FFFF").is_err());
+        assert_eq!(html_to_rgba("#000000").unwrap(), Rgba::rgb(0, 0, 0));
+        assert_eq!(html_to_rgba("#FFFFFF").unwrap(), Rgba::rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn the_six_hue_arms_come_out_in_the_pin_s_order() {
+        // Each arm of `toColor`'s switch, at full saturation and value, so a
+        // swapped arm or a wrong sector shows as the wrong primary. These are
+        // exact: every product is a whole number of 255ths and truncates
+        // nowhere.
+        let arms = [
+            (0.0f32, Rgba::rgb(255, 0, 0)),
+            (60.0, Rgba::rgb(255, 255, 0)),
+            (120.0, Rgba::rgb(0, 255, 0)),
+            (180.0, Rgba::rgb(0, 255, 255)),
+            (240.0, Rgba::rgb(0, 0, 255)),
+            (300.0, Rgba::rgb(255, 0, 255)),
+        ];
+        for (hue, expected) in arms {
+            let hsv = Hsv { h: hue, s: 1.0, v: 1.0 };
+            assert_eq!(hsv.to_rgba(), expected, "hue {hue}");
+        }
+        // The default arm is sector 5's arm, and a hue of -60 truncates to
+        // sector -1 with a fraction of 0, which is the same colour sector 5
+        // gives at a fraction of 0. A hue of 350 is *not* that colour, because
+        // its fraction is 0.8333 and feeds qi and ti.
+        assert_eq!(Hsv { h: -60.0, s: 1.0, v: 1.0 }.to_rgba(), arms[5].1);
+        assert_eq!(Hsv { h: 350.0, s: 1.0, v: 1.0 }.to_rgba(), Rgba::rgb(255, 0, 42));
+    }
+
+    #[test]
+    fn a_negative_hue_truncates_to_a_negative_sector_and_takes_the_default_arm() {
+        // `interpolateHSV` adds 360 to one side's hue and the renderer never
+        // re-folds it, so a negative hue reaches `toColor`. `(int)(-1.5)` is
+        // -1, `-1 % 6` is -1, and the switch's default arm is sector 5's.
+        let hsv = Hsv { h: -90.0, s: 1.0, v: 1.0 };
+        assert_eq!(hsv.to_rgba(), Rgba::rgb(255, 0, 255));
+        // The same hue folded into range is a different colour, because the
+        // fraction that feeds pi, qi and ti is not the same.
+        assert_ne!(hsv.to_rgba(), Hsv { h: 270.0, s: 1.0, v: 1.0 }.to_rgba());
+    }
+
+    #[test]
+    fn saturation_and_value_scale_the_four_components() {
+        // `v * (1 - s) * 255`, `v * (1 - s * f) * 255`, `v * (1 - (1 - f) * s) * 255`
+        // and `v * 255`, each truncated toward zero. At hue 0 the fraction is 0,
+        // so these four are 63, 127, 63 and 127, and arm 0 reads them as
+        // (vi, ti, pi), which is 127, 63, 63.
+        let hsv = Hsv { h: 0.0, s: 0.5, v: 0.5 };
+        assert_eq!(hsv.to_rgba(), Rgba::rgb(127, 63, 63));
+        assert_eq!(Hsv { h: 0.0, s: 0.0, v: 1.0 }.to_rgba(), Rgba::WHITE);
+        assert_eq!(Hsv { h: 0.0, s: 1.0, v: 0.0 }.to_rgba(), Rgba::BLACK);
+    }
+
+    #[test]
+    fn a_grey_colour_has_no_hue_and_no_saturation() {
+        let grey = Rgba::rgb(10, 10, 10);
+        let hsv = Hsv::from_rgba(grey);
+        assert_eq!(hsv.h, 0.0f32);
+        assert_eq!(hsv.s, 0.0f32);
+        assert_eq!(hsv.v, 10.0f32 / 255.0f32);
+        // s is 0, so pi, qi and ti are all `v * 255` and every arm gives grey.
+        assert!((hsv.to_rgba().red as i32 - 10).unsigned_abs() <= 1);
+        assert!((hsv.to_rgba().green as i32 - 10).unsigned_abs() <= 1);
+        assert!((hsv.to_rgba().blue as i32 - 10).unsigned_abs() <= 1);
+    }
+
+    #[test]
+    fn the_conversion_helpers_match_the_pin_on_its_reachable_range() {
+        assert_eq!(f32_to_i32(f32::NAN), 0);
+        assert_eq!(f32_to_i32(-1.9), -1);
+        assert_eq!(f32_to_i32(1.9), 1);
+        assert_eq!(f32_to_i32(2147483648.0f32), i32::MIN);
+        assert_eq!(f32_to_i32(-2147483649.0f32), i32::MIN);
+        // 2147483647 is not an f32: the spacing below 2^31 is 128, so the
+        // literal rounds to 2^31 and both C# and this helper answer
+        // 0x80000000. The largest f32 below 2^31 is 2147483520, which converts.
+        assert_eq!(f32_to_i32(2147483647.0f32), i32::MIN);
+        assert_eq!(f32_to_i32(2147483520.0f32), 2147483520);
+    }
+}
