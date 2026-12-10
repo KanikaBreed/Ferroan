@@ -416,6 +416,39 @@ pub fn groups_cross_sqlite() -> ExitCode {
     )
 }
 
+/// Rust writes `os_groups_*` rows and the pinned PostgreSQL plugin reads
+/// them, then the reverse, over the eight tables of `os_groups_Store` v6 on
+/// PostgreSQL. The plugin migrates `os_groups_Store` on its first call, so an
+/// empty PostgreSQL 16 database is enough; the operator sets
+/// `FERROAN_GROUPS_ADO_POSTGRES`, which carries no `Pooling` key because
+/// Ferroan runs its own pool and `Pool::connect` refuses one. The entry fails
+/// loudly when that variable is unset rather than reporting a skip as a pass.
+pub fn groups_cross_postgres() -> ExitCode {
+    match std::env::var_os("FERROAN_GROUPS_ADO_POSTGRES") {
+        Some(value) if !value.is_empty() => {}
+        _ => {
+            eprintln!(
+                "groups: FERROAN_GROUPS_ADO_POSTGRES is unset. The cross-read migrates \
+                 os_groups_Store on its first call, so an empty PostgreSQL 16 is enough; start \
+                 one and point the entry at it, for example:\n  \
+                 docker run --name ferroan-pg16 -e POSTGRES_USER=ferroan -e POSTGRES_PASSWORD=ferroan \
+                 -e POSTGRES_DB=ferroan -p 127.0.0.1:25432:5432 -d postgres:16\n  \
+                 export FERROAN_GROUPS_ADO_POSTGRES='Host=127.0.0.1;Port=25432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable'\n\
+                 (The ADO string carries no Pooling key: Ferroan runs its own pool. Loading \
+                 fixtures/db/postgres/schema.sql into the container, as the Linux CI job does, \
+                 also works.)"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    run_plugin_cross(
+        &GROUPS_CROSS,
+        "postgres_groups_plugins_cross_read",
+        "FERROAN_GROUPS_PG_CROSS",
+        false,
+    )
+}
+
 /// Record the pin's `LibraryService` tree over the shipped
 /// `AppData/inventory/Libraries.xml` into `fixtures/library/tree.json`
 /// (Q28f): the digest of the order-sensitive canonical form, the counts,
