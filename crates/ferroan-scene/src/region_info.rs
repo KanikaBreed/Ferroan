@@ -62,10 +62,12 @@
 //   Source/OpenSim.Framework/RegionSettings.cs, EstateSettings.cs,
 //     RegionInfoForEstateMenuArgs.cs, Util.cs (ConvertMaturityToAccessLevel
 //     2669-2687, StringToBytes256 2880-2883)
+//   at OpenSim-NGC/OpenSim-Tranquillity
+//    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   OpenMetaverse/Simulator.cs (RegionFlags), OpenMetaverse.Types/
 //     UtilsConversions.cs (StringToBytes 1976-2001)
-// at OpenSim-NGC/OpenSim-Tranquillity
-// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+//   at OpenSim-NGC/libopenmetaverse
+//    a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -680,7 +682,9 @@ mod tests {
 
     /// Every bit `GetRegionFlags` can set, one at a time, from the field that
     /// sets it. A test that only checked the combined word would pass with
-    /// two conditions swapped or one dropped, because the OR hides both.
+    /// two conditions swapped or one dropped, because the OR hides both. Each
+    /// case turns the four default-on fields off first and then compares the
+    /// whole word, so a case that also set a stray bit fails as well.
     #[test]
     fn each_region_setting_bit_comes_from_its_own_field() {
         let cases: Vec<SettingCase> = vec![
@@ -717,11 +721,19 @@ mod tests {
                 |s| s.restrict_pushing = true,
                 bit::RESTRICT_PUSH_OBJECT,
             ),
-            // Also inverted by default: true is what sets the bit.
+            // The pin reads this one positively (156-157: `if
+            // (AllowLandJoinDivide) flags |= RegionFlags.AllowParcelChanges`),
+            // so the field sets its own bit. The loop turns it off before each
+            // case, which is why this one turns it back on. It used to be an
+            // `allow_land_join_divide=false` case with an expected `0`, and the
+            // comparison below then read `word & 0 == 0`, which is true for
+            // every word: the case could not fail, and dropping the condition
+            // from `region_flags` would not have turned it red. Its default
+            // direction belongs to `the_default_word_carries_the_four_default_on_bits`.
             (
-                "allow_land_join_divide=false",
-                |s| s.allow_land_join_divide = false,
-                0,
+                "allow_land_join_divide=true",
+                |s| s.allow_land_join_divide = true,
+                bit::ALLOW_PARCEL_CHANGES,
             ),
             (
                 "block_show_in_search",
@@ -740,12 +752,19 @@ mod tests {
         ];
         for (name, set, expected) in cases {
             let mut model = plain();
+            // Turn the four default-on fields off first, so the case under test
+            // is the only bit in the word and the comparison below is exact.
+            // A subset comparison passed with any other bit also set, and was
+            // vacuous outright at an `expected` of 0.
+            model.estate.allow_voice = false;
+            model.estate.allow_landmark = false;
+            model.estate.allow_set_home = false;
+            model.settings.allow_land_join_divide = false;
             set(&mut model.settings);
             let word = model.region_flags();
             assert_eq!(
-                word & expected,
-                expected,
-                "{name} did not set its own bit; word {word:#x}"
+                word, expected,
+                "{name}: word {word:#x}, expected {expected:#x}"
             );
         }
     }
