@@ -1368,6 +1368,15 @@ mod tests {
             TERRAIN | STATIC | DYNAMIC | AVATAR | SENSOR,
             "All is every flag from water to phantom, and water reaches no layer"
         );
+        // The pin's `All` is the value, not the name: `All = 0x3f` at
+        // `PhysicsScene.cs` 71, while `AllPrims` (66) and `AllButLand` (67)
+        // carry `volumedtc` (54), so the pin's own "All" is no superset of its
+        // "AllButLand". `to_query_filter` cannot see the bit either way —
+        // `phantom` already opens the sensor layer, and `water` reaches none —
+        // so the constant is pinned here as a literal against the pin's, and a
+        // "correction" to 0x7f or a drop of `water` to 0x3e is red like a
+        // mis-transcribed bit.
+        assert_eq!(FILTER_ALL, 0x3f, "RayFilterFlags.All (PhysicsScene.cs 71)");
         // The native filter opens with `crate::native`'s copies of the same five
         // values, so a bit mis-transcribed there — which no recorded case can
         // tell for the three layers the harness holds no body for — fails here.
