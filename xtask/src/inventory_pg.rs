@@ -17,7 +17,7 @@
 //! After the cross-read the same command runs the three `inventory_postgres_`
 //! tests, which need the database but not the oracle: the parse table for an
 //! integer field-list value, and the store paths the cross-read cannot reach — a
-//! NULL cell, a delete's version behaviour, a move that succeeds, and the two
+//! NULL cell, a delete's version behaviour, a move that succeeds, and the three
 //! bounds a read can reach. CI runs those three from `FERROAN_POSTGRES_URL`
 //! alone, on the database its "Load Tranquillity schemas" step fills.
 //!

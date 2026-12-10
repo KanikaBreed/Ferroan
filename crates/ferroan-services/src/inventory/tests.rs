@@ -2395,6 +2395,41 @@ async fn inventory_plugins_cross_read_postgres() {
             "short.TryParse of {text:?}, answered by the runtime"
         );
     }
+    // A field name that differs from the column only in case. The pin's
+    // dictionary resolves it without case, but its `Get` puts the caller's own
+    // spelling inside the quoted identifier (189, 218 and 243) and PostgreSQL
+    // compares a quoted identifier case-sensitively, so the pin's caller gets
+    // 42703 and this store gets the row. Both halves are recorded here rather
+    // than left as a comment's claim, and the divergence is the one
+    // `docs/found/Q28c.md` raises as an open question.
+    let case_folder = "88888888-4444-4444-8444-444444444458";
+    assert!(
+        parse_store
+            .store_folder(&folder(case_folder, "Case Spelling", 0, ROOT))
+            .await
+            .expect("the case folder stores")
+    );
+    let case_reply = pg_guarded(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderid"], "vals": [case_folder]}),
+    );
+    assert_refused(
+        &case_reply,
+        "get-folders",
+        "folderid",
+        "the pin's Get quotes the caller's own spelling, so a case variant is refused",
+    );
+    assert_eq!(
+        parse_store
+            .get_folder("folderid", case_folder)
+            .await
+            .expect("this store resolves the name without case")
+            .len(),
+        1,
+        "and answers the row the pin refuses"
+    );
     parse_store.close().await;
 
     // A move whose id is not UUID text answers false and writes nothing, as the
@@ -2939,7 +2974,8 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
             .expect("the lower-case field name")
             .len(),
         1,
-        "and the name is matched without case"
+        "and this store resolves the name without case, where the pin refuses it; \
+         the cross-read records both halves"
     );
     assert!(
         store
@@ -2966,18 +3002,20 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
     store.close().await;
 }
 
-/// The two bounds a PostgreSQL read can reach, each reporting through its own
-/// limit id: a field list past `MAX_FIELDS`, and a read past `MAX_ROWS`.
+/// The three bounds a PostgreSQL read can reach, each reporting through its own
+/// limit id: a field list past `MAX_FIELDS`, a read past `MAX_ROWS`, and a read
+/// past `MAX_ROW_BYTES` of measured text in its running total. The name mirrors
+/// the SQLite store's, which reaches the same three.
 ///
-/// The third, `MAX_ROW_BYTES`, has no test on this backend and the reason is the
-/// declared widths. PostgreSQL enforces them, so no single row can carry more
-/// than the 1,788 bytes the widest cells allow at four bytes a character, and
-/// the running total needs about 37,500 such rows — 67 MB — before it passes
-/// 64 MiB. The SQLite store reaches the same bound with one row because
-/// `varchar(36)` does not bind a cell there. `docs/found/Q28c.md` records the
-/// gap rather than claiming the bound is covered.
+/// The per-row half of `MAX_ROW_BYTES` is the one branch here with no test, and
+/// the reason is the declared widths: PostgreSQL enforces them, so no single row
+/// can carry more than the 1,788 bytes the widest cells allow at four bytes a
+/// character, and that branch needs a column width a deployment has altered. The
+/// SQLite store reaches the bound with one row because `varchar(36)` does not
+/// bind a cell there. `docs/found/Q28c.md` records the gap rather than claiming
+/// the branch is covered.
 #[tokio::test]
-async fn inventory_postgres_store_bounds_a_field_list_and_a_row_count() {
+async fn inventory_postgres_store_bounds_a_field_list_a_row_count_and_a_row() {
     let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
         eprintln!("FERROAN_POSTGRES_URL is unset; the PostgreSQL inventory bounds were not run");
         return;
@@ -3077,6 +3115,51 @@ async fn inventory_postgres_store_bounds_a_field_list_and_a_row_count() {
             .expect("the aggregate reads one row"),
         0,
         "bit_or of 100,001 zeros is zero, and no row is kept to bound"
+    );
+    wipe_pg(&raw).await;
+
+    // The running total, which is the half of `inventory.row-bytes` this backend
+    // can reach. PostgreSQL enforces the declared widths, so no single row can
+    // pass the bound on its own and the per-row check needs a width a deployment
+    // has altered; the total needs neither. These are the widest rows the
+    // declared widths allow — 64, 128 and 255 characters at four bytes each,
+    // measured at 1,788 bytes a row by `octet_length` — so 37,532 of them pass
+    // 64 MiB and the seed is 38,000 for margin. It is one statement as the row
+    // bound's is, it takes about 12 s and leaves 76 MB, and the read refuses
+    // before it decodes the row past the total.
+    const WIDE: &str = "\u{1F600}";
+    const WIDE_ROWS: i64 = 38_000;
+    let before = limit_hits(ferroan_diag::INVENTORY_ROW_BYTES);
+    sqlx::query(
+        "INSERT INTO inventoryitems (\"inventoryID\", \"assetID\", \"assetType\", \
+         \"parentFolderID\", \"avatarID\", \"inventoryName\", \"inventoryDescription\", \
+         \"inventoryNextPermissions\", \"inventoryCurrentPermissions\", \"invType\", \
+         \"creatorID\", \"salePrice\", \"saleType\", \"creationDate\", \"groupID\", \
+         \"groupOwned\", \"flags\") \
+         SELECT ('11111111-1111-4111-8111-' || lpad(i::text, 12, '0'))::uuid, \
+                $1, 1, $2, $3, repeat($4, 64), repeat($4, 128), 0, 0, 1, repeat($4, 255), \
+                0, 0, 0, NULL, false, 0 \
+         FROM generate_series(1, $5) AS i",
+    )
+    .bind(uuid(ASSET))
+    .bind(uuid(ROOT))
+    .bind(uuid(AGENT))
+    .bind(WIDE)
+    .bind(WIDE_ROWS)
+    .execute(&raw)
+    .await
+    .expect("seed the wide rows");
+    match store.get_items(&["avatarID"], &[AGENT]).await {
+        Err(StoreError::Limit) => {}
+        Err(other) => panic!("the read past the byte bound refused as {other:?}"),
+        Ok(rows) => panic!(
+            "the read past the byte bound kept {} rows of 1,788 bytes each",
+            rows.len()
+        ),
+    }
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_ROW_BYTES) > before,
+        "the text bound reports through inventory.row-bytes"
     );
 
     wipe_pg(&raw).await;

@@ -330,10 +330,17 @@ impl PostgresInventoryStore {
 
     /// `GetFolders(fields, vals)`: the folders matching every term.
     ///
-    /// A field name is matched against the table's own columns without case, as
-    /// the pin's `m_FieldTypes` dictionary is, and resolved to the column's own
-    /// spelling, so no caller text reaches the statement. Unequal lengths match
-    /// nothing, as the pin's `Get` returns an empty array there.
+    /// A field name is matched against the table's own columns without case and
+    /// resolved to the column's own spelling, so no caller text reaches the
+    /// statement. The pin's dictionary is case-insensitive too —
+    /// `LoadFieldTypes` (`PGSQLGenericTableHandler.cs` 101) replaces it with
+    /// `StringComparer.OrdinalIgnoreCase` — but its three `Get` overloads put
+    /// the caller's own spelling inside the quoted identifier (189, 218 and
+    /// 243), and PostgreSQL compares a quoted identifier case-sensitively, so a
+    /// name differing only in case is `42703` on the pin and a row here. The
+    /// cross-read records both halves and `docs/found/Q28c.md` records why this
+    /// does not reproduce the refusal. Unequal lengths match nothing, as the
+    /// pin's `Get` returns an empty array there.
     pub async fn get_folders(
         &self,
         fields: &[&str],
