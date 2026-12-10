@@ -15109,11 +15109,6 @@ mod tests {
         /// (`Harness.WalkSpeed` 863-879), so the Rust side measures the same
         /// samples the same way and the driver compares the bits.
         steady_path: bool,
-        /// False for a variant of the recorded run whose only claim is its
-        /// steps: the descriptor block, the buoyancy included, belongs to the
-        /// recorded run alone. `a_flying_avatar_ignores_buoyancy` runs the
-        /// recorded scenario with no buoyancy against the buoyancy-1 recording.
-        compare_desc: bool,
     }
 
     /// What the replay measured on the Rust side.
@@ -15291,18 +15286,20 @@ mod tests {
         assert_eq!(states.len(), 1, "{name} character count");
         let marker_handle = states[0].marker_handle;
 
-        if spec.compare_desc {
-            compare_avatar_desc(
-                &rec,
-                &desc,
-                attach_desired,
-                &scene,
-                handle,
-                marker_handle,
-                spec.flying,
-                spec.buoyancy,
-            );
-        }
+        // Every variant of a recording now has a recording of its own, the two
+        // flight runs included: each compares its own descriptor block, so
+        // nothing about the block is left to one variant alone and the compare
+        // is unconditional.
+        compare_avatar_desc(
+            &rec,
+            &desc,
+            attach_desired,
+            &scene,
+            handle,
+            marker_handle,
+            spec.flying,
+            spec.buoyancy,
+        );
 
         // State 0 is the state at creation, before the first heartbeat; state
         // k is the state after heartbeat k-1; sample k is the harness read
@@ -15400,7 +15397,6 @@ mod tests {
             // is the mean of the samples its Steady predicate accepts
             // (Harness.cs 2149), not the path measure: the driver leaves it.
             steady_path: false,
-            compare_desc: true,
         }
     }
 
@@ -15418,7 +15414,6 @@ mod tests {
             intent_beat: None,
             ledge: false,
             steady_path: true,
-            compare_desc: true,
         }
     }
 
@@ -15436,7 +15431,6 @@ mod tests {
             intent_beat: None,
             ledge: false,
             steady_path: true,
-            compare_desc: true,
         }
     }
 
@@ -15479,7 +15473,6 @@ mod tests {
             // the pin's steady numbers are NaN and there is nothing to
             // measure against.
             steady_path: false,
-            compare_desc: true,
         }
     }
 
@@ -15573,7 +15566,6 @@ mod tests {
             intent_beat: None,
             ledge: false,
             steady_path: true,
-            compare_desc: true,
         };
         // The pin's two runs differ in the recorded buoyancy and nowhere else.
         let with: Vec<&str> = WITH.lines().collect();
