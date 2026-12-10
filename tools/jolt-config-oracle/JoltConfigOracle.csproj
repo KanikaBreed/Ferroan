@@ -49,6 +49,7 @@
     <Compile Remove="ConvexOracle.cs" />
     <Compile Remove="MaterialsOracle.cs" />
     <Compile Remove="HullFallbackOracle.cs" />
+    <Compile Remove="ResizeCellsOracle.cs" />
     <Compile Remove="FastBodyOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />

@@ -665,6 +665,12 @@ fn check(docs_only: bool) -> ExitCode {
     if docs_only {
         return ExitCode::SUCCESS;
     }
+    // The golden-fixtures feature carries the test-only part of the
+    // scripting shim (P4.27a): `SavedThread` and the shim's saved entries
+    // restore and run a saved thread on the calling thread. It is off by
+    // default so an ordinary library consumer cannot reach it; the check
+    // runs clippy and the tests with it on, and the plain build stays
+    // gate-free.
     // The conformance feature carries the test-only part of the scripting
     // shim (P4.28a1). It is off by default so an ordinary library consumer
     // cannot reach it; the check runs clippy and the tests with it on, and
@@ -677,7 +683,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--all-targets",
             "--locked",
             "--features",
-            "ferroan-scripting/conformance",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
             "--",
             "-D",
             "warnings",
@@ -687,7 +693,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--locked",
             "--features",
-            "ferroan-scripting/conformance",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
