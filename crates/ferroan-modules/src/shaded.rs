@@ -133,6 +133,12 @@ pub fn render(terrain: &Terrain, water: Rgba) -> Result<Bitmap, TileFailure> {
 ///
 /// This is not `f32::clamp`. `clamp` answers NaN with NaN, and the pin answers
 /// it with 0 (123-124), so the two differ on a heightmap that holds one.
+///
+/// The guards run **after** the water comparison, at 117 before 123, not before
+/// it, so a cell above the water height that holds +infinity is land painted 0
+/// and a cell holding NaN is water. The pin's textured renderer guards first
+/// (347-348) and answers water for the same cell, so the two renderers differ on
+/// a non-finite height and this port carries both as written.
 fn clamp_land(heightvalue: f32) -> f32 {
     if heightvalue.is_infinite() || heightvalue.is_nan() {
         return 0.0;
@@ -347,18 +353,48 @@ mod tests {
         assert_eq!(map.get_pixel(1, 3), Some(WATER));
     }
 
+    /// The two renderers of the pin answer a non-finite height differently, and
+    /// this is the shaded one's half: it compares at 117 and guards inside the
+    /// land branch at 123-128, so +infinity is land. The textured renderer guards
+    /// at 347-348 before it compares at 350 and answers water for the same cell.
+    /// `docs/found/Q672.md` records the asymmetry.
     #[test]
-    fn a_non_finite_height_is_water_and_a_huge_one_is_clamped_to_255() {
+    fn a_non_finite_height_is_water_or_land_at_zero_and_a_huge_one_clamps() {
         let mut cells = flat(20.0);
         cells[0] = f32::NAN;
         cells[1] = 1.0e30;
         cells[4] = f32::INFINITY;
         let map = render(&terrain(cells, 20.0), WATER).unwrap();
-        // NaN and +infinity are not greater than 20, so (0, 0) and (1, 1) are
-        // water. (1, 0) at 1e30 is land clamped to 255.
-        assert_eq!(map.get_pixel(0, 3), Some(WATER));
-        assert_eq!(map.get_pixel(1, 2), Some(WATER));
-        assert_eq!(map.get_pixel(1, 3), Some(Rgba::rgb(255, 100, 255)));
+        // `cells` is `y * width + x` on a 4 by 4 map and `yr` is `height - 1 - y`,
+        // so heightmap (0, 0), (1, 0) and (0, 1) are NaN, 1e30 and +infinity, and
+        // they land on bitmap (0, 3), (1, 3) and (0, 2).
+        //
+        // NaN is water, because `NaN > 20` is false at 117 just as it is here.
+        // +infinity is **not**: `INFINITY > 20` is true, so the cell takes the
+        // land branch and the guard at 123-128 then sets it to 0, which paints
+        // `(0, 100, 0)`. 1e30 is land clamped to 255 at 125-126. None of the four
+        // cells darkens a neighbour that is asserted: the infinity cell's
+        // neighbour is column -1, which `set_pixel` ignores, and the three flat
+        // 20.0 cells are not above the water height so they take no shadow arm.
+        assert_eq!(map.get_pixel(0, 3), Some(WATER), "heightmap (0, 0) is NaN");
+        assert_eq!(
+            map.get_pixel(0, 2),
+            Some(Rgba::rgb(0, 100, 0)),
+            "heightmap (0, 1) is +infinity, which is land at 0"
+        );
+        assert_eq!(
+            map.get_pixel(1, 3),
+            Some(Rgba::rgb(255, 100, 255)),
+            "heightmap (1, 0) is 1e30"
+        );
+        // Heightmap (1, 1) is the flat 20.0, exactly the water height, so the
+        // comparison at 117 is false and the cell is water. That boundary is what
+        // this pixel pins; the +infinity case is the one above.
+        assert_eq!(
+            map.get_pixel(1, 2),
+            Some(WATER),
+            "heightmap (1, 1) is the water height"
+        );
     }
 
     #[test]

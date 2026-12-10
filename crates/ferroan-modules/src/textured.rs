@@ -53,10 +53,17 @@
 //!   sites (390-392) and `hsv4` at none, and once a hue has moved by 360 neither
 //!   test can fire on it again: `HSV(SKColor)` folds `h` into `[0, 360)` (69),
 //!   so a first difference over 180 lies in `(180, 360)`, and the shift leaves
-//!   one difference in `(-180, 0)` and the other in `(0, 180)`. `textured-keys-16`
-//!   reaches the shift, whose third branch interpolates hue 240 against hue 0;
-//!   with the section 1 default colours the three differences are 65.7, 52.9 and
-//!   37.1 and it never fires at all.
+//!   one difference in `(-180, 0)` and the other in `(0, 180)`. Only the third
+//!   branch's pair can fire it. `textured-keys-16` and `textured-branches-16`
+//!   share the five keys `#123456`, `#AA0000`, `#00AA00`, `#0000AA` and
+//!   `#AAAAAA`, whose four land hues are 0, 120, 240 and 0, so the three
+//!   branches' differences are 120, 120 and 240 and only the last is past 180.
+//!   `textured-branches-16` puts cells in all three branches and so carries the
+//!   shifted hue; `textured-keys-16` tops out near 40.5 and reaches no
+//!   third-branch cell, so dropping the shift leaves its recorded bitmap alone
+//!   and changes only `textured-branches-16`'s. With the section 1 default
+//!   colours the three differences are 65.7, 52.9 and 37.1 and it never fires at
+//!   all.
 //! * The water branch's depth (426-434) is computed and never used. Line 436
 //!   writes `m_color_water` whatever the depth is.
 //! * `fetchTexture`'s `m_scene.AssetService.Get` (199) sits **outside** its try
@@ -581,12 +588,15 @@ mod tests {
 
     /// The hue shift at 279-280, measured rather than argued.
     ///
-    /// `#0000AA` and `#AAAAAA` are the third branch's two colours in
-    /// `textured-keys-16` and `textured-branches-16`: hue 240 against hue 0, so
-    /// the difference is 240 and the shift fires. Every figure below was computed
-    /// from `TexturedMapTileRenderer.cs` 49-118 and 272-285 by an independent
-    /// model of C#'s `float` rounding and its truncated `float` to `int` cast,
-    /// not from this file.
+    /// `#0000AA` and `#AAAAAA` are the third branch's two colours in the five
+    /// keys `textured-keys-16` and `textured-branches-16` share: hue 240 against
+    /// hue 0, so the difference is 240 and the shift fires. Only
+    /// `textured-branches-16` puts a cell in that branch, and it is the recorded
+    /// case that carries this: dropping the shift changes its bitmap and leaves
+    /// `textured-keys-16`'s alone. Every figure below was computed from
+    /// `TexturedMapTileRenderer.cs` 49-118 and 272-285 by an independent model of
+    /// C#'s `float` rounding and its truncated `float` to `int` cast, not from
+    /// this file.
     #[test]
     fn the_hue_shift_changes_the_colour_and_fires_at_most_once() {
         let mut three = Hsv::from_rgba(Rgba::rgb(0x00, 0x00, 0xAA));

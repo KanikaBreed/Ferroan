@@ -23,7 +23,7 @@ pub struct Bitmap {
     rgba: Vec<u8>,
 }
 
-/// The largest tile the region's own terrain can produce. `Constants.cs` 46
+/// The largest tile the region's own terrain can produce. `Constants.cs` 49
 /// names `Constants.MaximumRegionSize` as 4096, and `Heightmap` already caps
 /// its edge at the same number, so this is not a second bound on the terrain:
 /// it is the bound on the bitmap the renderers allocate, which is the same
