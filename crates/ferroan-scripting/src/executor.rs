@@ -5777,10 +5777,8 @@ seen = 1
         assert_eq!(unsafe { ferroan_format_entries_ok((max + 1) as u64, 0) }, 0);
         assert_eq!(refuse_hits(id), before + 5);
         // SAFETY: the same.
-        assert_eq!(
-            unsafe { ferroan_format_entries_ok(0, FORMAT_BUDGET + 1) },
-            0
-        );
+        let over_text = unsafe { ferroan_format_entries_ok(0, FORMAT_BUDGET + 1) };
+        assert_eq!(over_text, 0);
         assert_eq!(
             refuse_hits(id),
             before + 6,
