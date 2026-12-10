@@ -62,6 +62,11 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes float-on-water.txt: the real compiled
+// SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
+// run and a called run that must be bit-identical, submerged and not
+// submerged at their own SetWaterLevel, and the probes that pin the no-op
+// setter (FloatOnWaterOracle.cs).
 // It also writes inertia.txt: a stored PhysicsActor inertia override beside a
 // control body, with the mass, free flight, one rotational impulse and the
 // actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
@@ -221,8 +226,12 @@ static partial class RecordOracle
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
+        manifest.Append("resize-cells").Append('\n');
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
+        manifest.Append("hull-fallback").Append('\n');
+        manifest.Append("float-on-water").Append('\n');
+        manifest.Append("ray-budgets").Append('\n');
         manifest.Append("inertia").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -322,12 +331,24 @@ static partial class RecordOracle
         string materials = MaterialsText();
         RejectMachinePaths(materials, reference);
         File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
+        string resizeCells = ResizeCellsText();
+        RejectMachinePaths(resizeCells, reference);
+        File.WriteAllText(Path.Combine(directory, "resize-cells.txt"), resizeCells);
         string landingRay = LandingRayText();
         RejectMachinePaths(landingRay, reference);
         File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
         string rezRay = RezRayText();
         RejectMachinePaths(rezRay, reference);
         File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
+        string hullFallback = HullFallbackText();
+        RejectMachinePaths(hullFallback, reference);
+        File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
+        string floatOnWater = FloatOnWaterText();
+        RejectMachinePaths(floatOnWater, reference);
+        File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
+        string rayBudgets = RayBudgetsText();
+        RejectMachinePaths(rayBudgets, reference);
+        File.WriteAllText(Path.Combine(directory, "ray-budgets.txt"), rayBudgets);
         string inertia = InertiaText();
         RejectMachinePaths(inertia, reference);
         File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);

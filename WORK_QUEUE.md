@@ -172,7 +172,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (#353) |
 | Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (#428) |
 | Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (#435) |
-| Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
+| Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | DONE (#583) |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | DONE (#504) |
 | Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
 | Q53 | P2.4a1: object model and SQLite load of prims and shapes, `tools/regionstore-oracle` | SPLIT into Q53a to Q53c (#187) |
@@ -230,7 +230,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q71 | P2.8c: link and unlink, then duplicate, `link: pass`. Both parts stay on this id | READY after Q211 |
 | Q72 | P2.8d: take and delete to trash, `take: pass` | BLOCKED (split into Q212–Q213) |
 | Q212 | P2.8d1: take and take-copy. Take and delete use different permission checks | DONE (#546) |
-| Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | READY after Q212 and Q74 |
+| Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | DONE (#579) |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | READY after Q212 and Q58 |
 | Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. |  DONE (#470) |
 | Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
@@ -258,7 +258,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (#423) |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (#285) |
 | Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (#398) |
-| Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | READY after Q76, Q57, Q69 and Q18c |
+| Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | DONE (#568) |
 | Q78 | P2.10c: object crossing, C# to Ferroan, no held crossing (D39). A refusal keeps the source. A successful create deletes it | READY after Q77 and Q58 |
 | Q79 | P2.11a: Ferroan opens a child on the C# neighbour, the neighbour in view (D38) | DONE (split into Q79a–Q79c, all done) |
 | Q79a | P2.11a1: capture a viewer observing a C# neighbour while rooted at home | DONE (#295) |
@@ -309,27 +309,27 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (#386) |
 | Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (#425) |
 | Q28 | P1.5: inventory and the library | SPLIT into Q28a to Q28g (issue #68) |
-| Q28a | P1.5a: inventory stores on SQLite, `tools/inventory-oracle` and the cross-read | READY after Q24 |
+| Q28a | P1.5a: inventory stores on SQLite, `tools/inventory-oracle` and the cross-read | DONE (#569) |
 | Q28b | P1.5b: MySQL inventory store with a two-way C# cross-read | READY after Q28a |
-| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (unquoted mixed-case columns bug) | READY after Q28a |
+| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (unquoted mixed-case columns bug) | DONE (#584) |
 | Q28d | P1.5d: inventory service reads and their `POST /xinventory` forms | READY after Q28a |
 | Q28e | P1.5e: inventory service writes and their `POST /xinventory` forms (Lost And Found parent-walk bug) | READY after Q28d |
-| Q28f | P1.5f: the library from `ferroan-robust` | READY after Q24 |
+| Q28f | P1.5f: the library from `ferroan-robust` | DONE (#556) |
 | Q28g | P1.5g: `live compare inventory`, `--rust inventory` and the 10,000-item fetch | READY after Q28b, Q28c and Q28e |
 | Q29 | P1.6: grid service | SPLIT into Q29a to Q29f (issue #69) |
-| Q29a | P1.6a: regions store on MySQL and the Null provider, `tools/grid-oracle` and the cross-read | READY after Q24 |
+| Q29a | P1.6a: regions store on MySQL and the Null provider, `tools/grid-oracle` and the cross-read | DONE (#570) |
 | Q29b | P1.6b: PostgreSQL regions store with a two-way C# cross-read | READY after Q29a |
 | Q29c | P1.6c: `POST /grid` registration and the id lookups | READY after Q29a |
 | Q29d | P1.6d: name lookups and `RegionURI` | READY after Q29c |
 | Q29e | P1.6e: region lists, flags and grid info | READY after Q29c |
 | Q29f | P1.6f: `live compare grid` and `--rust grid` | READY after Q29b, Q29d and Q29e |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
-| Q31 | P1.8: friends and the mute list | IN PROGRESS (`feat/q31-friends-mute-list`, issue #71) |
+| Q31 | P1.8: friends and the mute list | DONE (#562) |
 | Q32 | P1.9: offline IM | IN PROGRESS (`feat/q32-offline-im`, issue #72) |
 | Q33 | P1.10: Groups V2 | SPLIT into Q33a to Q33f (issue #73) |
-| Q33a | P1.10a: groups store on SQLite, `tools/groups-oracle` and the cross-read | READY after Q24 |
+| Q33a | P1.10a: groups store on SQLite, `tools/groups-oracle` and the cross-read | DONE (#561) |
 | Q33b | P1.10b: MySQL groups store with a two-way C# cross-read | READY after Q33a |
-| Q33c | P1.10c: PostgreSQL groups store with a two-way C# cross-read | READY after Q33a |
+| Q33c | P1.10c: PostgreSQL groups store with a two-way C# cross-read | DONE (#571) |
 | Q33d | P1.10d: groups service reads and their `POST /groups` forms | READY after Q33a |
 | Q33e | P1.10e: groups service writes and their `POST /groups` forms | READY after Q33d |
 | Q33f | P1.10f: change notices, `live compare groups`, `--rust groups` and the bot scenarios | READY after Q33b, Q33c and Q33e |
@@ -420,15 +420,15 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q128 | P3.47: Prim move-to-target, hover and ground repel |  DONE (#478) |
 | Q129 | P3.48: Look-at | READY after Q118 and Q393 |
 | Q130 | P3.49: Keyframed motion | DONE (#548) |
-| Q131 | P3.50: Materials | READY after Q120 and Q107 and Q118 and Q389 |
+| Q131 | P3.50: Materials | DONE (#540) |
 | Q132 | P3.7a: Profile and path rings |  DONE (#450) |
-| Q187 | P3.67: Ray through the cut | READY after Q132 and Q117 and Q390 and Q391 |
+| Q187 | P3.67: Ray through the cut | DONE (#542) |
 | Q133 | P3.7b: Straight extrusions |  DONE (#471) |
 | Q188 | P3.68: Circular extrusions, including a torus |  DONE (#473) |
 | Q189 | P3.69: Hollow and cut seams |  DONE (#474) |
 | Q190 | P3.70: Profile and path parameter sweep |  DONE (#475) |
-| Q134 | P3.8: One hull: convex type, and the cell fallback | READY after Q132 and Q118 and Q391 |
-| Q192 | P3.72: Single-hull fallback after failed cells | READY after Q134, Q191, Q193 and Q139 |
+| Q134 | P3.8: One hull: convex type, and the cell fallback | DONE (#543) |
+| Q192 | P3.72: Single-hull fallback after failed cells | DONE (#591) |
 | Q135 | P3.9: Cell candidates |  DONE (#476) |
 | Q191 | P3.71: Hole stays open | DONE (#550) |
 | Q136 | P3.40b: Toggle that re-cooks a cut prim | READY after Q121 and Q191 |
@@ -438,8 +438,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
 | Q141 | P3.11b: Hull-list and triangle selection | DONE (#485) |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | DONE (#523) |
-| Q142 | P3.12: Linkset of uncut boxes | READY after Q118 and Q391 |
-| Q143 | P3.12b: Cells in a compound | READY after Q142 and Q191 |
+| Q142 | P3.12: Linkset of uncut boxes | DONE (#560) |
+| Q143 | P3.12b: Cells in a compound | DONE (#573) |
 | Q144 | P3.18b: Linkset struck child | READY after Q186 and Q142 |
 | Q145 | P3.13b: Walk and run | READY after Q109a and Q115 and Q112 and Q394 |
 | Q146 | P3.13c: Fly | READY after Q145 |
@@ -452,8 +452,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q152 | P3.18c: Avatar feet and avatar pairs | READY after Q147 and Q186 |
 | Q153 | P3.15: Jolt live selection before the stand-in is removed | READY after Q145 and Q118 and Q152 |
 | Q196 | P3.76: Remove the walking stand-in | READY after Q153 |
-| Q154 | P3.16: Arrival landing ray | READY after Q109a and Q118 and Q115 and Q390 |
-| Q155 | P3.16b: Rez ray | READY after Q154 and Q68 |
+| Q154 | P3.16: Arrival landing ray | DONE (#533) |
+| Q155 | P3.16b: Rez ray | DONE (#582) |
 | Q156 | P3.17: Camera ray |  DONE (#491) |
 | Q157 | P3.17b: Ray budgets and the sit query | READY after Q154 and Q142 |
 | Q158 | P3.56: Ordinary-prim crossing failure and out of bounds |  DONE (#455) |
@@ -484,8 +484,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q179 | P3.59: `PhysicsEnabled` on |  DONE (#477) |
 | Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
 | Q181 | P3.61: Compound hull-count threshold | READY after Q142 |
-| Q182 | P3.62: Terrain diagnostic probe | READY after Q112 and Q175 |
-| Q200 | P3.80: Sensor diagnostic query | READY after Q118 and Q175 |
+| Q182 | P3.62: Terrain diagnostic probe | DONE (#588) |
+| Q200 | P3.80: Sensor diagnostic query | DONE (#580) |
 | Q201 | P3.81: Avatar diagnostic query | READY after Q145 and Q175 |
 | Q202 | P3.82: Sit diagnostic query | READY after Q199 and Q175 |
 | Q203 | P3.83: Vehicle diagnostic query | READY after Q161 and Q175 |
@@ -513,11 +513,12 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q251 | P4.14: Write `<Variables>` | READY after Q248, Q249 and Q250 |
 | Q252 | P4.15: Refuse the Phlox protobuf | READY after Q247 |
 | Q253 | P4.16: OSSL gate, no functions | DONE (#530) |
+| Q418 | P4.16a: OSSL and `iw*` routing in the pinned SLua compiler | IN PROGRESS (feat/q418-ossl-routing) |
 | Q254 | P4.17: Script stats on the wire |  DONE (#489) |
 | Q255 | P4.18: Bounds and native-boundary fuzz | DONE (#544) |
 | Q256 | P4.19: Script oracle | DONE (#507) |
 | Q257 | P4.19a: Oracle: detect | READY after Q256 |
-| Q258 | P4.19b: Oracle: timers | READY after Q256 |
+| Q258 | P4.19b: Oracle: timers | DONE (#563) |
 | Q259 | P4.19c: Oracle: listens | READY after Q256 |
 | Q260 | P4.19d: Oracle: sensors | READY after Q256 |
 | Q261 | P4.19e: Oracle: link messages | READY after Q256 |
@@ -553,7 +554,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q291 | P4.28a4: Conformance: events, timers and prims | READY after Q288 |
 | Q292 | P4.28a5: Conformance: memory | READY after Q288 and Q238 |
 | Q293 | P4.28b: `slua`'s own conformance file | READY after Q231 |
-| Q294 | P4.29: Refuse a script only YEngine can compile | READY after Q232 |
+| Q294 | P4.29: Refuse a script only YEngine can compile | DONE (#525) |
 | Q295 | P4.S1: replaced by P4.F1.1–P4.F1.10 | BLOCKED (replaced) |
 | Q296 | P4.S2: replaced by P4.F2.1–P4.F2.7 | BLOCKED (replaced) |
 | Q297 | P4.S3: replaced by P4.F3.1–P4.F3.6 | BLOCKED (replaced) |
@@ -596,7 +597,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q334 | P4.33: inbound URL module |  DONE (#452) |
 | Q335 | P4.F1.1: libm and absolute value | READY after Q232 and Q256 |
 | Q336 | P4.F1.2: integer conversion and modular power | DONE (#526) |
-| Q337 | P4.F1.3: vector length, distance and angle | READY after Q232, Q253 and Q256 |
+| Q337 | P4.F1.3: vector length, distance and angle | DONE (#537) |
 | Q338 | P4.F1.4: rotations, first half | READY after Q232 and Q256 |
 | Q339 | P4.F1.5: rotations, second half, and slerp | READY after Q232, Q253 and Q256 |
 | Q340 | P4.F1.6: random numbers and keys | READY after Q232 and Q256 |
@@ -619,8 +620,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q357 | P4.F2.4: list sort | READY after Q232, Q253 and Q256 |
 | Q358 | P4.F2.4b: list statistics and randomize | READY after Q232 and Q256 |
 | Q359 | P4.F2.5: list text | READY after Q232 and Q256 |
-| Q360 | P4.F2.6: JSON getters | READY after Q232 and Q256 |
-| Q361 | P4.F2.7: JSON setters | READY after Q232 and Q256 |
+| Q360 | P4.F2.6: JSON getters | DONE (#528) |
+| Q361 | P4.F2.7: JSON setters | DONE (#587) |
 | Q362 | P4.F2.8: `iwParseString2List` | DONE (#535) |
 | Q363 | P4.F2.9: list match and edit | READY after Q232 and Q256 |
 | Q364 | P4.F3.1: whisper, say and shout | READY after Q232, Q233, Q241 and Q256 |
@@ -674,7 +675,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432 and Q246 |
 | Q476 | P4.G9.2: Avatar animation and overrides | READY after Q232, Q256, Q432, Q246 and Q50 |
 | Q477 | P4.G9.3: Object animation | READY after Q232, Q256, Q432 and Q65 |
-| Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246 and Q571 |
+| Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246, Q571a, Q571c and Q571d |
 | Q479 | P4.G9.5: Sit targets and unsit | READY after Q232, Q256, Q432, Q198 and Q199 |
 | Q480 | P4.G9.6: Camera | READY after Q232, Q256, Q432 and Q246 |
 | Q481 | P4.G9.7: Game control, floaters and point-at | READY after Q232, Q256 and Q432 |
@@ -708,7 +709,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235 and Q238 |
 | Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432 and Q237 |
 | Q511 | P4.G14.1: Teleports | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q18c |
-| Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q571 |
+| Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q571a, Q571c, Q571d and Q571e |
 | Q513 | P4.G14.3: Kick, avatar animation and forced sit | BLOCKED (waits on P5.19, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q50 and Q198 |
 | Q514 | P4.G14.4: Avatar lists, names and details | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q84 and Q37 |
 | Q515 | P4.G14.5: Save appearance | READY after Q232, Q256, Q432, Q253, Q418, Q52 and Q537 |
@@ -774,7 +775,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q569f | P5.80f: the EnvironmentSettings and ExtEnvironment cap registrations and handlers | READY after Q569b, Q569c and Q569d |
 | Q569g | P5.80g: the environment live compare | READY after Q569a to Q569f |
 | Q570 | P5.81: Wind module | READY |
-| Q571 | P2.13: Attachments module | READY |
+| Q571 | P2.13: Attachments module | SPLIT into Q571a to Q571g |
+| Q571a | P2.13a: the presence attachment list and the group fields it writes | READY |
+| Q571b | P2.13b: the `[Attachments]` config section, the disable gate and the console commands | READY after Q571a |
+| Q571c | P2.13c: attach (`Client_OnObjectAttach` and `AttachObjectInternal`) | READY after Q571a, Q571b and Q571d |
+| Q571d | P2.13d: detach to ground and to inventory, the appearance write and `tools/attachments-oracle` | READY after Q571a and Q571b |
+| Q571e | P2.13e: rez from inventory, the arrival rez and the appearance rows to the region | READY after Q571a, Q571b, Q571c and Q73 |
+| Q571f | P2.13f: the logout derez, the scene delete and both copy directions | READY after Q571a, Q571b, Q571c and Q571d |
+| Q571g | P2.13g: the harness scenario and the capture compare | READY after Q571c, Q571d, Q571e and Q571f |
 | Q572 | P5.82: Avatar health and damage | READY after Q432 |
 | Q573 | P3.86: Inertia overrides | READY after Q118 |
 | Q574 | P3.87: Avatar speed overrides | READY after Q145 |
@@ -1490,6 +1498,16 @@ The `after` column names the parts' real dependencies, not the old order link to
 The Pin3 note is satisfied by the pin, with the commits that carry it: the standalone gatekeeper's in-process simulation service (`18b31edbd9`; `GatekeeperService.cs` 78 and 87–88), AllowPrivateGrids authorizing private gatekeeper destinations (`1407e26ffb`; `GatekeeperService.cs` 76 and GridServer.HG.ini.example 245), script-marked XML-RPC callers untrusted (`5e1e9979c0`; the control-plane access the HG groups handler runs through, Q433's Rust port), and the HG connector constructors receiving the actual HTTP server (GridServer.HG.ini.example 152–158). The four commits the rows cite are ancestors of Pin10: the visitor alert (`ab9cad0b7d`, `HGInventoryAccessModule.cs` and the two config examples), LocateUser's equivalent URIs (`0fff3fb2cf`, `UserAgentService.cs`), the gatekeeper's offline IM answered as delivered (`6604a4c8d5`, `HGInstantMessageService.cs` 164–165) and the group-proxy origin checks (`ffbe10d008`, `HGGroupsService.cs`, `GroupsSecretKey.cs` and the two Robust/Remote connectors). Fourteen commits touch the hypergrid surface since Pin3 `40432e0f83`; the rows name what each part consumes.
 
 Open for the manager: whether Q38 and Q514 are retargeted to the last part or stay after the parent (Q429 left Q30 after Q29); the Q580 section's open question about retargeting Q37 to Q36g is superseded for Q37 itself by this split — the row now reads SPLIT, and the parts' login dependency is Q36d on Q37b3; the Hypergrid V2 rows' dependencies on P1.14a, P1.14c, P1.14d and P1.14e (HG1a's is the gatekeeper's link-region pair — Q37a2 — and the harness — Q37a1; HG0b, HG2a, HG3a, HG3c, HG3d and AS12 name the parts or their parents); the stock OpenSimulator revision P1.14a1's baseline names, which the row cites none of; whether the Q429 open question about `AllowHypergridMapSearch = true` before P1.14 is answered by Q37a2, which is the row that turns the linker on; and whether the standalone hypergrid grid (`StandaloneHypergrid.ini`, `HypergridServiceInConnectorModule.cs` 123–129) gets a row — the parts cover the grid-mode Robust path the harness runs. Shared files: `GatekeeperService.cs`, `GatekeeperServerConnector.cs` and `GatekeeperServiceConnector.cs` span Q37a2 and Q37b1 (the link-region pair and the arrival side), and the queue gates the order: Q37b1 after Q37a2, the arrival part extending the minimal gatekeeper surface the link-region part provides — the parts cannot be built independently, the pin's connector constructor building the handlers and registering the pair (88–90); the "switch one component at a time behind C# regions" rule governs how each part is validated, not the landing order.
+
+### Q571 split (Q571)
+
+**9 December 2026.** Q571 (P2.13, the attachments module) was reported as more than a day by the lane that scoped it: the row names the whole of `AttachmentsModule.cs` at Pin10 `7dbaf74dd6` — 1546 lines and 44 declared methods, of which its six cited ranges carry 21 — and none of the module's observable surface exists in Ferroan. It is split the way Q429 split the Phase 1 rows: each part about a day, its own acceptance, its Pin10 files and lines on its TASKS.md row, and the issue stays on the parent. The parts are Q571a to Q571g (P2.13a to P2.13g), and Q571 is marked SPLIT.
+
+The `after` lines name real dependencies, re-read from the bodies rather than carried from the scoping note, which proposed that rows 3 to 7 wait on row 1 alone. Four corrections: the `attachments show` report reads the presence list (`GetAttachmentsReport`, 231), so Q571b waits on Q571a; `AttachObjectInternal` removes a wear-replaced attachment through `DetachSingleAttachmentToInv` (721), so Q571c waits on Q571d, not the reverse; the two `osForceAttach...FromInventory` calls rez through `RezSingleAttachmentFromInventory`, so Q512 waits on Q571e as well; and the crossing receiver in Q571f calls `AttachObject`, which is P2.13c's path, so Q571f reads after Q571c too — the fourth came from this item's own review, after the split was written. The receiver's bound was then traced to the same cap, and that trace does not hold: the cap decides what stays attached, not what one payload decodes or lands, so Q571f carries its own count bound, `region.cross-attachments`, on the decoded `AttachmentObjects` length. The region-side appearance write (`SetAttachment`/`DetachAttachment` and the avatar factory's `QueueAppearanceSave`) is missing from `crates/`, and Q571d builds it because detach lands first; Q571c reuses it for `SetAttachment`; the per-part oracle starts in the same part. The rez-from-inventory subsystem is Q73's (P2.8e, whose cited `RezObject` overloads at `InventoryAccessModule.cs:902` and `:944` are exactly the two the module calls), so Q571e calls it rather than re-porting it. Q478 (P4.G9.4) and Q512 (P4.G14.2) are retargeted from the parent to the parts each script body really calls, read at the pin in `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`: Q478 waits on Q571a, Q571c and Q571d, Q512 on Q571a, Q571c, Q571d and Q571e.
+
+One packet correction: 398 (`CreateNewOutfitAttachments`) is not the module's — at the pin `LLClientView.cs:11671` handles it in the unimplemented-handlers region and only raises `OnMoveItemsAndLeaveCopy`, an inventory move — so the module has six client handlers (1429, 1445, 1454, 1505, 1518, 1537), not seven, and the compare covers 112, 113, 114, 395, 396 and 397.
+
+Open for the manager: whether Q571e should carry the two `RezObject` overloads itself if Q73 slips, its row naming Q73 as the owner; whether the per-part oracle evidence — a `tools/attachments-oracle` started in Q571d in the `tools/take-oracle` pattern (D13), extended per part — or the Q77-style harness-only compare is the closing shape for the family, P2.13g carrying the harness compare either way; and the two reference behaviours to carry into whichever part takes them: the `MaxAgentAttachments` bound (703), which refuses when what would remain already reaches 38, so a presence holds at most 38, and which reports as the limit `region.attachments` — Q571c adds its `docs/LIMITS.md` row and its `crates/ferroan-diag/src/catalog.rs` const and asserts the readout, while Q571a names the id so the list it creates cannot grow behind it through a second writer, a restore, a copy or a load path — and the attachment point is a one-byte `Shape.State`, so a point above 255 truncates before the `LastValid` test (671) can see it.
 
 ## Found while working
 
