@@ -37,10 +37,11 @@ const MAX_MIGRATION_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 /// Names are sorted. A file that is neither `*.migrations` nor `NNN_Store.sql`
 /// is ignored. A store that appears in both styles keeps the higher version.
 ///
-/// A resource over [`MAX_MIGRATION_BYTES`], or a directory whose resources
-/// together pass [`MAX_MIGRATION_TOTAL_BYTES`], is refused before it is read
-/// and reported through `ferroan-diag` as `db.migration-file-bytes` or
-/// `db.migration-total-bytes`.
+/// A resource over [`MAX_MIGRATION_BYTES`] is refused before it is read, and a
+/// directory whose resources together pass [`MAX_MIGRATION_TOTAL_BYTES`] is
+/// refused as soon as one does: on the declared length before the read where
+/// the entry reports one, and on the bytes read otherwise. Both report through
+/// `ferroan-diag` as `db.migration-file-bytes` or `db.migration-total-bytes`.
 pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
     let entries =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
@@ -64,6 +65,26 @@ pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
         if let Some(store) = new_style_store(name) {
             let (text, read) = read_resource(&path, spent)?;
             spent = spent.saturating_add(read);
+            // `read_resource` checked the declared length before it allocated.
+            // This is the same bound on the bytes actually read, for the entry
+            // whose declared length understates what it holds: a file being
+            // appended to while it is read, or a special file, where `metadata`
+            // reports no length. Without it the per-file bound alone would let
+            // a directory of any number of entries read 1 MiB each.
+            if spent > MAX_MIGRATION_TOTAL_BYTES {
+                ferroan_diag::refuse(
+                    ferroan_diag::DB_MIGRATION_TOTAL_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_MIGRATION_TOTAL_BYTES,
+                    spent,
+                    "db.migrations",
+                );
+                return Err(format!(
+                    "{} took the directory past the {MAX_MIGRATION_TOTAL_BYTES}-byte migration \
+                     resource bound ({spent} bytes read)",
+                    path.display()
+                ));
+            }
             let version = max_version_marker(&text)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             let Some(version) = version else {
@@ -83,10 +104,11 @@ pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
 
 /// Reads one `*.migrations` resource, bounded.
 ///
-/// Returns the text and the bytes it charged against
-/// [`MAX_MIGRATION_TOTAL_BYTES`]. The declared length is checked before the
-/// buffer is grown, and the reader is capped again so a file that grows while
-/// it is read cannot pass the bound.
+/// Returns the text and the bytes it read. Both bounds are checked against the
+/// declared length before the buffer is grown, and the reader is capped again
+/// so a file that grows while it is read cannot pass the per-file bound. The
+/// caller charges the bytes read and re-checks the directory total, because a
+/// declared length is not what a special file, or one under a writer, reports.
 fn read_resource(path: &Path, spent: u64) -> Result<(String, u64), String> {
     let file = fs::File::open(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
