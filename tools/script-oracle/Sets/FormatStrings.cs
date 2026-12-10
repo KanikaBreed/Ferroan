@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// formatstrings.txt: P4.F1.13b's recording (Q348), seven sections.
+// formatstrings.txt: P4.F1.13b's recording (Q348), ten sections over the
+// seven inputs.
 // "os-result" and "iw-result" are script-driven runs of the two format-string
 // functions, one say per case on channel 0 as `label|value`, on a frozen
 // engine clock with the chat throttle off, so no case sleeps and every result
@@ -12,8 +13,9 @@
 // "iw-over" is the pin's own over-limit path: a result past 32768 UTF-16 code
 // units shouts `LSL Runtime Error: Return value from iwFormatString is greater
 // than 64kb` on DEBUG_CHANNEL, answers "" and the script goes on.
-// "iw-throttle" is four direct calls on the pinned API with the harness clock
-// injected (InWorldz.Phlox.Util.Clock.SetSourceForTesting): the throttle on with the clock
+// "iw-throttle-advanced", "-off", "-frozen" and "-over" are four direct calls
+// on the pinned API with the harness clock injected
+// (InWorldz.Phlox.Util.Clock.SetSourceForTesting): the throttle on with the clock
 // advancing during a replacement (the 100 ms ScriptSleep), the throttle off
 // (no sleep), the throttle on with the clock frozen (no sleep), and the
 // over-limit path with the throttle on and the clock advancing, where the
