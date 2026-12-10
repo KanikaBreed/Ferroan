@@ -315,6 +315,18 @@ pub fn avatar_bakes(writing: bool) -> ExitCode {
     service_http(&AVATAR_CROSS, writing, &[("bakes", "bakes.json", None)])
 }
 
+/// Record or check the pinned connector's deferred-save forms (Q52): the
+/// `AvatarServicesConnector` posts, through a recording handler in front of
+/// the pinned Robust avatar service, so the fixture is the wire bytes the
+/// connector emits, the replies the service gives and the rows it stores.
+pub fn avatar_connector(writing: bool) -> ExitCode {
+    service_http(
+        &AVATAR_CROSS,
+        writing,
+        &[("connector", "connector.json", None)],
+    )
+}
+
 /// Record or check the pinned viewer bake GET on SQLite.
 pub fn appearance_service(writing: bool) -> ExitCode {
     service_http(
@@ -560,13 +572,31 @@ fn library_oracle_run(action: &[&str]) -> ExitCode {
 
 /// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
 /// `SQLiteXInventoryData` reads them, then the reverse, on one SQLite file. No
-/// MySQL, no PostgreSQL, no HTTP and no live harness; those are P1.5b to P1.5g.
+/// MySQL, no PostgreSQL, no HTTP and no live harness; MySQL is
+/// [`inventory_cross_mysql`] and PostgreSQL is P1.5c.
 pub fn inventory_cross_sqlite() -> ExitCode {
     run_plugin_cross(
         &INVENTORY_CROSS,
         "inventory_plugins_cross_read",
         "FERROAN_INVENTORY_CROSS",
         false,
+    )
+}
+
+/// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
+/// `MySQLXInventoryData` reads them, then the reverse, on the shared MySQL
+/// server the other cross-reads use. The filter also runs the row bound's
+/// refusal test, so the running-total refusal has an automated leg on this
+/// backend; the inventory module's mutex serialises the pair inside the one
+/// cargo test process, so the bound's 45,000 rows cannot land between the
+/// cross-read's before-and-after counts. No PostgreSQL, no HTTP and no live
+/// harness; PostgreSQL is P1.5c.
+pub fn inventory_cross_mysql() -> ExitCode {
+    run_plugin_cross(
+        &INVENTORY_CROSS,
+        "inventory_mysql",
+        "FERROAN_INVENTORY_MYSQL_CROSS",
+        true,
     )
 }
 

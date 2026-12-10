@@ -1,0 +1,156 @@
+Ferroan's patch to the pinned SLua engine (D167, Q418; the Tranquillity
+fork's S1.2 in docs/SLUA_TRANQUILLITY.md does the same).
+
+secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The two patched
+files are MIT: Compiler/src/LSLCompiler.cpp (Copyright (c) 2025 Linden Lab,
+LICENSE.txt) and Tailslide/tailslide/passes/type_checking.cc (Tailslide,
+Tailslide/LICENSE). The context and removed lines below are theirs. The
+added lines: Copyright (c) 2026 Ferroan contributors,
+SPDX-License-Identifier: MIT.
+
+crates/ferroan-scripting/build.rs applies this to a copy of the pinned tree
+under OUT_DIR, never to a checkout, with no fuzz: every context and removed
+line must sit at its hunk's line. PATCH_FINGERPRINT in build.rs covers this
+file and ossl-builtins.txt. To change it, edit a copy of the pinned files,
+regenerate with `git diff --no-index` (paths relative to the slua root), and
+update the fingerprint.
+
+- LSLCompiler.cpp: an `os*` builtin call imports from the `ossl` table and
+  an `iw*` one from `iw`, each under its full name; `ll*` calls keep the
+  `ll` table and the cut name.
+- type_checking.cc: a builtin declared more than once picks its form by the
+  call's argument types, the pin's Phlox rule (Defaults.SelectOverload).
+
+diff --git a/Compiler/src/LSLCompiler.cpp b/Compiler/src/LSLCompiler.cpp
+index 0befe962b..630c5b93c 100644
+--- a/Compiler/src/LSLCompiler.cpp
++++ b/Compiler/src/LSLCompiler.cpp
+@@ -406,6 +406,16 @@ struct TargetRegScope
+     RegScope regScope;
+ };
+ 
++// Ferroan (D167): the table a builtin call imports from.
++static const char *ferroanBuiltinTable(const char *name)
++{
++    if (!strncmp(name, "os", 2))
++        return "ossl";
++    if (!strncmp(name, "iw", 2))
++        return "iw";
++    return "ll";
++}
++
+ static Luau::BytecodeBuilder::StringRef sref(const std::string &str)
+ {
+     return {str.c_str(), str.length()};
+@@ -1695,8 +1705,10 @@ bool LuauVisitor::visit(LSLFunctionExpression *func_expr)
+     {
+         // Chop off the leading `ll`, It's superfluous because these
+         // functions will all live in the `ll` module.
++        // Ferroan (D167): `os*` builtins live in the `ossl` table and `iw*`
++        // builtins in the `iw` table, each under its full name.
+         nodeSymIdToConstant(func_expr);
+-        pushImport(func_reg, "ll", _mSymbolNames[func_sym].c_str());
++        pushImport(func_reg, ferroanBuiltinTable(func_sym->getName()), _mSymbolNames[func_sym].c_str());
+     }
+     else
+     {
+@@ -2066,8 +2078,11 @@ int16_t LuauVisitor::nodeSymIdToConstant(LSLASTNode* node, bool string_only)
+         {
+             // Chop off the leading `ll`, It's superfluous because these
+             // functions will all live in the `ll` module.
+-            LUAU_ASSERT(name.find("ll") == 0);
+-            name = name.substr(2);
++            // Ferroan (D167): `os*` and `iw*` builtins keep their full name.
++            if (name.find("ll") == 0)
++                name = name.substr(2);
++            else
++                LUAU_ASSERT(name.find("os") == 0 || name.find("iw") == 0);
+         }
+         else
+         {
+diff --git a/Tailslide/tailslide/passes/type_checking.cc b/Tailslide/tailslide/passes/type_checking.cc
+index 73739d3e7..d00373ad9 100644
+--- a/Tailslide/tailslide/passes/type_checking.cc
++++ b/Tailslide/tailslide/passes/type_checking.cc
+@@ -1,5 +1,7 @@
+ #include "type_checking.hh"
+ 
++#include <vector>
++
+ namespace Tailslide {
+ 
+ bool TypeCheckVisitor::visit(LSLASTNode *node) {
+@@ -312,9 +314,73 @@ static bool validate_func_arg_spec(
+   return true;
+ }
+ 
++// Ferroan (D167): a builtin declared more than once is an overload set, and
++// the call's argument types pick the form, by the pinned Phlox rule
++// (Defaults.SelectOverload). Only forms of the call's arity count. An argument
++// of the parameter's own type scores 2, one that reaches it by LSL's implicit
++// conversion (canCoerce: integer to float, key and string either way, Phlox's
++// CanWiden) scores 1, and any other makes the form unusable. The best score
++// wins. An argument whose type is an error matches anything and scores
++// nothing. Null when the name has one form or no form fits; the form symbol
++// resolution found then reports its own errors.
++static LSLSymbol *ferroan_select_overload(LSLFunctionExpression *func_expr, LSLSymbol *sym) {
++  auto &builtins = func_expr->mContext->builtins->getMap();
++  auto range = builtins.equal_range(sym->getName());
++  int forms = 0;
++  for (auto it = range.first; it != range.second; ++it) {
++    if (it->second->getSymbolType() == SYM_FUNCTION)
++      ++forms;
++  }
++  if (forms < 2)
++    return nullptr;
++
++  std::vector<LSLType *> args;
++  for (auto *arg : *func_expr->getArguments())
++    args.push_back(arg->getType());
++
++  LSLSymbol *best = nullptr;
++  int best_score = -1;
++  for (auto it = range.first; it != range.second; ++it) {
++    LSLSymbol *form = it->second;
++    if (form->getSymbolType() != SYM_FUNCTION)
++      continue;
++    auto *decl = form->getFunctionDecl();
++    if (!decl || (size_t) decl->getNumChildren() != args.size())
++      continue;
++    int score = 0;
++    bool usable = true;
++    for (size_t i = 0; i < args.size(); ++i) {
++      LSLType *arg = args[i];
++      LSLType *param = decl->getChild((int) i)->getType();
++      if (!arg || arg->getIType() == LST_ERROR)
++        continue;
++      if (arg->getIType() == param->getIType()) {
++        score += 2;
++      } else if (arg->canCoerce(param)) {
++        score += 1;
++      } else {
++        usable = false;
++        break;
++      }
++    }
++    if (usable && score > best_score) {
++      best = form;
++      best_score = score;
++    }
++  }
++  return best;
++}
++
+ bool TypeCheckVisitor::visit(LSLFunctionExpression *func_expr) {
+   auto *id = func_expr->getIdentifier();
+   auto *sym = func_expr->getSymbol();
++  if (sym != nullptr && sym->getSubType() == SYM_BUILTIN) {
++    if (auto *chosen = ferroan_select_overload(func_expr, sym)) {
++      id->setSymbol(chosen);
++      id->setType(chosen->getType());
++      sym = chosen;
++    }
++  }
+   func_expr->setType(id->getType());
+ 
+   // can't check types if function is undeclared

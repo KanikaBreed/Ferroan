@@ -19,11 +19,17 @@
 //! through the SLua path the engine can run, against the same recorded bytes.
 //! The one `osSHA256` case is recorded-but-pending: the review round of
 //! 9 December held the row's os* half out until the `ossl` routing (Q418)
-//! merges (D10; the manager's standing order of 8 December), so the replay
-//! skips it by exact name, [`the_pending_skip_is_pinned_to_the_recorded_os_cases`]
-//! pins the skip to the recording's os* cases in both directions, and the
-//! row that registers the held body under `ossl` replays it against the same
-//! bytes. Two later tests cover the entries the production path uses: the
+//! merged (D10; the manager's standing order of 8 December), and that routing
+//! has since merged — its patched builtins declare `osSHA256` and the
+//! routing's placeholder answers the call — so the hold now rests on the OSSL
+//! surface's own row rather than on a missing declaration. The replay skips
+//! the case by exact name,
+//! [`the_pending_skip_is_pinned_to_the_recorded_os_cases`] pins the skip to the
+//! recording's os* cases in both directions, and
+//! `an_os_sha256_script_compiles_and_meets_the_unbound_routing` pins what the
+//! unbound name answers; the row that registers the held body under `ossl`
+//! replays it against the same bytes. Two later tests cover the entries the
+//! production path uses: the
 //! scheduled quanta entry and the region start see the family through both
 //! builtin tables, and the region start records the shouts and the says in
 //! the pin's order with the script alive afterwards.
@@ -61,9 +67,11 @@ const SETTLE: Duration = Duration::from_millis(200);
 const NONCE_CASES: [&str; 2] = ["sha256_nonce_empty", "sha256_nonce_abc"];
 
 /// The one case the held `osSHA256` records (docs/found/Q343.md). The row's
-/// os* half waits on the `ossl` routing until Q418 merges, so the declaration
-/// and the `ll.SHA256`/`llcompat.SHA256` entries are out and a script calling
-/// `osSHA256` is refused at compile; the case is skipped by exact name, and
+/// os* half waits on the OSSL surface's own row: Q418's routing has merged and
+/// its patched builtins declare the name, so the entries — `ll.SHA256`,
+/// `llcompat.SHA256` and `ossl.osSHA256` — are out, and a script calling
+/// `osSHA256` compiles and then meets the routing's placeholder; the case is
+/// skipped by exact name, and
 /// [`the_pending_skip_is_pinned_to_the_recorded_os_cases`] pins the skip to
 /// the recording in both directions. The row that registers the held body
 /// under `ossl` replays these against the same bytes.
@@ -234,9 +242,9 @@ fn hash_recording() -> HashRecording {
 /// is the pin's shout — the recorded bytes, on the recorded channel. The two
 /// nonce cases compile on the pin's compiler only and are replayed through
 /// the SLua path in their own test; the one pending `osSHA256` case is
-/// skipped by exact name until the `ossl` routing lands, and the count
-/// assertion at the end proves the replay walked every case neither skip
-/// carries. The recording is the pin's, and its own digest (`hash.sha256`,
+/// skipped by exact name while the OSSL surface's own row holds it out, and
+/// the count assertion at the end proves the replay walked every case neither
+/// skip carries. The recording is the pin's, and its own digest (`hash.sha256`,
 /// written by the oracle beside it) covers it, so the comparison is against
 /// Phlox's own answers, not a Ferroan round trip.
 #[test]
@@ -355,9 +363,10 @@ fn the_pending_skip_is_pinned_to_the_recorded_os_cases() {
 
 /// The held entry stays out of both builtin tables: `ll.SHA256` and
 /// `llcompat.SHA256` read as nil through the SLua path the scheduled entry
-/// runs, so re-installing the os* half before the `ossl` routing (Q418)
-/// merges — against D10 and the manager's standing order of 8 December —
-/// fails here and not only in review.
+/// runs, so re-installing the os* half — against D10 and the manager's
+/// standing order of 8 December, whose condition (Q418's routing) has merged
+/// and whose next step is the OSSL surface's own row — fails here and not
+/// only in review.
 #[test]
 fn the_held_sha256_entry_is_not_installed() {
     let source = b"print(tostring(ll.SHA256 == nil))\n\
@@ -385,40 +394,72 @@ fn the_held_sha256_entry_is_not_installed() {
     worker.stop().unwrap();
 }
 
-/// The held declaration stays out too: a script calling `osSHA256` is refused
-/// at compile with the engine's own undeclared diagnostic until the `ossl`
-/// routing lands, which is what pins the removed `FERROAN_EXTRA_BUILTINS`
-/// line — a declaration back in place without its entry would compile the
-/// script and fail at run time instead, and both back with the entry would
-/// answer the recorded hex. The refusal arrives as [`ExecError::Compile`], the
-/// variant a refused compile carries now that the compile phase is told from
-/// the run phase (Q294, `executor.rs` `run_script`: the shim's code 3 is the
-/// compile phase and every other non-zero code the run phase). Naming the
-/// variant is what keeps the two apart here: a declaration back in place
-/// without its entry compiles and then fails at run time, which arrives as
-/// [`ExecError::Engine`] and lands in the catch-all arm below. The pin's C#
-/// engine answers the call through the OSSL surface (LSLSystemAPI.cs
-/// 12436-12439) and the engine patch queued as Q418 declares the name in the
-/// compiler's builtins; until then the refused compile is this row's held
-/// behavior (docs/found/Q343.md).
+/// The held entry after Q418's routing merged, in both directions. The patched
+/// compiler declares `osSHA256` (slua-patch/ossl-builtins.txt 134, D167), so
+/// the script compiles where the review round of 9 December had it refused at
+/// compile, and the call meets the routing's placeholder: this row's os* half
+/// is still out, no entry is bound, and `register_ossl` answers every declared
+/// name with the pin's "Command not implemented" text and its return type's
+/// zero. The pin answers the call with the hex of SHA-256 over the UTF-8
+/// source (LSLSystemAPI.cs 12436-12439, "ungated upstream" at 12435), so
+/// nothing here claims parity and the recorded case stays pending. The refusal
+/// arm is the other direction: a compile refusal here means the declaration
+/// went back out, which is the state this test replaced, and
+/// [`ExecError::Compile`] names it apart from a run-time failure
+/// ([`ExecError::Engine`], Q294's split of the two phases). Binding
+/// `ossl.osSHA256` to the held body turns the say assertions red, and then
+/// this test becomes the replay of `os_sha256_abc` against the recorded bytes.
 #[test]
-fn an_os_sha256_script_is_refused_at_compile_until_the_ossl_routing() {
+fn an_os_sha256_script_compiles_and_meets_the_unbound_routing() {
     let source = "default{state_entry(){llSay(0, (string)(osSHA256(\"abc\")));}}";
     let mut worker = ScriptThread::start().unwrap();
-    match worker.run_script(source.as_bytes(), true) {
-        Ok((run, _)) => panic!(
-            "the refused osSHA256 script ran: channel {}, message {:?}",
-            run.channel,
-            String::from_utf8_lossy(&run.message)
+    let run = match worker.run_script_says(source.as_bytes(), true) {
+        Ok(run) => run,
+        Err(ExecError::Compile(message)) => panic!(
+            "the declared osSHA256 script was refused at compile, so the declaration is out \
+             again: {message}"
         ),
-        Err(ExecError::Compile(message)) => {
-            assert!(
-                message.contains("osSHA256") && message.contains("undeclared"),
-                "the refusal is not the engine's undeclared diagnostic: {message}"
-            );
-        }
-        Err(other) => panic!("the refusal is not the engine's compile refusal: {other:?}"),
-    }
+        Err(other) => panic!("the declared osSHA256 script failed another way: {other:?}"),
+    };
+    assert_eq!(
+        run.fault,
+        None,
+        "the script faulted rather than meeting the placeholder"
+    );
+    assert_eq!(
+        run.says.len(),
+        2,
+        "the run's chat is not the placeholder's shout and the case's own say: {:?}",
+        run.says
+    );
+    assert_eq!(
+        run.says[0].channel, DEBUG_CHANNEL,
+        "the placeholder did not shout on DEBUG_CHANNEL"
+    );
+    assert_eq!(
+        run.says[0].message,
+        format!("Script error: Command not implemented: {PENDING_FUNCTION}").into_bytes(),
+        "the shout is not the routing's own text for the held name"
+    );
+    assert_eq!(run.says[1].channel, 0, "the case's own say was not on channel 0");
+    assert!(
+        run.says[1].message.is_empty(),
+        "the placeholder answered a value for the held name: {:?}",
+        String::from_utf8_lossy(&run.says[1].message)
+    );
+    // The recording's own answer for the case, which the hold keeps out.
+    let recording = hash_recording();
+    let pending = recording
+        .cases
+        .iter()
+        .find(|case| case.name == PENDING[0])
+        .unwrap_or_else(|| panic!("the fixture records no {} case", PENDING[0]));
+    assert!(
+        !run.says.iter().any(|say| say.message == pending.say),
+        "the held {PENDING_FUNCTION} answered the recording's value {}, so the entry is \
+         bound again",
+        pending.value()
+    );
     worker.stop().unwrap();
 }
 
@@ -547,9 +588,9 @@ fn a_scheduled_script_sees_the_phlox_hash_values() {
 /// finished start is, and nothing killed inside the settle window — the pin
 /// shouts and keeps running (LSLSystemAPI.cs 658-662). The two nonce cases
 /// are not in the script; the SLua test above carries their recorded values,
-/// and the one pending `osSHA256` case is held out with them until the
-/// `ossl` routing lands (its declaration is out, so the script would not
-/// compile with it).
+/// and the one pending `osSHA256` case is held out with them: Q418's patched
+/// builtins declare the name, so the script would compile with it and meet
+/// the routing's placeholder instead of the recorded hex.
 #[test]
 fn a_region_start_sees_the_phlox_hash_values() {
     let recording = hash_recording();
