@@ -41,6 +41,23 @@
 //! falls through to `[DatabaseService]`. `AllowllHTTPRequestIn` is read from
 //! `[Network]` and then from the section, as `ServiceAuth.Create` does.
 //!
+//! `AuthType` is read the same way, and `TrustedGridAuthentication` is accepted
+//! rather than refused, because at the pin it refuses nobody on this route: the
+//! authenticator it installs turns a request away only when a
+//! `GridTrustContext` of tier Blocked is published for it
+//! (`TrustedGridAuthentication.cs` 89-102), and the only publisher is
+//! `TrustedHypergridHooks.Classify`, called from the two gatekeeper XML-RPC
+//! handlers and from nowhere else (`HypergridHandlers.cs` 117, 151), so
+//! `GridTrustContext.Current` is null on `POST /xinventory` and the pin serves
+//! every request under the value (`ServiceAuth.cs` 49-62). Refusing it would
+//! refuse a configuration the pin serves, and adding a check of our own would
+//! add one the pin does not have. `BasicHttpAuthentication`, which asks for
+//! credentials this route has no way to check, and any other value still refuse
+//! to start. `fixtures/inventory/service.json` records what the pin answers
+//! under the value in both sections, and `tests/inventory_service.rs` compares
+//! it; a pin move that publishes a trust context on an HTTP transport must
+//! revisit this, which `docs/found/Q28d.md` names.
+//!
 //! The pin loads its storage plugin from the provider's assembly path; the
 //! Q28a store speaks SQLite only, so this opens SQLite and refuses the other
 //! two backends rather than guessing at their dialects. MySQL and PostgreSQL
@@ -86,6 +103,9 @@ impl InventoryHttp {
             ));
         }
         let auth = auth_type(config);
+        // This value is accepted and adds no check, because the authenticator
+        // the pin installs for it refuses nobody on this route; the module doc
+        // names the lines and the recorded answers.
         if auth != "None" && auth != "TrustedGridAuthentication" {
             return Err(InventoryError::Message(format!(
                 "AuthType {auth} is not implemented"

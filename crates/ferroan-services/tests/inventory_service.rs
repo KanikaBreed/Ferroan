@@ -681,6 +681,155 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
     dir.assert_removed();
 }
 
+/// `AuthType = TrustedGridAuthentication`, the value `ServiceAuth.Create` adds
+/// to the compound (`ServiceAuth.cs` 49-62). The pin serves every request under
+/// it, so `inventory/open.rs` accepts the value instead of refusing a
+/// configuration the pin serves: the authenticator refuses only a
+/// `GridTrustContext` whose tier is Blocked and answers OK otherwise
+/// (`TrustedGridAuthentication.cs` 89-102), and the only publisher of a context
+/// is `GridTrustContext.Enter` reached through `TrustedHypergridHooks.Classify`
+/// (`GridTrustContext.cs` 97-100), which is called only from the two gatekeeper
+/// XML-RPC handlers (`HypergridHandlers.cs` 117, 151) and from nowhere else, so
+/// `GridTrustContext.Current` is null on `POST /xinventory`. The compound still
+/// holds `DisallowLlHttpRequest` while `AllowllHTTPRequestIn` is false, so the
+/// shard header is refused as ever.
+///
+/// The expected answers are the pin's, not this test's: `trusted_grid_auth`
+/// records what the oracle's handler — built by the pin's own `ServiceAuth.Create`
+/// from a config source carrying the value in one section at a time — answered
+/// for each body the record names, under both sections the pin reads and this
+/// open walks in the same order. The seeded case is Agent A's root, the row the
+/// fixture's own seed step writes; this test writes it the same way and compares
+/// the pin's document with Ferroan's read of it, so a Ferroan seed or reader that
+/// differed goes red rather than matching itself. Two of the record's answers are
+/// also the fixture's own steps for the same bodies, recorded under the default
+/// `AuthType` of None — the seeded root's document and the shard refusal — which
+/// is the pin answering the same twice, once per configuration.
+#[tokio::test]
+async fn a_trusted_grid_auth_type_is_served_as_the_pin_serves_it() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-inventory-trusted-grid");
+    let path = dir.path().join("XInventoryStore.db");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/db/sqlite/XInventoryStore.db");
+    std::fs::copy(&source, &path).unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let recorded = fixture();
+    let record = &recorded["trusted_grid_auth"];
+    assert_eq!(
+        record["authType"].as_str().expect("the recorded value"),
+        "TrustedGridAuthentication",
+        "the record is the value this open accepts"
+    );
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    let principal = record["principal"]
+        .as_str()
+        .expect("the recorded principal");
+    let root = record["root"].as_str().expect("the recorded root");
+    // The row the record reads, written the way the fixture's seed step writes
+    // it: the same six columns and the same values.
+    seed_folder(&pool, root, "My Inventory", 8, 1, principal).await;
+    let cases = record["cases"].as_array().expect("the recorded cases");
+    assert_eq!(cases.len(), 6, "two sections, three requests each");
+
+    // The record's seeded answers are the fixture's own steps for the same
+    // bodies, which ran under the default `AuthType` of None.
+    let steps = recorded["steps"].as_array().expect("steps");
+    for (label, want_shard) in [
+        ("the seeded root, headerless", false),
+        ("the seeded root, with the shard header", true),
+    ] {
+        let case = cases
+            .iter()
+            .find(|case| case["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("the record has no {label}"));
+        let step = steps
+            .iter()
+            .find(|step| {
+                step["kind"].as_str() == Some("post")
+                    && step["body"] == case["body"]
+                    && step["shard"].as_bool() == Some(want_shard)
+            })
+            .unwrap_or_else(|| panic!("the fixture has no step for the recorded {label} body"));
+        assert_eq!(
+            step["status"], case["status"],
+            "{label}: the pin answered the status under the value and under None alike"
+        );
+        assert_eq!(
+            step["contentType"], case["contentType"],
+            "{label}: the pin answered the content type under both"
+        );
+        assert_eq!(
+            step["reply"], case["reply"],
+            "{label}: the pin answered the same bytes under the value as under None"
+        );
+    }
+
+    let mut services = Vec::new();
+    for section in ["InventoryService", "Network"] {
+        let mut cfg = config(&connection);
+        cfg.set(section, "AuthType", "TrustedGridAuthentication");
+        services.push((section, InventoryHttp::open(&cfg).await.unwrap()));
+    }
+    for case in cases {
+        let label = case["label"].as_str().expect("label");
+        let section = case["section"].as_str().expect("the recorded section");
+        let (_, http) = services
+            .iter()
+            .find(|(name, _)| *name == section)
+            .unwrap_or_else(|| {
+                panic!("{label}: no service was opened for the recorded section {section}")
+            });
+        let shard = case["shard"].as_bool().expect("shard");
+        let body_text = case["body"].as_str().expect("body");
+        let mut request = Request::post("/xinventory")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if shard {
+            request = request.header("X-SecondLife-Shard", "fixture");
+        }
+        let response = http
+            .clone()
+            .into_router()
+            .oneshot(request.body(Body::from(body_text.to_owned())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16() as u64,
+            case["status"].as_u64().expect("status"),
+            "{label} under {section}: the pin answered the status the record names"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            case["contentType"].as_str().expect("contentType"),
+            "{label} under {section}: the pin answered the content type the record names"
+        );
+        let reply = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply,
+            unhex(case["reply"].as_str().expect("reply")),
+            "{label} under {section}: the reply is the pin's recorded bytes"
+        );
+        if label == "the seeded root, headerless" {
+            let text = String::from_utf8_lossy(&reply);
+            assert_ne!(
+                reply,
+                ferroan_services::inventory::FAILURE_XML,
+                "{label} under {section}: the served root is a document, not the Failure"
+            );
+            assert!(
+                text.contains(root) && text.contains("My Inventory"),
+                "{label} under {section}: the document is the seeded root, got {text}"
+            );
+        }
+    }
+    pool.close().await;
+    for (_, http) in &services {
+        http.closer().close().await;
+    }
+    dir.assert_removed();
+}
+
 /// The open refusals, each a configuration that is not the inventory service
 /// the pin serves. They are refused before the pool opens, so no database file
 /// is touched; a refusal that did not fire would reach `Pool::open` on the

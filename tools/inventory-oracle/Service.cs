@@ -206,6 +206,103 @@ static class InventoryServiceCases
             };
         }
 
+        /// The answers with `AuthType = TrustedGridAuthentication`, recorded
+        /// apart from the steps because every step runs under the default
+        /// `AuthType` of None, and apart from `shard_allowed` because that
+        /// record varies the other key.
+        ///
+        /// `ServiceAuth.Create` adds `TrustedGridAuthentication` for that value
+        /// (`ServiceAuth.cs` 49-62), and on this transport nothing can make it
+        /// refuse a request: its `Authenticate` refuses only a `GridTrustContext`
+        /// whose tier is Blocked and answers OK otherwise
+        /// (`TrustedGridAuthentication.cs` 89-102), the only publisher of a
+        /// context is `GridTrustContext.Enter` reached through
+        /// `TrustedHypergridHooks.Classify` (`GridTrustContext.cs` 97-100,
+        /// `TrustedHypergridHooks.cs` 120-122), and `Classify` is called only
+        /// from the two gatekeeper XML-RPC handlers (`HypergridHandlers.cs` 117,
+        /// 151) and from nowhere else, so `GridTrustContext.Current` is null on
+        /// `POST /xinventory` and the authenticator returns true. The pin
+        /// therefore serves every request under the value, which is what
+        /// `inventory/open.rs` means when it accepts rather than refuses, and
+        /// the compound still holds `DisallowLlHttpRequest` while
+        /// `AllowllHTTPRequestIn` is false, so the shard header is refused as
+        /// ever (`DisallowLlHttpRequest.cs` 46-58).
+        ///
+        /// The auth is built from a config source carrying the two sections
+        /// `ServiceAuth.Create` reads and no other, one section per case,
+        /// because that is all it reads (`ServiceAuth.cs` 43-49); the service,
+        /// the connection string and the handler are the steps' own, the handler
+        /// replaced on the running server as `AllowedShard` replaces it.
+        ///
+        /// Every case reads and the record writes nothing. The seeded one is
+        /// Agent A's root, the row the seed step "seed folder My Inventory"
+        /// wrote, which no step's answer depends on and which is still there:
+        /// the reads leave both tables as they found them, which the final
+        /// snapshot says. A write of its own is not possible here however
+        /// tidy: the pin's SQLite handler opens one static connection and never
+        /// disposes a reader (`SQLiteGenericTableHandler.cs` 175, its
+        /// `CloseCommand` commented out at 228), so once a step has read, a
+        /// second connection writing to the file is refused with "database is
+        /// locked". The replay seeds the same row itself and compares.
+        JsonObject TrustedGridAuth()
+        {
+            const string authType = "TrustedGridAuthentication";
+            string rootBody = "METHOD=GETROOTFOLDER&PRINCIPAL=" + AgentA;
+            var cases = new List<JsonObject>();
+            foreach (string section in new[] { "InventoryService", "Network" })
+            {
+                var authConfig = new IniConfigSource();
+                IConfig network = authConfig.AddConfig("Network");
+                IConfig serviceSection = authConfig.AddConfig("InventoryService");
+                (section == "Network" ? network : serviceSection).Set("AuthType", authType);
+                server.RemoveStreamHandler("POST", "/xinventory");
+                server.AddStreamHandler(
+                    new XInventoryConnectorPostHandler(
+                        service,
+                        ServiceAuth.Create(authConfig, "InventoryService"),
+                        new OpenSim.Server.Handlers.Base.ControlPlaneAccess(config)));
+                cases.Add(Recorded(section, "the seeded root, headerless", rootBody, false));
+                cases.Add(Recorded(section, "the seeded root, with the shard header", rootBody, true));
+                cases.Add(Recorded(
+                    section,
+                    "a principal that is not UUID text",
+                    "METHOD=GETROOTFOLDER&PRINCIPAL=not-a-uuid",
+                    false));
+            }
+            return new JsonObject
+            {
+                ["authType"] = authType,
+                ["principal"] = AgentA,
+                ["root"] = RootA,
+                ["cases"] = new JsonArray(cases.ToArray()),
+            };
+        }
+
+        /// One recorded answer, the same fields a step's post carries and the
+        /// section the value was set under beside them. It is not a step: the
+        /// step list stays the suite's, and the record's cases run after it.
+        JsonObject Recorded(string section, string label, string body, bool shard)
+        {
+            using var request =
+                new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:" + port + "/xinventory");
+            request.Content = new StringContent(
+                body, Encoding.UTF8, "application/x-www-form-urlencoded");
+            if (shard)
+                request.Headers.TryAddWithoutValidation("X-SecondLife-Shard", "fixture");
+            using var response = client.Send(request);
+            byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            return new JsonObject
+            {
+                ["section"] = section,
+                ["label"] = label,
+                ["body"] = body,
+                ["shard"] = shard,
+                ["status"] = (int)response.StatusCode,
+                ["contentType"] = response.Content.Headers.ContentType?.ToString() ?? "",
+                ["reply"] = Convert.ToHexStringLower(reply),
+            };
+        }
+
         // The rows this fixture owns are removed before the first step, and the
         // removal is recorded as a step, so a replay clears the same ids.
         foreach (string agent in Agents)
@@ -221,13 +318,18 @@ static class InventoryServiceCases
 
         server.Start(false, false);
         JsonObject shardAllowed;
+        JsonObject trustedGridAuth;
         try
         {
             Steps(Post, Sql);
-            // Last, after every step and before the stop: the flag is set on
-            // the config the steps' handler was built from, and the handler is
-            // replaced rather than a second server started.
+            // The two records run after every step and before the stop: the
+            // flag is set on the config the steps' handler was built from, and
+            // the handler is replaced rather than a second server started. The
+            // trusted-grid record runs last of the two, from its own config
+            // source, so the flag the first record left in `[Network]` cannot
+            // reach the auth it builds.
             shardAllowed = AllowedShard();
+            trustedGridAuth = TrustedGridAuth();
         }
         finally
         {
@@ -243,6 +345,7 @@ static class InventoryServiceCases
                 suite = "inventory",
                 steps,
                 shard_allowed = shardAllowed,
+                trusted_grid_auth = trustedGridAuth,
                 rows,
             },
             new JsonSerializerOptions { WriteIndented = true }).ReplaceLineEndings("\n") + "\n";
