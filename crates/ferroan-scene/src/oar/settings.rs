@@ -1890,13 +1890,21 @@ mod tests {
             )),
         ));
         let parsed = no_estate(&body).unwrap();
-        assert_eq!(parsed.settings.terrain_start_heights[0], MIN_TERRAIN);
-        assert_eq!(parsed.settings.terrain_height_ranges[3], MAX_TERRAIN);
-        assert_eq!(parsed.settings.water_height, MAX_WATER);
-        assert_eq!(parsed.settings.terrain_raise_limit, RAISE_MAX);
+        // The bounds are written out rather than read from the constants this
+        // file defines. An expectation taken from the implementation moves with
+        // it: with `MIN_TERRAIN` at -101.0 the assertion below stayed green.
+        // These are the pin's own numbers at Pin10 `7dbaf74d` -- `Constants.cs`
+        // 60, 61 and 63 for the terrain and water bounds, which the eight
+        // elevation setters and the water setter reach at `RegionSettings.cs`
+        // 290-346, and the two literals in the raise and lower limit setters at
+        // `RegionSettings.cs` 353 and 360.
+        assert_eq!(parsed.settings.terrain_start_heights[0], -100.0);
+        assert_eq!(parsed.settings.terrain_height_ranges[3], 4000.0);
+        assert_eq!(parsed.settings.water_height, 8000.0);
+        assert_eq!(parsed.settings.terrain_raise_limit, 200.0);
         // A value below the minimum takes the minimum: the clamp's comparison
         // ranks NaN above every value, and a too-low finite value below them.
-        assert_eq!(parsed.settings.terrain_lower_limit, LOWER_MIN);
+        assert_eq!(parsed.settings.terrain_lower_limit, -200.0);
     }
 
     #[test]
