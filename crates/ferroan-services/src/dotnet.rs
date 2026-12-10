@@ -111,10 +111,14 @@ pub fn universal_user_identifier(raw: &str) -> Option<Uuid> {
 /// The whitespace .NET 10's integer parsers allow: U+0009 through U+000D and
 /// U+0020, and nothing else. `char::is_whitespace` counts U+0085, U+00A0,
 /// U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000,
-/// U+200B and U+FEFF too, and the parsers refuse all of them: probed on the
-/// .NET 10 the pin ships, `int.TryParse` and `uint.TryParse` answer false and
-/// `Convert.ToInt32` throws `FormatException` for each, leading or trailing.
-/// The fixtures record the non-breaking space spellings the handlers reach.
+/// but not U+200B or U+FEFF, and `parse_bool`'s tests pin the refusal of
+/// those two. The parsers refuse every whitespace character outside the six:
+/// probed on the .NET 10 the pin ships, `int.TryParse` and `uint.TryParse`
+/// answer false and `Convert.ToInt32` throws `FormatException`, leading or
+/// trailing; the round-8 probe records the same refusal for U+200B and U+FEFF
+/// from `Int32.Parse`, `UInt32.Parse`, `UInt64.Parse`, `Byte.Parse` and
+/// `UInt64.TryParse`. The fixtures record the non-breaking space spellings
+/// the handlers reach.
 fn is_dotnet_integer_ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ')
 }
