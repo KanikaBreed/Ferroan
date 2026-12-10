@@ -4768,6 +4768,18 @@ mod link_runtime_tests {
         }
     }
 
+    /// A commit member carrying live edits to the admitted part: what a frame
+    /// commit holds once an update has landed on the part (Q71).
+    fn live_member(
+        scene: &StoredScene,
+        local_id: u32,
+        edit: impl FnOnce(&mut ObjectPart),
+    ) -> LinkMember {
+        let mut live = member(scene, local_id);
+        edit(&mut live.part);
+        live
+    }
+
     #[test]
     fn a_committed_linkset_shadows_its_admitted_groups() {
         let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
@@ -4921,5 +4933,56 @@ mod link_runtime_tests {
         assert_eq!(live.children.len(), 1);
         assert_eq!(live.children[0].local_id, child_id);
         assert_eq!(scene.live_prim_count(), 2);
+    }
+
+    /// A committed runtime member or solo answers the speaker lookup with its
+    /// live state — the root-turned position against the live root, the live
+    /// name and the live owner — not the stale admitted part (Q71).
+    #[test]
+    fn a_speaker_reads_the_committed_runtime_state() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // Live values differ from the admitted blanks at every field the
+        // tuple reads. The member's own group position is a value its answer
+        // must never use: the member resolves against the linkset root.
+        let live_root = live_member(&scene, root_id, |part| {
+            part.group_position = [70.0, 70.0, 42.0];
+            // 180° about z turns the member's [1, 0, 0] offset to [-1, 0, 0]
+            // exactly in f32.
+            part.rotation = [0.0, 0.0, 1.0, 0.0];
+            part.name = "live root".to_owned();
+            part.owner_id = Uuid::from_u128(77);
+        });
+        let live_child = live_member(&scene, child_id, |part| {
+            part.group_position = [900.0, 900.0, 900.0];
+            part.offset = [1.0, 0.0, 0.0];
+            part.name = "live child".to_owned();
+            part.owner_id = Uuid::from_u128(88);
+        });
+        let live_solo = live_member(&scene, solo_id, |part| {
+            part.group_position = [80.0, 80.0, 43.0];
+            part.name = "live solo".to_owned();
+            part.owner_id = Uuid::from_u128(99);
+        });
+        assert!(scene.commit_link(vec![live_root, live_child], (Uuid::nil(), None)));
+        assert!(scene.commit_solo(live_solo, (Uuid::nil(), None)));
+
+        // The member: the live root's group position plus the root-turned
+        // offset — never its own [900, 900, 900], never the unturned
+        // [71, 70, 42], and the live name and owner.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(2)).expect("child speaker");
+        assert_eq!(position, [69.0, 70.0, 42.0]);
+        assert_eq!(name, "live child");
+        assert_eq!(owner, Uuid::from_u128(88));
+        // The root: its own live group position, name and owner.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(1)).expect("root speaker");
+        assert_eq!(position, [70.0, 70.0, 42.0]);
+        assert_eq!(name, "live root");
+        assert_eq!(owner, Uuid::from_u128(77));
+        // The solo: its own live values, where the admitted part is blank.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(3)).expect("solo speaker");
+        assert_eq!(position, [80.0, 80.0, 43.0]);
+        assert_eq!(name, "live solo");
+        assert_eq!(owner, Uuid::from_u128(99));
     }
 }
