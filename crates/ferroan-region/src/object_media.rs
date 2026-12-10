@@ -216,11 +216,24 @@ impl ObjectMedia {
     }
 }
 
+/// 301–314: a face below the side count whose texture carries no `MediaFlags`
+/// reads as null. A face at or above the bound keeps its entry whatever its
+/// flags say, because the pin's nulling loop stops at `nentries` but its array
+/// does not.
+///
+/// The reply and the floor below classify through this one predicate, so the two
+/// cannot drift. A floor that counted a face the reply nulls as a map would
+/// overstate the body and refuse a reply the cap would have accepted, which is
+/// the failure `the_floor_never_exceeds_a_recorded_reply` is there to catch.
+fn face_is_nulled(face: usize, limit: usize, flags: &[bool]) -> bool {
+    face < limit && !flags.get(face).copied().unwrap_or(false)
+}
+
 /// A lower bound on the serialised face list, so a stored list too long to fit
 /// is refused before any of it is copied into LLSD and serialised. The bound
-/// counts the leaves the filter will produce — a face below the side count with
-/// no `MediaFlags` becomes `<undef />` (307–314), the rest a map — and the text
-/// those maps carry, which the reply writes out and XML escaping only lengthens.
+/// counts the leaves the filter will produce — a face `face_is_nulled` calls
+/// null becomes `<undef />`, the rest a map — and the text those maps carry,
+/// which the reply writes out and XML escaping only lengthens.
 ///
 /// It never exceeds the body, so it refuses nothing the cap would have accepted:
 /// `the_floor_never_exceeds_a_recorded_reply` measures it against every recorded
@@ -236,7 +249,7 @@ fn face_list_floor(facts: &MediaFacts) -> usize {
     let mut nulls = 0usize;
     let mut text = 0usize;
     for (face, entry) in entries.iter().enumerate() {
-        if face < limit && !facts.flags.get(face).copied().unwrap_or(false) {
+        if face_is_nulled(face, limit, &facts.flags) {
             nulls += 1;
             continue;
         }
@@ -260,10 +273,8 @@ fn response(prim: uuid::Uuid, facts: &MediaFacts) -> Llsd {
             .iter()
             .enumerate()
             .map(|(face, entry)| {
-                // 307–314: a face below the bound with no `MediaFlags` reads as
-                // null. A face at or above the bound keeps its entry, because
-                // the pin's loop stops at `nentries` but its array does not.
-                if face < limit && !facts.flags.get(face).copied().unwrap_or(false) {
+                // 307–314, through the same predicate the floor counts with.
+                if face_is_nulled(face, limit, &facts.flags) {
                     Llsd::Undef
                 } else {
                     Llsd::Map(media_face_osd(entry))
