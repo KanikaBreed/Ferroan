@@ -8327,6 +8327,103 @@ mod tests {
         assert!(scene.objects.clear_physics_refusal(root).is_none());
     }
 
+    /// P3.61 (Q181), the re-enable leg: an owner who toggles physics back on
+    /// a refused group is told again, and the group is refused again. C#
+    /// re-tells on every flip — `UpdateFlags` clears the told mark at the
+    /// start of the operation (`SceneObjectGroup.cs` 5311–5322 with
+    /// 3495–3503), the engine's `IsPhysical` setter re-checks
+    /// (`JoltPrim.cs` 2242–2260), and the `!UsesPhysics` guard passes because
+    /// the flip made the group physical first (3462–3465); the recorded
+    /// llsetstatus case is this same flip refusing. The told mark has no
+    /// Ferroan state and none is needed here: its only consumer is the
+    /// generic cancel alert in `SceneGraph.UpdatePrimFlags` (`SceneGraph.cs`
+    /// 1792, `TakePhysicsTooComplexTold` 3484–3491), which D147 left
+    /// unported. Ferroan matches through the same three legs: the flag edit
+    /// stamps the root physics-dirty, the sync re-places the part physical so
+    /// the worker's not-physical gate lifts, and the frame's guard passes
+    /// again.
+    #[test]
+    fn an_explicit_toggle_on_a_refused_group_alerts_again_and_leaves_it_static() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let owner = Uuid::from_u128(0x6180);
+        let mut refused = hollow_group(0x6182, owner, [126.0, 128.0, 40.0]);
+        refused.parts[0].flags |= 1; // PrimFlags.Physics
+        // `CanEditObject` reads the owner's modify bit, and a blank part
+        // carries no masks at all: a rezzed object's owner holds them, as
+        // the permission tests' parts do (the same pair they set).
+        refused.parts[0].owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        refused.parts[0].base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        let mut scene = object_scene(
+            vec![refused],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let feed = open_stored_viewer(&mut scene, owner);
+        // The owner's presence: `CanEditObject` refuses an edit with no
+        // presence at all, before the owner rule runs.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Pose {
+                agent: owner,
+                pose: pose_at([126.0, 128.0, 42.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        // The first crossing, carried out as the test above has it.
+        sync_prim_bodies(&physics, &mut scene, true);
+        hand_to_physics(&physics, &mut scene);
+        assert_eq!(
+            agent_alert_texts(&feed),
+            ["Object was too complex to be made physical: (4 of 3 convex hulls)"]
+        );
+        let refused_root = root_of_uuid(&scene, 0x6182);
+        assert_eq!(physics_flag(&scene, refused_root), 0);
+        // The owner toggles physics back on through the real flag path.
+        scene.apply_flag_packet(
+            owner,
+            &crate::PrimFlagEdit::Flags {
+                local_id: refused_root,
+                use_physics: true,
+                temporary: false,
+                phantom: false,
+                extra: None,
+            },
+        );
+        assert_eq!(physics_flag(&scene, refused_root), 1);
+        hand_to_physics(&physics, &mut scene);
+        // C# tells again on the re-enable: the engine re-raises from the
+        // `IsPhysical` setter and the guard passes, so the second alert
+        // carries the same detail and the group is static again.
+        assert_eq!(
+            agent_alert_texts(&feed),
+            ["Object was too complex to be made physical: (4 of 3 convex hulls)"]
+        );
+        assert_eq!(physics_flag(&scene, refused_root), 0);
+        let after = physics.scene_prim_state(refused_root).unwrap().unwrap();
+        assert_eq!(
+            after.body_mass, 0.0,
+            "the group came back physical: {after:?}"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
