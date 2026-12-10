@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, header};
@@ -1367,6 +1368,128 @@ async fn a_cycle_deleted_with_only_if_trash_false_is_bounded_by_the_purge_depth(
     dir.assert_removed();
 }
 
+/// The duplicate-system-folder warning's text, captured. The fixture's duplicate
+/// step records the pin's answer and rows for it and the run log carries the
+/// pin's warning line, but a fixture cannot carry a log line — and without a
+/// test of its own, a port that dropped the warning, warned on the Outfit pair
+/// or named the wrong enum would still pass every test. This drives
+/// `CREATEUSERINVENTORY` through the real POST path for an agent whose root
+/// carries two Object folders and two Outfit folders, and compares the captured
+/// warning against the pin's line as `docs/found/Q28e.md` quotes it: the count,
+/// the type rendered by name, the `id vN` pairs joined in the snapshot's order
+/// and the Outfit pair skipped. The capture is this test thread's default
+/// subscriber — `#[tokio::test]`'s current-thread runtime keeps the handler's
+/// `warn!` calls on it — and the store is `ferroan-scripting`'s
+/// `ossl_gate_oracle` warning-capture pattern.
+#[tokio::test]
+async fn the_duplicate_system_folder_warning_matches_the_pins_line() {
+    // Held as the replay is: the ensures grow the tree, and a bound crossed
+    // here would otherwise land between another test's before and re-read.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (http, pool, dir) = open().await;
+    let agent = "11111111-1111-4111-8111-111111111111";
+    let root = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb0001";
+    let obj_a = "cccccccc-cccc-4ccc-8ccc-cccccccc0001";
+    let obj_b = "cccccccc-cccc-4ccc-8ccc-cccccccc0002";
+    let out_a = "dddddddd-dddd-4ddd-8ddd-dddddddd0001";
+    let out_b = "dddddddd-dddd-4ddd-8ddd-dddddddd0002";
+    let zero = "00000000-0000-0000-0000-000000000000";
+    // The fixture's own lesson at a smaller scale: an id that is not
+    // 8-4-4-4-12 decodes through the store's TryParse-shaped uuid read to the
+    // nil identifier — the first run of this test rendered zeros where the pin
+    // renders ids, from a 37-character constant — so every seeded id is
+    // checked for shape before a row is written.
+    for id in [agent, root, obj_a, obj_b, out_a, out_b] {
+        let chars: Vec<char> = id.chars().collect();
+        assert_eq!(chars.len(), 36, "a seeded id is 36 characters");
+        for (index, ch) in chars.iter().enumerate() {
+            match index {
+                8 | 13 | 18 | 23 => assert_eq!(*ch, '-', "a seeded id dashes at 8, 13, 18 and 23"),
+                _ => assert!(ch.is_ascii_hexdigit(), "a seeded id is lowercase hex"),
+            }
+        }
+    }
+    for (id, kind, name, version, parent) in [
+        (root, 8, "My Inventory", 1, zero),
+        (obj_a, 6, "Objects A", 7, root),
+        (obj_b, 6, "Objects B", 3, root),
+        (out_a, 47, "Outfit A", 1, root),
+        (out_b, 47, "Outfit B", 1, root),
+    ] {
+        sqlx::query(
+            "insert into inventoryfolders (folderName, type, version, folderID, agentID, parentFolderID) values (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(name)
+        .bind(kind)
+        .bind(version)
+        .bind(id)
+        .bind(agent)
+        .bind(parent)
+        .execute(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap();
+    }
+    let store = WarnStore(Arc::new(Mutex::new(Vec::new())));
+    let _default = tracing::subscriber::set_default(store.clone());
+    let router = http.clone().into_router();
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=CREATEUSERINVENTORY&PRINCIPAL={agent}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        step_reply(
+            &fixture(),
+            "create inventory of I with a duplicate object folder"
+        ),
+        "the root is there, so the call answers false — the pin's recorded compact False for this handler, which is not the indented Failure document the switch's default gives"
+    );
+    drop(_default);
+    // Cloned out so the guard does not outlive this line: the row count below
+    // awaits, and clippy's await_holding_lock is right to refuse it.
+    let logged: Vec<String> = store.0.lock().expect("warn store").clone();
+    let mine: Vec<&String> = logged
+        .iter()
+        .filter(|message| message.starts_with("[XINVENTORY]: agent"))
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "exactly one warning, for the duplicated Object pair alone: {logged:?}"
+    );
+    assert_eq!(
+        mine[0],
+        &format!(
+            "[XINVENTORY]: agent {agent} has 2 folders of type Object directly under the inventory root ({obj_a} v7, {obj_b} v3); exactly one is expected. This is a data fault, not a fault of this login, and wants the folders merged by hand. Folders of the same type inside My Suitcase are expected and are not counted here."
+        ),
+        "the warning is the pin's line, word for word"
+    );
+    assert!(
+        !logged.iter().any(|message| message.contains("Outfit")),
+        "the Outfit pair is skipped, as the pin's grouping skip is"
+    );
+    let found =
+        sqlx::query("select count(*) as n from inventoryfolders where agentID = ? and type = 6")
+            .bind(agent)
+            .fetch_one(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap();
+    let count: i64 = found.get("n");
+    assert_eq!(count, 2, "the duplicated type got no new folder");
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
 /// `inventory.parent-walk` on the other side of the comparison: a chain whose
 /// walk reads exactly `MAX_PARENT_WALK` parents and then a missing one is served
 /// without reporting, where a check that refused at the bound rather than past
@@ -1634,4 +1757,49 @@ fn limit_hits(id: &str) -> u64 {
         .find_map(|line| line.strip_prefix(&prefix))
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0)
+}
+
+// ── Warning capture ───────────────────────────────────────────────────────────
+//
+// The same store `ferroan-scripting`'s `ossl_gate_oracle` uses to compare its
+// ported warnings against the pin's log lines: a subscriber that keeps the
+// WARN-level message field of every event it sees.
+
+#[derive(Clone)]
+struct WarnStore(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for WarnStore {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = String::new();
+        event.record(&mut Message(&mut message));
+        if let Ok(mut guard) = self.0.lock() {
+            guard.push(message);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+struct Message<'a>(&'a mut String);
+
+impl tracing::field::Visit for Message<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.push_str(&format!("{value:?}"));
+        }
+    }
 }
