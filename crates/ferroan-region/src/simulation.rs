@@ -2764,7 +2764,9 @@ fn osd_string(value: &Value) -> Option<String> {
 /// 198–217). A missing or non-array value is empty. An entry that is not a
 /// map is skipped. An entry without a handle, or whose handle does not
 /// parse, is skipped and is not stored as handle 0. A number is read as
-/// `AsString` before that parse. The first handle wins. A handle with no
+/// `AsString` before that parse, where `child_seeds` above reads a handle and
+/// a seed only as a JSON string and skips a number; the difference is recorded
+/// in `docs/found/Q585.md`. The first handle wins. A handle with no
 /// seed, or a seed that is not a string or a number, is stored with an empty
 /// seed. An empty result does not clear known regions; the caller replaces
 /// only when this is nonempty.
@@ -6343,32 +6345,38 @@ mod tests {
                 (0, "no handle".to_string())
             ]
         );
-        // The divergence, named and not pinned as semantics. The pin reads the
-        // handle with `OSD.AsString()` in both readers (`AgentCircuitData.cs`
+        // The divergence, named and deliberately not asserted. The pin reads
+        // the handle with `OSD.AsString()` in both readers (`AgentCircuitData.cs`
         // 288 and `ChildAgentDataUpdate.cs` 207 at Pin10), and the seed the
         // same way at `AgentCircuitData.cs` 295, so it accepts
         // `{"handle": 7, "seed": 15}` and stores `(7, "15")`.
-        // `agent_position_seeds` matches that through `osd_string`; `child_seeds`
-        // reads `Value::as_str` and skips the entry. Which of the two the
-        // circuit unpack answers is another row's, and `docs/found/Q585.md`
-        // records it under "Divergences observed and not changed", with the
-        // three lines of the pin, for that row to find from here. So the
-        // assertion below states what Ferroan does and not what the pin does,
-        // and says which it is where it would fail.
+        // `agent_position_seeds` matches that through `osd_string` and the
+        // assertion below says so; `child_seeds` reads `Value::as_str` and
+        // skips the entry, and there the two readers of one field part. The
+        // parting is on main and not of this item: `child_seeds` has read
+        // `as_str` since the child-presence row Q80a, and `agent_position_seeds`
+        // arrived later with the AgentPosition row Q80b, which brought
+        // `osd_string` with it. Which of the two the circuit unpack answers is
+        // another row's, and `docs/found/Q585.md` records it under
+        // "Divergences observed and not changed", with the three lines of the
+        // pin, for that row to find from here.
+        //
+        // `child_seeds` gets no assertion on this input and the absence is the
+        // point. The only expected value available for it would be Ferroan's
+        // own, so an assertion would state what this code does and not what the
+        // pin does, and it would fail the day the divergence closed. The house
+        // style for a divergence is the other way round: name it where a reader
+        // will find it, and assert what the reference or a published bound
+        // fixes — here, `agent_position_seeds` alone. Closing the gap would
+        // also widen what a live inbound `CreateAgent` body is read into, which
+        // AGENTS.md section 1 makes a decision of its own and not a hardening
+        // row's.
         let mut numbers = Map::new();
         numbers.insert(
             "children_seeds".to_string(),
             json!([{"handle": 7, "seed": 15}]),
         );
         assert_eq!(agent_position_seeds(&numbers), vec![(7, "15".to_string())]);
-        assert!(
-            child_seeds(&numbers).is_empty(),
-            "child_seeds dropped the number handle and the number seed; this \
-             assertion pins the divergence docs/found/Q585.md records and the \
-             row that owns the circuit unpack owns, not the pin, which reads \
-             both through OSD.AsString() (AgentCircuitData.cs 288 and 295 at \
-             Pin10)"
-        );
         args.insert("children_seeds".to_string(), json!("not an array"));
         assert!(agent_position_seeds(&args).is_empty());
         assert!(agent_position_seeds(&Map::new()).is_empty());
