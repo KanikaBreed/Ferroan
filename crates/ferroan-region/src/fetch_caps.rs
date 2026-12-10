@@ -2738,9 +2738,12 @@ mod tests {
 /// fuzzed query and range strings, mutated with a fixed-seed PRNG: byte
 /// flips, inserts, deletes, truncations, span duplications and splices. The
 /// seed, the corpus and the iteration count are fixed, so the run replays
-/// identically. A failure prints the input as hex for replay. No network:
-/// the inventory and asset clients are absent, the asset service is never
-/// reached, and the uploader registry is local.
+/// identically. A failure prints the input as hex for replay. A local bake
+/// stands in for the asset service on the fixture UUID the query corpus
+/// addresses, so the asset exchanges reach the range slicer through the
+/// region cache, and the run asserts a 206 answer to prove the slicer ran.
+/// No network: the inventory and asset clients are absent, the asset
+/// service is never reached, and the uploader registry is local.
 #[cfg(test)]
 mod caps_fuzz {
     use super::*;
@@ -3150,6 +3153,25 @@ mod caps_fuzz {
         let agents: Vec<Uuid> = (1..=4u128)
             .map(|i| Uuid::from_u128(0x584_0000 + i))
             .collect();
+        // A local bake for the fixture UUID the query corpus addresses. The
+        // asset handler answers a region-cache hit before it asks the asset
+        // service (`RegionAssetConnectorModule.Get`), so the corpus's valid
+        // `texture_id` and `mesh_id` queries reach `slice_range` through
+        // the cache instead of stopping at the 503 a missing asset service
+        // returns, and the run stays network-free. The bytes are fuzz
+        // input, not a decoded expectation; only the range slicer's own
+        // structure is asserted below.
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id: Uuid::from_u128(0xba4e),
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body-0123456789-abcdef".to_vec(),
+        });
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -3163,6 +3185,7 @@ mod caps_fuzz {
         let registry =
             ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a local registry");
         caps.bind_uploader_routes(registry.uploader_routes());
+        caps.bind_local_assets(Arc::clone(&bakes));
         for agent in &agents {
             registry
                 .register_agent(&format!("/CAPS/{}/0000/", agent.simple()), *agent)
@@ -3175,6 +3198,9 @@ mod caps_fuzz {
         let seeds = corpus();
         let queries = query_corpus();
         let ranges = range_corpus();
+        // Answers that came back 206 Partial Content: the proof that
+        // `slice_range` ran, asserted at the end of the test.
+        let mut partial = 0usize;
 
         let ask = |agent: Uuid,
                    name: &'static str,
@@ -3231,6 +3257,7 @@ mod caps_fuzz {
             let corpus_registry =
                 ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a registry");
             corpus_caps.bind_uploader_routes(corpus_registry.uploader_routes());
+            corpus_caps.bind_local_assets(Arc::clone(&bakes));
             let agent = agents[0];
             corpus_registry
                 .register_agent(&format!("/CAPS/{}/0000/", agent.simple()), agent)
@@ -3254,25 +3281,49 @@ mod caps_fuzz {
                     );
                     let _ = answer;
                 }
-                // The asset handler also reads the query and the range.
-                for query in &queries {
-                    for range in [&ranges[0], &ranges[4], &ranges[7]] {
-                        let exchange = ask(
-                            agent,
-                            "GetTexture",
-                            "GET",
-                            query.clone(),
-                            range.clone().is_empty().then_some(range.clone()),
-                            "/texture".into(),
-                            Vec::new(),
+            }
+            // The asset handler also reads the query and the range: every
+            // query against the three selected ranges, once each. These
+            // exchanges carry an empty body and read no corpus document,
+            // so nesting them inside the document loop only repeated the
+            // same calls once per document.
+            for query in &queries {
+                for range in [&ranges[0], &ranges[4], &ranges[7]] {
+                    let exchange = ask(
+                        agent,
+                        "GetTexture",
+                        "GET",
+                        query.clone(),
+                        (!range.is_empty()).then_some(range.clone()),
+                        "/texture".into(),
+                        Vec::new(),
+                    );
+                    let answer = guarded_call(
+                        "corpus-query",
+                        "GetTexture",
+                        query.as_bytes(),
+                        worker_call(handle.clone(), &corpus_caps, exchange),
+                    );
+                    if answer.status == StatusCode::PARTIAL_CONTENT {
+                        partial += 1;
+                    }
+                    // The fixture query with a parseable range must reach
+                    // `slice_range`: the local bake answers it, so the
+                    // status is 206 and not the 503 a missing asset service
+                    // would return before the slicer. Of the three selected
+                    // ranges only `bytes=-5` parses into one here: the end
+                    // of 0 in `bytes=0-0` is the full-body rule
+                    // `ranges_follow_the_asset_handler` pins, and the huge
+                    // start in `bytes=99999999999999999999-` does not fit
+                    // an i32.
+                    if query == &queries[0] && *range == ranges[4] {
+                        assert_eq!(
+                            answer.status,
+                            StatusCode::PARTIAL_CONTENT,
+                            "texture_id for the fixture bake with bytes=-5 \
+                             must be served as partial content, not refused \
+                             before the range slicer"
                         );
-                        let answer = guarded_call(
-                            "corpus-query",
-                            "GetTexture",
-                            query.as_bytes(),
-                            worker_call(handle.clone(), &corpus_caps, exchange),
-                        );
-                        let _ = answer;
                     }
                 }
             }
@@ -3287,6 +3338,11 @@ mod caps_fuzz {
         // A refused pair (a full agent) is a covered refusal, not a skip.
         let mut rng = FuzzRng(FUZZ_SEED);
         let mut pending: Vec<(Uuid, String)> = Vec::new();
+        // The query and range strings the asset branch mutates, collected
+        // once before the loop: collecting them consumes no rng, so the
+        // seeded stream is unchanged by the hoist.
+        let query_seeds: Vec<Vec<u8>> = queries.iter().map(|q| q.as_bytes().to_vec()).collect();
+        let range_seeds: Vec<Vec<u8>> = ranges.iter().map(|r| r.as_bytes().to_vec()).collect();
         for index in 0..FUZZ_ITERS {
             let base = &seeds[rng.below(seeds.len())];
             let body = mutate(&mut rng, base, &seeds);
@@ -3309,12 +3365,10 @@ mod caps_fuzz {
                 }
             } else if rng.below(4) == 0 {
                 // An asset fetch with a mutated query and range.
-                let query_seeds: Vec<Vec<u8>> =
-                    queries.iter().map(|q| q.as_bytes().to_vec()).collect();
                 let pick = rng.below(query_seeds.len());
                 let query = mutate(&mut rng, &query_seeds[pick], &query_seeds);
-                let pick = rng.below(ranges.len());
-                let range = ranges[pick].clone();
+                let pick = rng.below(range_seeds.len());
+                let range = mutate(&mut rng, &range_seeds[pick], &range_seeds);
                 let method = if rng.next_u64() & 1 == 0 {
                     "GET"
                 } else {
@@ -3326,7 +3380,7 @@ mod caps_fuzz {
                     name,
                     method,
                     String::from_utf8_lossy(&query).into_owned(),
-                    Some(range),
+                    Some(String::from_utf8_lossy(&range).into_owned()),
                     "/texture".into(),
                     body,
                 )
@@ -3352,6 +3406,9 @@ mod caps_fuzz {
                 &body_for_label,
                 worker_call(handle.clone(), &caps, exchange),
             );
+            if answer.status == StatusCode::PARTIAL_CONTENT {
+                partial += 1;
+            }
             if offered_name == "NewFileAgentInventory"
                 && let Some(path) = offered_path(&answer)
             {
@@ -3363,5 +3420,14 @@ mod caps_fuzz {
                 }
             }
         }
+        // The run must actually reach the range slicer: at least one 206
+        // Partial Content across the corpus and the mutations. Before the
+        // fixture bake and the predicate fix this count was zero — every
+        // valid query stopped at the 503 a missing asset service returns.
+        assert!(
+            partial > 0,
+            "no asset fetch reached slice_range: zero 206 Partial Content \
+             answers in the whole run"
+        );
     }
 }
