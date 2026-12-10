@@ -45,11 +45,13 @@ extern "C" {
  * FERROAN_EXECUTOR_REGION_START_SLICES. */
 #define FERROAN_EXECUTOR_RAN_EVENTS 8
 
-/* Caps on a posted listen event's name and message bytes, the pin's chat
- * caps (SendChatMessage's 255-byte name destination, CapChatBytes' 1,024-byte
- * message). The Rust side refuses a longer event before the call and reports
- * it under script.chat-name / script.chat-bytes; the call refuses these caps
- * too as the boundary's own bound. Keep these equal to POST_NAME_BYTES and
+/* Caps on a posted listen event's name and message bytes. The pin's listen
+ * path bounds neither — PhloxListenManager's PostListenEvent passes both as
+ * strings — so these are Ferroan's own bounds on outside input, taking the
+ * pin's chat numbers: SendChatMessage's 255-byte name field and CapChatBytes'
+ * 1,024-byte message. The Rust side refuses a longer event before the call and
+ * reports it under script.chat-name / script.chat-bytes; the call refuses these
+ * caps too as the boundary's own bound. Keep these equal to POST_NAME_BYTES and
  * POST_MESSAGE_BYTES in src/events.rs. */
 #define FERROAN_EXECUTOR_POST_NAME_BYTES 255
 #define FERROAN_EXECUTOR_POST_MESSAGE_BYTES 1024

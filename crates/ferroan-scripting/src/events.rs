@@ -213,15 +213,30 @@ pub struct ListenPost {
     pub message: Vec<u8>,
 }
 
-/// The cap on a posted listen event's name bytes. The pin's chat pipeline
-/// writes a sender name with `osUTF8Getbytes` and a 255-byte destination
-/// (`SendChatMessage`, the same cap `script.chat-name` reports), and a listen
-/// event's name is that name.
+/// The cap on a posted listen event's name bytes. This is Ferroan's own bound
+/// on outside input, not a port: the pin bounds nothing on the listen path.
+/// `PhloxListenManager.DeliverChat` takes the speaker's name as a string
+/// (`PhloxListenManager.cs` 485) and `PostListenEvent` puts it in the event as
+/// `name ?? string.Empty` (751-769, the argument at 765), and that file carries
+/// no byte cap of any kind. The number is the pin's chat name field, which is
+/// the viewer's wire form of a name and not this event's argument:
+/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes it with
+/// `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends one
+/// byte of that on the terminator (`Util.cs` 2993, in the overload declared at
+/// 2991), so the field's own content is 254. Reusing 255 keeps one bound under
+/// the one id that reports both this route and that field (`script.chat-name`,
+/// the wire field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
+/// whose own `name_field` already cuts to `max_with_nul - 1`); a name the pin's
+/// listen path would pass whole is refused past 255 bytes here.
 pub const POST_NAME_BYTES: usize = 255;
 
-/// The cap on a posted listen event's message bytes. The pin caps one chat
-/// message at 1,024 bytes (`LSLSystemAPI.cs` `CapChatBytes`, the same cap
-/// `script.chat-bytes` reports), and a listen event's message is that message.
+/// The cap on a posted listen event's message bytes. As with the name, this is
+/// Ferroan's own bound and not the pin's: `PostListenEvent` passes the message
+/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767), and `CapChatBytes`
+/// is an outbound cap — `llSay` cuts the script's own message with it
+/// (`LSLSystemAPI.cs` 1541, the constant at 1563 and the cut at 1570) — not a
+/// cap on what a script hears. 1,024 is that number reused as an outside-input
+/// bound, the same value `script.chat-bytes` reports.
 pub const POST_MESSAGE_BYTES: usize = 1024;
 
 /// One event posted to a held session's queue: a fired timer's `TIMER`, or a
