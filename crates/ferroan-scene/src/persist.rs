@@ -1385,4 +1385,100 @@ mod tests {
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
     }
+
+    /// Q573: a `SetInertiaData` override survives a full backup cycle. The
+    /// set itself does not dirty the group (the pin's probe recorded
+    /// `HasGroupChanged` false for every case), so a legitimate edit drags
+    /// the value into the backup: the parsed one and the exact cell text the
+    /// pin's `ToXml2` recorded. The set addresses a child, and the backup
+    /// still carries it on the root's row, as the group-level C# method
+    /// stores it on `RootPart`. A negative-mass clear from the root nulls the
+    /// stored override; the writer then spells the column empty and the
+    /// reload reads it back as no value at all.
+    #[tokio::test]
+    async fn an_inertia_override_round_trips_and_a_clear_empties_the_column() {
+        let (dir, pool) = open_copy("inertia").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let scene = admit_loaded(groups);
+        let root = scene.groups[0].parts[0].local_id;
+        let child = scene.groups[0].parts[1].local_id;
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let le = |hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let le3 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+            ]
+        };
+        let le4 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+                le(array[3].as_str().unwrap()),
+            ]
+        };
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .unwrap();
+        let data = crate::PhysicsInertia {
+            mass: le(row["input"]["mass"].as_str().unwrap()),
+            center: le3(&row["input"]["center"]),
+            inertia: le3(&row["input"]["inertia"]),
+            rotation: le4(&row["input"]["aux"]),
+        };
+        // The set addresses a child: the group-level C# method stores on the
+        // root's row, so the backup has to carry it there.
+        assert!(scene.set_inertia_data(child, &data).is_some());
+        assert_eq!(scene.changed_ticks_for_test(root), 0, "the set does not dirty");
+        // A legitimate edit carries the override into the backup.
+        assert!(scene.set_text(root, None, Some("edited".to_owned())));
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let part = &stored[0].parts[0];
+        assert_eq!(part.phys_inertia, Some(data.clone()), "the parsed value");
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            row["store_cell"].as_str(),
+            "the cell text is the recorded ToXml2"
+        );
+        // A clear: negative mass nulls the stored override.
+        let cleared = crate::PhysicsInertia {
+            mass: -1.0,
+            ..data.clone()
+        };
+        assert!(scene.set_inertia_data(root, &cleared).is_some());
+        assert!(scene.set_text(root, None, Some("edited again".to_owned())));
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let part = &stored[0].parts[0];
+        assert_eq!(part.phys_inertia, None, "the cleared override");
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            Some(""),
+            "the writer spells a null column empty"
+        );
+    }
 }

@@ -746,6 +746,15 @@ enum Request {
         y: f32,
         reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
     },
+    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571)
+    /// over the worker's readouts for the group's parts. Tests only: Q530's
+    /// OSSL bodies are what call it in a region, as `SceneWaterHeight` waits
+    /// for the region's read-back. `None` is an unknown or hidden part.
+    #[cfg(test)]
+    GetInertiaData {
+        local_id: u32,
+        reply: oneshot::Sender<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
+    },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
     Remove {
@@ -1073,6 +1082,16 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<crate::PrimFlagEdit>,
     },
+    /// `SceneObjectGroup.SetInertiaData` for one part (`SceneObjectGroup.cs`
+    /// 6573–6590). The frame stores the override on the group's root and the
+    /// next hand-off forwards it to the worker, where the Jolt module's empty
+    /// virtual writes nothing. Tests only: Q530's OSSL bodies are what call
+    /// it in a region.
+    #[cfg(test)]
+    SetInertiaData {
+        local_id: u32,
+        data: crate::PhysicsInertia,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1161,6 +1180,12 @@ struct Scene {
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
     water_pending: Option<f32>,
+    /// Inertia overrides a `SetInertiaData` post stored that the worker has
+    /// not taken yet, as `(root, data)` pairs. The hand-off pushes them to
+    /// `Physics::set_inertia_data`, where the Jolt module's empty virtual
+    /// writes nothing. Q530's OSSL bodies feed this queue; until then only
+    /// tests post to it.
+    inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1529,6 +1554,7 @@ impl TerrainFrame {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
+            inertia_pending: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2591,6 +2617,42 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
+    /// for one part: the frame stores the override on the group's root and
+    /// the next hand-off forwards it to the worker, where the Jolt module's
+    /// empty virtual writes nothing — the body's mass, centre of mass and
+    /// inertia stay the ones it was created with. A negative mass clears the
+    /// stored override, as the C# method nulls it. Tests only: Q530's OSSL
+    /// bodies are what call it in a region.
+    #[cfg(test)]
+    pub(crate) fn set_inertia_data(
+        &self,
+        local_id: u32,
+        data: &crate::PhysicsInertia,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SetInertiaData {
+            local_id,
+            data: data.clone(),
+        })
+    }
+
+    /// `SceneObjectGroup.GetInertiaData` (6547–6571) over the worker's
+    /// readouts for the group's parts: a physical root's actor base data, a
+    /// non-physical part's computed data. `None` is an unknown or hidden
+    /// part. Tests only, as above.
+    #[cfg(test)]
+    pub(crate) fn get_inertia_data(
+        &self,
+        local_id: u32,
+    ) -> Result<
+        Pending<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
+        TerrainError,
+    > {
+        let (reply, answer) = pending();
+        self.request(Request::GetInertiaData { local_id, reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -2755,6 +2817,25 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
         Inbound::PrimPermissions { agent, edits } => scene.apply_permission_packet(agent, &edits),
+        #[cfg(test)]
+        Inbound::SetInertiaData { local_id, data } => {
+            // `SetInertiaData` writes the root's stored override and forwards
+            // the value to the worker's actor at the next hand-off. It does
+            // not dirty the group: the C# method leaves `HasGroupChanged`
+            // false (the probe in `fixtures/regionstore/inertia.json`), so
+            // the stored value reaches a backup only after another edit.
+            if let Some(root) = scene.objects.set_inertia_data(local_id, &data) {
+                scene.inertia_pending.push((
+                    root,
+                    ferroan_physics::InertiaData {
+                        mass: data.mass,
+                        center: data.center,
+                        inertia: data.inertia,
+                        rotation: data.rotation,
+                    },
+                ));
+            }
+        }
     }
 }
 
@@ -2851,6 +2932,12 @@ fn answer(
         #[cfg(test)]
         Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
             // The frame loop answers these with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        }
+        #[cfg(test)]
+        Request::GetInertiaData { reply, .. } => {
+            // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
         }
@@ -4104,6 +4191,20 @@ fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
     sync_prim_bodies(physics, scene, false);
     submit_camera_rays(physics, scene);
     submit_scene_water(physics, scene);
+    submit_inertia(physics, scene);
+}
+
+/// Push the inertia overrides a `SetInertiaData` post stored to the worker,
+/// as the group's `pa?.SetInertiaData` does (`SceneObjectGroup.cs` 6589). The
+/// Jolt module does not override the actor's empty virtual
+/// (`PhysicsActor.cs` 643–645), so the worker accepts each value and writes
+/// nothing; a refusal is logged, as the water push logs one.
+fn submit_inertia(physics: &Physics, scene: &mut Scene) {
+    for (local, data) in scene.inertia_pending.drain(..) {
+        if let Err(error) = physics.set_inertia_data(local, &data) {
+            log::error!("ferroan-scene: the inertia override did not reach the worker: {error}");
+        }
+    }
 }
 
 /// Push the water height a `WaterHeight` request stored to the worker, as
@@ -4319,6 +4420,10 @@ fn run(
             }
             Request::SceneTerrainHeight { x, y, reply } => {
                 let _ = reply.send(physics.scene_terrain_height_at(x, y));
+                continue;
+            }
+            Request::GetInertiaData { local_id, reply } => {
+                let _ = reply.send(scene.inertia_answer(&physics, local_id));
                 continue;
             }
             other => other,
@@ -5821,6 +5926,30 @@ impl Scene {
         self.objects.set_empty_region(!occupied);
     }
 
+    /// `GetInertiaData` end to end: the group's part locals, one worker read
+    /// for them, then the stored computation ([`StoredScene::inertia_data`]).
+    /// An unknown or hidden address is `Ok(None)` without asking the worker;
+    /// a worker that cannot answer is the error, which C# has no equivalent
+    /// of because its actors live in the scene's own process.
+    #[cfg(test)]
+    fn inertia_answer(
+        &self,
+        physics: &Physics,
+        local_id: u32,
+    ) -> Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError> {
+        let Some(locals) = self.objects.group_locals(local_id) else {
+            return Ok(None);
+        };
+        let read = physics.scene_prim_states(&locals)?;
+        let mut states = HashMap::new();
+        for (local, state) in locals.iter().zip(read) {
+            if let Some(state) = state {
+                states.insert(*local, state);
+            }
+        }
+        Ok(self.objects.inertia_data(local_id, &states))
+    }
+
     /// `PeriodicBackup && Frame % m_update_backup == 0`, then `Backup(false)`.
     fn maybe_backup(&mut self, frames: u64) {
         if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
@@ -6681,6 +6810,7 @@ mod tests {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
+            inertia_pending: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -8266,6 +8396,170 @@ mod tests {
         assert_eq!(top.id, root);
     }
 
+    /// Q573: the physical branch on a real worker. The pin recorded the
+    /// group's `GetInertiaData` for its harness's physical boxes
+    /// (`fixtures/jolt-record/inertia.txt`): the actor's base data — the
+    /// created mass, the centre of mass minus the position, zero inertia and
+    /// zero aux — while the body fell. A `SetInertiaData` override the worker
+    /// accepted changes none of it: the Jolt module does not override the
+    /// actor's empty virtual (`PhysicsActor.cs` 643–645).
+    #[test]
+    fn the_physical_branch_answers_the_actors_base_data_and_an_override_changes_nothing() {
+        let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5731, Uuid::from_u128(0x5732), [40.0, 40.0, 30.5]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        // Two heartbeats: the box falls, and the base data stays the same.
+        for _ in 0..2 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let words = |name: &str| -> Vec<String> {
+            text.lines()
+                .find(|line| line.starts_with(&format!("inertia-get {name} beat 0 ")))
+                .unwrap()
+                .split(' ')
+                .map(|word| word.to_owned())
+                .collect()
+        };
+        let recorded = words("override");
+        let hex = |word: &str| u32::from_str_radix(word, 16).unwrap();
+        let got = scene
+            .inertia_answer(&physics, root)
+            .unwrap()
+            .expect("the physical root");
+        // The line reads: inertia-get <name> beat <n> mass <v> com <3>
+        // inertia <3> aux <4>, so the values sit one past each label.
+        assert_eq!(got.mass.to_bits(), hex(&recorded[5]), "the created mass");
+        assert_eq!(
+            got.center.map(f32::to_bits),
+            [
+                hex(&recorded[7]),
+                hex(&recorded[8]),
+                hex(&recorded[9])
+            ],
+            "the centre of mass minus the position"
+        );
+        assert_eq!(
+            got.inertia.map(f32::to_bits),
+            [
+                hex(&recorded[11]),
+                hex(&recorded[12]),
+                hex(&recorded[13])
+            ],
+            "zero inertia"
+        );
+        assert_eq!(
+            got.rotation.map(f32::to_bits),
+            [
+                hex(&recorded[15]),
+                hex(&recorded[16]),
+                hex(&recorded[17]),
+                hex(&recorded[18])
+            ],
+            "zero aux"
+        );
+        // The override reaches the worker — and the worker writes nothing.
+        scene.inertia_pending.push((
+            root,
+            ferroan_physics::InertiaData {
+                mass: 500.0,
+                center: [0.25, 0.5, 0.75],
+                inertia: [2.0, 3.0, 4.0],
+                rotation: [0.1, 0.2, 0.3, 0.9],
+            },
+        ));
+        submit_inertia(&physics, &mut scene);
+        assert!(scene.inertia_pending.is_empty(), "the queue drains");
+        let after = scene
+            .inertia_answer(&physics, root)
+            .unwrap()
+            .expect("the physical root");
+        assert_eq!(after.mass.to_bits(), got.mass.to_bits(), "the body kept its mass");
+        assert_eq!(after.center, got.center, "the body kept its centre");
+        assert_eq!(after.inertia, got.inertia);
+        assert_eq!(after.rotation, got.rotation);
+    }
+
+    /// Q573: the whole surface through the frame thread. A `SetInertiaData`
+    /// post stores the override on the root and the next hand-off forwards it
+    /// to the worker; a `GetInertiaData` request made after it still answers
+    /// the actor's base data — the recorded created mass, not the override's.
+    /// An unknown part answers `None`.
+    #[test]
+    fn an_override_post_leaves_the_get_answer_at_the_base_data() {
+        let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
+        let created = text
+            .lines()
+            .find_map(|line| line.strip_prefix("created_mass "))
+            .unwrap();
+        let created = u32::from_str_radix(created, 16).unwrap();
+        let agent = Uuid::from_u128(0x5733);
+        let mut group = box_group(0x5734, agent, [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let before = frame
+            .get_inertia_data(root)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the physical root");
+        assert_eq!(before.mass.to_bits(), created, "the recorded created mass");
+        assert_eq!(before.center, [0.0; 3]);
+        let data = crate::PhysicsInertia {
+            mass: 500.0,
+            center: [0.25, 0.5, 0.75],
+            inertia: [2.0, 3.0, 4.0],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+        };
+        // The post and the next request run in one drain: the frame applies
+        // the inbound set before it answers the get that follows it.
+        assert!(frame.set_inertia_data(root, &data).is_ok());
+        let after = frame
+            .get_inertia_data(root)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the physical root");
+        assert_eq!(
+            after.mass.to_bits(),
+            before.mass.to_bits(),
+            "the override never reaches the body"
+        );
+        assert_eq!(after.center, before.center);
+        assert_eq!(after.inertia, before.inertia);
+        assert_eq!(after.rotation, before.rotation);
+        // An unknown part is answered without the worker.
+        let none = frame
+            .get_inertia_data(9999)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert!(none.is_none());
+    }
+
     /// Q77 review: a successful crossing must release the crossed linkset's
     /// physics bodies too. C#'s silent `DeleteSceneObject`
     /// (`EntityTransferModule.cs` 2978–2988 at Pin9) closes the group, and
@@ -8936,6 +9230,7 @@ mod tests {
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
+            inertia_pending: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
