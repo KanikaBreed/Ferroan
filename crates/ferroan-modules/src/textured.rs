@@ -83,9 +83,13 @@ use crate::colour::{
 use crate::map_tile::{Fetch, MapColours, Terrain, TileFailure};
 use crate::noise::interpolated_noise;
 
-/// The most samples one terrain texture may decode to. 2048 by 2048 is the
-/// largest square whose per-channel sum stays inside C#'s `int` in
-/// `computeAverageColor`: 2048² · 255 is 1,073,741,824, under 2³¹ − 1. A
+/// The most samples one terrain texture may decode to. The pin sums each
+/// channel into a C# `int` (`TexturedMapTileRenderer.cs` 229-238), so the
+/// sum leaves the `int` past 2³¹ / 255 = 8,421,504 samples: 255 ×
+/// 8,421,504 is 2,147,483,520 and 255 × 8,421,505 is 2,147,483,775. The
+/// largest square that stays exact is 2901 by 2901, 8,415,801 samples summing
+/// to 2,146,029,255. 2048 by 2048 is the largest power-of-two side: 4,194,304
+/// samples, whose sum is 1,069,547,520, under half the wrap point. A
 /// non-square image of the same area sums the same and is admitted.
 pub const MAX_TEXTURE_SAMPLES: u64 = 2048 * 2048;
 
@@ -572,6 +576,109 @@ mod tests {
         assert_ne!(map.get_pixel(1, 1), Some(land_one));
         assert_ne!(map.get_pixel(0, 1), Some(land_one));
         assert_ne!(map.get_pixel(2, 1), Some(land_one));
+    }
+
+    /// The hue shift at 279-280, measured rather than argued.
+    ///
+    /// `#0000AA` and `#AAAAAA` are the third branch's two colours in
+    /// `textured-keys-16` and `textured-branches-16`: hue 240 against hue 0, so
+    /// the difference is 240 and the shift fires. Every figure below was computed
+    /// from `TexturedMapTileRenderer.cs` 49-118 and 272-285 by an independent
+    /// model of C#'s `float` rounding and its truncated `float` to `int` cast,
+    /// not from this file.
+    #[test]
+    fn the_hue_shift_changes_the_colour_and_fires_at_most_once() {
+        let mut three = Hsv::from_rgba(Rgba::rgb(0x00, 0x00, 0xAA));
+        let four = Hsv::from_rgba(Rgba::rgb(0xAA, 0xAA, 0xAA));
+
+        // `HSV(SKColor)` at 57-75: hue 240 with saturation 1 and value 170/255,
+        // and grey, so hue 0 with saturation 0 and the same value.
+        assert_eq!((three.h, three.s, three.v), (240.0, 1.0, 170.0 / 255.0));
+        assert_eq!((four.h, four.s, four.v), (0.0, 0.0, 170.0 / 255.0));
+        assert!(three.h - four.h > 180.0, "the shift must fire here");
+
+        // Ratio 0.5: `c1.h` becomes -120, and the returned hue is
+        // `-120 * 0.5 + 0 * 0.5`. Without the shift it would be `240 * 0.5`,
+        // hue 120, sector 2, `(pi, vi, ti)` — a green. With it the hue is -60,
+        // `(int)(-1.0) % 6` is -1 in C#'s truncated remainder, and `toColor`
+        // answers from its `default` arm at 115-116, `(vi, pi, qi)` — a
+        // magenta. The two are nothing alike, so a port that dropped the shift
+        // cannot reproduce a tile that reached this branch.
+        let blended = interpolate_hsv(&mut three, four, 0.5);
+        assert_eq!(
+            three.h, -120.0,
+            "the shift must have moved the caller's hue"
+        );
+        assert_eq!(blended.h, -60.0);
+        assert_eq!(blended.s, 0.5);
+        assert_eq!(blended.to_rgba(), Rgba::rgb(170, 85, 170));
+
+        // The shift does persist into later cells, because `hsv1` to `hsv3` are
+        // mutable locals of `render` as they are in the pin. It is not
+        // observable there: neither test can fire on a hue that has already
+        // moved, since `-120 - 0` and `0 - (-120)` are both within 180. A port
+        // that rebuilt the four hues per cell would re-derive -120 on every call
+        // and answer the same bitmap, which is why no recorded case depends on
+        // the persistence and why this test does not claim it either.
+        let again = interpolate_hsv(&mut three, four, 0.5);
+        assert_eq!(three.h, -120.0, "a second call must not shift again");
+        assert_eq!(again, blended);
+
+        // The two early returns at 273-276 run before the shift, so a cell at a
+        // threshold leaves the caller's hue alone.
+        let mut untouched = Hsv::from_rgba(Rgba::rgb(0x00, 0x00, 0xAA));
+        assert_eq!(interpolate_hsv(&mut untouched, four, 0.0), untouched);
+        assert_eq!(untouched.h, 240.0);
+        let mut crossed = Hsv::from_rgba(Rgba::rgb(0x00, 0x00, 0xAA));
+        assert_eq!(interpolate_hsv(&mut crossed, four, 1.0), four);
+        assert_eq!(crossed.h, 240.0);
+    }
+
+    /// `getHeight` (289-294): the two middle cells are added as `float`s.
+    ///
+    /// `0.444`, `.222` and `.112` are `double` literals, so each product promotes
+    /// its `float` cell to `double` first — except `(hm[x + 1, y] + hm[x, y + 1])`,
+    /// which is a sum of two `float`s and rounds to `float` before `.222`
+    /// multiplies it. These four cells are a pair the two orders part on. The
+    /// float sum is 555.4334716796875 and the double sum is 555.4334411621094, and
+    /// after the closing `as float` the two heights are adjacent floats:
+    /// `0x432BEEE4` and `0x432BEEE3`, one ULP apart at 171.93316650390625.
+    ///
+    /// The difference reaches a bitmap only when `hmod` lands within about 1e-4 of
+    /// a branch threshold or a shadow's `0.3f`, so no recorded case can be relied
+    /// on to expose it and the decision is pinned here instead. The four inputs
+    /// are 89.51083374023438, 317.48004150390625, 237.95339965820312 and
+    /// 79.32249450683594; the bits are what round-trip exactly.
+    #[test]
+    fn get_height_sums_the_two_middle_cells_as_floats() {
+        let cell = |bits: u32| f32::from_bits(bits);
+        let map = terrain(
+            vec![
+                cell(0x42B3_058C), // (x, y)
+                cell(0x439E_BD72), // (x + 1, y)
+                cell(0x436D_F412), // (x, y + 1)
+                cell(0x429E_A51E), // (x + 1, y + 1)
+            ],
+            2,
+            2,
+            5.0,
+        );
+        let height = get_height(&map, 0, 0);
+        assert_eq!(height.to_bits(), 0x432B_EEE4);
+        // The same float written short. 171.93317 is the nearest `f32` to the
+        // exact 171.93316650390625 and carries those bits; the `to_bits` line
+        // above is what pins it, and a longer literal would only promise the
+        // precision an `f32` does not have.
+        assert_eq!(height, 171.93317f32);
+
+        // What the double order would answer, for the record: the same expression
+        // with the middle summed in `double` is one ULP below.
+        let middle = f64::from(cell(0x439E_BD72)) + f64::from(cell(0x436D_F412));
+        let other = (f64::from(cell(0x42B3_058C)) * 0.444
+            + middle * 0.222
+            + f64::from(cell(0x429E_A51E)) * 0.112) as f32;
+        assert_eq!(other.to_bits(), 0x432B_EEE3);
+        assert_ne!(height, other);
     }
 
     #[test]
