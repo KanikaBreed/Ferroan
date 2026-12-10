@@ -8,9 +8,11 @@
 //! `cargo xtask inventory cross mysql` runs this against the shared MySQL
 //! server the other cross-reads use, with `FERROAN_INVENTORY_ORACLE` and
 //! `FERROAN_INVENTORY_MYSQL_CROSS=1` set; it skips with a printed reason when
-//! that command has not run it. The rows are scoped to the test's own agents
-//! and both tables are wiped before and after, so a run leaves the server as
-//! it found it. The expectations are the ones
+//! that command has not run it. The rows are scoped to the test's own agents:
+//! the cleanup deletes exactly those rows before and after the phases, and
+//! the run compares both tables' counts around itself, so it neither leaves
+//! its rows behind nor touches a row another writer owns, and the shared
+//! server is provably left as found. The expectations are the ones
 //! `Source/OpenSim.Data.MySQL/MySQLXInventoryData.cs` and
 //! `Source/OpenSim.Data.MySQL/MySQLGenericTableHandler.cs` produce at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, plus the probes recorded in
@@ -65,6 +67,24 @@ const PERM_AGENT: &str = "88888888-6666-4666-8666-888888888888";
 const PERM_PARENT: &str = "88888888-6666-4666-8666-888888888889";
 const NULL_AGENT: &str = "aaaaaaaa-8888-4888-8888-aaaaaaaaaaaa";
 const NULL_ITEM: &str = "aaaaaaaa-8888-4888-8888-000000000001";
+/// The NULL-integer phase's agent: a raw row whose
+/// `inventoryNextPermissions` cell is NULL and every other cell a value the
+/// store writes.
+const NULL_INT_AGENT: &str = "66666666-9999-4999-8999-666666666666";
+const NULL_INT_ITEM: &str = "66666666-9999-4999-8999-666666666601";
+/// The agents every row this run writes carries — a folder's `agentID` or an
+/// item's `avatarID` — the pin's rows included, which the oracle writes with
+/// `AGENT`, and the folder Rust replaces, which carries `OTHER`. The cleanup
+/// deletes exactly these rows before and after the phases, so a run neither
+/// leaves its rows behind nor touches a row another writer owns.
+const OWNED_AGENTS: [&str; 6] = [
+    AGENT,
+    OTHER,
+    SPELLING_AGENT,
+    PERM_AGENT,
+    NULL_AGENT,
+    NULL_INT_AGENT,
+];
 
 /// A character outside the BMP, two UTF-16 code units.
 const STAR: char = '\u{1F600}';
@@ -237,15 +257,53 @@ async fn open_store() -> InventoryStore {
     InventoryStore::open(pool).expect("store")
 }
 
-async fn wipe(pool: &sqlx::mysql::MySqlPool) {
-    sqlx::query("DELETE FROM inventoryfolders")
-        .execute(pool)
+/// Delete the rows this run owns, in both ownership columns. It runs before
+/// and after the phases: a crashed earlier run's leftovers of these agents go
+/// with it, the run's own rows go with it, and a row another writer owns
+/// survives — the shared server the other cross-reads use keeps its data.
+async fn cleanup(pool: &sqlx::mysql::MySqlPool) {
+    let marks = vec!["?"; OWNED_AGENTS.len()].join(", ");
+    let folders_sql = format!("DELETE FROM inventoryfolders WHERE agentID IN ({marks})");
+    let mut folders = sqlx::query(&folders_sql);
+    for agent in OWNED_AGENTS {
+        folders = folders.bind(agent);
+    }
+    folders.execute(pool).await.expect("cleanup folders");
+    let items_sql = format!("DELETE FROM inventoryitems WHERE avatarID IN ({marks})");
+    let mut items = sqlx::query(&items_sql);
+    for agent in OWNED_AGENTS {
+        items = items.bind(agent);
+    }
+    items.execute(pool).await.expect("cleanup items");
+}
+
+/// The row counts of both inventory tables and the counts of the rows this
+/// run owns: the run compares them around itself, so the shared server is
+/// provably left as found.
+async fn counts(pool: &sqlx::mysql::MySqlPool) -> (i64, i64, i64, i64) {
+    let marks = vec!["?"; OWNED_AGENTS.len()].join(", ");
+    let folders_total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventoryfolders")
+        .fetch_one(pool)
         .await
-        .expect("wipe folders");
-    sqlx::query("DELETE FROM inventoryitems")
-        .execute(pool)
+        .expect("count folders");
+    let items_total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventoryitems")
+        .fetch_one(pool)
         .await
-        .expect("wipe items");
+        .expect("count items");
+    let owned_sql = format!("SELECT COUNT(*) FROM inventoryfolders WHERE agentID IN ({marks})");
+    let mut owned = sqlx::query_scalar::<_, i64>(&owned_sql);
+    for agent in OWNED_AGENTS {
+        owned = owned.bind(agent);
+    }
+    let owned_folders = owned.fetch_one(pool).await.expect("owned folders");
+    let owned_items_sql =
+        format!("SELECT COUNT(*) FROM inventoryitems WHERE avatarID IN ({marks})");
+    let mut owned = sqlx::query_scalar::<_, i64>(&owned_items_sql);
+    for agent in OWNED_AGENTS {
+        owned = owned.bind(agent);
+    }
+    let owned_items = owned.fetch_one(pool).await.expect("owned items");
+    (folders_total, items_total, owned_folders, owned_items)
 }
 
 /// One raw item row whose `assetID` and `groupID` cells are text or NULL, for
@@ -298,6 +356,31 @@ async fn seed_perm_row(raw: &sqlx::mysql::MySqlPool, id: &str, asset_id: &str, p
     .expect("seed a raw permission row");
 }
 
+/// One raw item row whose `inventoryNextPermissions` cell is NULL and every
+/// other cell a value the store writes, for the NULL-integer answer. The NULL-cell row
+/// cannot carry this comparison: its NULL text refuses the decode before any
+/// integer's answer is observed, so only a row whose text is valid holds the
+/// store's own NULL-integer conversion to an answer.
+async fn seed_null_int_row(raw: &sqlx::mysql::MySqlPool, id: &str) {
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, 'n', 'd', NULL, 0, 0, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(ASSET)
+    .bind(ZERO)
+    .bind(id)
+    .bind(ROOT)
+    .bind(NULL_INT_AGENT)
+    .bind(ZERO)
+    .execute(raw)
+    .await
+    .expect("seed the NULL-integer row");
+}
+
 /// `cargo xtask inventory cross mysql` runs this. Rust writes rows and the
 /// pinned plugin reads them, then the plugin writes and Rust reads, then each
 /// reads what the other changed underneath it, and the phases below pin the
@@ -330,7 +413,9 @@ async fn inventory_mysql_plugins_cross_read() {
     };
 
     let raw = raw_pool().await;
-    wipe(&raw).await;
+    let (before_folders, before_items, before_owned_folders, before_owned_items) =
+        counts(&raw).await;
+    cleanup(&raw).await;
 
     // Rust writes, the pin reads. The version arithmetic: ROOT gains one per
     // store under it (the child folder and the three gestures) and CHILD one
@@ -1280,6 +1365,33 @@ async fn inventory_mysql_plugins_cross_read() {
     );
     store.close().await;
 
+    // A NULL integer cell with valid text: the pin's converter skips the cell
+    // and the field keeps its default 0, and this store's `cell_int_mysql`
+    // answers the same 0. The comparison is on the store's own read, which
+    // the NULL-cell row above cannot be: its NULL text refuses the decode
+    // before any integer's answer is observed, so a wrong NULL-integer answer
+    // there would go unseen.
+    seed_null_int_row(&raw, NULL_INT_ITEM).await;
+    let store = open_store().await;
+    assert_eq!(
+        one_item(&store, "inventoryID", NULL_INT_ITEM)
+            .await
+            .inventory_next_permissions,
+        0,
+        "Rust reads the NULL permissions cell as 0"
+    );
+    store.close().await;
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "get-items",
+            &json!({"fields": ["inventoryID"], "vals": [NULL_INT_ITEM]})
+        )["rows"][0]["inventoryNextPermissions"],
+        json!(0),
+        "the pin reads the same row's NULL permissions cell as 0"
+    );
+
     // The oversized `new_parent`: `STRICT_TRANS_TABLES` refuses the
     // `char(36)` column under both readers, and the answers differ in shape —
     // the pin's `ExecuteNonQuery` swallows the statement error and answers
@@ -1315,12 +1427,26 @@ async fn inventory_mysql_plugins_cross_read() {
     );
     store.close().await;
 
-    wipe(&raw).await;
-    let left = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventoryitems")
-        .fetch_one(&raw)
-        .await
-        .expect("count");
-    assert_eq!(left, 0, "the run left the server as it found it");
+    cleanup(&raw).await;
+    let (after_folders, after_items, after_owned_folders, after_owned_items) = counts(&raw).await;
+    assert_eq!(
+        after_owned_folders, 0,
+        "the run left none of its own folder rows"
+    );
+    assert_eq!(
+        after_owned_items, 0,
+        "the run left none of its own item rows"
+    );
+    assert_eq!(
+        after_folders,
+        before_folders - before_owned_folders,
+        "the run left the server as it found it, folders included"
+    );
+    assert_eq!(
+        after_items,
+        before_items - before_owned_items,
+        "the run left the server as it found it, items included"
+    );
 }
 
 /// The UTF-8 bytes of `text` in upper-case hex, the spelling the oracle
