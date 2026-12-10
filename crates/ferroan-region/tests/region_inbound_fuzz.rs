@@ -2008,7 +2008,18 @@ async fn the_region_router_survives_fuzzed_posts() {
         answered > 0 && refused > 0,
         "the router loop met only one branch: answered={answered} refused={refused}"
     );
-    assert!(accepted <= SIMULATION_ITERATIONS);
+    // The third branch has to be met too. `answered > 0 && refused > 0` passes on
+    // a router that refuses everything, which is the regression this loop is here
+    // to see, and the assertion that stood in its place,
+    // `accepted <= SIMULATION_ITERATIONS`, could not fail at all: `accepted` is
+    // incremented at most once per iteration, so it is true by construction, as
+    // is `accepted + refused == answered`. This one is not true by construction.
+    // It fails when the draws stop reaching a method and a document the POST
+    // handler answers, which is the shape the other loops' assertions use.
+    assert!(
+        accepted > 0,
+        "the router loop met only refusals: accepted={accepted} of {SIMULATION_ITERATIONS}"
+    );
     server.abort();
 }
 
