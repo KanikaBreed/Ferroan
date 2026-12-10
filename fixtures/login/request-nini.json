@@ -1,0 +1,310 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "nini": "0.9.2.16",
+  "runtime": "10.0.15",
+  "note": "What the pinned Nini Core reader stored and what GetBoolean and GetInt then answered, over the texts open.rs\u0027s reads run through. The raw column is the reader\u0027s own: it trims trailing white at Unicode width and a leading space or tab, and keeps a leading no-break space, VT, FF, the two spaces and every NUL, which is why the trim column and the verdict column differ. GetBoolean strips the NULs and resolves what is left against its alias table, so only the two words in any case reach a Boolean and everything else throws; GetInt runs Int32.Parse over the raw text, so a trailing NUL reads and a leading one, a separator, a hex or a fraction does not, and past the range throws Overflow rather than Format.",
+  "booleans": [
+    {
+      "input": "true",
+      "raw": "true",
+      "value": true
+    },
+    {
+      "input": "TRUE",
+      "raw": "TRUE",
+      "value": true
+    },
+    {
+      "input": "True",
+      "raw": "True",
+      "value": true
+    },
+    {
+      "input": "tRue",
+      "raw": "tRue",
+      "value": true
+    },
+    {
+      "input": "false",
+      "raw": "false",
+      "value": false
+    },
+    {
+      "input": "FALSE",
+      "raw": "FALSE",
+      "value": false
+    },
+    {
+      "input": "False",
+      "raw": "False",
+      "value": false
+    },
+    {
+      "input": "fAlse",
+      "raw": "fAlse",
+      "value": false
+    },
+    {
+      "input": "on",
+      "raw": "on",
+      "exception": "ArgumentException: Alias value not found: on. Add it to the Alias property."
+    },
+    {
+      "input": "off",
+      "raw": "off",
+      "exception": "ArgumentException: Alias value not found: off. Add it to the Alias property."
+    },
+    {
+      "input": "yes",
+      "raw": "yes",
+      "exception": "ArgumentException: Alias value not found: yes. Add it to the Alias property."
+    },
+    {
+      "input": "no",
+      "raw": "no",
+      "exception": "ArgumentException: Alias value not found: no. Add it to the Alias property."
+    },
+    {
+      "input": "1",
+      "raw": "1",
+      "exception": "ArgumentException: Alias value not found: 1. Add it to the Alias property."
+    },
+    {
+      "input": "0",
+      "raw": "0",
+      "exception": "ArgumentException: Alias value not found: 0. Add it to the Alias property."
+    },
+    {
+      "input": "",
+      "raw": "",
+      "exception": "ArgumentException: Alias value not found: . Add it to the Alias property."
+    },
+    {
+      "input": " ",
+      "raw": "",
+      "exception": "ArgumentException: Alias value not found: . Add it to the Alias property."
+    },
+    {
+      "input": "  TRUE  ",
+      "raw": "TRUE",
+      "value": true
+    },
+    {
+      "input": "true\u00A0",
+      "raw": "true",
+      "value": true
+    },
+    {
+      "input": "\u00A0true",
+      "raw": "\u00A0true",
+      "exception": "ArgumentException: Alias value not found: \u00A0true. Add it to the Alias property."
+    },
+    {
+      "input": "\ttrue",
+      "raw": "true",
+      "value": true
+    },
+    {
+      "input": " true",
+      "raw": "true",
+      "value": true
+    },
+    {
+      "input": "true ",
+      "raw": "true",
+      "value": true
+    },
+    {
+      "input": "\u000Btrue",
+      "raw": "\u000Btrue",
+      "exception": "ArgumentException: Alias value not found: \u000Btrue. Add it to the Alias property."
+    },
+    {
+      "input": "\ftrue",
+      "raw": "\ftrue",
+      "exception": "ArgumentException: Alias value not found: \ftrue. Add it to the Alias property."
+    },
+    {
+      "input": "t\u0000rue",
+      "raw": "t\u0000rue",
+      "value": true
+    },
+    {
+      "input": "\u0000true",
+      "raw": "\u0000true",
+      "value": true
+    },
+    {
+      "input": "true\u0000",
+      "raw": "true\u0000",
+      "value": true
+    },
+    {
+      "input": "\u2000true",
+      "raw": "\u2000true",
+      "exception": "ArgumentException: Alias value not found: \u2000true. Add it to the Alias property."
+    },
+    {
+      "input": "\u3000true",
+      "raw": "\u3000true",
+      "exception": "ArgumentException: Alias value not found: \u3000true. Add it to the Alias property."
+    },
+    {
+      "input": "tru e",
+      "raw": "tru e",
+      "exception": "ArgumentException: Alias value not found: tru e. Add it to the Alias property."
+    },
+    {
+      "input": "2",
+      "raw": "2",
+      "exception": "ArgumentException: Alias value not found: 2. Add it to the Alias property."
+    },
+    {
+      "input": "true,false",
+      "raw": "true,false",
+      "exception": "ArgumentException: Alias value not found: true,false. Add it to the Alias property."
+    }
+  ],
+  "integers": [
+    {
+      "input": "7",
+      "raw": "7",
+      "value": 7
+    },
+    {
+      "input": " 7 ",
+      "raw": "7",
+      "value": 7
+    },
+    {
+      "input": "5\u00A0",
+      "raw": "5",
+      "value": 5
+    },
+    {
+      "input": "7\u0000 ",
+      "raw": "7\u0000",
+      "value": 7
+    },
+    {
+      "input": "\u00007",
+      "raw": "\u00007",
+      "exception": "FormatException: The input string \u0027\u00007\u0027 was not in a correct format."
+    },
+    {
+      "input": "7\u00005",
+      "raw": "7\u00005",
+      "exception": "FormatException: The input string \u00277\u00005\u0027 was not in a correct format."
+    },
+    {
+      "input": "1,000",
+      "raw": "1,000",
+      "exception": "FormatException: The input string \u00271,000\u0027 was not in a correct format."
+    },
+    {
+      "input": "1 000",
+      "raw": "1 000",
+      "exception": "FormatException: The input string \u00271 000\u0027 was not in a correct format."
+    },
+    {
+      "input": "42",
+      "raw": "42",
+      "value": 42
+    },
+    {
+      "input": "\u002B42",
+      "raw": "\u002B42",
+      "value": 42
+    },
+    {
+      "input": "-1",
+      "raw": "-1",
+      "value": -1
+    },
+    {
+      "input": "0",
+      "raw": "0",
+      "value": 0
+    },
+    {
+      "input": "2147483647",
+      "raw": "2147483647",
+      "value": 2147483647
+    },
+    {
+      "input": "2147483648",
+      "raw": "2147483648",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "input": "-2147483648",
+      "raw": "-2147483648",
+      "value": -2147483648
+    },
+    {
+      "input": "-2147483649",
+      "raw": "-2147483649",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "input": "",
+      "raw": "",
+      "exception": "FormatException: The input string \u0027\u0027 was not in a correct format."
+    },
+    {
+      "input": " ",
+      "raw": "",
+      "exception": "FormatException: The input string \u0027\u0027 was not in a correct format."
+    },
+    {
+      "input": "0x10",
+      "raw": "0x10",
+      "exception": "FormatException: The input string \u00270x10\u0027 was not in a correct format."
+    },
+    {
+      "input": "7\u0000",
+      "raw": "7\u0000",
+      "value": 7
+    },
+    {
+      "input": "\u0000 7",
+      "raw": "\u0000 7",
+      "exception": "FormatException: The input string \u0027\u0000 7\u0027 was not in a correct format."
+    },
+    {
+      "input": "99999999999999",
+      "raw": "99999999999999",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "input": "007",
+      "raw": "007",
+      "value": 7
+    },
+    {
+      "input": "3.0",
+      "raw": "3.0",
+      "exception": "FormatException: The input string \u00273.0\u0027 was not in a correct format."
+    },
+    {
+      "input": "7 ",
+      "raw": "7",
+      "value": 7
+    },
+    {
+      "input": " true",
+      "raw": "true",
+      "exception": "FormatException: The input string \u0027true\u0027 was not in a correct format."
+    },
+    {
+      "input": "\t9",
+      "raw": "9",
+      "value": 9
+    },
+    {
+      "input": "7\u00005 ",
+      "raw": "7\u00005",
+      "exception": "FormatException: The input string \u00277\u00005\u0027 was not in a correct format."
+    }
+  ]
+}

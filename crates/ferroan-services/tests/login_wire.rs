@@ -1600,6 +1600,109 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
     assert_eq!(recorder.levels().len(), 1);
 }
 
+// The connector's reads run through Nini Core's tolerance, which the recording
+// pins: the pinned reader over an ini file the oracle wrote, then `GetBoolean`
+// and `GetInt` on the section `LLLoginServiceInConnector` reads.
+
+/// `fixtures/login/request-nini.json` replayed through `LoginSetup::open`:
+/// every text the pinned Nini Core was fed and the answer its `GetBoolean` and
+/// `GetInt` gave. The recording's `raw` column is what the reader stored after
+/// its own trimming - a trailing no-break space and a leading space or tab go,
+/// a leading no-break space, VT, FF, U+2000, U+3000 and every NUL stay - and
+/// explains each verdict rather than being asserted here, because Ferroan's
+/// reader is `ferroan-config`'s and not this row's. What is asserted is the
+/// whole rule the two reads reproduce.
+#[test]
+fn the_nini_rows_match_the_recording() {
+    let recorded = recording("request-nini.json");
+    assert_eq!(
+        recorded["nini"].as_str().expect("the library"),
+        "0.9.2.16",
+        "the nini-core version NOTICE.md names"
+    );
+    let bools = recorded["booleans"].as_array().expect("booleans");
+    let ints = recorded["integers"].as_array().expect("integers");
+    assert_eq!(bools.len(), 32, "the recording's own boolean rows");
+    assert_eq!(ints.len(), 28, "the recording's own integer rows");
+    // Neither read's refusal branch may go unexercised: a recording where
+    // every row answered would pass a read that never refuses anything.
+    assert!(bools.iter().any(|row| row.get("value").is_some()));
+    assert!(bools.iter().any(|row| row.get("exception").is_some()));
+    assert!(ints.iter().any(|row| row.get("value").is_some()));
+    assert!(ints.iter().any(|row| row.get("exception").is_some()));
+    assert!(
+        ints.iter().any(|row| row["exception"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("OverflowException"))),
+        "the recording carries an overflow row, so the two Int32 messages are told apart"
+    );
+
+    for row in bools {
+        let input = row["input"].as_str().expect("input");
+        let mut config = Config::default();
+        config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+        config.set(SECTION, "HasProxy", input);
+        match row.get("value") {
+            Some(value) => assert_eq!(
+                LoginSetup::open(&config)
+                    .unwrap_or_else(|error| {
+                        panic!("{input:?} reads as a Boolean in the pin: {error}")
+                    })
+                    .proxy,
+                value.as_bool().expect("a Boolean"),
+                "HasProxy {input:?}"
+            ),
+            None => {
+                let exception = row["exception"].as_str().expect("exception");
+                assert!(
+                    exception.starts_with("ArgumentException"),
+                    "{input:?}: {exception}"
+                );
+                let error = LoginSetup::open(&config).expect_err(input);
+                assert_eq!(
+                    error.to_string(),
+                    format!("{SECTION} HasProxy is not true or false"),
+                    "HasProxy {input:?}"
+                );
+            }
+        }
+    }
+
+    for row in ints {
+        let input = row["input"].as_str().expect("input");
+        let mut config = Config::default();
+        config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+        config.set(SECTION, "DOSRequestTimeFrameMS", input);
+        match row.get("value") {
+            Some(value) => {
+                let number = value.as_i64().expect("an integer");
+                let setup = LoginSetup::open(&config).unwrap_or_else(|error| {
+                    panic!("{input:?} reads as an integer in the pin: {error}")
+                });
+                assert_eq!(
+                    setup.dos.request_time_frame_ms,
+                    i32::try_from(number).expect("the recording's integer fits an i32"),
+                    "DOSRequestTimeFrameMS {input:?}"
+                );
+            }
+            None => {
+                let exception = row["exception"].as_str().expect("exception");
+                let want = if exception.starts_with("OverflowException") {
+                    format!("{SECTION} DOSRequestTimeFrameMS is outside the Int32 range")
+                } else {
+                    assert!(
+                        exception.starts_with("FormatException"),
+                        "{input:?}: {exception}"
+                    );
+                    format!("{SECTION} DOSRequestTimeFrameMS is not an integer")
+                };
+                let error = LoginSetup::open(&config).expect_err(input);
+                assert_eq!(error.to_string(), want, "DOSRequestTimeFrameMS {input:?}");
+            }
+        }
+    }
+}
+
 // The gating and the refusal: the section-only ini, the listed ini, the
 // listed-without-section error and the refusal that names the module.
 

@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using Nini.Config;
 using Nwc.XmlRpc;
 using OpenMetaverse;
 using OpenMetaverse.StructuredData;
@@ -333,6 +334,13 @@ static class Program
         // the cast throws is recorded beside the shape that threw it.
         outputs["request-first-params.json"] =
             Encoding.UTF8.GetBytes(FirstParamGrammar(revision) + "\n");
+
+        // The Nini Core tolerance the connector's reads run through: the
+        // pinned reader's own trimming beside what GetBoolean and GetInt
+        // answered or threw, so the rule open.rs reproduces rests on this
+        // recording and not on a probe.
+        outputs["request-nini.json"] =
+            Encoding.UTF8.GetBytes(NiniGrammar(revision) + "\n");
 
         // The forwarded-for and classification rules (59-71).
         outputs["request-addresses.json"] =
@@ -800,6 +808,105 @@ static class Program
             }
             json.WriteEndArray();
             json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// The Nini Core tolerance the login connector's reads run through: the
+    /// pinned <c>nini-core</c> reading an ini file this recorder writes, then
+    /// <c>GetBoolean</c> and <c>GetInt</c> on the section
+    /// <c>LLLoginServiceInConnector.ReadLocalServiceFromConfig</c> reads.
+    /// <c>ServerBase</c> and <c>Util.LoadConfigFile</c> load Robust's ini
+    /// through that reader, so the raw column - what the reader stored, after
+    /// its own trimming - is recorded beside every verdict: the trim is half
+    /// the rule, and <c>GetBoolean</c>'s half is the NUL strip and the alias
+    /// table, which is why <c>on</c>, <c>1</c> and <c>yes</c> throw where the
+    /// two words do not.
+    /// </summary>
+    static string NiniGrammar(string revision)
+    {
+        string[] bools =
+        {
+            "true", "TRUE", "True", "tRue", "false", "FALSE", "False", "fAlse",
+            "on", "off", "yes", "no", "1", "0", "", " ", "  TRUE  ", "true\u00A0",
+            "\u00A0true", "\ttrue", " true", "true ", "\u000Btrue", "\u000Ctrue",
+            "t\u0000rue", "\u0000true", "true\u0000", "\u2000true", "\u3000true",
+            "tru e", "2", "true,false",
+        };
+        string[] ints =
+        {
+            "7", " 7 ", "5\u00A0", "7\u0000 ", "\u00007", "7\u00005", "1,000", "1 000",
+            "42", "+42", "-1", "0", "2147483647", "2147483648", "-2147483648",
+            "-2147483649", "", " ", "0x10", "7\u0000", "\u0000 7", "99999999999999",
+            "007", "3.0", "7 ", " true", "\t9", "7\u00005 ",
+        };
+        var path = Path.Combine(Path.GetTempPath(), "q36a-login-nini-recording.ini");
+        var document = new StringBuilder();
+        document.Append("[LoginService]\n");
+        document.Append("LocalServiceModule = OpenSim.Server.Handlers.Login.LLLoginServiceInConnector\n");
+        for (var i = 0; i < bools.Length; i++)
+            document.Append("B").Append(i.ToString("00", CultureInfo.InvariantCulture)).Append(" = ").Append(bools[i]).Append('\n');
+        for (var i = 0; i < ints.Length; i++)
+            document.Append("I").Append(i.ToString("00", CultureInfo.InvariantCulture)).Append(" = ").Append(ints[i]).Append('\n');
+        File.WriteAllText(path, document.ToString(), new UTF8Encoding(false));
+        using var stream = new MemoryStream();
+        try
+        {
+            var source = new IniConfigSource(path);
+            var section = (ConfigBase)source.Configs["LoginService"];
+            if (section == null)
+                throw new InvalidOperationException("the reader dropped the section");
+            using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+            {
+                json.WriteStartObject();
+                json.WriteString("revision", revision);
+                json.WriteString("nini", typeof(IniConfigSource).Assembly.GetName().Version?.ToString() ?? "?");
+                json.WriteString("runtime", Environment.Version.ToString());
+                json.WriteString("note",
+                    "What the pinned Nini Core reader stored and what GetBoolean and GetInt then answered, over the texts open.rs's reads run through. The raw column is the reader's own: it trims trailing white at Unicode width and a leading space or tab, and keeps a leading no-break space, VT, FF, the two spaces and every NUL, which is why the trim column and the verdict column differ. GetBoolean strips the NULs and resolves what is left against its alias table, so only the two words in any case reach a Boolean and everything else throws; GetInt runs Int32.Parse over the raw text, so a trailing NUL reads and a leading one, a separator, a hex or a fraction does not, and past the range throws Overflow rather than Format.");
+                json.WriteStartArray("booleans");
+                for (var i = 0; i < bools.Length; i++)
+                {
+                    var key = "B" + i.ToString("00", CultureInfo.InvariantCulture);
+                    json.WriteStartObject();
+                    json.WriteString("input", bools[i]);
+                    json.WriteString("raw", section.Get(key) ?? "");
+                    try
+                    {
+                        json.WriteBoolean("value", section.GetBoolean(key, false));
+                    }
+                    catch (Exception e)
+                    {
+                        json.WriteString("exception", e.GetType().Name + ": " + e.Message);
+                    }
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("integers");
+                for (var i = 0; i < ints.Length; i++)
+                {
+                    var key = "I" + i.ToString("00", CultureInfo.InvariantCulture);
+                    json.WriteStartObject();
+                    json.WriteString("input", ints[i]);
+                    json.WriteString("raw", section.Get(key) ?? "");
+                    try
+                    {
+                        json.WriteNumber("value", section.GetInt(key, 0));
+                    }
+                    catch (Exception e)
+                    {
+                        json.WriteString("exception", e.GetType().Name + ": " + e.Message);
+                    }
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
+        }
+        finally
+        {
+            File.Delete(path);
         }
         return Encoding.UTF8.GetString(stream.ToArray());
     }
