@@ -301,23 +301,31 @@ mod tests {
         );
     }
 
+    /// The config text each recorded registration row stands for. The row's
+    /// `config` field is the oracle's own description of the shape and not ini
+    /// text, so the two tests that need the text share this mapping. The
+    /// shipped file has no text here: the pin reads the whole of it, and
+    /// `the_shipped_config_enables_the_module` reads the same section out of
+    /// the config oracle's resolution instead.
+    fn registration_config(label: &str) -> Option<&'static str> {
+        match label {
+            "absent-section" => Some("[Startup]\n"),
+            "enabled-true" => Some("[MediaOnAPrim]\nEnabled = true\n"),
+            "enabled-false" => Some("[MediaOnAPrim]\nEnabled = false\n"),
+            "section-without-key" => Some("[MediaOnAPrim]\n"),
+            "shipped-ini" => None,
+            other => panic!("no config text for {other}"),
+        }
+    }
+
     /// `Initialise`, `AddRegion`, `RegionLoaded` and `OnRegisterCaps` at the
     /// pin, recorded by `cargo xtask object-media generate`.
     #[test]
     fn the_registration_matches_the_pinned_module() {
         for row in cases()["registration"].as_array().unwrap() {
             let label = row["label"].as_str().unwrap();
-            if label == "shipped-ini" {
-                // The pin reads the whole shipped file; the row above reads the
-                // same section out of the config oracle's resolution.
+            let Some(text) = registration_config(label) else {
                 continue;
-            }
-            let text = match label {
-                "absent-section" => "[Startup]\n",
-                "enabled-true" => "[MediaOnAPrim]\nEnabled = true\n",
-                "enabled-false" => "[MediaOnAPrim]\nEnabled = false\n",
-                "section-without-key" => "[MediaOnAPrim]\n",
-                other => panic!("no config text for {other}"),
             };
             let config = parsed(text);
             assert_eq!(
@@ -350,6 +358,47 @@ mod tests {
                 // path to be distinct from.
                 assert!(row["caps"].as_array().unwrap().is_empty(), "{label}");
             }
+        }
+    }
+
+    /// The wiring: the region's seed is built by `caps_policy::cap_grants`,
+    /// which calls `grant` before its `[ClientStack.LindenCaps]` section check
+    /// returns, as `MoapModule.RegionLoaded` wires the two names on the
+    /// region's own event (88) and `OnRegisterCaps` registers them (101–118).
+    ///
+    /// Every other test in this module calls `grant` directly and builds
+    /// `ObjectMedia` by hand, so this is the only one that goes red if the call
+    /// site is dropped, or moved below the section check: with no
+    /// `[ClientStack.LindenCaps]` in the config the check returns early and the
+    /// two names never reach the seed. The upload cap is in every row's grant
+    /// set whatever this module does, so it is asserted beside them.
+    #[test]
+    fn the_seed_grants_both_names_through_the_caps_policy() {
+        for row in cases()["registration"].as_array().unwrap() {
+            let label = row["label"].as_str().unwrap();
+            let Some(text) = registration_config(label) else {
+                continue;
+            };
+            let grants = crate::caps_policy::cap_grants(&parsed(text));
+            let names: Vec<&str> = grants.iter().map(|(name, _)| name).collect();
+            assert!(
+                names.contains(&"NewFileAgentInventory"),
+                "{label}: the seed lost the upload cap"
+            );
+            let pinned: Vec<&str> = row["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cap| cap["name"].as_str().unwrap())
+                .collect();
+            for name in &pinned {
+                assert!(names.contains(name), "{label}: the seed lacks {name}");
+            }
+            let registered = names
+                .iter()
+                .filter(|name| **name == MEDIA_CAP || **name == NAVIGATE_CAP)
+                .count();
+            assert_eq!(registered, pinned.len(), "{label}");
         }
     }
 
