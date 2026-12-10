@@ -2701,7 +2701,11 @@ impl AgentFields {
 /// `AgentCircuitData.UnpackAgentCircuitData` of `children_seeds`. A missing or
 /// non-array value is empty. An entry that is not a map is skipped. A handle
 /// that does not parse is skipped. The first handle wins. A missing handle is
-/// zero.
+/// zero. Only a JSON string is read, as a handle and as a seed: a number is
+/// skipped, where the pin reads both through `OSD.AsString()`
+/// (`AgentCircuitData.cs` 288 and 295 at Pin10) and so accepts one. That
+/// difference is recorded in `docs/found/Q585.md` and left to the row that owns
+/// the circuit unpack, and `agent_position_seeds` below does not have it.
 ///
 /// The pin reads this array into a `Dictionary<ulong, string>` and tests each
 /// handle with `ContainsKey` (`AgentCircuitData.UnpackAgentCircuitData`,
@@ -6341,19 +6345,30 @@ mod tests {
         );
         // The divergence, named and not pinned as semantics. The pin reads the
         // handle with `OSD.AsString()` in both readers (`AgentCircuitData.cs`
-        // 288 and `ChildAgentDataUpdate.cs` 207 at Pin10), so it accepts
-        // `{"handle": 7}`. `agent_position_seeds` matches that through
-        // `osd_string`; `child_seeds` reads `Value::as_str` and skips it. Which
-        // of the two the circuit unpack answers is another row's, and
-        // `docs/found/Q585.md` records it under "Divergences observed and not
-        // changed", with both lines of the pin, for that row to find from here.
+        // 288 and `ChildAgentDataUpdate.cs` 207 at Pin10), and the seed the
+        // same way at `AgentCircuitData.cs` 295, so it accepts
+        // `{"handle": 7, "seed": 15}` and stores `(7, "15")`.
+        // `agent_position_seeds` matches that through `osd_string`; `child_seeds`
+        // reads `Value::as_str` and skips the entry. Which of the two the
+        // circuit unpack answers is another row's, and `docs/found/Q585.md`
+        // records it under "Divergences observed and not changed", with the
+        // three lines of the pin, for that row to find from here. So the
+        // assertion below states what Ferroan does and not what the pin does,
+        // and says which it is where it would fail.
         let mut numbers = Map::new();
         numbers.insert(
             "children_seeds".to_string(),
             json!([{"handle": 7, "seed": 15}]),
         );
         assert_eq!(agent_position_seeds(&numbers), vec![(7, "15".to_string())]);
-        assert!(child_seeds(&numbers).is_empty());
+        assert!(
+            child_seeds(&numbers).is_empty(),
+            "child_seeds dropped the number handle and the number seed; this \
+             assertion pins the divergence docs/found/Q585.md records and the \
+             row that owns the circuit unpack owns, not the pin, which reads \
+             both through OSD.AsString() (AgentCircuitData.cs 288 and 295 at \
+             Pin10)"
+        );
         args.insert("children_seeds".to_string(), json!("not an array"));
         assert!(agent_position_seeds(&args).is_empty());
         assert!(agent_position_seeds(&Map::new()).is_empty());
