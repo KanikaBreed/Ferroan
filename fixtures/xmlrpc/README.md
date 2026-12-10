@@ -3,16 +3,17 @@
 Every file here is a byte of one run of the pin's own `XMLRPCModule` at Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, produced by
 [the XML-RPC oracle](../../tools/xmlrpc-oracle/README.md). None of them is a
-Ferroan round trip. All but one are bytes the module wrote;
-`reply-both-value-and-fault.xml` is the one the oracle's test server answered
-with, kept because the order its members are listed in is what the case turns on
-(see [the reply fed to the module](#the-reply-fed-to-the-module)).
+Ferroan round trip. All but two are bytes the module wrote;
+`reply-both-value-and-fault.xml` and `reply-fault-element.xml` are the two the
+oracle's test server answered with, kept because what the pin's
+`XmlRpcResponseDeserializer` does with the shape is what the case turns on (see
+[the reply fed to the module](#the-reply-fed-to-the-module)).
 
 `digest.json` records the revision, the runtime, the culture, the module path
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 40 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 44 ids).
 
 ## The response bodies
 
@@ -68,8 +69,9 @@ method name (709). Reading 708 alone predicts an empty `<methodName>`, and
 | File | Bytes | What it is |
 | --- | --- | --- |
 | `reply-both-value-and-fault.xml` | 400 | the reply the oracle's test server answered a `llSendRemoteData` with, listed `faultString`, `faultCode`, `StringValue`, `IntValue` |
+| `reply-fault-element.xml` | 245 | a standard XML-RPC `<fault>` element, the shape a specification-following peer answers with and the pin's own serializer never writes |
 
-This is the one file here the module did not write. It is kept because
+These are the two files here the module did not write. The first is kept because
 `SendRequest` (764-779) runs four independent `if` checks in a fixed order —
 `StringValue`, `IntValue`, `faultString`, `faultCode` — and not a walk over the
 reply's members, so a reply carrying both a value member and a fault member ends
@@ -79,10 +81,21 @@ so that a walk over the members would answer `pong` and 7 instead. Keeping the
 input on disk is what makes that comparison a measurement rather than a test's
 own choice of order.
 
+The second is kept because what `XmlRpcResponseDeserializer` — which ships in
+the pin's `Library/xmlrpc.dll` and is not in its source — delivers for a
+`<fault>` element is measured rather than reasoned: the case records
+`sdata-is-boom=True idata=-1 finished=True`, so the deserializer hands over the
+`faultCode`/`faultString` struct as a `Hashtable` value, which takes the
+`respParms = (Hashtable) resp.Value` branch at 753-755 and reads the two fault
+members like any other. `crates/ferroan-region/tests/xmlrpc_wire.rs` answers a
+send with the handler's own recorded array-shape bytes
+(`reply-by-message-id.xml` above, fed back through `SendRemoteData` as the
+`send-array-reply` case records: `sdata=pong idata=7 finished=True`).
+
 ## The cases with no body
 
-Two of the forty record a line and no file, because what they measure is what
-the pin refused rather than what it wrote.
+Two of the forty-four record a line and no file, because what they measure is
+what the pin refused rather than what it wrote.
 
 | Line | What it records |
 | --- | --- |

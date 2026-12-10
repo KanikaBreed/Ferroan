@@ -23,7 +23,7 @@ Observations are committed in
 
 ## What the driver does that a transcription would not
 
-Three things are measured here rather than read off the C#, and each of them
+Five things are measured here rather than read off the C#, and each of them
 contradicted a first reading:
 
 - **The reply shapes.** An empty response is 112 bytes and carries a
@@ -31,6 +31,25 @@ contradicted a first reading:
   struct in an `<array><data>`, because the module sets `response.Value` to the
   `ArrayList` at 496-499. A fault is an ordinary struct of `faultCode` and
   `faultString`, not a `<fault>` element (TB257).
+- **The handler's array reply reads back, and a `<fault>` element arrives as a
+  `Hashtable`.** `SendRequest` takes the struct from either reply shape
+  (753-762), and what `XmlRpcResponseDeserializer` — which ships in
+  `Library/xmlrpc.dll` and is not in the pin's source — delivers for each shape
+  is measured, not reasoned: `send-array-reply` feeds the handler's own
+  array-shape bytes back through `SendRemoteData` and records
+  `sdata=pong idata=7`, so the 757-761 branch reads element `[0]` the way
+  492-499 writes it; `send-fault-element` feeds a standard `<fault>` reply —
+  the shape a specification-following peer answers with, and one the pin's own
+  serializer never writes — and records `sdata-is-boom=True idata=-1`, so the
+  deserializer hands over the `faultCode`/`faultString` struct as the
+  `Hashtable` value the 753-755 branch reads.
+- **Every scheme is gated, and ftp is judged at port 21.**
+  `send-refused-ftp-loopback` records `UUID.Zero` for `ftp://127.0.0.1/x`,
+  because `Uri.TryCreate` accepts the scheme and `CheckAllowed`
+  (OutboundUrlFilter.cs 432-463) resolves `url.Host` whatever it is;
+  `send-ftp-exception-port` records the endpoint exception `127.0.0.1:21`
+  letting the same destination through, which matches only if `Uri.Port`
+  answers ftp's registered default, 21.
 - **`IntValue` goes out as a string.** `SendRequest` (714) stores
   `Convert.ToString(Idata)`, so the outbound member is `<string>3</string>`
   where the inbound one is `<i4>5</i4>`.
