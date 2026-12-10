@@ -2409,9 +2409,9 @@ async fn inventory_plugins_cross_read_postgres() {
     // dictionary resolves it without case, but its `Get` puts the caller's own
     // spelling inside the quoted identifier (191, 221 and 245) and PostgreSQL
     // compares a quoted identifier case-sensitively, so the pin's caller gets
-    // 42703 and this store gets the row. Both halves are recorded here rather
-    // than left as a comment's claim, and the divergence is the one
-    // `docs/found/Q28c.md` raises as an open question.
+    // 42703. This store resolves a name on an exact-case match
+    // (`plan_exact`), so it refuses the same spelling as `StoreError::Field`;
+    // both halves are recorded here rather than left as a comment's claim.
     let case_folder = "88888888-4444-4444-8444-444444444458";
     assert!(
         parse_store
@@ -2431,14 +2431,12 @@ async fn inventory_plugins_cross_read_postgres() {
         "folderid",
         "the pin's Get quotes the caller's own spelling, so a case variant is refused",
     );
-    assert_eq!(
-        parse_store
-            .get_folder("folderid", case_folder)
-            .await
-            .expect("this store resolves the name without case")
-            .len(),
-        1,
-        "and answers the row the pin refuses"
+    assert!(
+        matches!(
+            parse_store.get_folder("folderid", case_folder).await,
+            Err(StoreError::Field)
+        ),
+        "and this store refuses the spelling the pin's quoted identifier refuses"
     );
     parse_store.close().await;
 
@@ -2966,8 +2964,11 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         "and the new parent gains one"
     );
 
-    // `GetFolder` is the single-field form of `GetFolders`, and a field name is
-    // matched without case, as the pin's `m_FieldTypes` dictionary is.
+    // `GetFolder` is the single-field form of `GetFolders`, and a field name
+    // resolves on an exact-case match: PostgreSQL compares a quoted identifier
+    // case-sensitively and the pin quotes the caller's own spelling
+    // (`PGSQLGenericTableHandler.cs` 191), so the lower-case name is `42703`
+    // on the pin and `StoreError::Field` here.
     assert_eq!(
         store
             .get_folder("folderID", TARGET)
@@ -2977,15 +2978,12 @@ async fn inventory_postgres_store_nulls_moves_and_deletes() {
         1,
         "GetFolder reads the one folder"
     );
-    assert_eq!(
-        store
-            .get_folder("folderid", TARGET)
-            .await
-            .expect("the lower-case field name")
-            .len(),
-        1,
-        "and this store resolves the name without case, where the pin refuses it; \
-         the cross-read records both halves"
+    assert!(
+        matches!(
+            store.get_folder("folderid", TARGET).await,
+            Err(StoreError::Field)
+        ),
+        "the lower-case field name is refused, as the pin's quoted identifier refuses it"
     );
     assert!(
         store
@@ -3180,8 +3178,8 @@ async fn inventory_postgres_store_bounds_a_field_list_a_row_count_and_a_row() {
 /// answers for each on the pinned runtime.
 ///
 /// Every expectation is one the probe recorded in `docs/found/Q28c.md` got by
-/// running the two calls `PGSQLManager.CreateParameterValue` makes at 209 and
-/// 214, both with the default `NumberStyles.Integer`, over the input. The record
+/// running the two calls `PGSQLManager.CreateParameterValue` makes at 210 and
+/// 215, both with the default `NumberStyles.Integer`, over the input. The record
 /// carries that probe's output input by input with the hex of each, and
 /// `inventory_plugins_cross_read_postgres` compares every one of these against
 /// the oracle's `parse` operation, which runs the same two calls on the same
@@ -3225,9 +3223,17 @@ const PARSE_INT: &[(&str, i32)] = &[
     ("\u{ff11}\u{ff12}\u{ff13}", 0),
     ("\u{0661}\u{0662}\u{0663}", 0),
     ("\u{0967}\u{0968}\u{0969}", 0),
-    // The NUL the pin skips at the back of the text only.
+    // The NUL the pin skips at the back of the text only, and the tail rule
+    // around it: the runtime skips trailing white first and requires everything
+    // left to be NUL, so white-then-NUL parses in any count and a NUL before
+    // white refuses the whole parse. The probe of the runtime recorded every
+    // one of these, and the cross-read compares them against it again.
     ("21\u{0}", 21),
     ("21\u{0}\u{0}", 21),
+    ("21 \u{0}", 21),
+    ("21\u{0} ", 0),
+    ("21\u{0}\t", 0),
+    ("21 \u{0} ", 0),
     ("\u{0}21", 0),
     ("2\u{0}1", 0),
     ("\u{0}", 0),
@@ -3254,6 +3260,11 @@ const PARSE_SHORT: &[(&str, i16)] = &[
     ("2147483647", 0),
     ("\u{a0}21", 0),
     ("21x", 0),
+    // The same four tail spellings as `PARSE_INT`, at the narrow width.
+    ("21 \u{0}", 21),
+    ("21\u{0} ", 0),
+    ("21\u{0}\t", 0),
+    ("21 \u{0} ", 0),
 ];
 
 /// The parse the pin applies to an integer or smallint field-list value, as a

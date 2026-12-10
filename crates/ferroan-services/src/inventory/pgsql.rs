@@ -75,11 +75,17 @@
 //!
 //! The two length cuts happen before a write, as they do in the pin. A folder
 //! name is cut to 64 UTF-16 code units with `Substring`, which can end inside a
-//! surrogate pair and stores the lone high surrogate as U+FFFD (TB82, TB272);
-//! an item name and description are cut to 64 and 128 with `Util.TruncateUtf16`,
-//! which leaves out a character that would not fit. `creatorID` is not cut at
-//! the pin, so this does not cut it either; the caller bounds it, and
-//! `character varying(255)` bounds it here.
+//! surrogate pair, and what the two backends then do with the lone high
+//! surrogate the cut leaves differs, as does this store's answer: on SQLite the
+//! pin stores it as U+FFFD and `substring_units` returns the same bytes (TB82,
+//! TB272); on PostgreSQL the pin's own store throws `EncoderFallbackException`
+//! because Npgsql cannot encode the unit, and nothing is stored, while this
+//! store stores U+FFFD and answers true — the recorded departure of D165, and
+//! the cross-read's guarded store asserts the pin's throw beside the row Rust
+//! stored. An item name and description are cut to 64 and 128 with
+//! `Util.TruncateUtf16`, which leaves out a character that would not fit.
+//! `creatorID` is not cut at the pin, so this does not cut it either; the
+//! caller bounds it, and `character varying(255)` bounds it here.
 
 use futures_util::TryStreamExt;
 use sqlx::Row;
@@ -199,24 +205,32 @@ fn lookup_cell(column: &str, text: &str) -> Option<Cell> {
 /// although `Char.IsWhiteSpace` is true for each and a Rust `trim` skips each.
 const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 
-/// The same six plus a trailing NUL, which the pin skips at the back of the text
-/// only: `"21\0"` and `"21\0\0"` parse to 21, while `"\021"` and `"2\01"` do not.
-const PIN_END: &[char] = &['\0', '\t', '\n', '\x0B', '\x0C', '\r', ' '];
-
 /// `int.TryParse` and `short.TryParse` as `CreateParameterValue` applies them
-/// (`PGSQLManager.cs` 209 and 214, both with the default `NumberStyles.Integer`):
+/// (`PGSQLManager.cs` 215 and 210, both with the default `NumberStyles.Integer`):
 /// the number, or 0 when the text is not one or is outside the width.
 ///
 /// A leading sign is allowed and no separator, exponent or radix prefix is, so a
 /// numeric prefix with a tail, `21x`, is not a number to either and answers 0.
-/// The white and the NUL are [`PIN_WHITE`] and [`PIN_END`] rather than [`str::trim`],
-/// because the pin's set is narrower than Rust's; the probe also settled the
-/// digit question, and the pin refuses every Unicode decimal digit — fullwidth,
-/// Arabic-Indic and Devanagari alike — which a Rust `parse` refuses too, so the
-/// two agree on those and there is no divergence to record.
+/// The tail is the runtime's rule and not a trim set: after the digits it skips
+/// trailing white first and requires everything left to be NUL, so the accepted
+/// tails are white then NUL in any count — `"21 \0"`, `"21 \0\0"`, `"21\0"` and
+/// `"21\0\0"` parse to 21 — while a NUL before white refuses the whole parse and
+/// binds 0: `"21\0 "`, `"21\0\t"` and `"21 \0 "`. A leading or interior NUL is
+/// never skipped. The two `trim_end_matches` below run NUL-first for that
+/// reason: the NUL trim takes a trailing NUL block only when the text ends in
+/// one, so a white-then-NUL tail leaves its white for the second trim to take,
+/// and a NUL-then-white tail leaves the NUL for the parse to refuse. The white
+/// is [`PIN_WHITE`] rather than [`str::trim`], because the pin's set is narrower
+/// than Rust's; the probe also settled the digit question, and the pin refuses
+/// every Unicode decimal digit — fullwidth, Arabic-Indic and Devanagari alike —
+/// which a Rust `parse` refuses too, so the two agree on those and there is no
+/// divergence to record. The oracle's `parse` operation compares every entry of
+/// the two tables against the runtime, so an expectation the runtime does not
+/// give is red in `inventory_plugins_cross_read_postgres`.
 pub(crate) fn parsed(text: &str) -> i32 {
-    text.trim_matches(PIN_WHITE)
-        .trim_end_matches(PIN_END)
+    text.trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE)
         .parse::<i32>()
         .unwrap_or(0)
 }
@@ -245,6 +259,37 @@ fn push<'a>(query: &mut sqlx::QueryBuilder<'a, sqlx::Postgres>, cell: &'a Cell) 
             query.push_bind(*value);
         }
     }
+}
+
+/// [`plan`] under the case rule this backend's statements impose: a field name
+/// resolves only on an exact-case match, and anything else is refused as
+/// [`StoreError::Field`], the answer an unknown name already gets.
+///
+/// PostgreSQL compares a quoted identifier case-sensitively, and the pin puts
+/// the caller's own spelling inside the quotes in all three `Get` overloads
+/// (`PGSQLGenericTableHandler.cs` 191, 221 and 245) and in `Delete` (496), so
+/// `folderid` is `42703: column "folderid" does not exist` on the pin and a
+/// refusal here too. The pin's own dictionary lookup *is* case-insensitive
+/// (`LoadFieldTypes` 101 replaces it with an `OrdinalIgnoreCase` one), but the
+/// statement is what reaches PostgreSQL, and the review of 9 December 2026
+/// asked that the case folding match the C# path. The shared [`plan`] resolves
+/// without case because SQLite matches identifiers without case, and its other
+/// checks — the empty list, the field bound and the unequal lengths — are the
+/// pin's on both backends and are not repeated here.
+fn plan_exact(
+    columns: &'static [&'static str],
+    fields: &[&str],
+    vals: &[&str],
+) -> Result<Option<Vec<&'static str>>, StoreError> {
+    let Some(resolved) = plan(columns, fields, vals)? else {
+        return Ok(None);
+    };
+    for (field, column) in fields.iter().zip(resolved.iter()) {
+        if *field != *column {
+            return Err(StoreError::Field);
+        }
+    }
+    Ok(Some(resolved))
 }
 
 /// The resolved column of each term with the cell the pin binds for its value,
@@ -330,23 +375,19 @@ impl PostgresInventoryStore {
 
     /// `GetFolders(fields, vals)`: the folders matching every term.
     ///
-    /// A field name is matched against the table's own columns without case and
-    /// resolved to the column's own spelling, so no caller text reaches the
-    /// statement. The pin's dictionary is case-insensitive too —
-    /// `LoadFieldTypes` (`PGSQLGenericTableHandler.cs` 101) replaces it with
-    /// `StringComparer.OrdinalIgnoreCase` — but its three `Get` overloads put
-    /// the caller's own spelling inside the quoted identifier (191, 221 and
-    /// 245), and PostgreSQL compares a quoted identifier case-sensitively, so a
-    /// name differing only in case is `42703` on the pin and a row here. The
-    /// cross-read records both halves and `docs/found/Q28c.md` records why this
-    /// does not reproduce the refusal. Unequal lengths match nothing, as the
+    /// A field name resolves on an exact-case match and anything else is
+    /// refused as [`StoreError::Field`] ([`plan_exact`]): PostgreSQL compares a
+    /// quoted identifier case-sensitively and the pin puts the caller's own
+    /// spelling inside the quotes, so `folderid` is `42703` on the pin and a
+    /// refusal here too. The resolved column is the table's own spelling, so no
+    /// caller text reaches the statement. Unequal lengths match nothing, as the
     /// pin's `Get` returns an empty array there.
     pub async fn get_folders(
         &self,
         fields: &[&str],
         vals: &[&str],
     ) -> Result<Vec<Folder>, StoreError> {
-        let Some(terms) = plan(FOLDER_COLUMNS, fields, vals)? else {
+        let Some(terms) = plan_exact(FOLDER_COLUMNS, fields, vals)? else {
             return Ok(Vec::new());
         };
         let pool = self.pg()?;
@@ -362,7 +403,7 @@ impl PostgresInventoryStore {
 
     /// `GetItems(fields, vals)`: the items matching every term.
     pub async fn get_items(&self, fields: &[&str], vals: &[&str]) -> Result<Vec<Item>, StoreError> {
-        let Some(terms) = plan(ITEM_COLUMNS, fields, vals)? else {
+        let Some(terms) = plan_exact(ITEM_COLUMNS, fields, vals)? else {
             return Ok(Vec::new());
         };
         let pool = self.pg()?;
@@ -419,7 +460,7 @@ impl PostgresInventoryStore {
 
     /// `DeleteFolders(fields, vals)`: delete every folder matching the terms.
     pub async fn delete_folders(&self, fields: &[&str], vals: &[&str]) -> Result<bool, StoreError> {
-        let Some(terms) = plan(FOLDER_COLUMNS, fields, vals)? else {
+        let Some(terms) = plan_exact(FOLDER_COLUMNS, fields, vals)? else {
             return Ok(false);
         };
         let pool = self.pg()?;
@@ -446,7 +487,7 @@ impl PostgresInventoryStore {
     /// Nothing matching leaves the rows and the versions alone and answers
     /// false. No folder version is added, for the reason `delete_item` gives.
     pub async fn delete_items(&self, fields: &[&str], vals: &[&str]) -> Result<bool, StoreError> {
-        let Some(terms) = plan(ITEM_COLUMNS, fields, vals)? else {
+        let Some(terms) = plan_exact(ITEM_COLUMNS, fields, vals)? else {
             return Ok(false);
         };
         let pool = self.pg()?;
@@ -779,11 +820,15 @@ fn projection(columns: &[&'static str]) -> String {
 }
 
 /// The bytes of one row's measured text, as PostgreSQL measures them: the sum of
-/// the byte lengths of the measured cells.
+/// the byte lengths of the measured cells. Every term is cast to `bigint`
+/// before the addition: `octet_length` answers `int4`, so at the altered column
+/// widths the `inventory.row-bytes` row of `docs/LIMITS.md` contemplates, three
+/// cells near 1 GB would overflow the `int4` addition and the read would fail
+/// with a database error instead of the bound's refusal.
 fn measured_bytes(measured: &[&str]) -> String {
     measured
         .iter()
-        .map(|column| format!("coalesce(octet_length({}), 0)", quoted(column)))
+        .map(|column| format!("coalesce(octet_length({}), 0)::bigint", quoted(column)))
         .collect::<Vec<_>>()
         .join(" + ")
 }
