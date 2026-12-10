@@ -7141,7 +7141,17 @@ mod tests {
         };
         use ferroan_protocol::PacketFlags;
 
-        let mut harness = Harness::new(false, false).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
         let expect = harness.admit(false, false).await;
         let socket = open(&harness, expect).await;
         movement(&socket, expect, 2).await;
@@ -7210,7 +7220,17 @@ mod tests {
     async fn a_mismatched_money_balance_request_never_reaches_the_module() {
         use ferroan_protocol::msgs::{AlertMessage, MoneyBalanceReply, MoneyBalanceRequest};
 
-        let mut harness = Harness::new(false, false).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
         let expect = harness.admit(false, false).await;
         let socket = open(&harness, expect).await;
         movement(&socket, expect, 2).await;
