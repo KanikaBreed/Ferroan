@@ -26,7 +26,7 @@
 //! `scale.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const SCALE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -464,6 +464,115 @@ fn the_linkset_section_matches_the_phlox_recording() {
         scale_v_text(child_after),
         scale_v_text(want_child)
     );
+}
+
+/// The pin's null-host rule (D178) that no recording can carry: a scene
+/// call whose part is gone — the owner names no live part, in either owner
+/// shape — answers what the pin's null host answers: the read `<1, 1, 1>`
+/// (`m_host?.Scale ?? Vector3.One`, `LSLSystemAPI.cs` 2033) and the write
+/// nothing (2041). The harness cannot drive it from a recording: a part
+/// derezzed before its script rezzes never runs the script at all, and one
+/// derezzed mid-start stops the session instead of answering the call. The
+/// frame-level proof is the call itself, on the frame's request channel —
+/// the bridge's own shape — with owners no stored part carries, beside a
+/// live part whose own scale the write must leave untouched.
+#[test]
+fn a_gone_part_answers_the_pins_null_host() {
+    let live = Uuid::from_u128(SCALE_ROOT_UUID);
+    let gone = Uuid::from_u128(SCALE_CHILD_UUID);
+    let frame = scale_frame(vec![scale_part(live, SCALE_ROOT_SCALE, 0, None)]);
+
+    // The read on a UUID no part carries: the null host's vector.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_SCALE,
+            owner: SceneOwner::Part(gone),
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0])),
+        "the gone part's read is not the pin's null host"
+    );
+
+    // The read on a local id no live part carries: the same answer, through
+    // the other owner shape's resolution.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_SCALE,
+            owner: SceneOwner::Local(4242),
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0])),
+        "the gone local id's read is not the pin's null host"
+    );
+
+    // The write on the gone UUID: the null host's no-answer, and the live
+    // part's own scale untouched — nothing was applied anywhere.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_SCALE,
+            owner: SceneOwner::Part(gone),
+            args: SceneArgs {
+                vectors: vec![[9.0, 9.0, 9.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the gone part's write is not the pin's null host"
+    );
+    assert_eq!(
+        read_scale(&frame, live),
+        SCALE_ROOT_SCALE,
+        "the gone part's write touched the live part"
+    );
+}
+
+/// The one-call-in-flight rule (D178): the script thread is one, so a second
+/// concurrent caller is misuse the bridge refuses rather than queues — the
+/// object-say one-in-flight rule's own — and the refusal's text stops the
+/// script the way the pin's kill stops it. A bridge whose flag is already
+/// set refuses before the channel is touched: the receiver here is dropped
+/// at once, so a bridge that lost the check answers the stopped frame's own
+/// text instead — a red with its own signature, and no hang on either side.
+#[test]
+fn a_second_concurrent_call_is_refused() {
+    let tx = mpsc::channel().0;
+    let bridge = FrameBridge {
+        tx,
+        in_flight: AtomicBool::new(true),
+    };
+    let answer = bridge.call(SceneCall {
+        func: SCENE_GET_SCALE,
+        owner: SceneOwner::Part(Uuid::nil()),
+        args: SceneArgs::default(),
+    });
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("a scene call is already in flight".into()),
+        "the second concurrent caller was not refused by the bridge's rule"
+    );
+}
+
+/// One scene call on the frame's request channel — the bridge's own shape
+/// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
+fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(SCALE_WAIT)
+        .expect("the frame did not answer")
 }
 
 /// A scale as the recording's V text names it, for a failure message.
