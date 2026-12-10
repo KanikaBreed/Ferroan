@@ -962,6 +962,13 @@ fn a_request_the_script_already_took_is_awaiting_rather_than_moved() {
 /// the entry it answers is the **last** one on that channel rather than the
 /// first. Two requests share one channel here, which is the only way the
 /// difference is observable.
+///
+/// The second handler drives the drain and the reply from inside its own `wait`
+/// closure, as `post_and_answer` does, so no assertion here depends on a wall
+/// clock: driving them from the main thread instead would leave the reply to
+/// land inside whichever handler's thirty-millisecond budget was still open,
+/// and a host busy enough to delay the main thread past the second handler's
+/// budget would time both out and fail `two requests timed out`.
 #[test]
 fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
     let module = std::sync::Arc::new(module_at(9100));
@@ -971,57 +978,66 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let (gate_tx, gate_rx) = std::sync::mpsc::channel();
-    let spawn = |body: String, tag: &'static str| {
+    let spawn = |body: String, tag: &'static str, pump: bool| {
         let module = std::sync::Arc::clone(&module);
         let sender = tx.clone();
         // The first poll announces that this request is queued and the handler
         // is inside the wait loop. Gating on that rather than sleeping keeps
-        // the queue order the order the two were posted, and keeps the test
-        // inside the handler's thirty-millisecond timeout.
+        // the queue order the order the two were posted, which is the order the
+        // pump below drains in.
         let mut gate = Some(gate_tx.clone());
         std::thread::spawn(move || {
             let call = parse_call(body.as_bytes()).unwrap();
             // One millisecond per poll, as in `post_and_answer`.
+            let mut pumped: Option<(Vec<Option<String>>, ReplyMatch)> = None;
             let outcome = module
                 .handle_request(&call, &mut |_: i64| {
                     if let Some(gate) = gate.take() {
                         let _ = gate.send(tag);
                     }
+                    // The reply is driven from inside the handler that is
+                    // waiting for it, for the reason `post_and_answer` gives:
+                    // nothing here depends on a wall clock. The gate has
+                    // already put both requests in `m_rpcPending`, so the pump
+                    // takes alpha then beta and the channel-matched reply
+                    // answers the last of the two. The other one is never
+                    // marked processed, so it runs out its own thirty polls
+                    // whichever way the two threads are scheduled.
+                    if pump && pumped.is_none() {
+                        let alpha = module.next_completed_request().map(|r| r.string_value);
+                        let beta = module.next_completed_request().map(|r| r.string_value);
+                        let matched = module
+                            .remote_data_reply(CHANNEL, &Uuid::nil().to_string(), "pong", 7)
+                            .unwrap();
+                        pumped = Some((vec![alpha, beta], matched));
+                    }
                     std::thread::sleep(Duration::from_millis(1));
                 })
                 .unwrap();
-            let _ = sender.send((tag, outcome));
+            let _ = sender.send((tag, outcome, pumped));
         })
     };
 
-    let first = spawn(request_body(CHANNEL, "1", "alpha"), "first");
+    let first = spawn(request_body(CHANNEL, "1", "alpha"), "first", false);
     assert_eq!(
         gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
         "first"
     );
-    let second = spawn(request_body(CHANNEL, "2", "beta"), "second");
+    let second = spawn(request_body(CHANNEL, "2", "beta"), "second", true);
     assert_eq!(
         gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
         "second"
     );
 
-    // The pump takes them in insertion order, so `m_rpcPendingResponses` holds
-    // alpha then beta.
-    let alpha = module.next_completed_request().expect("alpha queued");
-    let beta = module.next_completed_request().expect("beta queued");
-    assert_eq!(alpha.string_value, "alpha");
-    assert_eq!(beta.string_value, "beta");
-    assert_eq!(
-        module
-            .remote_data_reply(CHANNEL, &Uuid::nil().to_string(), "pong", 7)
-            .unwrap(),
-        ReplyMatch::Matched
-    );
-
     let mut answered = None;
     let mut timed_out = None;
+    let mut pumped = None;
     for _ in 0..2 {
-        let (tag, outcome) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let (tag, outcome, record) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        if let Some(record) = record {
+            assert!(pumped.is_none(), "two handlers drove a reply");
+            pumped = Some((tag, record));
+        }
         match outcome {
             XmlRpcOutcome::Reply(XmlRpcReply::Answered {
                 string_value,
@@ -1041,6 +1057,14 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
             other => panic!("unexpected outcome {other:?}"),
         }
     }
+    let (pump_tag, (drained, matched)) = pumped.expect("the second handler drove the reply");
+    assert_eq!(pump_tag, "second", "only the second handler drives a reply");
+    assert_eq!(
+        drained,
+        vec![Some("alpha".to_string()), Some("beta".to_string())],
+        "`m_rpcPending` is drained in insertion order, so the channel holds alpha then beta"
+    );
+    assert_eq!(matched, ReplyMatch::Matched);
     assert_eq!(
         answered,
         Some("second"),
