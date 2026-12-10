@@ -11380,7 +11380,7 @@ mod tests {
         // The two bodies answered the impulse the same way: on every beat the
         // velocities and spins match bit for bit, the heights match, and the X
         // positions differ by the 40 m of separation.
-        for pair in replayed.chunks_exact(2) {
+        for pair in replayed.as_chunks::<2>().0 {
             let (over, control) = (&pair[0], &pair[1]);
             assert_eq!(over.1, "override");
             assert_eq!(control.1, "control");

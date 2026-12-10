@@ -879,10 +879,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     // the stored override never reached the body, and the get answers the
     // actor's base data, not the override.
     let created = value(&inertia, "created_mass ").trim();
-    for line in inertia
-        .lines()
-        .filter(|line| line.starts_with("state "))
-    {
+    for line in inertia.lines().filter(|line| line.starts_with("state ")) {
         let w: Vec<_> = line.split_whitespace().collect();
         assert_eq!(w[7], created, "{line}");
     }
@@ -903,8 +900,15 @@ fn drop_recording_keeps_the_pinned_structure() {
     let over: Vec<_> = value(&inertia, "override mass ")
         .split_whitespace()
         .collect();
-    assert_eq!(over.len(), 14, "mass, center 3, inertia 3, rot 4 and the labels");
-    assert_ne!(over[0], created, "the override mass differs from the creation mass");
+    assert_eq!(
+        over.len(),
+        14,
+        "mass, center 3, inertia 3, rot 4 and the labels"
+    );
+    assert_ne!(
+        over[0], created,
+        "the override mass differs from the creation mass"
+    );
     let torque: Vec<_> = value(&inertia, "torque beat 1 vec ")
         .split_whitespace()
         .collect();

@@ -67,9 +67,10 @@ use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
 
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
+#[cfg(test)]
+use crate::obb::rotate_vec;
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
-use crate::obb::rotate_vec;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
 use crate::{ObjectGroup, ObjectPart, PhysicsInertia, PriorityEntity};
@@ -1403,23 +1404,21 @@ impl StoredScene {
         for part in &parts {
             let state = states.get(&part.local_id);
             let mass = state.map(|state| state.mass).unwrap_or(0.0);
-            let center = state
-                .map(|state| state.center_of_mass)
-                .unwrap_or_else(|| {
-                    // `AbsolutePosition` (`SceneObjectPart.cs` 1367–1374):
-                    // the root's group position, and a child's group position
-                    // plus its offset turned by the root rotation.
-                    if part.local_id == root.local_id {
-                        part.group_position
-                    } else {
-                        let turned = rotate_vec(part.offset, root_rotation);
-                        [
-                            root.group_position[0] + turned[0],
-                            root.group_position[1] + turned[1],
-                            root.group_position[2] + turned[2],
-                        ]
-                    }
-                });
+            let center = state.map(|state| state.center_of_mass).unwrap_or_else(|| {
+                // `AbsolutePosition` (`SceneObjectPart.cs` 1367–1374):
+                // the root's group position, and a child's group position
+                // plus its offset turned by the root rotation.
+                if part.local_id == root.local_id {
+                    part.group_position
+                } else {
+                    let turned = rotate_vec(part.offset, root_rotation);
+                    [
+                        root.group_position[0] + turned[0],
+                        root.group_position[1] + turned[1],
+                        root.group_position[2] + turned[2],
+                    ]
+                }
+            });
             ptot = [
                 ptot[0] + center[0] * mass,
                 ptot[1] + center[1] * mass,
@@ -1431,11 +1430,7 @@ impl StoredScene {
         // `if (totmass == 0) totmass = 0; else totmass = 1 / totmass;` keeps
         // a massless group's sum at zero without dividing.
         let total = totmass;
-        let divisor = if totmass == 0.0 {
-            0.0
-        } else {
-            1.0 / totmass
-        };
+        let divisor = if totmass == 0.0 { 0.0 } else { 1.0 / totmass };
         ptot = [ptot[0] * divisor, ptot[1] * divisor, ptot[2] * divisor];
         let mut center = [
             ptot[0] - root.group_position[0],
@@ -1897,9 +1892,7 @@ impl StoredScene {
         if self.hidden(local_id) {
             return None;
         }
-        let Some(root) = self.root_local(local_id) else {
-            return None;
-        };
+        let root = self.root_local(local_id)?;
         let stored = self.by_local_id.contains_key(&local_id);
         let mut runtime = self.runtime();
         if runtime.parts.contains_key(&local_id) {
@@ -4341,7 +4334,11 @@ mod inertia_tests {
                 .inertia_data(root, &states)
                 .unwrap_or_else(|| panic!("{name}: the stored group must answer"));
             let result = &case["result"];
-            assert_eq!(bits(got.mass), bits(le(result["mass"].as_str().unwrap())), "{name}: mass");
+            assert_eq!(
+                bits(got.mass),
+                bits(le(result["mass"].as_str().unwrap())),
+                "{name}: mass"
+            );
             assert_eq!(
                 got.center.map(bits),
                 le3(&result["center"]).map(bits),
@@ -4399,7 +4396,11 @@ mod inertia_tests {
             .find_map(|line| line.strip_prefix("created_mass "))
             .expect("the recorded created mass");
         assert_eq!(bits(got.mass), u32::from_str_radix(created, 16).unwrap());
-        assert_eq!(got.center, [0.5, -0.25, -0.25], "centre of mass minus position");
+        assert_eq!(
+            got.center,
+            [0.5, -0.25, -0.25],
+            "centre of mass minus position"
+        );
         assert_eq!(got.inertia, [0.0; 3]);
         assert_eq!(got.rotation, [0.0; 4]);
     }
@@ -4541,8 +4542,15 @@ mod inertia_tests {
         // A child's address still lands on the root, as the group-level C#
         // method does.
         assert_eq!(scene.set_inertia_data(child_id, &data), Some(root));
-        assert_eq!(scene.changed_ticks_for_test(root), 0, "the set does not dirty");
-        assert!(scene.take_physics_dirty().is_empty(), "nor mark physics dirty");
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "the set does not dirty"
+        );
+        assert!(
+            scene.take_physics_dirty().is_empty(),
+            "nor mark physics dirty"
+        );
         let view = scene.view(root).expect("root view").part;
         assert!(view.phys_inertia.is_none(), "the wire view stays empty");
         assert!(view.raw.phys_inertia.is_none());

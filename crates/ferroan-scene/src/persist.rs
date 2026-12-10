@@ -1450,7 +1450,11 @@ mod tests {
         // The set addresses a child: the group-level C# method stores on the
         // root's row, so the backup has to carry it there.
         assert!(scene.set_inertia_data(child, &data).is_some());
-        assert_eq!(scene.changed_ticks_for_test(root), 0, "the set does not dirty");
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "the set does not dirty"
+        );
         // A legitimate edit carries the override into the backup.
         assert!(scene.set_text(root, None, Some("edited".to_owned())));
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);

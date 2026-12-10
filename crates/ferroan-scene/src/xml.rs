@@ -1700,7 +1700,11 @@ mod tests {
                 let bytes: Vec<u8> = (0..hex.len() / 2)
                     .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
                     .collect();
-                assert_eq!(bytes, text.as_bytes(), "{name}: text_hex is the text's bytes");
+                assert_eq!(
+                    bytes,
+                    text.as_bytes(),
+                    "{name}: text_hex is the text's bytes"
+                );
             }
             // The FromXml direction: the recorded parsed values.
             let parsed = crate::payloads::parse_inertia(text);

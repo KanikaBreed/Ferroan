@@ -8451,20 +8451,12 @@ mod tests {
         assert_eq!(got.mass.to_bits(), hex(&recorded[5]), "the created mass");
         assert_eq!(
             got.center.map(f32::to_bits),
-            [
-                hex(&recorded[7]),
-                hex(&recorded[8]),
-                hex(&recorded[9])
-            ],
+            [hex(&recorded[7]), hex(&recorded[8]), hex(&recorded[9])],
             "the centre of mass minus the position"
         );
         assert_eq!(
             got.inertia.map(f32::to_bits),
-            [
-                hex(&recorded[11]),
-                hex(&recorded[12]),
-                hex(&recorded[13])
-            ],
+            [hex(&recorded[11]), hex(&recorded[12]), hex(&recorded[13])],
             "zero inertia"
         );
         assert_eq!(
@@ -8493,7 +8485,11 @@ mod tests {
             .inertia_answer(&physics, root)
             .unwrap()
             .expect("the physical root");
-        assert_eq!(after.mass.to_bits(), got.mass.to_bits(), "the body kept its mass");
+        assert_eq!(
+            after.mass.to_bits(),
+            got.mass.to_bits(),
+            "the body kept its mass"
+        );
         assert_eq!(after.center, got.center, "the body kept its centre");
         assert_eq!(after.inertia, got.inertia);
         assert_eq!(after.rotation, got.rotation);
