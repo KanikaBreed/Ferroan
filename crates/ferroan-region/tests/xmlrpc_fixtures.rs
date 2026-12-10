@@ -667,6 +667,100 @@ fn an_int_value_that_arrives_as_text_still_converts() {
 }
 
 #[test]
+fn a_padded_i4_is_trimmed_with_the_pins_whitespace_set_and_no_wider() {
+    // `XmlRpcRequestDeserializer` trims an `<i4>` and an `<int>` with a narrower
+    // set than `str::trim`. Measured on .NET 10.0.15 for linux-x64 against the
+    // pin's own `Library/xmlrpc.dll` at `7dbaf74dd6`, over seventeen code points:
+    // U+0009, U+000A, U+000C, U+000D and U+0020 each hand over `Int32(5)` and the
+    // pin's `Convert.ToInt32` at 470 gives 5; the eleven Unicode spaces U+0085,
+    // U+00A0, U+1680, U+2000, U+2007, U+200A, U+2028, U+2029, U+202F, U+205F and
+    // U+3000 each throw `FormatException` inside the deserializer and never reach
+    // 470; and U+000B throws `XmlException`, because XML 1.0 does not allow it.
+    // `char::is_ascii_whitespace` is exactly those five, so `parse_value` trims
+    // with the predicate `int32_from_text` already used and the two readers cannot
+    // drift apart, while a plain `trim` — `char::is_whitespace`, true for all
+    // seventeen — would queue eleven requests the pin refuses.
+    //
+    // U+000B is in the refusing list for a reason the pin reaches differently: its
+    // parser refuses the document, `ferroan_llsd::xml` makes no control-character
+    // check so this module does see the text, and the trim does not cover it, so
+    // the member is unreadable. Both refuse.
+    for pad in [
+        "\u{000b}",
+        "\u{0085}",
+        "\u{00a0}",
+        "\u{1680}",
+        "\u{2000}",
+        "\u{2007}",
+        "\u{200a}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{202f}",
+        "\u{205f}",
+        "\u{3000}",
+    ] {
+        for ty in ["i4", "int"] {
+            let module = module_at(9100);
+            module
+                .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+                .unwrap();
+            let body = call_body(CHANNEL, ty, &format!("{pad}5{pad}"), "ping");
+            let call = parse_call(body.as_bytes()).unwrap();
+            let mut polls = Polls::default();
+            assert_eq!(
+                module.handle_request(&call, &mut polls.run()).unwrap(),
+                XmlRpcOutcome::Threw(Throw::UnreadableMember),
+                "an {ty} padded with U+{:04X} is a document the pin refuses",
+                pad.chars().next().unwrap() as u32
+            );
+            assert!(
+                !module.has_requests(),
+                "and nothing is queued for an U+{:04X} pad",
+                pad.chars().next().unwrap() as u32
+            );
+        }
+    }
+    // The five the pin does trim still convert on both spellings, so what changed
+    // is the set and not a refusal.
+    for pad in ["\t", "\n", "\u{000c}", "\r", " "] {
+        for ty in ["i4", "int"] {
+            let module = module_at(9100);
+            module
+                .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+                .unwrap();
+            let body = call_body(CHANNEL, ty, &format!("{pad}5{pad}"), "ping");
+            let call = parse_call(body.as_bytes()).unwrap();
+            let mut polls = Polls::default();
+            assert_eq!(
+                module.handle_request(&call, &mut polls.run()).unwrap(),
+                XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+                    code: FAULT_CODE,
+                    text: FAULT_SCRIPT_TIMEOUT,
+                }),
+                "an {ty} padded with U+{:04X} gets past 470 and reaches the timeout",
+                pad.chars().next().unwrap() as u32
+            );
+            let drained = module
+                .next_completed_request()
+                .expect("an ASCII pad queues the request");
+            assert_eq!(
+                drained.int_value, 5,
+                "an {ty} padded with U+{:04X} converts to 5",
+                pad.chars().next().unwrap() as u32
+            );
+            // The literals, not the constants: an expectation built from the
+            // constant it checks moves with it and cannot fail.
+            assert_eq!(
+                polls.0,
+                vec![300; 30],
+                "an {ty} padded with U+{:04X} waits the pin's 9000 ms in 300 ms polls",
+                pad.chars().next().unwrap() as u32
+            );
+        }
+    }
+}
+
+#[test]
 fn a_reply_that_matches_nothing_warns_and_changes_nothing() {
     let module = module_at(9100);
     module

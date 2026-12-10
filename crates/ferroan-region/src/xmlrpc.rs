@@ -391,11 +391,32 @@ impl XmlValue {
     }
 }
 
+/// The whitespace the pin's number readers trim, and no more.
+///
+/// Measured on .NET 10.0.15 for linux-x64 against the pin's own
+/// `Library/xmlrpc.dll` at `7dbaf74dd6`, over seventeen code points:
+/// `Convert.ToInt32` trims U+0009 through U+000D and U+0020, while
+/// `XmlRpcRequestDeserializer`'s `<i4>` and `<int>` arms trim U+0009, U+000A,
+/// U+000C, U+000D and U+0020 and throw `XmlException` on U+000B, which XML 1.0
+/// does not allow, and `FormatException` on each of the eleven Unicode spaces
+/// U+0085, U+00A0, U+1680, U+2000, U+2007, U+200A, U+2028, U+2029, U+202F, U+205F
+/// and U+3000, leading and trailing alike. `char::is_ascii_whitespace` is exactly
+/// those five, so it is the deserializer's set and the one both readers here
+/// share; `char::is_whitespace` is true for all seventeen, so a plain `trim`
+/// would accept eleven documents the pin refuses. U+000B is the one code point
+/// where the routes differ and the outcome does not: the pin's parser throws,
+/// `ferroan_llsd::xml` makes no control-character check so this module sees the
+/// text, and the five-point trim does not cover it. Recorded in
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
+fn trim_pin_whitespace(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_ascii_whitespace())
+}
+
 /// `Convert.ToInt32(string)` under `NumberStyles.Integer`: trimmed, an optional
 /// sign, then digits that fit an `i32`. No group separator and no decimal point,
 /// which is what `NumberStyles.Integer` allows.
 fn int32_from_text(text: &str) -> Option<i32> {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    let trimmed = trim_pin_whitespace(text);
     let (sign, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (-1_i64, rest),
         None => (1_i64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
@@ -577,14 +598,24 @@ fn read_members(param: &Element) -> Result<Vec<(String, XmlValue)>, XmlRpcError>
 /// One `<value>` element. A typed child names the type; a `<value>` with no
 /// child carries its text, as XML-RPC allows. An empty `<value />` is
 /// [`XmlValue::Other`], because the pin's cast has nothing to cast.
+///
+/// An `<i4>` or `<int>` is trimmed with [`trim_pin_whitespace`], which is the
+/// pin's set and not `str::trim`: `XmlRpcRequestDeserializer` accepts ASCII
+/// whitespace around the digits and throws `FormatException` on a Unicode space,
+/// so a plain `trim` here would queue a request the pin refuses. Measured
+/// against the pin's own DLL and recorded in
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
 fn parse_value(value: &Element) -> XmlValue {
     if let Some(child) = value.elements().next() {
         return match child.name.as_str() {
             "string" | "dateTime.iso8601" => XmlValue::Text(child.text()),
-            "i4" | "int" => match child.text().trim().parse::<i64>() {
-                Ok(number) => XmlValue::Number(number),
-                Err(_) => XmlValue::Other,
-            },
+            "i4" | "int" => {
+                let text = child.text();
+                match trim_pin_whitespace(&text).parse::<i64>() {
+                    Ok(number) => XmlValue::Number(number),
+                    Err(_) => XmlValue::Other,
+                }
+            }
             _ => XmlValue::Other,
         };
     }
