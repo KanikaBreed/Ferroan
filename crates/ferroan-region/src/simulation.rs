@@ -6455,50 +6455,68 @@ mod tests {
     /// empty seed, 24 bytes plus the handle's digits each.
     const SEED_ENTRIES: usize = 34_000;
 
-    /// The bound the read of that array must land on. This is a backstop
-    /// against a hang and not the guard that separates the two reads: an
-    /// absolute time moves with the host, so the same number that a loaded
-    /// machine could reach on the linear read is one a faster machine could
-    /// fall under on the walk. `SEED_READ_RATIO` is the guard.
+    /// The bound the read of that array must land on, and a backstop against a
+    /// hang rather than a guard on linearity: an absolute time moves with the
+    /// host, so the same number that a loaded machine could reach on the linear
+    /// read is one a faster machine could fall under on the scan. Neither time
+    /// assertion in the test below is the regression guard any more;
+    /// `the_seed_duplicate_test_runs_once_per_entry` counts the duplicate tests
+    /// and carries no clock.
     const SEED_READ_BOUND: Duration = Duration::from_secs(2);
 
     /// A thirty-second of `SEED_ENTRIES`, read in the same process as the whole.
     const SEED_ENTRIES_SMALL: usize = SEED_ENTRIES / 32;
 
     /// The largest ratio of the whole read to a thirty-second of it that still
-    /// says "one pass over the array". A linear read multiplies by thirty-two
-    /// when the array multiplies by thirty-two; the walk it replaced multiplies
-    /// by a thousand and twenty-four. The bound is the geometric mean of the two
-    /// *measured* distributions and not of those two numbers, because the
-    /// measured ones do not meet the theory: the whole read walks an array the
-    /// small read does not, and the per-entry cost of the two need not be equal,
-    /// so the ratio can sit off the theoretical one on any host.
+    /// says "one pass over the array", and a backstop and not the guard. What is
+    /// left for it is the one shape the count cannot see: a scan written inside
+    /// [`seed_handle_stored`] or [`seed_handle_claim`], which would still be one
+    /// call per entry and would leave the count at the number of entries read.
     ///
-    /// Measured at this size, both readers and all three profiles, the fastest of
-    /// three rounds at each size: 33 and 32 in debug, 32 and 32 in `--release`,
-    /// 33 and 31 with overflow checks. The walk put back and read in the same
-    /// three rounds measures 620 to 705 in debug across two runs and 796 and 943
-    /// in `--release`. The geometric mean of the worst fixed reading, 33, and the
-    /// lowest walk reading, 620, is 143, which leaves each side more than four
-    /// times the bound.
+    /// A linear read multiplies by thirty-two when the array multiplies by
+    /// thirty-two; the scan this replaced multiplies by a thousand and
+    /// twenty-four. The bound is not the geometric mean of those two numbers,
+    /// because the measured ones do not meet the theory: the whole read walks an
+    /// array the small read does not, and the per-entry cost of the two need not
+    /// be equal, so the ratio sits off the theoretical one on any host.
     ///
-    /// The size ratio is thirty-two and not the eight this guard used at first,
-    /// because of the penalty the theory does not predict. At eight the fixed
-    /// read measured 8 in debug and 12 to 14 on a loaded host, a penalty of up to
-    /// 1.75, against a bound of 28 with twice the margin on each side. Widening
-    /// the ratio widens that margin as its square root: the same penalty of 1.75
-    /// at thirty-two puts the fixed read at 56, still two and a half times under
-    /// 143, and the walk stays above four times it. Both readings come from one
-    /// process, so the bound does not move with the host's speed, which an
-    /// absolute time cannot: the 500 ms an earlier version used was between 5.8
-    /// and 8.9 times the linear read on this host, so a busier machine could
-    /// reach it on correct code.
-    const SEED_READ_RATIO: u128 = 143;
+    /// It is the geometric mean of the two *extremes* the logs hold instead,
+    /// which is the point that leaves each side the same margin. Recomputed from
+    /// the durations the test prints, across every log that holds a reading of
+    /// this array — both readers, all three profiles, the fixed code and the
+    /// scan put back — the widest fixed reading is 59.6 and the lowest scan
+    /// reading is 637.2, and the geometric mean of those two is 194. The bound
+    /// is then 3.26 times the widest fixed reading and 3.28 times the lowest
+    /// scan reading, where the 143 it replaces left them at 2.40 and 4.46.
+    ///
+    /// Raising it is affordable because the ratio is no longer the guard: a scan
+    /// the wider bound let through would still be caught by the count, and the
+    /// count is what the mutation runs in `docs/found/Q585.md` turn red. What it
+    /// does not do is make the bound host-independent, and it cannot: it is
+    /// fitted to readings of this code on this host, and a host worse than any
+    /// the logs hold can still turn it red on correct code. The assertion prints
+    /// both readings and the bound, so such a red names itself.
+    ///
+    /// The size ratio is thirty-two and not the eight this backstop used at
+    /// first, because of the penalty the theory does not predict. At eight the
+    /// fixed read measured 8 in debug and 12 to 14 on a loaded host, a penalty
+    /// of up to 1.75, against a bound of 28 with twice the margin on each side.
+    /// Widening the ratio widens that margin as its square root and the penalty
+    /// does not fall with it, which is the lever for a wider margin than 3.26:
+    /// it is not pulled here, because pulling it re-derives every figure this
+    /// comment and the record quote, and the count test now carries the
+    /// regression rather than the bound.
+    ///
+    /// Both readings come from one process, so the bound does not move with the
+    /// host's speed, which an absolute time cannot: the 500 ms an earlier
+    /// version used was between 5.8 and 8.9 times the linear read on this host,
+    /// so a busier machine could reach it on correct code.
+    const SEED_READ_RATIO: u128 = 194;
 
     /// The rounds each size is read for, keeping the fastest reading of each.
-    /// One round leaves the guard formed from a single pair of wall-clock
+    /// One round leaves the ratio formed from a single pair of wall-clock
     /// readings, and one preemption or allocation stall on a loaded host would
-    /// then be the reading the ratio is built from; the fastest of three cannot
+    /// then be the reading it is built from; the fastest of three cannot
     /// be the stalled one unless all three are.
     const SEED_READ_ROUNDS: usize = 3;
 
@@ -6572,17 +6590,27 @@ mod tests {
         }
     }
 
+    /// A backstop against a read that is not one pass, and the second of the
+    /// two things that catch the scan this record replaced.
+    ///
+    /// It is not the regression guard. `the_seed_duplicate_test_runs_once_per_entry`
+    /// is, and it carries no clock; what is left for the ratio below is a scan
+    /// written inside the seam, which the count would still read as one call per
+    /// entry, and a hang, which `SEED_READ_BOUND` also covers. Both figures here
+    /// are fitted to readings of this code on the host that took them, so a host
+    /// worse than any the logs hold can turn this red on correct code, and the
+    /// message prints the readings and the bound so that red names itself.
     #[test]
     fn the_seed_read_is_one_pass_over_the_array() {
         let args = seed_args(SEED_ENTRIES);
         let small_args = seed_args(SEED_ENTRIES_SMALL);
         // Both readers of `children_seeds` carry the same fix and read the same
-        // outside array under the same 1 MiB ceiling, so both are guarded here:
-        // timing one leaves a walk in the other passing every test in the crate.
+        // outside array under the same 1 MiB ceiling, so both are timed here:
+        // timing one leaves a scan in the other passing every test in the crate.
         // The smaller array is read first each round, so the whole read is not
         // the one that pays for a cold allocator and a cold page cache, and the
         // fastest of `SEED_READ_ROUNDS` rounds at each size forms the ratio, so
-        // the guard is not built from one stalled reading.
+        // the ratio is not built from one stalled reading.
         let readers: [(&str, SeedReader); 2] = [
             ("child_seeds", child_seeds),
             ("agent_position_seeds", agent_position_seeds),
@@ -6612,9 +6640,10 @@ mod tests {
                 ((SEED_ENTRIES - 1) as u64, String::new()),
                 "{name}"
             );
-            // The guard is the ratio, not either time. A one-pass read multiplies
-            // by thirty-two when the array multiplies by thirty-two; the walk it
-            // replaced multiplies by a thousand and twenty-four.
+            // A backstop, and not the guard: the count test is the guard. A
+            // one-pass read multiplies by thirty-two when the array multiplies by
+            // thirty-two; the scan this replaced multiplies by a thousand and
+            // twenty-four.
             let ratio = elapsed.as_micros() / small_elapsed.as_micros().max(1);
             assert!(
                 ratio <= SEED_READ_RATIO,
@@ -6622,10 +6651,12 @@ mod tests {
                  {small_elapsed:?} for {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past \
                  {SEED_READ_RATIO}"
             );
-            // A backstop against a hang, and not the guard above: more than
-            // thirty times the linear read this test measures in debug, and it
-            // is the ratio that catches the walk on a host fast enough to fall
-            // under an absolute time.
+            // The other backstop, against a hang and not against a ratio: more
+            // than thirty times the linear read this test measures in debug. The
+            // ratio above is the one that catches the scan on a host fast enough
+            // to fall under an absolute time, and on the host that took the
+            // readings `docs/found/Q585.md` holds a scan measured 1.83369651 s
+            // and cleared this bound, which is why neither time is the guard.
             assert!(
                 elapsed < SEED_READ_BOUND,
                 "reading {SEED_ENTRIES} seed entries through {name} took {elapsed:?}, past the \
