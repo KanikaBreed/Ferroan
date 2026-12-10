@@ -727,6 +727,13 @@ thread_local! {
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 305), read by the
     /// over-limit shout's `ChatSleep`.
     static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
+    /// The `iwFormatString` walk's clock on this thread: `None` runs the real
+    /// monotonic one ([`crate::functions::engine_now_ms`]), the binding's
+    /// production source. A test installs an advancing or a frozen clock — the
+    /// way the recording injects the pin's engine clock — so the binding's
+    /// throttle wiring is provable without wall time; no production path
+    /// installs one.
+    static FORMAT_CLOCK: RefCell<Option<Arc<dyn Fn() -> u64>>> = const { RefCell::new(None) };
 }
 
 /// Put the region's gate in front of the bound `os*` bodies on this thread
@@ -752,6 +759,17 @@ fn engine_throttles() -> (bool, bool) {
     let format_string_throttle = FORMAT_THROTTLE.with(|value| value.get());
     let chat_throttle = CHAT_THROTTLE.with(|value| value.get());
     (format_string_throttle, chat_throttle)
+}
+
+/// Install (or clear, with `None`) the `iwFormatString` walk's clock on this
+/// thread (Q348). Test-only: production runs the real monotonic clock, and
+/// the recording's observables compare through the port's own injected-clock
+/// entry, so nothing in a shipped path installs one.
+#[cfg(test)]
+pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
+    FORMAT_CLOCK.with(|slot| {
+        *slot.borrow_mut() = clock;
+    });
 }
 
 /// Open one fresh region start of a loaded prim's LSL item through the shim
@@ -4152,10 +4170,11 @@ fn format_gate_check() -> Result<(), String> {
 /// ([`FORMAT_THROW`]).
 ///
 /// The iw body runs the replacement walk with the region's two engine
-/// throttles and the real monotonic clock ([`crate::functions::engine_now_ms`]);
-/// the over-limit flag and the call's last sleep come back in `out`. Neither
-/// body can fail on the walk itself: the iw port answers the pin's own
-/// shapes, and its texts are already transcoded here.
+/// throttles and the walk's clock — the real monotonic one
+/// ([`crate::functions::engine_now_ms`]), unless this thread installed a test
+/// clock; the over-limit flag and the call's last sleep come back in `out`.
+/// Neither body can fail on the walk itself: the iw port answers the pin's
+/// own shapes, and its texts are already transcoded here.
 ///
 /// # Safety
 ///
@@ -4317,10 +4336,18 @@ pub unsafe extern "C" fn ferroan_format_call(
     }
 
     let (format_string_throttle, chat_throttle) = engine_throttles();
+    // The walk's clock: the thread's injected one when a test installed it,
+    // the real monotonic one otherwise — the production source, and what
+    // nothing but a test replaces.
+    let injected = FORMAT_CLOCK.with(|slot| slot.borrow().clone());
+    let now: &dyn Fn() -> u64 = match injected.as_deref() {
+        Some(clock) => clock,
+        None => &crate::functions::engine_now_ms,
+    };
     let outcome = crate::functions::iw_format_string_with(
         &format_text,
         &values,
-        &crate::functions::engine_now_ms,
+        now,
         format_string_throttle,
         chat_throttle,
     );
@@ -5685,6 +5712,121 @@ seen = 1
             before + 6,
             "the text past the budget reports through the pre-copy check too"
         );
+    }
+
+    /// One `iwFormatString` entry call under one switch pair and clock, the
+    /// way the shim calls it: the status, the sleep `out` carries (-1 for
+    /// none), the over-limit flag, the result's text and the err buffer's
+    /// text. The helper frees the result block before it returns, so nothing
+    /// Rust-owned outlives the call.
+    fn run_iw_entry(
+        members: &[FerroanFormatMember],
+        format: &[u8],
+        format_throttle: bool,
+        chat_throttle: bool,
+        clock: Option<Arc<dyn Fn() -> u64>>,
+    ) -> (c_int, c_int, c_int, Vec<u8>, String) {
+        set_engine_throttles(format_throttle, chat_throttle);
+        set_format_clock(clock);
+        let mut out = FerroanFormatOut {
+            result_ptr: std::ptr::null_mut(),
+            result_len: 0,
+            result_cap: 0,
+            over_limit: 0,
+            sleep_ms: 0,
+        };
+        let mut err = [0i8; 512];
+        // SAFETY: `members` names the blocks the caller built and keeps alive
+        // for the call, the format names `format.len()` bytes, and `out` and
+        // `err` are this helper's writable buffers; the call writes one result
+        // block, which the helper reads and frees before it returns.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_IW,
+                format.as_ptr(),
+                format.len(),
+                members.as_ptr(),
+                i32::try_from(members.len()).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        let sleep = out.sleep_ms;
+        let over = out.over_limit;
+        // SAFETY: the block, when there is one, came from this call and is
+        // alive until the free below; the length is the one it wrote.
+        let text = unsafe {
+            if out.result_ptr.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(out.result_ptr, out.result_len).to_vec()
+            }
+        };
+        if !out.result_ptr.is_null() {
+            // SAFETY: the block came from this call and no other call frees it.
+            unsafe { ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap) };
+        }
+        (status, sleep, over, text, err_text(&err))
+    }
+
+    /// The binding's throttle wiring (Q348, review round two): the entry the
+    /// shim calls reads the thread's `FormatStringThrottle` switch and hands
+    /// it to the walk, and the call's sleep comes back in `out`. The
+    /// recording's four throttle sections replay through the port directly,
+    /// with the flags spelled out, so a binding that dropped the switch the
+    /// thread was given would still match them; with a clock injected here —
+    /// the way the recording injects the pin's engine clock — the switch-on
+    /// walk whose clock moves writes the throttle's 100 ms, and the same walk
+    /// with the switch off, or the clock frozen, writes none. The region-path
+    /// tests already prove the sleep's delivery: `out`'s value reaches
+    /// `script->setSleep` and the park (the over-limit script's 15 ms).
+    #[test]
+    fn the_binding_reads_the_format_throttle_switch() {
+        let members = vec![int_member(), int_member()];
+        let format = b"{0}|{1}";
+        let advancing = || {
+            let counter = Arc::new(AtomicU64::new(0));
+            Arc::new(move || counter.fetch_add(1, Ordering::SeqCst)) as Arc<dyn Fn() -> u64>
+        };
+        let frozen: Arc<dyn Fn() -> u64> = Arc::new(|| 7u64);
+
+        // The switch on and the clock advancing one millisecond per read, the
+        // recording's section-A shape: the walk's throttle sleep, and the
+        // result the walk rendered.
+        let (status, sleep, over, text, err) =
+            run_iw_entry(&members, format, true, true, Some(advancing()));
+        assert_eq!(status, FORMAT_OK, "the entry answered: {err}");
+        assert_eq!(
+            sleep,
+            i32::try_from(crate::functions::THROTTLE_SLEEP_MS).expect("the pin's sleep fits"),
+            "the switch on with a moving clock writes the throttle's sleep"
+        );
+        assert_eq!(over, 0, "the walk stayed under the result bound");
+        assert_eq!(text, b"0|0", "the walk rendered both members");
+
+        // The switch off and the same advancing clock: the walk reads no
+        // clock and writes no sleep — a binding that hardcoded the switch on
+        // fails here.
+        let (status, sleep, over, text, err) =
+            run_iw_entry(&members, format, false, true, Some(advancing()));
+        assert_eq!(status, FORMAT_OK, "the entry answered: {err}");
+        assert_eq!(sleep, -1, "the switch off writes no sleep");
+        assert_eq!(over, 0, "the walk stayed under the result bound");
+        assert_eq!(text, b"0|0", "the walk rendered both members");
+
+        // The switch on and the clock frozen: the throttle stays still where
+        // the pin stays still, the recording's section-C shape.
+        let (status, sleep, over, text, err) =
+            run_iw_entry(&members, format, true, true, Some(frozen));
+        assert_eq!(status, FORMAT_OK, "the entry answered: {err}");
+        assert_eq!(sleep, -1, "a frozen clock writes no sleep");
+        assert_eq!(over, 0, "the walk stayed under the result bound");
+        assert_eq!(text, b"0|0", "the walk rendered both members");
+
+        // The thread's defaults back for whatever runs on it next.
+        set_format_clock(None);
+        set_engine_throttles(true, true);
     }
 
     /// The entries charge at the getters: the same arithmetic stops the

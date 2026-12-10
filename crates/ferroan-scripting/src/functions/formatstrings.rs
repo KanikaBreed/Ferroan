@@ -483,8 +483,9 @@ pub(crate) fn transcode_text(
 /// pin's `Clock.Now` has (`Environment.TickCount64`), so two reads inside one
 /// millisecond answer equal and the throttle stays still exactly where the
 /// pin stays still. The executor's binding passes this to
-/// [`iw_format_string_with`]; a comparison injects its own clock the way the
-/// recording injects the engine's, so nothing here needs a test mode.
+/// [`iw_format_string_with`] unless its thread installed a test clock; a
+/// comparison injects its own clock the way the recording injects the
+/// engine's, so the port itself needs no test mode.
 pub(crate) fn engine_now_ms() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let epoch = EPOCH.get_or_init(Instant::now);

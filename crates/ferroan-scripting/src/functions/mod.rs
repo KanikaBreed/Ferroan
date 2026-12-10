@@ -105,6 +105,10 @@ mod omv;
 // body here and re-exports it, and nothing else.
 mod strings;
 
+/// The walk's throttle sleep, re-exported for the binding's unit test (the
+/// port's own tests name it directly).
+#[cfg(test)]
+pub(crate) use formatstrings::THROTTLE_SLEEP_MS;
 pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
