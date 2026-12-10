@@ -62,6 +62,9 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes inertia.txt: a stored PhysicsActor inertia override beside a
+// control body, with the mass, free flight, one rotational impulse and the
+// actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -220,6 +223,7 @@ static partial class RecordOracle
         manifest.Append("materials").Append('\n');
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
+        manifest.Append("inertia").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -324,6 +328,9 @@ static partial class RecordOracle
         string rezRay = RezRayText();
         RejectMachinePaths(rezRay, reference);
         File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
+        string inertia = InertiaText();
+        RejectMachinePaths(inertia, reference);
+        File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
     }
 
 

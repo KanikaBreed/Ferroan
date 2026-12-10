@@ -34,6 +34,7 @@ const UNREADABLE_ROOT_SQL: &str = "fixtures/regionstore/unreadable-root.sql";
 const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root.json";
 const REGION: &str = "11111111-1111-1111-1111-111111111111";
 const SCALE_FIXTURE: &str = "fixtures/prim-scale/pin8-scales.txt";
+const INERTIA_FIXTURE: &str = "fixtures/regionstore/inertia.json";
 struct RegionstoreRun {
     mysql_name: String,
     mysql_port: u16,
@@ -226,6 +227,50 @@ pub fn scales(writing: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: {SCALE_FIXTURE} matches the pin");
+    ExitCode::SUCCESS
+}
+
+/// Write `fixtures/regionstore/inertia.json`, or check it against a fresh run.
+/// The probe records the group-level inertia set, the stored cell text and the
+/// computed `GetInertiaData` of actor-less groups (P3.86, Q573).
+pub fn inertia(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match oracle_stdout(&dll, &["inertia", &pinned]) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(INERTIA_FIXTURE);
+    if writing {
+        if let Err(error) = fs::write(&path, &text) {
+            eprintln!("{LABEL}: could not write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+        println!("{LABEL}: wrote {INERTIA_FIXTURE}");
+        return ExitCode::SUCCESS;
+    }
+    let committed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if committed != text.as_bytes() {
+        eprintln!("{LABEL}: {INERTIA_FIXTURE} differs from the pin");
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: {INERTIA_FIXTURE} matches the pin");
     ExitCode::SUCCESS
 }
 
