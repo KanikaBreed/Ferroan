@@ -1962,6 +1962,46 @@ mod tests {
         }
     }
 
+    /// The float-on-water forward dispatches. The scene setter it forwards
+    /// to is the measured no-op (`PhysicsActor.FloatOnWater`,
+    /// `PhysicsActor.cs` 523), and the recording replay drives the scene
+    /// seam directly, so the post is the only observable
+    /// `Physics::set_scene_prim_float_on_water` has — the access point
+    /// P4.G18.4 (Q533) wires. With the worker held mid-step and the request
+    /// queue full, the seam must answer the worker's refusal instead of
+    /// `Ok(())`: a forward whose body skipped the post would pass every
+    /// other float-on-water test and fail here (mutation (e) of the Q575
+    /// found record).
+    #[test]
+    fn the_float_on_water_forward_answers_the_workers_refusal() {
+        let physics = Physics::for_frame(0.0909).expect("thread");
+        let share = physics.share.clone();
+        let (hold, gates) = hold_pair();
+        let worker = thread::spawn(move || share.heartbeat(f64::from(0.0909f32), Some(hold)));
+        gates
+            .entered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("entered");
+        let mut waiting = Vec::with_capacity(REQUEST_QUEUE);
+        for _ in 0..REQUEST_QUEUE {
+            waiting.push(physics.share.enqueue_ray().expect("queued"));
+        }
+        // The worker cannot take the post, so the seam answers its refusal.
+        let refused = physics
+            .set_scene_prim_float_on_water(1, true)
+            .expect_err("the full queue refuses the post");
+        assert!(
+            matches!(refused, NativeError::Refused(Refusal::Full)),
+            "{refused:?}"
+        );
+        gates.release.send(()).expect("release");
+        worker.join().expect("worker").expect("step");
+        for rx in waiting {
+            let reply = rx.recv_timeout(Duration::from_secs(2)).expect("ray");
+            assert_eq!(reply, Ok(RayReply { hit: false }));
+        }
+    }
+
     #[test]
     fn the_heartbeat_is_served_before_a_full_request_queue() {
         let physics = Physics::for_frame(0.0909).expect("thread");

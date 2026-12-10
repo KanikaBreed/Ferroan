@@ -9145,7 +9145,11 @@ mod tests {
     /// matched build (D150), the drop's envelope elsewhere for the
     /// contact-solver beats, the rule the field-swap replay carries. The
     /// mass the backend holds reads back at the recorded bits, so the
-    /// placed box is the recording's box.
+    /// placed box is the recording's box. The two geometries are compared
+    /// against each other after the loop as well — the recorded traces are
+    /// byte-identical and the control runs bit-identical, the
+    /// cross-geometry check the guide's and the found record's claim rests
+    /// on, which no per-case comparison sees.
     #[test]
     fn the_float_on_water_call_leaves_the_body_bit_identical() {
         let _hold = hold_jolt();
@@ -9208,6 +9212,19 @@ mod tests {
         let ground = hex_f32(fixture_word(recording, "ground_z"));
         let mass = hex_f32(fixture_word(recording, "mass"));
         let prim = float_on_water_prim(recording);
+        // One line per heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
+        type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
+        // One control sample's bits: position, velocity, rotation, spin and
+        // the awake flag, compared across the two geometries after the loop.
+        type ControlBeat = ([u32; 3], [u32; 3], [u32; 4], [u32; 3], usize);
+        // The cross-geometry facts the test guide and the found record state
+        // as measured, collected per case and asserted after the loop: the
+        // two recorded traces are byte-identical, and on this host the two
+        // control runs are bit-identical too. The oracle's `SameTrace` and
+        // the comparisons below each stay inside one case; nothing else
+        // sees across cases.
+        let mut recorded_beats: Vec<(&str, Vec<&str>)> = Vec::new();
+        let mut control_beats: Vec<(&str, Vec<ControlBeat>)> = Vec::new();
         for case in ["submerged", "above"] {
             let block = case_block(recording, case);
             let water = hex_f32(fixture_word(block, "water"));
@@ -9215,8 +9232,6 @@ mod tests {
             let water_backend = hex_f32(fixture_word(block, "water_backend")).to_bits();
             assert_eq!(fixture_word(block, "identical"), "1", "{case}");
             assert_eq!(fixture_word(block, "slept"), "1", "{case}");
-            // One line per heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
-            type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
             let trace: Vec<Beat> = block
                 .lines()
                 .filter_map(|line| line.strip_prefix("beat "))
@@ -9246,6 +9261,13 @@ mod tests {
                 })
                 .collect();
             assert_eq!(trace.len(), beats, "{case}: the trace is the run");
+            recorded_beats.push((
+                case,
+                block
+                    .lines()
+                    .filter(|line| line.starts_with("beat "))
+                    .collect(),
+            ));
             // The control never receives a call; the called run receives
             // the recorded schedule.
             let control = run_scene(move |scene| {
@@ -9261,6 +9283,22 @@ mod tests {
                     beats,
                 )
             });
+            control_beats.push((
+                case,
+                control
+                    .0
+                    .iter()
+                    .map(|(state, active)| {
+                        (
+                            state.position.map(f32::to_bits),
+                            state.velocity.map(f32::to_bits),
+                            state.rotation.map(f32::to_bits),
+                            state.angular.map(f32::to_bits),
+                            *active as usize,
+                        )
+                    })
+                    .collect(),
+            ));
             let called = run_scene({
                 let calls = calls.clone();
                 move |scene| {
@@ -9370,6 +9408,47 @@ mod tests {
                     }
                 }
             }
+        }
+        // The cross-geometry identity, asserted after both cases ran: the
+        // two recorded traces are byte-identical — the measured substance of
+        // the no-op, the water level moving nothing about a plain box — and
+        // the two control runs are bit-identical sample for sample on this
+        // host. A recording regenerated with diverging cases fails here even
+        // on the hosts where the per-case comparison is only the envelope.
+        let (case_a, recorded_a) = &recorded_beats[0];
+        let (case_b, recorded_b) = &recorded_beats[1];
+        assert_eq!(
+            recorded_a, recorded_b,
+            "the {case_a} and {case_b} recorded traces are byte-identical across geometries"
+        );
+        let (control_a, runs_a) = &control_beats[0];
+        let (control_b, runs_b) = &control_beats[1];
+        assert_eq!(
+            runs_a.len(),
+            runs_b.len(),
+            "the {control_a} and {control_b} control runs cover the same beats"
+        );
+        for (index, (a, b)) in runs_a.iter().zip(runs_b).enumerate() {
+            assert_eq!(
+                a.0, b.0,
+                "{control_a} vs {control_b} control beat {index}: position"
+            );
+            assert_eq!(
+                a.1, b.1,
+                "{control_a} vs {control_b} control beat {index}: velocity"
+            );
+            assert_eq!(
+                a.2, b.2,
+                "{control_a} vs {control_b} control beat {index}: rotation"
+            );
+            assert_eq!(
+                a.3, b.3,
+                "{control_a} vs {control_b} control beat {index}: spin"
+            );
+            assert_eq!(
+                a.4, b.4,
+                "{control_a} vs {control_b} control beat {index}: awake count"
+            );
         }
     }
 
