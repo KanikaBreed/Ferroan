@@ -158,6 +158,79 @@ pub fn grid_mysql_cross() -> ExitCode {
     }
 }
 
+/// Record or verify the `POST /grid` replies of the pinned `GridService` and
+/// `GridServerPostHandler` on the Null and MySQL providers, then replay the
+/// recorded replies through the Rust handler.
+///
+/// The MySQL connection string defaults to the containers
+/// `cargo xtask schema servers` uses; a value already in the environment wins.
+/// The C# constructor runs the `GridStore` migration and the fixture's
+/// `grid_service` table follows the `regions` table once, so the oracle runs
+/// before the Rust replay reads the same table.
+pub fn grid_service(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("grid: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let action = if writing { "generate" } else { "verify" };
+    let fixtures = root.join("fixtures").join("grid");
+    let ado = env::var("FERROAN_REGIONS_ADO_MYSQL").unwrap_or_else(|_| {
+        "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
+            .to_string()
+    });
+
+    for (mode, file) in [
+        ("service", "service.json"),
+        ("service-mysql", "service-mysql.json"),
+    ] {
+        let status = crate::dotnet_ci::command("dotnet")
+            .arg(&dll)
+            .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+            .args([mode, action, &pin, &port.to_string()])
+            .arg(fixtures.join(file))
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("grid: {mode} service oracle failed: {status:?}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+        .args([
+            "test",
+            "--no-fail-fast",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "grid_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test --no-fail-fast -p ferroan-services --test grid_service");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("grid: service replay exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 const GROUPS_CROSS: PluginCross = PluginCross {
     label: "groups",
     artifacts: ".scratch/groups-oracle/artifacts",

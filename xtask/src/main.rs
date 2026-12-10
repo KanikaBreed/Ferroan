@@ -272,6 +272,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence verify
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
+       cargo xtask grid service-generate|service-verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -550,6 +551,8 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/grid"),
             "verify",
         ),
+        ["grid", "service-generate"] => asset_oracle::grid_service(true),
+        ["grid", "service-verify"] => asset_oracle::grid_service(false),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",

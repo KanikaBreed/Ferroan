@@ -19,5 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Data.Null/OpenSim.Data.Null.csproj" />
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Data.MySQL/OpenSim.Data.MySQL.csproj" />
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.GridService/OpenSim.Services.GridService.csproj" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs" Link="GridServerPostHandler.cs" />
   </ItemGroup>
 </Project>

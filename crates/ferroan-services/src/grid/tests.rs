@@ -7,16 +7,22 @@
 //! byte for byte against the pin's recorded replies; these tests pin the
 //! shapes the row names at the dispatch level: the two reply documents, the
 //! version check, the registration refusals in the pin's order, the `sizeY`
-//! else-branch wire result (TB273), and the `get_*` documents.
+//! else-branch wire result (TB273), the `get_*` documents, and the refusals
+//! `GridServiceBase`'s storage keys answer before a service opens.
 
 use std::sync::Arc;
 
-use ferroan_http::parse_query_string;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, header};
+use ferroan_config::Config;
+use ferroan_http::{MAX_QUERY_BYTES, parse_query_string};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::http::dispatch;
 use super::service::{GridService, GridSettings, SystemClock};
 use super::wire::{FAILURE_XML, SUCCESS_XML, failure_xml};
+use super::GridHttp;
 use crate::regions::NullRegionData;
 
 fn service() -> GridService<NullRegionData, SystemClock> {
@@ -305,4 +311,141 @@ async fn the_dispatcher_refuses_what_it_cannot_route() {
     let fields = parse_query_string(&format!("METHOD=get_region_by_uuid&REGIONID={}", id(23))).unwrap();
     assert!(fields.contains_key("METHOD"));
     assert!(String::from_utf8_lossy(&reply).contains("<result>null</result>"));
+}
+
+// --- opening from the [GridService] section ---
+
+fn null_open_config() -> Config {
+    let mut config = Config::default();
+    config.set(
+        "GridService",
+        "LocalServiceModule",
+        "OpenSim.Services.GridService.dll:GridService",
+    );
+    config.set("GridService", "StorageProvider", "OpenSim.Data.Null.dll");
+    config.set("GridService", "ConnectionString", "!static");
+    config
+}
+
+/// The refusal text of an opening that must fail.
+async fn open_error(config: &Config) -> String {
+    let Err(error) = GridHttp::open(config).await else {
+        panic!("the configuration was accepted");
+    };
+    error.to_string()
+}
+
+#[tokio::test]
+async fn open_refuses_a_foreign_local_service_module() {
+    let mut config = null_open_config();
+    config.set("GridService", "LocalServiceModule", "OpenSim.Services.Foo.dll:Foo");
+    assert!(
+        open_error(&config).await.contains("LocalServiceModule"),
+        "the foreign module refused"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_a_missing_section() {
+    assert!(
+        open_error(&Config::default()).await.contains("LocalServiceModule"),
+        "the absent section refused"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_a_mysql_provider_without_a_connection() {
+    let mut config = Config::default();
+    config.set(
+        "GridService",
+        "LocalServiceModule",
+        "OpenSim.Services.GridService.dll:GridService",
+    );
+    config.set("GridService", "StorageProvider", "OpenSim.Data.MySQL.dll");
+    assert!(
+        open_error(&config).await.contains("ConnectionString"),
+        "the connectionless MySQL provider refused"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_a_foreign_storage_provider() {
+    let mut config = null_open_config();
+    config.set("GridService", "StorageProvider", "OpenSim.Data.SQLite.dll");
+    assert!(
+        open_error(&config).await.contains("Null or MySQL"),
+        "the foreign provider refused"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_an_authentication_service() {
+    let mut config = null_open_config();
+    config.set(
+        "GridService",
+        "AuthenticationService",
+        "OpenSim.Services.AuthenticationService.dll:AuthenticationService",
+    );
+    assert!(
+        open_error(&config).await.contains("AuthenticationService"),
+        "the authentication service refused"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_a_bad_boolean() {
+    let mut config = null_open_config();
+    config.set("GridService", "AllowllHTTPRequestIn", "maybe");
+    assert!(
+        open_error(&config).await.contains("not a boolean"),
+        "the bad boolean refused"
+    );
+}
+
+#[tokio::test]
+async fn open_refuses_https_main() {
+    let mut config = null_open_config();
+    config.set("Network", "https_main", "true");
+    assert!(
+        open_error(&config).await.contains("https_main"),
+        "the https section refused"
+    );
+}
+
+/// The opened handler answers a registration and reads it back through the
+/// full HTTP stack: the section's settings reach the service, and the Null
+/// provider serves the pin's documents.
+#[tokio::test]
+async fn open_serves_the_null_provider_end_to_end() {
+    let http = GridHttp::open(&null_open_config()).await.unwrap();
+    let router = http.clone().into_router();
+    let response = router
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(register_body(30, 4352, 8704)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/xml");
+    let body = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+    assert_eq!(body.as_ref(), SUCCESS_XML);
+
+    let response = http
+        .into_router()
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(format!(
+                    "METHOD=get_region_by_uuid&REGIONID={}",
+                    id(30)
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(text.contains(&format!("<uuid>{}</uuid>", id(30))), "{text}");
 }

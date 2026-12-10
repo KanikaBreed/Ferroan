@@ -313,9 +313,7 @@ fn scope_id(fields: &FieldMap) -> Uuid {
 
 /// The registration cells: every field as the `ToString()` the pin's copy
 /// loop produces (`GridServerPostHandler.cs` 188–189). A `List` value reads as
-/// its type name there too, which the constructor then refuses. A null value
-/// has no `ToString()`: the pin's loop throws inside the try and the call
-/// answers `Error communicating with grid service`, so this answers `None`.
+/// its type name there too, which the constructor then refuses.
 fn registration_cells(fields: &FieldMap) -> Option<BTreeMap<String, Option<String>>> {
     let mut cells = BTreeMap::new();
     for (key, value) in fields {
@@ -324,10 +322,12 @@ fn registration_cells(fields: &FieldMap) -> Option<BTreeMap<String, Option<Strin
     Some(cells)
 }
 
-/// `Dictionary<string, object>.ToString()` for the parser's value shapes. A
-/// null has no text: the pin's `.ToString()` on one throws, and the copy loop
-/// is inside the constructor's try, so the call answers `Error communicating
-/// with grid service`.
+/// `Dictionary<string, object>.ToString()` for the parser's value shapes. The
+/// form parser never produces a null: the pin's `ParseQueryString` writes
+/// `string.Empty` for a missing or empty value, and so does this one, so the
+/// null arm is defensive. Were one to arrive, the pin's `.ToString()` on a
+/// null throws, and the copy loop sits inside the constructor's try, so the
+/// call would answer `Error communicating with grid service`.
 fn field_to_string(value: &Field) -> Option<String> {
     match value {
         Field::Str(text) | Field::Uuid(text) => Some(text.clone()),
