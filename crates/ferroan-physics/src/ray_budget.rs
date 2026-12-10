@@ -52,7 +52,7 @@
 use std::time::Instant;
 
 /// Which per-heartbeat allowance a cast is charged to (`RayCastBudget`,
-/// `IPhysicsBackend.cs` 592–604).
+/// `IPhysicsBackend.cs` 588–604, its doc comment and the enum).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RayCastBudget {
     /// A cast known to come from a script (`[Jolt] RayCastBudgetMs`).
@@ -67,7 +67,8 @@ pub enum RayCastBudget {
     None,
 }
 
-/// How one cast ended (`RayCastStatus`, `IPhysicsBackend.cs` 617–625).
+/// How one cast ended (`RayCastStatus`, `IPhysicsBackend.cs` 616–625, its doc
+/// comment and the enum).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RayCastStatus {
     /// The cast ran; its hits are returned.
@@ -173,8 +174,8 @@ pub struct BudgetCounters {
 }
 
 /// What [`RayBudgets::stats`] reports: the ray fields of
-/// `PhysicsCapacityStats` (`IPhysicsBackend.cs` 505–525) as
-/// `FillRayCastStats` (368–377) fills them.
+/// `PhysicsCapacityStats` (`IPhysicsBackend.cs` 516–526, the block
+/// `FillRayCastStats` (368–377) fills) as that method fills them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RayCapacityStats {
     pub script: BudgetCounters,
@@ -385,10 +386,10 @@ impl RayBudgets {
         }
     }
 
-    /// `Casts` and then the admission test (277–284). `None` is
+    /// `Casts` and then the admission test (277–284). A returned `None` is
     /// [`RayCastStatus::Refused`]: the counter moved, the cast did not run, and
-    /// the clock was not read. [`RayCastBudget::None`] is always admitted and
-    /// counted nowhere.
+    /// the clock was not read. That is not the budget variant
+    /// [`RayCastBudget::None`], which is always admitted and counted nowhere.
     pub fn begin_cast(
         &mut self,
         budget: RayCastBudget,

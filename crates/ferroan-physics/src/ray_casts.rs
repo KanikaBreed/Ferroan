@@ -1277,12 +1277,17 @@ mod tests {
     }
 
     /// `ToQueryFilter` (`JoltScene.cs` 2485–2494) flag by flag, against the
-    /// pin's `QueryFilter` values (`IPhysicsBackend.cs` 217–229) and its
-    /// `RayFilterFlags` composites (`PhysicsScene.cs` 45–71): the four layer
-    /// flags each reach one layer, `LSLPhantom`'s two together reach the sensor
-    /// layer, and water, the three collision-control flags and an empty set
-    /// reach none — so an empty set is the `QueryFilter.None` `CastAll` answers
-    /// before the budget (2421–2422).
+    /// pin's `QueryFilter` values written as literals (`IPhysicsBackend.cs`
+    /// 217–229: `Terrain = 1 << 0`, `Static = 1 << 1`, `Dynamic = 1 << 2`,
+    /// `Avatar = 1 << 3`, `Sensor = 1 << 4`) and its `RayFilterFlags`
+    /// composites (`PhysicsScene.cs` 45–71): the four layer flags each reach one
+    /// layer, `LSLPhantom`'s two together reach the sensor layer, and water, the
+    /// three collision-control flags and an empty set reach none — so an empty
+    /// set is the `QueryFilter.None` `CastAll` answers before the budget
+    /// (2421–2422). The literals are not `crate::native`'s copies of the same
+    /// five values, which the second half of the test then compares against: a
+    /// table whose expectations came from the constants under test could not
+    /// fail on a mis-transcribed bit.
     ///
     /// What the recording tells end to end is `nonphysical` (the `filtered` case
     /// strikes the slab and the cube only because the static layer is in the
@@ -1300,17 +1305,19 @@ mod tests {
             FILTER_PRIMS_NON_PHANTOM, FILTER_PRIMS_NON_PHANTOM_AGENTS, FILTER_VOLUME_DTC,
             FILTER_WATER, to_query_filter,
         };
-        use crate::native::{
-            QUERY_AVATAR, QUERY_DYNAMIC, QUERY_SENSOR, QUERY_STATIC, QUERY_TERRAIN,
-        };
+        const TERRAIN: u32 = 1;
+        const STATIC: u32 = 2;
+        const DYNAMIC: u32 = 4;
+        const AVATAR: u32 = 8;
+        const SENSOR: u32 = 16;
         for (flags, want, name) in [
             (FILTER_WATER, 0u32, "water has no body"),
-            (FILTER_LAND, QUERY_TERRAIN, "land"),
-            (FILTER_AGENT, QUERY_AVATAR, "agent"),
-            (FILTER_NONPHYSICAL, QUERY_STATIC, "nonphysical"),
-            (FILTER_PHYSICAL, QUERY_DYNAMIC, "physical"),
-            (FILTER_PHANTOM, QUERY_SENSOR, "phantom"),
-            (FILTER_VOLUME_DTC, QUERY_SENSOR, "volumedtc"),
+            (FILTER_LAND, TERRAIN, "land"),
+            (FILTER_AGENT, AVATAR, "agent"),
+            (FILTER_NONPHYSICAL, STATIC, "nonphysical"),
+            (FILTER_PHYSICAL, DYNAMIC, "physical"),
+            (FILTER_PHANTOM, SENSOR, "phantom"),
+            (FILTER_VOLUME_DTC, SENSOR, "volumedtc"),
             (
                 FILTER_CONTACTS_UNIMPORTANT,
                 0u32,
@@ -1323,29 +1330,25 @@ mod tests {
             assert_eq!(to_query_filter(flags), want, "{name}");
         }
         // The composites, as the callers name them (`PhysicsScene.cs` 62–71).
-        assert_eq!(
-            to_query_filter(FILTER_LSL_PHANTOM),
-            QUERY_SENSOR,
-            "LSLPhantom"
-        );
+        assert_eq!(to_query_filter(FILTER_LSL_PHANTOM), SENSOR, "LSLPhantom");
         assert_eq!(
             to_query_filter(FILTER_PRIMS_NON_PHANTOM),
-            QUERY_STATIC | QUERY_DYNAMIC,
+            STATIC | DYNAMIC,
             "PrimsNonPhantom"
         );
         assert_eq!(
             to_query_filter(FILTER_PRIMS_NON_PHANTOM_AGENTS),
-            QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR,
+            STATIC | DYNAMIC | AVATAR,
             "PrimsNonPhantomAgents"
         );
         assert_eq!(
             to_query_filter(FILTER_ALL_PRIMS),
-            QUERY_STATIC | QUERY_DYNAMIC | QUERY_SENSOR,
+            STATIC | DYNAMIC | SENSOR,
             "AllPrims"
         );
         assert_eq!(
             to_query_filter(FILTER_ALL_BUT_LAND),
-            QUERY_AVATAR | QUERY_STATIC | QUERY_DYNAMIC | QUERY_SENSOR,
+            AVATAR | STATIC | DYNAMIC | SENSOR,
             "AllButLand"
         );
         assert_eq!(
@@ -1355,8 +1358,23 @@ mod tests {
         );
         assert_eq!(
             to_query_filter(FILTER_ALL),
-            QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR | QUERY_SENSOR,
+            TERRAIN | STATIC | DYNAMIC | AVATAR | SENSOR,
             "All is every flag from water to phantom, and water reaches no layer"
+        );
+        // The native filter opens with `crate::native`'s copies of the same five
+        // values, so a bit mis-transcribed there — which no recorded case can
+        // tell for the three layers the harness holds no body for — fails here.
+        assert_eq!(crate::native::QUERY_TERRAIN, TERRAIN, "QueryFilter.Terrain");
+        assert_eq!(crate::native::QUERY_STATIC, STATIC, "QueryFilter.Static");
+        assert_eq!(crate::native::QUERY_DYNAMIC, DYNAMIC, "QueryFilter.Dynamic");
+        assert_eq!(crate::native::QUERY_AVATAR, AVATAR, "QueryFilter.Avatar");
+        assert_eq!(crate::native::QUERY_SENSOR, SENSOR, "QueryFilter.Sensor");
+        // `Default = Terrain | Static | Dynamic | Avatar` (227), the mask
+        // `QueryFilter.Default` casts with and `QUERY_DEFAULT_BITS` copies.
+        assert_eq!(
+            crate::native::QUERY_DEFAULT_BITS,
+            TERRAIN | STATIC | DYNAMIC | AVATAR,
+            "QueryFilter.Default"
         );
     }
 }
