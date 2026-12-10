@@ -149,11 +149,11 @@ pub const THREAD_NAME: &str = "ferroan-script";
 /// Pending wakes the script thread will hold.
 ///
 /// Phlox's sleep heap has no cap. This bounds the heap to the 64 scripts it
-/// serves, the same count as Phlox `MAX_EVENT_QUEUE_DEPTH`: a script joins
-/// the heap at most [`SLEEP_HEAP`] times deep, and each script may then
-/// hold one wake per kind — a plain sleep beside its timer, touch or
-/// minimum-delay wake, as the pin's heap does (P4.6). The non-plain wakes
-/// also reserve a waiting slot at admission, which the same cap bounds.
+/// serves, the same count as Phlox `MAX_EVENT_QUEUE_DEPTH`, counting distinct
+/// scripts and not entries: a script the heap does not hold yet is refused
+/// once [`SLEEP_HEAP`] are on it; each held script carries one wake per
+/// kind: a plain sleep beside its timer, touch or minimum-delay wake (P4.6).
+/// The non-plain wakes also reserve a waiting slot at admission, capped alike.
 pub const SLEEP_HEAP: usize = 64;
 
 /// Scripts waiting to run. Phlox does not cap this queue. Ferroan refuses
