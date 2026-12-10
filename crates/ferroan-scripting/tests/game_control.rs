@@ -147,11 +147,11 @@ fn says(notes: &[RegionNote]) -> Vec<HostSay> {
 
 /// The whole run against the pin: every say in order — the three getters'
 /// answers for both argument kinds, the two not-implemented shouts on
-/// DEBUG_CHANNEL, each immediately before the say that follows its own
-/// call, and the two floater calls
-/// silent — with the start finishing and no fault or kill note. The two shouts
-/// carry the pin's text, so a binding that shouted nothing, or different text,
-/// or stopped the script where the pin goes on, fails here.
+/// DEBUG_CHANNEL, each immediately before the say that follows its own call,
+/// and the two floater calls silent — with the start finishing and no fault
+/// or kill note. The two shouts carry the pin's text, so a binding that
+/// shouted nothing, or different text, or stopped the script where the pin
+/// goes on, fails here.
 #[test]
 fn the_game_control_run_matches_the_phlox_recording() {
     let recording = recording();
@@ -245,7 +245,11 @@ fn the_default_run_answers_the_family() {
 /// tables, and a not-implemented call neither faults nor stops the script
 /// there: that environment installs no `ll.Say`, so the shout is dropped the
 /// way the OSSL placeholder's is, and the `after` print proves the call went
-/// on. The getters answer the same three values.
+/// on. The getters answer the same three values, the axes pair reading the
+/// empty list's length with Lua's `#`: `.` binds tighter than that unary
+/// operator, so it takes the call's result and not the `ll` table, and the
+/// length is the one thing a script can read of the answer, as the recording's
+/// `axes` lines carry it.
 #[test]
 fn a_quanta_script_sees_the_family() {
     let source = br#"print(tostring(ll.GetGameControlMode("x")))
