@@ -33,9 +33,18 @@
 //!
 //! The reference is Tranquillity at the pin in `docs/REFERENCES.md`,
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The bounds these loops assert
-//! are the ones `docs/LIMITS.md` publishes for `lsl-http.*`, `script-http.*`,
-//! `email.*`, `http.post-body` and `region.cross-post-bytes`; each is written
-//! out as a constant here so raising a cap fails the test.
+//! are the ones `docs/LIMITS.md` publishes for `lsl-http.*`, `script-http.*`
+//! and `email.*`: `the_published_figures_are_the_modules_own_caps` writes all
+//! 24 out as literals and asserts each equals the module's own constant, so
+//! raising a cap fails it. The other two are not that kind of figure.
+//! `http.post-body` is bound the same way but not by a constant:
+//! `the_create_body_at_the_post_ceiling_is_answered` requires the body at
+//! [`POST_BODY`] to be read and answered 200 and one byte past it to be refused
+//! with 413, which ties the literal to the cap the region enforces in both
+//! directions. [`CROSS_POST_BYTES`] is the one figure nothing binds — the
+//! connector's bound is a private function, so the loop can only compare its own
+//! posts against the literal and a raised cap leaves it green — and
+//! `docs/found/Q585.md` records that gap.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1921,7 +1930,10 @@ async fn the_region_router_survives_fuzzed_posts() {
             2 => body.iter().copied().cycle().take(POST_BODY + 16).collect(),
             3 => Vec::new(),
             // A body that decodes past `http.post-body`: the reader takes at
-            // most one byte more than the cap, so this answers 413 either way.
+            // most one byte more than the cap. The method this loop draws decides
+            // whether the body is read at all — one that does not route to a
+            // handler answers 405 first — so the ceiling itself is pinned by
+            // `the_create_body_at_the_post_ceiling_is_answered`, not here.
             4 => gzip_of(&vec![b' '; POST_BODY * 4]),
             _ => body,
         };
@@ -2072,6 +2084,27 @@ async fn the_create_body_at_the_post_ceiling_is_answered() {
     assert!(
         elapsed < OP_TIMEOUT,
         "reading {SEED_ENTRIES} seed entries took {elapsed:?}"
+    );
+
+    // One byte past the ceiling, on the same route and the same client. Above,
+    // this test requires the body at the ceiling to be read and answered 200;
+    // here the region refuses it with 413. The two together tie `POST_BODY` to
+    // the cap the region enforces in both directions — a raised cap answers
+    // something other than 413 here, a lowered one something other than 200
+    // above — which the loops' own draws cannot do, because the method drawn
+    // decides whether a body is read at all.
+    let response = timeout(
+        client
+            .post(format!("{base}/agent/{agent}/{region}/"))
+            .body(vec![b'x'; POST_BODY + 1])
+            .send(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "a body one byte past http.post-body was not refused with 413"
     );
     while receiver.try_recv().is_ok() {}
     server.abort();

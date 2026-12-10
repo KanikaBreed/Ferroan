@@ -6316,24 +6316,21 @@ mod tests {
                 {"handle": "x", "seed": "no"},
                 "not a map",
                 {"seed": "no handle"},
-                {"handle": 7, "seed": 15},
                 null
             ]),
         );
         // A bare handle stores empty and wins the handle; a handle that does
         // not parse is skipped; an entry with no handle is skipped and is not
-        // stored as zero; a number is `AsString` on both cells.
+        // stored as zero. No entry carries a number handle: that one is a
+        // recorded divergence and not something both readers do, so it is
+        // asserted below on its own and kept out of an array whose job is to
+        // pin what the pin does.
         assert_eq!(
             agent_position_seeds(&args),
-            vec![
-                (4, String::new()),
-                (9, "other".to_string()),
-                (7, "15".to_string())
-            ]
+            vec![(4, String::new()), (9, "other".to_string())]
         );
         // The same array through `child_seeds` keeps the seed for 4 and drops
-        // the bare entry, because that pin adds the key only when it stores; a
-        // number handle is not text there and is skipped.
+        // the bare entry, because that pin adds the key only when it stores.
         assert_eq!(
             child_seeds(&args),
             vec![
@@ -6342,6 +6339,21 @@ mod tests {
                 (0, "no handle".to_string())
             ]
         );
+        // The divergence, named and not pinned as semantics. The pin reads the
+        // handle with `OSD.AsString()` in both readers (`AgentCircuitData.cs`
+        // 288 and `ChildAgentDataUpdate.cs` 207 at Pin10), so it accepts
+        // `{"handle": 7}`. `agent_position_seeds` matches that through
+        // `osd_string`; `child_seeds` reads `Value::as_str` and skips it. Which
+        // of the two the circuit unpack should answer is another row's, and
+        // `docs/found/Q585.md` records it among the divergences this item did
+        // not change.
+        let mut numbers = Map::new();
+        numbers.insert(
+            "children_seeds".to_string(),
+            json!([{"handle": 7, "seed": 15}]),
+        );
+        assert_eq!(agent_position_seeds(&numbers), vec![(7, "15".to_string())]);
+        assert!(child_seeds(&numbers).is_empty());
         args.insert("children_seeds".to_string(), json!("not an array"));
         assert!(agent_position_seeds(&args).is_empty());
         assert!(agent_position_seeds(&Map::new()).is_empty());
@@ -6401,54 +6413,70 @@ mod tests {
         document.as_object().unwrap().clone()
     }
 
+    /// One reader of `children_seeds`. Both carry this shape, which is what
+    /// lets one guard time them together.
+    type SeedReader = fn(&Map<String, Value>) -> Vec<(u64, String)>;
+
     #[test]
     fn the_seed_read_is_one_pass_over_the_array() {
         let args = seed_args(SEED_ENTRIES);
         let small_args = seed_args(SEED_ENTRIES_SMALL);
-        // The eighth first each round, so the whole read is not the one that
-        // pays for a cold allocator and a cold page cache, and the fastest of
-        // `SEED_READ_ROUNDS` rounds at each size, so the guard is not formed
-        // from one stalled reading.
-        let mut read = Vec::new();
-        let mut small = Vec::new();
-        let mut elapsed = Duration::MAX;
-        let mut small_elapsed = Duration::MAX;
-        for _ in 0..SEED_READ_ROUNDS {
-            let small_started = std::time::Instant::now();
-            small = child_seeds(&small_args);
-            small_elapsed = small_elapsed.min(small_started.elapsed());
-            let started = std::time::Instant::now();
-            read = child_seeds(&args);
-            elapsed = elapsed.min(started.elapsed());
+        // Both readers of `children_seeds` carry the same fix and read the same
+        // outside array under the same 1 MiB ceiling, so both are guarded here:
+        // timing one leaves a walk in the other passing every test in the crate.
+        // The eighth is read first each round, so the whole read is not the one
+        // that pays for a cold allocator and a cold page cache, and the fastest
+        // of `SEED_READ_ROUNDS` rounds at each size forms the ratio, so the
+        // guard is not built from one stalled reading.
+        let readers: [(&str, SeedReader); 2] = [
+            ("child_seeds", child_seeds),
+            ("agent_position_seeds", agent_position_seeds),
+        ];
+        for (name, read) in readers {
+            let mut whole = Vec::new();
+            let mut small = Vec::new();
+            let mut elapsed = Duration::MAX;
+            let mut small_elapsed = Duration::MAX;
+            for _ in 0..SEED_READ_ROUNDS {
+                let small_started = std::time::Instant::now();
+                small = read(&small_args);
+                small_elapsed = small_elapsed.min(small_started.elapsed());
+                let started = std::time::Instant::now();
+                whole = read(&args);
+                elapsed = elapsed.min(started.elapsed());
+            }
+            assert_eq!(whole.len(), SEED_ENTRIES, "{name}");
+            assert_eq!(small.len(), SEED_ENTRIES_SMALL, "{name}");
+            println!(
+                "the {name} read of {SEED_ENTRIES} entries took {elapsed:?}, the fastest of \
+                 {SEED_READ_ROUNDS}, an eighth of them {small_elapsed:?}"
+            );
+            assert_eq!(whole[0], (0, String::new()), "{name}");
+            assert_eq!(
+                whole[SEED_ENTRIES - 1],
+                ((SEED_ENTRIES - 1) as u64, String::new()),
+                "{name}"
+            );
+            // The guard is the ratio, not either time. A one-pass read multiplies
+            // by eight when the array multiplies by eight; the walk it replaced
+            // multiplies by sixty-four.
+            let ratio = elapsed.as_micros() / small_elapsed.as_micros().max(1);
+            assert!(
+                ratio <= SEED_READ_RATIO,
+                "reading {SEED_ENTRIES} seed entries through {name} took {elapsed:?} against \
+                 {small_elapsed:?} for {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past \
+                 {SEED_READ_RATIO}"
+            );
+            // A backstop against a hang, and not the guard above: thirty times
+            // the linear read this test measures in debug, and it is the ratio
+            // that catches the walk on a host fast enough to fall under an
+            // absolute time.
+            assert!(
+                elapsed < SEED_READ_BOUND,
+                "reading {SEED_ENTRIES} seed entries through {name} took {elapsed:?}, past the \
+                 {SEED_READ_BOUND:?} backstop"
+            );
         }
-        assert_eq!(read.len(), SEED_ENTRIES);
-        assert_eq!(small.len(), SEED_ENTRIES_SMALL);
-        println!(
-            "the seed read of {SEED_ENTRIES} entries took {elapsed:?}, the fastest of \
-             {SEED_READ_ROUNDS}, an eighth of them {small_elapsed:?}"
-        );
-        assert_eq!(read[0], (0, String::new()));
-        assert_eq!(
-            read[SEED_ENTRIES - 1],
-            ((SEED_ENTRIES - 1) as u64, String::new())
-        );
-        // The guard is the ratio, not either time. A one-pass read multiplies by
-        // eight when the array multiplies by eight; the walk it replaced
-        // multiplies by sixty-four.
-        let ratio = elapsed.as_micros() / small_elapsed.as_micros().max(1);
-        assert!(
-            ratio <= SEED_READ_RATIO,
-            "reading {SEED_ENTRIES} seed entries took {elapsed:?} against {small_elapsed:?} for \
-             {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past {SEED_READ_RATIO}"
-        );
-        // A backstop against a hang, and not the guard above: thirty times the
-        // linear read this test measures in debug, and it is the ratio that
-        // catches the walk on a host fast enough to fall under an absolute time.
-        assert!(
-            elapsed < SEED_READ_BOUND,
-            "reading {SEED_ENTRIES} seed entries took {elapsed:?}, past the {SEED_READ_BOUND:?} \
-             backstop"
-        );
     }
 
     async fn delete_agent(
