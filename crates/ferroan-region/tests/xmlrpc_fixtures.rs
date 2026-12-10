@@ -745,6 +745,89 @@ fn a_padded_i4_is_trimmed_with_the_pins_whitespace_set_and_no_wider() {
     }
 }
 
+/// The typed children `parse_value` does not convert, pinned on Ferroan's own
+/// answer. The pin's `XmlRpcRequestDeserializer` and `XmlRpcResponseDeserializer`
+/// ship in `Library/xmlrpc.dll` rather than in the tree, so what a peer other
+/// than the pin posts there was measured by running that DLL at `7dbaf74dd6` and
+/// is recorded in `docs/found/Q568.md`: `<double>5` hands over `Double(5)` and
+/// gives 5, `<double>2.7` gives 3, `<boolean>1` gives 1, and `<i8>`, `<float>`,
+/// `<unsignedInt>`, `<nil>` and an unrecognised type name all fall back to
+/// `String(5)` and give 5. `parse_value` maps only `<i4>`, `<int>`, `<string>`
+/// and `<dateTime.iso8601>`, and answers [`XmlValue::Other`] for the rest, whose
+/// `to_int32` is `None`, so this module answers `UnreadableMember` and the
+/// transport answers `-32603` where the pin converts.
+///
+/// The divergence is left in place: the row names neither a reply's member
+/// typing nor a peer that is not the pin, no fixture posts any of these children
+/// and porting the arms would move every recorded body. What this adds is the
+/// pin, so that changing `parse_value`'s typing is red until the decision that
+/// allows it exists. `<base64>` and `<boolean>true` are in the list because the
+/// outcome agrees and the mechanism does not: the pin throws
+/// `InvalidCastException` out of `Convert.ToInt32` at 470 and `FormatException`
+/// inside the deserializer, and both arrive here as `UnreadableMember`.
+#[test]
+fn the_typed_children_the_pin_converts_are_pinned_as_refusals() {
+    for (ty, text) in [
+        ("double", "5"),
+        ("double", "2.7"),
+        ("boolean", "1"),
+        ("boolean", "true"),
+        ("i8", "5"),
+        ("float", "5"),
+        ("unsignedInt", "5"),
+        ("nil", "5"),
+        ("base64", "YWJj"),
+        ("not-a-type", "5"),
+    ] {
+        let module = module_at(9100);
+        module
+            .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+            .unwrap();
+        let body = call_body(CHANNEL, ty, text, "ping");
+        let call = parse_call(body.as_bytes()).unwrap();
+        let mut polls = Polls::default();
+        assert_eq!(
+            module.handle_request(&call, &mut polls.run()).unwrap(),
+            XmlRpcOutcome::Threw(Throw::UnreadableMember),
+            "an <{ty}> of {text} is a member this module cannot read"
+        );
+        assert!(
+            !module.has_requests(),
+            "and nothing is queued for an <{ty}> of {text}"
+        );
+    }
+
+    // `<dateTime.iso8601>` is the one child the pin's deserializer refuses and
+    // this module converts, in the other direction: `parse_value` maps it to
+    // text, so `5` reaches `int32_from_text` and gives 5, while the DLL
+    // measurement records that the pin makes it a `DateTime` when the text is a
+    // date and throws `FormatException` when it is not, so `<dateTime.iso8601>5`
+    // never reaches 470 there.
+    let module = module_at(9100);
+    module
+        .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+        .unwrap();
+    let body = call_body(CHANNEL, "dateTime.iso8601", "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+    let mut polls = Polls::default();
+    assert_eq!(
+        module.handle_request(&call, &mut polls.run()).unwrap(),
+        XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+            code: FAULT_CODE,
+            text: FAULT_SCRIPT_TIMEOUT,
+        }),
+        "a <dateTime.iso8601> gets past 470 and reaches the timeout"
+    );
+    assert_eq!(
+        module
+            .next_completed_request()
+            .expect("the date-time child queues the request")
+            .int_value,
+        5,
+        "and converts to 5, where the pin refuses the document"
+    );
+}
+
 #[test]
 fn an_unknown_channel_faults_before_the_module_reads_the_two_members() {
     // `XMLRPCModule.cs` 468 is `if (m_openChannels.TryGetValue(channel, out
@@ -2026,6 +2109,83 @@ fn a_reply_carrying_both_ends_at_the_fault() {
 /// deserializer throws before the four checks run. Ferroan refuses the document
 /// rather than choosing an end, so neither a first-wins nor a last-wins reader
 /// is a choice the pin ever makes.
+/// A reply whose number `Convert.ToInt32` cannot read, pinned in the direction
+/// [`apply_outbound_result`] departs from the pin. `SendRequest` wraps the four
+/// reply checks (764-779) in one `try`, whose catch (782-788) writes the
+/// exception's message into `Sdata` and whose `finally` (789-795) still sets
+/// `_finished`, so an unreadable `<IntValue>` or `<faultCode>` arrives in the pin
+/// as .NET's message text in `Sdata` with `Idata` where it was. Ferroan has no
+/// message to write: it leaves the field the caller put it at and still marks
+/// the request finished, which the doc comment calls "the one place this row
+/// departs from the pin". A departure with no test is a departure nobody notices,
+/// so the two shapes are pinned here — the field survives, and `finished` is set
+/// regardless, which is what the pin's `finally` guarantees and what makes the
+/// entry drainable.
+///
+/// Driven through `send_remote_data` and `next_completed_send` rather than by
+/// calling `apply_outbound_result` on a constructed request, because that is the
+/// path a transport's result takes.
+#[test]
+fn an_unreadable_reply_number_leaves_the_field_and_still_finishes() {
+    let item = uuid_str(ITEM);
+    for (label, members, expected_sdata) in [
+        (
+            "an unreadable IntValue",
+            vec![
+                ("StringValue".to_owned(), XmlValue::Text("pong".to_owned())),
+                (
+                    "IntValue".to_owned(),
+                    XmlValue::Text("not-a-number".to_owned()),
+                ),
+            ],
+            "pong",
+        ),
+        (
+            "an unreadable faultCode",
+            vec![
+                ("faultString".to_owned(), XmlValue::Text("boom".to_owned())),
+                ("faultCode".to_owned(), XmlValue::Other),
+            ],
+            "boom",
+        ),
+        (
+            "an <i4> too wide for an i32",
+            vec![("IntValue".to_owned(), XmlValue::Number(4_294_967_296))],
+            "ping",
+        ),
+    ] {
+        let mut send =
+            move |_: OutboundCall| -> OutboundResult { OutboundResult::Members(members.clone()) };
+        let module = module_at(9105);
+        let id = module
+            .send_remote_data(
+                1,
+                item,
+                CHANNEL,
+                "http://example.invalid/rpc",
+                3,
+                "ping",
+                &Default::default(),
+                &mut send,
+            )
+            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_ne!(id, Uuid::nil(), "{label}");
+        let done = module
+            .next_completed_send()
+            .unwrap_or_else(|| panic!("{label}: the entry never drained"));
+        assert_eq!(done.id, id, "{label}");
+        assert!(
+            done.finished,
+            "{label}: the pin's `finally` (789-795) sets `_finished` whatever the four checks did"
+        );
+        assert_eq!(
+            done.idata, 3,
+            "{label}: `Idata` stays where the caller put it"
+        );
+        assert_eq!(done.sdata, expected_sdata, "{label}");
+    }
+}
+
 #[test]
 fn a_member_posted_twice_is_refused_rather_than_read() {
     let call = format!(
