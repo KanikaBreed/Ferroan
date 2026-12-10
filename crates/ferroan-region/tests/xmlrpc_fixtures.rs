@@ -1302,6 +1302,8 @@ fn the_outbound_list_is_bounded() {
     );
 }
 
+// ---------------------------------------------------------------- outbound
+
 #[test]
 fn a_refused_destination_answers_the_zero_uuid() {
     for (case, dest) in [
@@ -1461,6 +1463,69 @@ fn the_outbound_lifecycle_matches_the_pin() {
     assert!(recorded.contains("idata=3"), "{recorded}");
 }
 
+/// A reply carrying both a value member and a fault member. `SendRequest`'s four
+/// checks are a fixed sequence — `StringValue`, `IntValue`, `faultString`,
+/// `faultCode`, each an independent `if` (764-779) — and not a walk over the
+/// reply's members, so the fault wins whichever order the server listed them in.
+/// The recorded reply lists the fault first, which is the order that tells the
+/// two apart: a walk ends at `pong` and 7, the pin ends at `boom` and -1.
+#[test]
+fn a_reply_carrying_both_ends_at_the_fault() {
+    let recorded = file("reply-both-value-and-fault.xml");
+    let members = parse_reply_members(&recorded).expect("the recorded reply parses");
+    assert_eq!(
+        members
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["faultString", "faultCode", "StringValue", "IntValue"],
+        "the fault is listed first, so a walk over the members would end at the values"
+    );
+
+    let line = line_of("send-value-and-fault");
+    let field = |name: &str| {
+        line.split_once(&format!("{name}="))
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{name} is not recorded in {line}"))
+            .to_owned()
+    };
+
+    let module = module_at(9104);
+    let id = module
+        .send_remote_data(
+            1,
+            uuid_str(ITEM),
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            // The transport is the one `xmlrpc_wire.rs` runs over a socket: read
+            // the reply, parse it, hand the members to the module.
+            &mut |_| {
+                OutboundResult::Members(
+                    parse_reply_members(&recorded).expect("the recorded reply parses"),
+                )
+            },
+        )
+        .unwrap();
+    let done = module.next_completed_send().expect("the send finished");
+    assert_eq!(done.id, id);
+    assert!(done.finished);
+    assert_eq!(done.sdata, field("sdata"), "the pin's own drained Sdata");
+    assert_eq!(
+        done.idata,
+        field("idata").parse::<i32>().expect("a recorded int"),
+        "the pin's own drained Idata"
+    );
+    assert_eq!(field("finished"), "True", "{line}");
+    // The values above are the recording's, not this test's: a reply listing the
+    // same four members in ordinal order answers the same two, because the
+    // sequence is fixed.
+    assert!(line.contains("sdata=boom"), "{line}");
+    assert!(line.contains("idata=-1"), "{line}");
+}
+
 // ------------------------------------------------------- uuid spellings
 
 #[test]
@@ -1562,6 +1627,7 @@ const COVERED: &[&str] = &[
     "send-refused-loopback",
     "send-refused-metadata",
     "send-refused-private",
+    "send-value-and-fault",
     "srd-cancel-and-remove",
     "uuid-constructor-spellings",
 ];

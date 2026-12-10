@@ -1,15 +1,18 @@
 # XML-RPC remote-data bodies
 
-Every file here is a byte the pin's own `XMLRPCModule` wrote at Pin10
+Every file here is a byte of one run of the pin's own `XMLRPCModule` at Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, produced by
 [the XML-RPC oracle](../../tools/xmlrpc-oracle/README.md). None of them is a
-Ferroan round trip.
+Ferroan round trip. All but one are bytes the module wrote;
+`reply-both-value-and-fault.xml` is the one the oracle's test server answered
+with, kept because the order its members are listed in is what the case turns on
+(see [the reply fed to the module](#the-reply-fed-to-the-module)).
 
 `digest.json` records the revision, the runtime, the culture, the module path
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 37 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 38 ids).
 
 ## The response bodies
 
@@ -59,6 +62,22 @@ default (706) and adds no `Channel` member: it is neither a UUID, which would
 make it a member (711), nor text that failed to parse, which would make it the
 method name (709). Reading 708 alone predicts an empty `<methodName>`, and
 `sent-empty-channel.xml` is the pin's bytes ruling that out.
+
+## The reply fed to the module
+
+| File | Bytes | What it is |
+| --- | --- | --- |
+| `reply-both-value-and-fault.xml` | 400 | the reply the oracle's test server answered a `llSendRemoteData` with, listed `faultString`, `faultCode`, `StringValue`, `IntValue` |
+
+This is the one file here the module did not write. It is kept because
+`SendRequest` (764-779) runs four independent `if` checks in a fixed order —
+`StringValue`, `IntValue`, `faultString`, `faultCode` — and not a walk over the
+reply's members, so a reply carrying both a value member and a fault member ends
+at the fault whichever order the server listed them in. The case records
+`sdata=boom idata=-1 finished=True`, and the bytes above are listed fault-first
+so that a walk over the members would answer `pong` and 7 instead. Keeping the
+input on disk is what makes that comparison a measurement rather than a test's
+own choice of order.
 
 ## The escaping rule
 

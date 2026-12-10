@@ -668,28 +668,33 @@ pub fn outbound_call(channel: &str, dest: &str, idata: i32, sdata: &str) -> Outb
 /// Read the reply `SendRequest` (752-780) applies to `Sdata` and `Idata`, then
 /// mark the request finished as its `finally` (789-795) does.
 ///
-/// The four checks run in the pin's order, so a reply carrying both `StringValue`
-/// and `faultString` ends with the fault. A member `Convert.ToInt32` cannot read
-/// leaves that field where it was rather than inventing .NET's message text,
-/// which is the one place this row departs from the pin; see
-/// [docs/found/Q568.md](../../docs/found/Q568.md).
+/// The four checks are a fixed sequence, not a walk over the reply's members:
+/// the pin tests `StringValue`, then `IntValue`, then `faultString`, then
+/// `faultCode` (764-779), each an independent `if`, so a reply carrying both a
+/// value member and a fault member ends at the fault whichever order the server
+/// listed them in. A repeated member takes the last of its kind, as the pin's
+/// `Hashtable` indexer does when the deserializer writes a duplicate over
+/// itself. A member `Convert.ToInt32` cannot read leaves that field where it was
+/// rather than inventing .NET's message text, which is the one place this row
+/// departs from the pin; see [docs/found/Q568.md](../../docs/found/Q568.md).
 pub fn apply_outbound_result(request: &mut SendRequest, result: OutboundResult) {
     match result {
         OutboundResult::Failed(message) => request.sdata = message,
         OutboundResult::Members(members) => {
-            for (name, value) in &members {
-                match name.as_str() {
-                    "StringValue" | "faultString" => {
-                        if let XmlValue::Text(text) = value {
-                            request.sdata = text.clone();
+            for name in ["StringValue", "IntValue", "faultString", "faultCode"] {
+                for (_, value) in members.iter().filter(|(key, _)| key.as_str() == name) {
+                    match name {
+                        "StringValue" | "faultString" => {
+                            if let XmlValue::Text(text) = value {
+                                request.sdata = text.clone();
+                            }
+                        }
+                        _ => {
+                            if let Some(number) = value.to_int32() {
+                                request.idata = number;
+                            }
                         }
                     }
-                    "IntValue" | "faultCode" => {
-                        if let Some(number) = value.to_int32() {
-                            request.idata = number;
-                        }
-                    }
-                    _ => {}
                 }
             }
         }

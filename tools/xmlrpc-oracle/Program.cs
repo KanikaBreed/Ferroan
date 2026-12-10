@@ -540,6 +540,31 @@ static class Program
             Line("send-fault-reply", $"sdata={done?.Sdata} idata={done?.Idata} finished={done?.Finished}");
         }
 
+        // A reply carrying both a value member and a fault member, with the fault
+        // listed first. `SendRequest` runs four independent `if` checks in a fixed
+        // order (764-779) rather than walking the reply's members, so `Sdata` and
+        // `Idata` end at the fault whichever order the server listed them in; a
+        // walk would end at `pong` and 7. The reply's bytes are recorded beside
+        // the line so the order the pin was fed is on disk rather than chosen by
+        // the test that replays them.
+        const string BothReply =
+            "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>"
+            + "<member><name>faultString</name><value><string>boom</string></value></member>"
+            + "<member><name>faultCode</name><value><i4>-1</i4></value></member>"
+            + "<member><name>StringValue</name><value><string>pong</string></value></member>"
+            + "<member><name>IntValue</name><value><i4>7</i4></value></member>"
+            + "</struct></value></param></params></methodResponse>";
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(BothReply));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, channel.ToString(), $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var done = Drain(module);
+            Line("send-value-and-fault", $"sdata={done?.Sdata} idata={done?.Idata} finished={done?.Finished}");
+            Files["reply-both-value-and-fault.xml"] = Encoding.UTF8.GetBytes(BothReply);
+        }
+
         // An allowed destination nothing listens on: the exception text becomes Sdata.
         var refused = Module("9100", "127.0.0.1:1");
         refused.SendRemoteData(1, item, channel.ToString(), "http://127.0.0.1:1/rpc", 3, "ping");

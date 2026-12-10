@@ -140,6 +140,10 @@
     "line": "send-refused-private | id-zero=True sent=0 drained=False"
   },
   {
+    "id": "send-value-and-fault",
+    "line": "send-value-and-fault | sdata=boom idata=-1 finished=True"
+  },
+  {
     "id": "srd-cancel-and-remove",
     "line": "srd-cancel-and-remove | id-not-zero=True cancel-threw=none cancelled-drains-null=True redrained-sdata=pong logs=none"
   },
