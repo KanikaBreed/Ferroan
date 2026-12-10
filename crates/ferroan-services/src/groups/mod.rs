@@ -73,4 +73,4 @@ pub use service::{
     BanRecord, FindHit, GroupRecord, GroupsError, GroupsService, MemberRecord, MembershipRecord,
     NoticeInfo, NoticeRecord, REPLY_ROWS, RoleMemberRecord, RoleRecord,
 };
-pub use store::{GroupsStore, StoreError};
+pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};

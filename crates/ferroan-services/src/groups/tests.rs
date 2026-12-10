@@ -24,16 +24,17 @@ use uuid::Uuid;
 
 use super::model::{
     BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
-    RoleData, RoleMembershipData, escape_like, omv_uuid, omv_uuid_ctor, search_pattern,
+    RoleData, RoleMembershipData, TABLES, escape_like, omv_uuid, omv_uuid_ctor, search_pattern,
 };
 use super::postgres::PgGroupsStore;
-use super::store::{GroupsStore, StoreError};
+use super::store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
 
 // The id spaces are disjoint: base groups `0000000000NN`, odd spellings
 // `...20NN` and the `aaaa`/`3333` families, bulk groups `000000001NNN` up,
 // invites `...30NN`, notices `...50NN`, oracle-written groups `...40NN`,
 // bulk roles `...70NN`, oracle role `...60NN`, the integer-rendering
-// probes `...80NN`.
+// probes `...80NN`, the PostgreSQL probes `...90NN` and the bound probes
+// `a577NNNNNNNN` below.
 const G1: &str = "00000000-0000-4000-8000-000000000001";
 const G2: &str = "00000000-0000-4000-8000-000000000002";
 const G3: &str = "00000000-0000-4000-8000-000000000003";
@@ -5618,4 +5619,648 @@ fn merge_data(body: &mut Value, extra: &Value) {
             fields.insert(key.clone(), value.clone());
         }
     }
+}
+
+// ------------------------------------------------------------- the bounds
+
+/// How many times a limit id has refused, read from the diagnostics counters.
+fn limit_hits(id: &str) -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find(|line| {
+            line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+        })
+        .and_then(|line| line.rsplit_once(' '))
+        .and_then(|(_, count)| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The diagnostics counters are process-global and libtest runs `#[tokio::test]`
+/// bodies in parallel, so the bound probes below share this mutex: a refusal
+/// from one probe landing between another's `before` snapshot and its re-read
+/// would pass the `> before` assertion even when that probe's own call never
+/// reported through its limit id. Each probe holds the guard for its whole
+/// body. No other test in this crate moves a `groups.store-` counter: only
+/// these probes seed rows or cells past the bounds.
+static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// The bound probes' ids, disjoint from every family the comment at the top of
+/// this file lists.
+fn bound_id(n: u32) -> Uuid {
+    uuid(&format!("00000000-0000-4000-8000-a577{n:08x}"))
+}
+
+/// A seeding pool whose commits skip the journal's fsync. The bound probes
+/// seed cells of up to `MAX_STORE_ROW_BYTES`, and at the default setting one
+/// such commit costs ~22 s on this host (the journal and the database each get
+/// written and fsynced). No answer a probe reads depends on the durability:
+/// the rows live in the scratch copy only, and the reading pool sees every
+/// committed page. The services fuzz seeding pool sets the same two pragmas
+/// for the same reason.
+async fn seed_pool(path: &Path) -> sqlx::sqlite::SqlitePool {
+    let pool = raw_pool(path).await;
+    sqlx::query("PRAGMA synchronous = OFF")
+        .execute(&pool)
+        .await
+        .expect("the seeding pool skips the fsync");
+    sqlx::query("PRAGMA journal_mode = MEMORY")
+        .execute(&pool)
+        .await
+        .expect("the seeding pool keeps the journal in memory");
+    pool
+}
+
+/// Seed `count` membership rows under one group in one statement, a distinct
+/// principal each. The row bound counts what a read keeps, so the probe needs
+/// the rows, and a hundred thousand separately bound inserts would cost
+/// seconds of their own on every run.
+async fn seed_bound_members(path: &Path, group: &str, count: usize) {
+    let pool = seed_pool(path).await;
+    sqlx::query(
+        "INSERT INTO os_groups_membership (GroupID, PrincipalID, SelectedRoleID) \
+         SELECT ?, printf('q577-bound-%08d', n), '' \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(group)
+    .bind(count as i64)
+    .execute(&pool)
+    .await
+    .expect("seed the bound members");
+    pool.close().await;
+}
+
+/// The two bounds are documented values and not tuning knobs. Every probe below,
+/// and every one of the crate's fuzz bound probes, takes its seed size and its
+/// expectation from these two constants, so a change to either would keep the
+/// whole suite green while `docs/LIMITS.md`'s `groups.store-rows` and
+/// `groups.store-row-bytes` rows, the crate's README and `docs/TESTING.md` all
+/// went stale. The region's own bound probe pins literals instead —
+/// `the_column_byte_bound_admits_1024_and_refuses_1025` — and this is the same
+/// check for the stores' pair: the numbers the documents name, written here as
+/// literals so that only a document change can make the two disagree.
+#[test]
+fn the_store_bounds_are_the_values_the_limits_row_documents() {
+    assert_eq!(MAX_STORE_ROWS, 100_000);
+    assert_eq!(MAX_STORE_ROW_BYTES, 64 * 1024 * 1024);
+}
+
+/// The row bound on one read: the pin's `DoQuery`
+/// (`SQLiteGenericTableHandler.cs` 173-233, `result.Add` at 227 inside
+/// `while (reader.Read())` at 183) keeps every row a `select` matches, so a
+/// corrupt, foreign or restored `os_groups_Store` file decides how much one
+/// read materializes. The store refuses past `MAX_STORE_ROWS` and reports
+/// `groups.store-rows`; the cap itself admits exactly that many rows.
+#[tokio::test]
+async fn the_groups_store_refuses_a_read_past_the_row_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let group = bound_id(1);
+    seed_bound_members(&path, &group.to_string(), MAX_STORE_ROWS).await;
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let rows = store
+        .retrieve_members(group)
+        .await
+        .expect("a read at the cap is allowed");
+    assert_eq!(rows.len(), MAX_STORE_ROWS);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS),
+        before,
+        "a read at the cap reports no refusal"
+    );
+    // One row past the cap: the read refuses, and the refusal is reported.
+    sqlx::query(
+        "INSERT INTO os_groups_membership (GroupID, PrincipalID, SelectedRoleID) \
+         VALUES (?, 'q577-bound-overflow', '')",
+    )
+    .bind(group.to_string())
+    .execute(&raw)
+    .await
+    .expect("seed the overflow member");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(matches!(
+        store.retrieve_members(group).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the row bound reports through groups.store-rows"
+    );
+    raw.close().await;
+}
+
+/// The row bound across a batch read: `RetrieveGroupsByID` deduplicates the
+/// ids and chunks them at `BATCH_SIZE` keys per statement
+/// (`IGroupsData.cs` 182-188), so one logical read can keep more rows than any
+/// single statement answers. The bound covers the batch's kept rows across its
+/// chunks, not only what one chunk's `select` returns.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_past_the_row_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let count = MAX_STORE_ROWS + 1;
+    sqlx::query(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, ShowInList) \
+         SELECT printf('00000000-0000-4000-8000-a577%08x', n), '', \
+                printf('q577-batch-%08d', n), 0 \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(count as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the batch groups");
+    let ids: Vec<Uuid> = (1..=count).map(|n| bound_id(n as u32)).collect();
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(matches!(
+        store.retrieve_groups_by_id(&ids).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the batch's kept rows report through groups.store-rows"
+    );
+    raw.close().await;
+}
+
+/// The row bound across a batch read's *chunks*, in the order
+/// `docs/LIMITS.md`'s `groups.store-rows` documents: the chunk reads carry the
+/// count the batch has kept, so the crossing chunk's first row is refused on
+/// the row bound — before that row's oversized cell is measured — and the
+/// readout's value is one more than the cap. Chunk one here keeps exactly
+/// `MAX_STORE_ROWS` roles (500 groups of 200, every row's measured text a
+/// 36-character `GroupID`, a 36-character `RoleID` and an 18-character `Name`,
+/// so the chunk sits near 9 MB, far under the 64 MiB bound, and the row bound
+/// is what it reaches), and the crossing chunk carries three roles under one
+/// `GroupID` —
+/// more rows past the cap than one — whose first `Description` is a character
+/// past the byte bound. Without the carry into the chunk reads, that chunk
+/// counts only its own rows, reaches the oversized cell and reports
+/// `groups.store-row-bytes`; the refusal the limit row documents is the row
+/// one, and a single read past the same two bounds answers them in that order.
+///
+/// The admitted half first: a batch keeping exactly the cap answers `Ok` and
+/// reports nothing, which pins the "the cap admits exactly 100,000 rows" half
+/// of the limit row on the batch shape — no other probe does — and keeps the
+/// refusal below from coming from inside the first chunk.
+#[tokio::test]
+async fn the_groups_store_refuses_a_cross_chunk_batch_on_the_row_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    // 500 groups of 200 roles, seeded engine-side so the seeder allocates
+    // nothing but the statement: one chunk of `BATCH_SIZE` ids keeps exactly
+    // `MAX_STORE_ROWS` of them.
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         SELECT printf('00000000-0000-4000-8000-a577%08x', (n - 1) / 200 + 1), \
+                printf('00000000-0000-4000-8000-a577%08d', n), \
+                printf('q577-xrow-%08d', n), '', '8' \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(MAX_STORE_ROWS as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the cap roles");
+    // The crossing chunk: three roles under the 501st group, the first with a
+    // `Description` a character past the byte bound. `hex(zeroblob(n))` answers
+    // `2n` ASCII `0` characters, so `MAX_STORE_ROW_BYTES / 2 + 1` is one past
+    // the bound, and the cell is text SQLite measures with no blob conversion.
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         VALUES (printf('00000000-0000-4000-8000-a577%08x', 501), \
+                 printf('00000000-0000-4000-8000-a577%08d', 900001), \
+                 'q577-xrow-huge', hex(zeroblob(?)), '8'), \
+                (printf('00000000-0000-4000-8000-a577%08x', 501), \
+                 printf('00000000-0000-4000-8000-a577%08d', 900002), \
+                 'q577-xrow-b', '', '8'), \
+                (printf('00000000-0000-4000-8000-a577%08x', 501), \
+                 printf('00000000-0000-4000-8000-a577%08d', 900003), \
+                 'q577-xrow-c', '', '8')",
+    )
+    .bind((MAX_STORE_ROW_BYTES / 2 + 1) as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the crossing roles");
+    let ids: Vec<Uuid> = (1..=501u32).map(bound_id).collect();
+    // The admitted half: the first 500 ids are exactly one chunk keeping the
+    // cap's worth of rows.
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let bytes_before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_roles_of_groups(&ids[..BATCH_SIZE])
+        .await
+        .expect("a batch keeping exactly the cap is admitted");
+    assert_eq!(admitted.len(), MAX_STORE_ROWS);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS),
+        rows_before,
+        "a batch at the cap reports no row refusal"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        bytes_before,
+        "a batch at the cap reports no byte refusal"
+    );
+    drop(admitted);
+    // The refusal half: the 501st id adds the crossing chunk, and the carried
+    // count refuses its first row on the row bound before that row's oversized
+    // cell is measured.
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let bytes_before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried row count refuses the crossing chunk"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > rows_before,
+        "the carried row count reports through groups.store-rows"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        bytes_before,
+        "the row bound refuses the crossing chunk's first row before the \
+         oversized cell reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
+/// The row bound inside one batch chunk, on the fan-out shape:
+/// `RetrieveRolesOfGroups` puts up to `BATCH_SIZE` keys in a single `IN`, so one
+/// statement can match every role of one group, and a corrupt or restored store
+/// file can carry a hundred thousand of them under one `GroupID`. The chunk goes
+/// through the same bounded stream as every other read (`get_in` into
+/// `read_bounded`), so the refusal comes from inside the chunk, before the
+/// batch's cross-chunk total is consulted at all.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_chunk_past_the_row_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let group = bound_id(5);
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Powers) \
+         SELECT ?, printf('00000000-0000-4000-8000-a577%08d', n), \
+                printf('q577-fan-%08d', n), '8' \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(group.to_string())
+    .bind((MAX_STORE_ROWS + 1) as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the fan-out roles");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&[group]).await,
+            Err(StoreError::Limit)
+        ),
+        "one group's hundred thousand roles refuse inside the chunk"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the chunk's kept rows report through groups.store-rows"
+    );
+    raw.close().await;
+}
+
+/// The byte bound on a batch path: one role of one group carrying a cell past
+/// `MAX_STORE_ROW_BYTES`. The batch reads take the same measured projection as
+/// the single reads, so a fan-out cannot smuggle an oversized cell past the
+/// bound this record claims for them, and the refusal reports the byte id rather
+/// than the row one.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_past_the_byte_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let group = bound_id(6);
+    let wide = "x".repeat(MAX_STORE_ROW_BYTES + 1);
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         VALUES (?, ?, 'q577-wide-batch', ?, '8')",
+    )
+    .bind(group.to_string())
+    .bind(bound_id(7).to_string())
+    .bind(&wide)
+    .execute(&raw)
+    .await
+    .expect("seed the wide role");
+    drop(wide);
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&[group]).await,
+            Err(StoreError::Limit)
+        ),
+        "a batch whose row is past the byte bound refuses"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the oversized cell reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
+/// The byte bound across a batch read's *chunks*: `RetrieveGroupsByID` dedupes
+/// the ids and cuts them at `BATCH_SIZE` keys per statement
+/// (`IGroupsData.cs` 182-188), so one logical read keeps several chunks' rows,
+/// and the bound covers the read's total and not one statement's. The first
+/// `BATCH_SIZE` rows here measure 130,056 bytes each — a 36-character `GroupID`,
+/// a 20-character `Name` and a 130,000-character `Charter` — so the chunk
+/// carries 65,028,000 of them, admitted whole under the 67,108,864 bound, and
+/// the row past the boundary adds 5,000,056 to push the carried total over it.
+/// Before the total was carried from one chunk to the next every chunk started
+/// at zero, this read would have answered 501 rows, and no bound would have
+/// refused it: the row bound is a hundred thousand rows away.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_across_chunks_past_the_byte_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    // `hex(zeroblob(n))` answers `2n` ASCII `0` characters, so every seeded cell
+    // is text SQLite measures in bytes with no blob-to-text conversion, and the
+    // seeder allocates nothing but the statement.
+    let chunk_cell = 65_000;
+    let last_cell = 2_500_000;
+    let count = (BATCH_SIZE + 1) as i64;
+    sqlx::query(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, Charter) \
+         SELECT printf('00000000-0000-4000-8000-a577%08x', n), '', \
+                printf('q577-xchunk-%08d', n), \
+                CASE WHEN n <= ? THEN hex(zeroblob(?)) ELSE hex(zeroblob(?)) END \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(BATCH_SIZE as i64)
+    .bind(chunk_cell as i64)
+    .bind(last_cell as i64)
+    .bind(count)
+    .execute(&raw)
+    .await
+    .expect("seed the cross-chunk groups");
+    let ids: Vec<Uuid> = (1..=count).map(|n| bound_id(n as u32)).collect();
+    // The admitted half first: one whole chunk is under the bound, so the read
+    // answers and reports nothing. Without it the refusal below could come from
+    // inside the first chunk and prove nothing about the carried total.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_groups_by_id(&ids[..BATCH_SIZE])
+        .await
+        .expect("one chunk under the byte bound is admitted");
+    assert_eq!(admitted.len(), BATCH_SIZE);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        before,
+        "a chunk under the byte bound reports no refusal"
+    );
+    drop(admitted);
+    // The row past the boundary: the first chunk's total is already carried into
+    // the second chunk's read, so its first row refuses.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_groups_by_id(&ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried text total refuses past the byte bound"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the carried total reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
+/// The byte bound on three paths: one cell past the bound, the running total
+/// of rows each under it, and an id cell past it. The pin decodes every cell of
+/// every row it keeps (`SQLiteGenericTableHandler.cs` 173-233), so one corrupt
+/// cell or one read of many large cells decides how much materializes. The
+/// store measures each row's text cells in SQL, answers NULL for the cells of
+/// a row past `MAX_STORE_ROW_BYTES` so they reach neither the driver nor a Rust
+/// `String`, refuses the row and the read's running total, and reports
+/// `groups.store-row-bytes`. The measurement covers the id columns too: a
+/// `char(36)` column bounds no length in SQLite.
+#[tokio::test]
+async fn the_groups_store_refuses_a_read_past_the_byte_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let huge = "x".repeat(MAX_STORE_ROW_BYTES + 1);
+    let half = "x".repeat(MAX_STORE_ROW_BYTES / 2 + 1);
+
+    // One cell past the bound: the row refuses on its own.
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let group = bound_id(2);
+    sqlx::query(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, Charter, ShowInList) \
+         VALUES (?, '', 'q577-huge-charter', ?, 1)",
+    )
+    .bind(group.to_string())
+    .bind(&huge)
+    .execute(&raw)
+    .await
+    .expect("seed the wide group");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(matches!(
+        store.retrieve_group(group).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "one cell past the bound reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+
+    // Two rows each under the bound: every row reads on its own, and the read
+    // that keeps both refuses on the running total.
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    for (id, name) in [(bound_id(3), "q577-half-a"), (bound_id(4), "q577-half-b")] {
+        sqlx::query(
+            "INSERT INTO os_groups_groups (GroupID, Location, Name, Charter, ShowInList) \
+             VALUES (?, '', ?, ?, 1)",
+        )
+        .bind(id.to_string())
+        .bind(name)
+        .bind(&half)
+        .execute(&raw)
+        .await
+        .expect("seed the half-wide group");
+        let row = store
+            .retrieve_group(id)
+            .await
+            .expect("a row under the bound reads")
+            .expect("the row is found");
+        assert_eq!(
+            row.data.get("Charter").map(String::len),
+            Some(half.len()),
+            "the row under the bound keeps its own cell"
+        );
+    }
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(matches!(
+        store.retrieve_groups("q577-half").await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the running total reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+
+    // An id cell past the bound, read through a read that does not filter on
+    // the id: the `char(36)` column holds more text than the whole bound.
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    sqlx::query(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, ShowInList) \
+         VALUES (?, '', 'q577-wide-id', 1)",
+    )
+    .bind(&huge)
+    .execute(&raw)
+    .await
+    .expect("seed the wide-id group");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(matches!(
+        store.retrieve_groups("q577-wide-id").await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "an id cell past the bound reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
+/// The bounds' extra column never reaches a decoded row. Every projection read
+/// carries the row's own measured text bytes as one column beyond the table's
+/// (`TEXT_BYTES`), and a DTO's `Data` is built from the table's declared
+/// `data_columns`, not from the row's column list, so a decoded row answers
+/// exactly the columns the pin's DTO carries. The two tables whose DTOs carry
+/// no `Data` answer their literal fields and no map. A read-modify-write of a
+/// decoded row is therefore accepted: a `Data` key outside `data_columns` is
+/// what `Store` refuses with `StoreError::Column`, and the measured column is
+/// not one.
+#[tokio::test]
+async fn a_decoded_row_carries_exactly_the_tables_data_columns() {
+    let (_dir, store, _path) = open_sqlite().await;
+    let base = write_base_rows(&store).await;
+    let spec = |suffix: &str| {
+        TABLES
+            .iter()
+            .find(|table| table.suffix == suffix)
+            .expect("the table the model lists")
+    };
+    let same_keys = |data: &BTreeMap<String, String>, suffix: &str| {
+        let want: BTreeSet<&str> = spec(suffix).data_columns.iter().copied().collect();
+        let got: BTreeSet<&str> = data.keys().map(String::as_str).collect();
+        assert_eq!(
+            got, want,
+            "the {suffix} row's Data carries the table's own columns and none \
+             the read measures"
+        );
+    };
+
+    let group_id = base.groups[0].group_id;
+    let group = store
+        .retrieve_group(group_id)
+        .await
+        .expect("the group reads")
+        .expect("the group row is found");
+    same_keys(&group.data, "_groups");
+    // The decoded row goes back through `Store` without a refusal.
+    store
+        .store_group(&group)
+        .await
+        .expect("the read-modify-write of a decoded row is accepted");
+
+    let member = &base.members[0];
+    same_keys(
+        &store
+            .retrieve_member(member.group_id, &member.principal_id)
+            .await
+            .expect("the member reads")
+            .expect("the member row is found")
+            .data,
+        "_membership",
+    );
+
+    let role = &base.roles[0];
+    same_keys(
+        &store
+            .retrieve_role(role.group_id, role.role_id)
+            .await
+            .expect("the role reads")
+            .expect("the role row is found")
+            .data,
+        "_roles",
+    );
+
+    let invite = &base.invites[0];
+    same_keys(
+        &store
+            .retrieve_invitation(invite.invite_id)
+            .await
+            .expect("the invite reads")
+            .expect("the invite row is found")
+            .data,
+        "_invites",
+    );
+
+    let notice = &base.notices[0];
+    same_keys(
+        &store
+            .retrieve_notice(notice.notice_id)
+            .await
+            .expect("the notice reads")
+            .expect("the notice row is found")
+            .data,
+        "_notices",
+    );
+
+    let ban = &base.bans[0];
+    same_keys(
+        &store
+            .retrieve_ban(ban.group_id, &ban.principal_id)
+            .await
+            .expect("the ban reads")
+            .expect("the ban row is found")
+            .data,
+        "_bans",
+    );
+
+    // The two tables whose DTOs carry no `Data` answer their literal fields.
+    let held = &base.memberships[0];
+    assert!(
+        store
+            .retrieve_role_member(held.group_id, held.role_id, &held.principal_id)
+            .await
+            .expect("the held role reads")
+            .is_some(),
+        "the rolemembership row reads"
+    );
+    let principal = &base.principal;
+    assert!(
+        store
+            .retrieve_principal(&principal.principal_id)
+            .await
+            .expect("the principal reads")
+            .is_some(),
+        "the principals row reads"
+    );
 }
