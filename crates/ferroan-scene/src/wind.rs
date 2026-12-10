@@ -278,10 +278,11 @@ fn finite(v: [f32; 3]) -> bool {
 }
 
 /// The three warning lines the wind module and its `[Weather]` reader write,
-/// each a pure renderer so the oracle replay can compare the text the pin
-/// recorded rather than only the value the warning leads to. A float renders
-/// through [`dotnet_float_text`]: the pin's culture writes `Infinity`,
-/// `-Infinity` and `NaN`, where Rust's `Display` writes `inf`.
+/// each the pin's text in one place. The replay compares what a call actually
+/// logs — captured with a `tracing` subscriber, never rebuilt from these — so
+/// a dropped or reworded line turns it red. A float renders through
+/// [`dotnet_float_text`]: the pin's culture writes `Infinity`, `-Infinity`
+/// and `NaN`, where Rust's `Display` writes `inf`.
 ///
 /// `param_refusal` is `WindModule.WindParamSet`'s refusal (WindModule.cs
 /// 607–608), which the console path never reaches because `float.TryParse` plus

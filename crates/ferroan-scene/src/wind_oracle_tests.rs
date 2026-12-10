@@ -16,8 +16,8 @@
 use super::*;
 use crate::wind_volumes::{WindVolume, WindVolumeShape, WindVolumeSpec, read_finite};
 use serde_json::Value;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 const ROUND: &str = include_str!("../../../fixtures/wind/round.json");
 
@@ -1473,6 +1473,74 @@ fn the_plugin_facts_match_the_pin() {
     }
 }
 
+/// A `tracing` subscriber that collects the warning text a call writes, so the
+/// replay compares what the module actually logged against the pin's recording
+/// instead of rebuilding the expected line with the production renderer. The
+/// same shape as `crates/ferroan-scripting/tests/ossl_gate_oracle.rs`'s
+/// `WarnStore`; local to this replay because nothing else needs it.
+#[derive(Clone, Default)]
+struct WarnStore(Arc<Mutex<Vec<String>>>);
+
+impl WarnStore {
+    /// The warnings written since the last drain.
+    fn drain(&self) -> Vec<String> {
+        let mut guard = self.0.lock().expect("the warning capture is not poisoned");
+        guard.drain(..).collect()
+    }
+}
+
+impl tracing::Subscriber for WarnStore {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = String::new();
+        event.record(&mut Message(&mut message));
+        if let Ok(mut guard) = self.0.lock() {
+            guard.push(message);
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+struct Message<'a>(&'a mut String);
+
+impl tracing::field::Visit for Message<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.push_str(&format!("{value:?}"));
+        }
+    }
+}
+
+/// One recorded line, the number of warnings the call wrote as observed, and
+/// each warning's text.
+fn warned(out: &mut Vec<String>, store: &WarnStore, line: String) {
+    let warnings = store.drain();
+    out.push(format!("{line} warnings {}", warnings.len()));
+    for warning in warnings {
+        out.push(format!("warning|{warning}"));
+    }
+}
+
 #[test]
 fn the_module_param_gate_matches_the_pin() {
     let round = round();
@@ -1484,6 +1552,8 @@ fn the_module_param_gate_matches_the_pin() {
         "R",
         None,
     );
+    let store = WarnStore::default();
+    let mut out: Vec<String> = Vec::new();
 
     fn strength(module: &WindModule) -> String {
         f32_hex(
@@ -1493,52 +1563,70 @@ fn the_module_param_gate_matches_the_pin() {
         )
     }
 
-    let mut out: Vec<String> = Vec::new();
-    module
-        .wind_param_set("SimpleRandomWind", "strength", 2.5)
-        .expect("a finite value stores");
-    out.push(format!("set finite {} warnings 0", strength(&module)));
-
     // WindModule.cs 604-610 refuses a non-finite value above the plugin, whose
-    // own WindParamSet (SimpleRandomWind.cs 147-155) stores anything, and logs
-    // the line below. The console path cannot reach the branch —
-    // `parse_console_float` answers "Invalid value" first — so this drives the
-    // method the way `OSSL_Api.cs` 1706 does. A dropped guard turns the stored
-    // value red; a changed renderer turns the warning line red. What no unit
-    // test can see is whether the line is emitted at all: capturing it needs a
-    // tracing subscriber, which this crate does not carry as a dev-dependency.
-    for (label, value) in [
-        ("nan", f32::NAN),
-        ("positive_infinity", f32::INFINITY),
-        ("negative_infinity", f32::NEG_INFINITY),
-    ] {
+    // own WindParamSet (SimpleRandomWind.cs 147-155) stores anything. The
+    // console path cannot reach the branch - `parse_console_float` answers
+    // "Invalid value" first - so this drives the method the way `OSSL_Api.cs`
+    // 1706 does. The subscriber below is what shows the refusal logging: a
+    // dropped guard turns the stored value red, a dropped or changed `warn!`
+    // turns the captured count or text red.
+    tracing::subscriber::with_default(store.clone(), || {
         module
-            .wind_param_set("SimpleRandomWind", "strength", value)
-            .expect("the refusal answers Ok, as the pin's return does");
-        out.push(format!("set {label} {} warnings 1", strength(&module)));
-        out.push(format!(
-            "warning|{}",
-            param_refusal("SimpleRandomWind", "strength", value)
-        ));
-    }
+            .wind_param_set("SimpleRandomWind", "strength", 2.5)
+            .expect("a finite value stores");
+        warned(
+            &mut out,
+            &store,
+            format!("set finite {}", strength(&module)),
+        );
 
-    module
-        .wind_param_set("SimpleRandomWind", "strength", 7.5)
-        .expect("a finite value stores after the refusals");
-    out.push(format!("set finite_again {} warnings 0", strength(&module)));
+        for (label, value) in [
+            ("nan", f32::NAN),
+            ("positive_infinity", f32::INFINITY),
+            ("negative_infinity", f32::NEG_INFINITY),
+        ] {
+            module
+                .wind_param_set("SimpleRandomWind", "strength", value)
+                .expect("the refusal answers Ok, as the pin's return does");
+            warned(
+                &mut out,
+                &store,
+                format!("set {label} {}", strength(&module)),
+            );
+        }
 
-    match module.wind_param_set("NoSuchWind", "strength", 1.0) {
-        Ok(()) => panic!("the pin throws for an unknown plugin; Ferroan answered Ok"),
-        Err(message) => out.push(format!("set unknown {message}")),
-    }
+        // A finite value still reaches the plugin after the refusals.
+        module
+            .wind_param_set("SimpleRandomWind", "strength", 7.5)
+            .expect("a finite value stores after the refusals");
+        warned(
+            &mut out,
+            &store,
+            format!("set finite_again {}", strength(&module)),
+        );
 
-    // The console rate setter, in the order the oracle calls it. The first line
-    // is the underscore refusal: `int.TryParse` (WindModule.cs 349) and Rust's
-    // `parse` both reject a digit separator, as the `nini` section's `1_0` and
-    // `1_000` keys record. The last line names the rate the accepted line put.
-    for rate in ["1_000", "7", "0"] {
-        out.push(format!("rate {rate} |{}", module.set_update_rate(rate)));
-    }
+        match module.wind_param_set("NoSuchWind", "strength", 1.0) {
+            Ok(()) => panic!("the pin throws for an unknown plugin; Ferroan answered Ok"),
+            Err(message) => out.push(format!("set unknown {message}")),
+        }
+        assert!(
+            store.drain().is_empty(),
+            "the unknown-plugin throw logs nothing, as the pin's does"
+        );
+
+        // The console rate setter, in the order the oracle calls it. The first
+        // line is the underscore refusal: `int.TryParse` (WindModule.cs 349)
+        // and Rust's `parse` both reject a digit separator, as the `nini`
+        // section's `1_0` and `1_000` keys record. The last line names the rate
+        // the accepted line installed.
+        for rate in ["1_000", "7", "0"] {
+            out.push(format!("rate {rate} |{}", module.set_update_rate(rate)));
+        }
+        assert!(
+            store.drain().is_empty(),
+            "the rate setter logs nothing, as the pin's does"
+        );
+    });
 
     assert_eq!(fixture.len(), out.len(), "every fixture line was replayed");
     for (want, got) in fixture.iter().zip(&out) {
@@ -1565,14 +1653,17 @@ fn the_weather_reads_match_the_pin() {
     // The same `[Weather]` text the oracle writes. The three underscore values
     // are the digit separators Rust's `parse` rejects as .NET's does, so each
     // takes the key's default with the pin's warning; the other three parse.
+    // The config carries no `[Wind]` section, so the module stops right after
+    // `CreateWindVolumes` and every captured warning is the reader's own.
     let config = Config::parse(
         "[Weather]\nenabled = true\nmax_volumes_region = 1_0\nmax_volumes_object = 9\n\
          max_radius = 1_0.5\nmax_height = 64\nmax_speed = 1_0e1\nmax_lifetime = 120\n",
     )
     .expect("the weather ini parses");
-    let module = WindModule::new(&config, "R", None);
+    let store = WarnStore::default();
+    let module =
+        tracing::subscriber::with_default(store.clone(), || WindModule::new(&config, "R", None));
     let limits = module.wind_volumes().limits();
-    let defaults = WindVolumeLimits::default();
 
     let mut out = vec![
         format!("weather enabled {}", module.wind_volumes().enabled()),
@@ -1586,14 +1677,7 @@ fn the_weather_reads_match_the_pin() {
             f32_hex(limits.max_lifetime_seconds)
         ),
     ];
-    // The three keys the pin refused, in `CreateWindVolumes`'s read order
-    // (WindModule.cs 424-430). A refusal of any other key, or the loss of one
-    // of these, changes this list and the comparison below goes red.
-    let warnings = [
-        count_warning("max_volumes_region", "1_0", defaults.max_volumes_region),
-        number_warning("max_radius", "1_0.5", defaults.max_radius),
-        number_warning("max_speed", "1_0e1", defaults.max_speed),
-    ];
+    let warnings = store.drain();
     out.push(format!("weather reads done warnings {}", warnings.len()));
     for warning in warnings {
         out.push(format!("warning|{warning}"));
