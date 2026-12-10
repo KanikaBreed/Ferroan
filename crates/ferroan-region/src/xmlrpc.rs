@@ -316,7 +316,17 @@ pub enum OutboundResult {
 }
 
 /// One entry of `m_pendingSRDResponses` (85), a `SendRemoteDataRequest`
-/// (633-817) with the reply fields `SendRequest` writes.
+/// (633-817) with the reply fields `SendRequest` writes. The entry keeps the
+/// charged texts the pin's entry keeps and nothing else: the assembled body
+/// goes to the transport and is not retained, because the pin's entry
+/// retains no serialized document either — its constructor (676-686) stores
+/// `Channel`, `DestURL`, `Sdata` and `Idata`, the request is built per send
+/// (718) and the document exists only inside `req.Send` (749) — and the copy
+/// it replaces, the body with its raw `method` and `dest`, is up to 114,994
+/// derived bytes an entry against `OUTBOUND_CAP`, where the three charged
+/// texts are 24,576. The stored-entry accessor went the same way earlier, for
+/// having no caller and no test; see
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendRequest {
     pub id: Uuid,
@@ -324,7 +334,6 @@ pub struct SendRequest {
     pub item: Uuid,
     pub channel: String,
     pub dest: String,
-    pub call: OutboundCall,
     pub idata: i32,
     pub sdata: String,
     pub finished: bool,
@@ -1495,7 +1504,6 @@ impl XmlRpcModule {
             item,
             channel: channel.to_owned(),
             dest: dest.to_owned(),
-            call: call.clone(),
             idata,
             sdata: sdata.to_owned(),
             finished: false,
