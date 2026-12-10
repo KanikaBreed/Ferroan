@@ -132,14 +132,24 @@ mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun,
-    MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, PERMS_EVENTS,
-    PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun, RanEvent,
-    RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
-    admit_source_len,
+    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
+    HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
+    MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
+    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
+    STATE_BYTES, admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
+/// The golden-fixture harness over the engine's `restoreState`: test-only,
+/// behind the crate's `golden-fixtures` feature, so an ordinary library
+/// consumer has no off-thread entry to the engine (D6 keeps it on the
+/// script thread). [`ScriptThread`] reaches the saved-thread entries through
+/// its own command loop.
+#[cfg(feature = "golden-fixtures")]
+pub use executor::{
+    EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
+    RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
+};
 
 pub use error::Failure;
 pub use events::{
@@ -175,8 +185,8 @@ pub use stats::{
 pub use thread::{
     DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
     REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
-    SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping, StatsError,
-    THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
+    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
