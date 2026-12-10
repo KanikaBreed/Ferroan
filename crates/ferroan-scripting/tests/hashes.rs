@@ -37,7 +37,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
@@ -584,13 +584,53 @@ fn a_scheduled_script_sees_the_phlox_hash_values() {
     worker.stop().unwrap();
 }
 
+/// The says the sink was handed, in order. Q240's timer row hands the events a
+/// completed start ran as [`RegionNote::Ran`] (`hand_ran`,
+/// `crates/ferroan-scripting/src/thread.rs` 1113-1119), and that note may ride
+/// in before or after the says, so the loop skips it and asserts on nothing
+/// else — the shape `collect_says` takes in `src/thread.rs` and
+/// `says_then_settle` in `tests/region_trace.rs`.
+fn sink_says(rx: &mpsc::Receiver<RegionNote>, wait: Duration) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    loop {
+        match rx.recv_timeout(wait) {
+            Ok(RegionNote::Says(more)) => {
+                says.extend(more);
+                break;
+            }
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+            Err(error) => panic!("no say note arrived: {error}"),
+        }
+    }
+    says
+}
+
+/// Nothing but a ran-event trace reaches the sink inside the window: every say
+/// was handed over once, and the trace is Q240's and not this row's. The window
+/// is bounded, so a note that keeps arriving cannot hold the test, and the loop
+/// breaks on a timeout or a closed channel as `assert_quiet` in `src/thread.rs`
+/// does.
+fn assert_quiet(rx: &mpsc::Receiver<RegionNote>, window: Duration) {
+    let until = Instant::now() + window;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(_) => break,
+        }
+    }
+}
+
 /// The region start sees the whole family in the production order: every
 /// installed case in list order, the shout of a flagged case recorded
 /// before the case's own say, the session held after the start as any
-/// finished start is, and nothing killed inside the settle window — the pin
-/// shouts and keeps running (LSLSystemAPI.cs 658-662). The two nonce cases
-/// are not in the script; the SLua test above carries their recorded values,
-/// and the one pending `osSHA256` case is held out with them: Q418's patched
+/// finished start is, and nothing inside the settle window but Q240's ran-event
+/// trace — the pin shouts and keeps running (LSLSystemAPI.cs 658-662). The two
+/// nonce cases are not in the script; the SLua test above carries their
+/// recorded values, and the one pending `osSHA256` case is held out with them:
 /// builtins declare the name, so the script would compile with it and meet
 /// the routing's placeholder instead of the recorded hex.
 #[test]
@@ -644,16 +684,12 @@ fn a_region_start_sees_the_phlox_hash_values() {
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");
     assert_eq!(start.says, expected, "the says the start recorded");
-    match rx.recv_timeout(WAIT) {
-        Ok(RegionNote::Says(says)) => {
-            assert_eq!(says, expected, "the says the sink was handed")
-        }
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
-    }
+    assert_eq!(
+        sink_says(&rx, WAIT),
+        expected,
+        "the says the sink was handed"
+    );
+    assert_quiet(&rx, SETTLE);
     assert!(
         worker.region_state(item).unwrap().is_some(),
         "the finished start stays held"
@@ -745,16 +781,12 @@ fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
         "the outbox did not report itself truncated at the cap"
     );
     assert_eq!(start.says, expected, "the says the start recorded");
-    match rx.recv_timeout(WAIT) {
-        Ok(RegionNote::Says(says)) => {
-            assert_eq!(says, expected, "the says the sink was handed")
-        }
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
-    }
+    assert_eq!(
+        sink_says(&rx, WAIT),
+        expected,
+        "the says the sink was handed"
+    );
+    assert_quiet(&rx, SETTLE);
     assert!(
         worker.region_state(item).unwrap().is_some(),
         "the finished start stays held"
