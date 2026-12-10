@@ -2363,6 +2363,38 @@ async fn inventory_plugins_cross_read_postgres() {
             if found { "" } else { "not " }
         );
     }
+    // Every input of the always-on table, against the runtime itself and not
+    // against a record of it. The oracle's `parse` operation runs the same two
+    // `TryParse` calls `CreateParameterValue` makes, so an expectation in
+    // `PARSE_INT` or `PARSE_SHORT` that the runtime does not answer is red here
+    // and not only in the table test, and the hex column lets a reader see which
+    // bytes ran.
+    let texts: Vec<&str> = PARSE_INT
+        .iter()
+        .map(|(text, _)| *text)
+        .chain(PARSE_SHORT.iter().map(|(text, _)| *text))
+        .collect();
+    let parsed_reply = pg_call(&oracle, &ado, "parse", &json!({"texts": texts}));
+    let parsed_rows = parsed_reply["rows"].as_array().expect("the parsed rows");
+    assert_eq!(
+        parsed_rows.len(),
+        texts.len(),
+        "the oracle answered every input it was given"
+    );
+    for (index, text) in texts.iter().enumerate() {
+        let row = &parsed_rows[index];
+        assert_eq!(row["text"], json!(*text), "the reply is in the order asked");
+        assert_eq!(
+            row["int"].as_i64(),
+            Some(i64::from(super::pgsql::parsed(text))),
+            "int.TryParse of {text:?}, answered by the runtime"
+        );
+        assert_eq!(
+            row["short"].as_i64(),
+            Some(i64::from(super::pgsql::narrow(super::pgsql::parsed(text)))),
+            "short.TryParse of {text:?}, answered by the runtime"
+        );
+    }
     parse_store.close().await;
 
     // A move whose id is not UUID text answers false and writes nothing, as the
@@ -3051,92 +3083,105 @@ async fn inventory_postgres_store_bounds_a_field_list_and_a_row_count() {
     store.close().await;
 }
 
-/// The parse the pin applies to an integer or smallint field-list value, as a
-/// table rather than through a database, so it runs in every build.
+/// The inputs an integer field-list value can carry, and what `int.TryParse`
+/// answers for each on the pinned runtime.
 ///
 /// Every expectation is one the probe recorded in `docs/found/Q28c.md` got by
-/// running `int.TryParse` and `short.TryParse` — the two calls
-/// `PGSQLManager.CreateParameterValue` makes at 209 and 214, both with the
-/// default `NumberStyles.Integer` — over the input, and the hex of each input is
-/// in that record. The oracle cannot call `CreateParameterValue` itself: it is
-/// `internal` and `OpenSim.Data.PGSQL` carries no `InternalsVisibleTo`, so the
-/// three `GetItems` calls in the cross-read are the two-way half of this
-/// evidence and this table is the always-on half.
+/// running the two calls `PGSQLManager.CreateParameterValue` makes at 209 and
+/// 214, both with the default `NumberStyles.Integer`, over the input. The record
+/// carries that probe's output input by input with the hex of each, and
+/// `inventory_plugins_cross_read_postgres` compares every one of these against
+/// the oracle's `parse` operation, which runs the same two calls on the same
+/// runtime — so the table is not evidence only of itself.
+const PARSE_INT: &[(&str, i32)] = &[
+    ("21", 21),
+    (" 21 ", 21),
+    ("\t21\n", 21),
+    ("\u{b}21\u{c}", 21),
+    ("\r21", 21),
+    ("+21", 21),
+    ("-21", -21),
+    ("0", 0),
+    ("21x", 0),
+    ("", 0),
+    ("   ", 0),
+    ("21.0", 0),
+    ("21.", 0),
+    (".5", 0),
+    ("0x15", 0),
+    ("12,345", 0),
+    ("1 2", 0),
+    ("1_2", 0),
+    ("true", 0),
+    // The white the pin does not skip and a Rust `trim` does: `Char.IsWhiteSpace`
+    // is true for every one of these and the probe got FAIL for all of them.
+    ("\u{85}21", 0),
+    ("21\u{85}", 0),
+    ("\u{a0}21", 0),
+    ("21\u{a0}", 0),
+    ("\u{1680}21", 0),
+    ("\u{2000}21", 0),
+    ("\u{2007}21", 0),
+    ("21\u{2007}", 0),
+    ("\u{2028}21", 0),
+    ("\u{202f}21", 0),
+    ("\u{205f}21", 0),
+    ("\u{3000}21", 0),
+    // The digits the pin refuses, which a Rust `parse` refuses too. The two
+    // agree here, and the comment this table replaced claimed the opposite.
+    ("\u{ff11}\u{ff12}\u{ff13}", 0),
+    ("\u{0661}\u{0662}\u{0663}", 0),
+    ("\u{0967}\u{0968}\u{0969}", 0),
+    // The NUL the pin skips at the back of the text only.
+    ("21\u{0}", 21),
+    ("21\u{0}\u{0}", 21),
+    ("\u{0}21", 0),
+    ("2\u{0}1", 0),
+    ("\u{0}", 0),
+    // The width, past which the parse answers 0 rather than failing.
+    ("2147483647", 2147483647),
+    ("-2147483648", -2147483648),
+    ("2147483648", 0),
+    ("-2147483649", 0),
+    ("99999999999", 0),
+    ("-99999999999", 0),
+];
+
+/// The inputs a smallint field-list value can carry, and what `short.TryParse`
+/// answers for each. `narrow` applied to `parsed` of the same text is the answer
+/// this store binds, and the two agree at both ends of the width. The answers are
+/// `i16` because that is the width the parse answers.
+const PARSE_SHORT: &[(&str, i16)] = &[
+    ("21", 21),
+    (" 21 ", 21),
+    ("32767", 32767),
+    ("-32768", -32768),
+    ("32768", 0),
+    ("-32769", 0),
+    ("2147483647", 0),
+    ("\u{a0}21", 0),
+    ("21x", 0),
+];
+
+/// The parse the pin applies to an integer or smallint field-list value, as a
+/// table rather than through a database, so it runs in every build. The inputs
+/// and their answers are [`PARSE_INT`] and [`PARSE_SHORT`], which
+/// `inventory_plugins_cross_read_postgres` compares against the oracle's own
+/// `parse` operation as well, so the expectations are not evidence only of
+/// themselves.
 #[test]
 fn inventory_postgres_field_values_parse_as_the_pin_parses_them() {
-    for (text, expected) in [
-        ("21", 21),
-        (" 21 ", 21),
-        ("\t21\n", 21),
-        ("\u{b}21\u{c}", 21),
-        ("\r21", 21),
-        ("+21", 21),
-        ("-21", -21),
-        ("0", 0),
-        ("21x", 0),
-        ("", 0),
-        ("   ", 0),
-        ("21.0", 0),
-        ("21.", 0),
-        (".5", 0),
-        ("0x15", 0),
-        ("12,345", 0),
-        ("1 2", 0),
-        ("1_2", 0),
-        ("true", 0),
-        // The white the pin does not skip and a Rust `trim` does: `Char.IsWhiteSpace`
-        // is true for every one of these and the probe got FAIL for all of them.
-        ("\u{85}21", 0),
-        ("21\u{85}", 0),
-        ("\u{a0}21", 0),
-        ("21\u{a0}", 0),
-        ("\u{1680}21", 0),
-        ("\u{2000}21", 0),
-        ("\u{2007}21", 0),
-        ("21\u{2007}", 0),
-        ("\u{2028}21", 0),
-        ("\u{202f}21", 0),
-        ("\u{205f}21", 0),
-        ("\u{3000}21", 0),
-        // The digits the pin refuses, which a Rust `parse` refuses too. The two
-        // agree here, and the comment this table replaced claimed the opposite.
-        ("\u{ff11}\u{ff12}\u{ff13}", 0),
-        ("\u{0661}\u{0662}\u{0663}", 0),
-        ("\u{0967}\u{0968}\u{0969}", 0),
-        // The NUL the pin skips at the back of the text only.
-        ("21\u{0}", 21),
-        ("21\u{0}\u{0}", 21),
-        ("\u{0}21", 0),
-        ("2\u{0}1", 0),
-        ("\u{0}", 0),
-        // The width, past which the parse answers 0 rather than failing.
-        ("2147483647", 2147483647),
-        ("-2147483648", -2147483648),
-        ("2147483648", 0),
-        ("-2147483649", 0),
-        ("99999999999", 0),
-        ("-99999999999", 0),
-    ] {
+    for (text, expected) in PARSE_INT {
         assert_eq!(
             super::pgsql::parsed(text),
-            expected,
+            *expected,
             "int.TryParse of {text:?}, as the probe recorded it"
         );
     }
-    for (text, expected) in [
-        ("21", 21),
-        (" 21 ", 21),
-        ("32767", 32767),
-        ("-32768", -32768),
-        ("32768", 0),
-        ("-32769", 0),
-        ("2147483647", 0),
-        ("\u{a0}21", 0),
-        ("21x", 0),
-    ] {
+    for (text, expected) in PARSE_SHORT {
         assert_eq!(
             super::pgsql::narrow(super::pgsql::parsed(text)),
-            expected,
+            *expected,
             "short.TryParse of {text:?}, as the probe recorded it"
         );
     }

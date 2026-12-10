@@ -869,10 +869,18 @@ fn cell_small(row: &PgRow, column: &str) -> Result<i32, StoreError> {
 /// runs `UUID.TryParse` on it, which reads a `Guid`'s text as the identifier and
 /// a `DBNull` as the zero identifier. A NULL column is therefore the zero
 /// identifier, as it is on the SQLite store.
-fn cell_uuid(row: &PgRow, column: &str) -> Uuid {
+///
+/// A decode *failure* is not that case and is not folded into it. The pin's
+/// leniency is over a value the reader hands it, and an `Err` from `try_get`
+/// means the column is not the `uuid` this schema declares; answering the zero
+/// identifier for that would report every row as belonging to the nil principal,
+/// asset and folder instead of refusing the row. The other four decoders refuse,
+/// and so does this one.
+fn cell_uuid(row: &PgRow, column: &str) -> Result<Uuid, StoreError> {
     match row.try_get::<Option<Uuid>, _>(column) {
-        Ok(Some(id)) => id,
-        _ => Uuid::nil(),
+        Ok(Some(id)) => Ok(id),
+        Ok(None) => Ok(Uuid::nil()),
+        Err(error) => Err(StoreError::Row(format!("{column}: {error}"))),
     }
 }
 
@@ -892,15 +900,15 @@ fn decode_folder(row: &PgRow) -> Result<Folder, StoreError> {
         folder_name: cell_text(row, "folderName")?,
         kind: cell_small(row, "type")?,
         version: cell_int(row, "version")?,
-        folder_id: cell_uuid(row, "folderID"),
-        agent_id: cell_uuid(row, "agentID"),
-        parent_folder_id: cell_uuid(row, "parentFolderID"),
+        folder_id: cell_uuid(row, "folderID")?,
+        agent_id: cell_uuid(row, "agentID")?,
+        parent_folder_id: cell_uuid(row, "parentFolderID")?,
     })
 }
 
 fn decode_item(row: &PgRow) -> Result<Item, StoreError> {
     Ok(Item {
-        asset_id: cell_uuid(row, "assetID"),
+        asset_id: cell_uuid(row, "assetID")?,
         asset_type: cell_int(row, "assetType")?,
         inventory_name: cell_text(row, "inventoryName")?,
         inventory_description: cell_text(row, "inventoryDescription")?,
@@ -913,13 +921,13 @@ fn decode_item(row: &PgRow) -> Result<Item, StoreError> {
         sale_price: cell_int(row, "salePrice")?,
         sale_type: cell_small(row, "saleType")?,
         creation_date: cell_int(row, "creationDate")?,
-        group_id: cell_uuid(row, "groupID"),
+        group_id: cell_uuid(row, "groupID")?,
         group_owned: cell_flag(row, "groupOwned")?,
         flags: cell_int(row, "flags")?,
-        inventory_id: cell_uuid(row, "inventoryID"),
-        parent_folder_id: cell_uuid(row, "parentFolderID"),
-        avatar_id: cell_uuid(row, "avatarID"),
+        inventory_id: cell_uuid(row, "inventoryID")?,
+        parent_folder_id: cell_uuid(row, "parentFolderID")?,
+        avatar_id: cell_uuid(row, "avatarID")?,
         inventory_group_permissions: cell_int(row, "inventoryGroupPermissions")?,
-        experience_id: cell_uuid(row, "experienceID"),
+        experience_id: cell_uuid(row, "experienceID")?,
     })
 }

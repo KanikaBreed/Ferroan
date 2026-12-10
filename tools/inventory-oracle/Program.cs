@@ -54,6 +54,9 @@ try
         case "gesture-asset-type":
             Write(new JsonObject { ["asset_type"] = (int)AssetType.Gesture });
             break;
+        case "parse":
+            Write(Parse(body));
+            break;
         default:
             Write(Guarded(body) ? Guard(ado, args[0], body) : Call(Open(ado), args[0], body));
             break;
@@ -72,7 +75,7 @@ static bool IsOperation(string name)
     return name is "get-folder" or "get-folders" or "get-items" or "store-folder" or "store-item"
         or "delete-folder" or "delete-folders" or "delete-item" or "delete-items" or "move-item"
         or "move-folder" or "get-active-gestures" or "get-asset-permissions" or "gesture-asset-type"
-        or "cut";
+        or "cut" or "parse";
 }
 
 /// The plugin `FERROAN_INVENTORY_BACKEND` names. Both pinned plugins ignore the
@@ -220,6 +223,38 @@ static JsonObject Cut(JsonNode body)
         ["cut_units"] = cut.Length,
         ["cut_utf8_hex"] = Hex(cut)
     };
+}
+
+/// The two parses `PGSQLManager.CreateParameterValue` applies to an `integer`
+/// and a `smallint` field-list value (213-217 and 208-212), both with the
+/// default `NumberStyles.Integer`.
+///
+/// `CreateParameterValue` itself cannot be called from here: it is `internal`
+/// and `OpenSim.Data.PGSQL` carries no `InternalsVisibleTo`. These are the same
+/// two BCL calls it makes, on the same runtime the pin runs on, and the reply
+/// carries what each input answers so the Rust table is compared against the
+/// runtime and not only against a record of it. A failed parse leaves the `out`
+/// parameter at 0, which is the number the pin binds, so the reply carries both
+/// the number and whether it parsed: `0` and `21x` answer the same 0 and are
+/// not the same input.
+static JsonObject Parse(JsonNode body)
+{
+    var rows = new JsonArray();
+    foreach (string text in Fields(body, "texts"))
+    {
+        bool isInt = int.TryParse(text, out int intValue);
+        bool isShort = short.TryParse(text, out short shortValue);
+        rows.Add(new JsonObject
+        {
+            ["text"] = text,
+            ["hex"] = Hex(text),
+            ["int"] = intValue,
+            ["int_parsed"] = isInt,
+            ["short"] = shortValue,
+            ["short_parsed"] = isShort
+        });
+    }
+    return new JsonObject { ["count"] = rows.Count, ["rows"] = rows };
 }
 
 static JsonObject FolderRows(XInventoryFolder[] rows) => Rows(rows, Folder);
