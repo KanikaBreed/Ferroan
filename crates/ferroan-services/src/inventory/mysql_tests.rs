@@ -1572,14 +1572,34 @@ fn scrub(text: &str) -> String {
         let trimmed = rest.trim_start();
         result.push_str(&rest[..rest.len() - trimmed.len()]);
         rest = trimmed;
+        let quoted = rest.starts_with('"');
         if let Some(inner) = rest.strip_prefix('"') {
             result.push('"');
             rest = inner;
         }
-        // The value runs to `;`, whitespace or a quote.
-        let end = rest
-            .find(|ch: char| ch == ';' || ch.is_whitespace() || ch == '"' || ch == '\'')
-            .unwrap_or(rest.len());
+        // A quoted value runs to the quote that closes it, a quote it escapes
+        // being part of the value. An unquoted one runs to `;` or whitespace,
+        // where a quote is a character of the credential rather than the end of
+        // it: cutting there would leave the rest of a password that carries one
+        // in the message.
+        let end = if quoted {
+            let mut end = rest.len();
+            let mut chars = rest.char_indices().peekable();
+            while let Some((at, ch)) = chars.next() {
+                if ch == '\\' {
+                    chars.next();
+                    continue;
+                }
+                if ch == '"' || ch == '\'' {
+                    end = at;
+                    break;
+                }
+            }
+            end
+        } else {
+            rest.find(|ch: char| ch == ';' || ch.is_whitespace())
+                .unwrap_or(rest.len())
+        };
         result.push_str("redacted");
         rest = &rest[end..];
     }
@@ -1589,18 +1609,24 @@ fn scrub(text: &str) -> String {
 /// The head and tail of a `scheme://user:pass@` credential: the head ends
 /// with the `:` that starts the password, the tail with the `@` that ends
 /// the authority. `None` when the text carries no such credential.
+///
+/// The authority ends at the first `/`, `?` or `#` and the password at the
+/// last `@` inside it, the way RFC 3986 3.2.1 splits userinfo from host. A
+/// password may carry an `@` of its own, and cutting at the first one would
+/// leave the rest of it — and with it the host — in the message.
 fn url_credential(text: &str) -> Option<(&str, &str)> {
     let scheme = text.find("://")?;
     let after = &text[scheme + 3..];
     let colon = after.find(':')?;
     let user = &after[..colon];
-    let authority = &after[colon + 1..];
-    let mark = authority.find('@')?;
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let authority = &after[colon + 1..end];
+    let mark = authority.rfind('@')?;
     let pass = &authority[..mark];
-    if user.is_empty() || pass.is_empty() || pass.contains(['/', '?', '#']) {
+    if user.is_empty() || pass.is_empty() {
         return None;
     }
-    Some((&text[..scheme + 3 + colon + 1], &authority[mark..]))
+    Some((&text[..scheme + 3 + colon + 1], &after[colon + 1 + mark..]))
 }
 
 /// The scrubber keeps a credential out of every panic message the oracle's
@@ -1631,4 +1657,62 @@ fn scrub_redacts_every_credential_spelling() {
     assert_eq!(scrub(plain), plain);
     let once = scrub("Password=hunter2;Uid=ferroan");
     assert_eq!(scrub(&once), once);
+
+    // A secret is not only what a whole-value cut leaves out. A password may
+    // carry an `@` of its own, as RFC 3986 3.2.1 allows, and a quote inside an
+    // unquoted value is part of the credential rather than the end of it; a
+    // cut at the first of either leaves the rest of the secret in the message.
+    // Each case therefore asserts on the remainder, and on the host or the
+    // following field the cut must not take with it.
+    let at_secret = "hu@nter2";
+    let at_line = format!(
+        "connector failed: mysql://ferroan:{at_secret}@127.0.0.1:13306/ferroan?pool=1 (tail)"
+    );
+    let at_scrubbed = scrub(&at_line);
+    assert!(
+        !at_scrubbed.contains(at_secret),
+        "the scrubber left a credential: {at_scrubbed}"
+    );
+    assert!(
+        !at_scrubbed.contains("nter2"),
+        "the scrubber left the rest of a password that carries an @: {at_scrubbed}"
+    );
+    assert!(
+        at_scrubbed.contains("@127.0.0.1:13306/ferroan"),
+        "the scrubber took the host with the password: {at_scrubbed}"
+    );
+    assert_eq!(
+        scrub(&at_scrubbed),
+        at_scrubbed,
+        "a scrubbed line scrubs again without change"
+    );
+
+    let quote_line = "connector failed: Password=hu\"nter2;Uid=ferroan (tail)";
+    let quote_scrubbed = scrub(quote_line);
+    assert!(
+        !quote_scrubbed.contains("nter2"),
+        "the scrubber left the rest of a password that carries a quote: {quote_scrubbed}"
+    );
+    assert!(
+        quote_scrubbed.contains("Uid=redacted"),
+        "the scrubber stopped at the quote and left the rest of the line: {quote_scrubbed}"
+    );
+    assert_eq!(
+        scrub(&quote_scrubbed),
+        quote_scrubbed,
+        "a scrubbed line scrubs again without change"
+    );
+
+    // A quoted value still ends at its own closing quote, and an escaped quote
+    // inside it is part of the value rather than the end of it.
+    let json_line = "connector failed: {\"Password\":\"hu\\\"nter2\",\"Pwd\":\"x\"} (tail)";
+    let json_scrubbed = scrub(json_line);
+    assert!(
+        !json_scrubbed.contains("nter2"),
+        "the scrubber left the rest of a quoted password: {json_scrubbed}"
+    );
+    assert!(
+        json_scrubbed.contains("\"Pwd\":\"redacted\""),
+        "the scrubber did not reach the field after the quoted one: {json_scrubbed}"
+    );
 }
