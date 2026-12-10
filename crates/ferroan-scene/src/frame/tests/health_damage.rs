@@ -415,3 +415,28 @@ fn a_removed_delivery_leaves_the_door_on_the_pins_null_handler_case() {
         "the removed delivery heard nothing"
     );
 }
+
+#[test]
+fn the_wait_is_skipped_only_on_the_scripts_own_thread() {
+    // `PhloxEngine.cs` 1877. The frame thread answers the damage request, so the
+    // caller's id travels in the request and `may_wait_for` compares it with the
+    // script thread's. Reading the current thread where the door runs could never
+    // answer the question: that is the frame thread, and it is never the script
+    // thread, so the skip would be unreachable from the production path and the
+    // frame thread would block the whole bound on a handler that could not run.
+    let caller = std::thread::current().id();
+    let script = std::thread::spawn(|| std::thread::current().id())
+        .join()
+        .expect("the thread answered its own id");
+    assert_ne!(caller, script);
+    let may_wait_for = crate::frame::may_wait_for;
+    assert!(may_wait_for(caller, None), "no script thread installed");
+    assert!(
+        may_wait_for(caller, Some(script)),
+        "a caller that is not the script thread waits"
+    );
+    assert!(
+        !may_wait_for(script, Some(script)),
+        "the script thread's own damage does not wait"
+    );
+}

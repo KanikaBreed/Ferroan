@@ -68,7 +68,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
@@ -952,6 +952,10 @@ enum Request {
         agent: Uuid,
         batch: DamageBatch,
         announce: bool,
+        /// The thread that raised the damage, captured where the request is built
+        /// and not on the frame thread that answers it (`PhloxEngine.cs` 1877's
+        /// script-thread skip).
+        caller: ThreadId,
         reply: oneshot::Sender<Option<DamageOutcome>>,
     },
     ParcelRegion {
@@ -2038,10 +2042,15 @@ impl TerrainFrame {
         announce: bool,
     ) -> Result<Pending<Option<DamageOutcome>>, TerrainError> {
         let (reply, answer) = pending();
+        // Captured here, on the caller's thread: the frame thread answers this
+        // request and is never the script thread, so reading the current thread
+        // where the door runs could not answer the question.
+        let caller = std::thread::current().id();
         self.request(Request::Damage {
             agent,
             batch,
             announce,
+            caller,
             reply,
         })?;
         Ok(answer)
@@ -3589,9 +3598,10 @@ fn answer(
             agent,
             batch,
             announce,
+            caller,
             reply,
         } => {
-            let outcome = scene.apply_damage(agent, batch, announce);
+            let outcome = scene.apply_damage(agent, batch, announce, caller);
             let _ = reply.send(outcome);
         }
         Request::ParcelProperties {
@@ -5082,6 +5092,19 @@ fn consider_culling(scene: &mut Scene) {
     }
 }
 
+/// `PhloxEngine.cs` 1877: the bounded wait after `on_damage` is skipped when the
+/// thread that raised the damage IS the script thread, because a handler posted to
+/// that thread could never run while the door waits for it. `script` is the script
+/// thread's id when one is installed and `None` otherwise, in which case there is
+/// no delivery that could post a handler either, so the door waits.
+///
+/// The comparison takes the caller's id rather than reading the current thread:
+/// the frame thread answers the request, and reading `std::thread::current()`
+/// there could never answer the question.
+fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
+    script.is_none_or(|thread| caller != thread)
+}
+
 impl Scene {
     /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
     /// for one root agent after an `AgentUpdate`. A reset goes straight to
@@ -5226,20 +5249,15 @@ impl Scene {
         agent: Uuid,
         batch: DamageBatch,
         announce: bool,
+        caller: ThreadId,
     ) -> Option<DamageOutcome> {
         // The listener is cloned out, so the borrow it answers with does not hold
         // `self` while the presence is taken mutably.
         let listener = self.damage_listener.clone();
         let listener = listener.as_ref().map(|listener| listener.as_ref());
         let viewer_god = self.viewer_is_god(agent);
-        let may_wait = match self.script_clock.thread.as_ref() {
-            // 1877: the wait is skipped when the caller IS the script thread,
-            // because a synchronous syscall could never be waited on from itself.
-            // With no script thread installed there is no delivery that could
-            // post a handler either.
-            Some(thread) => std::thread::current().id() != thread.id(),
-            None => true,
-        };
+        let script = self.script_clock.thread.as_ref().map(|thread| thread.id());
+        let may_wait = may_wait_for(caller, script);
         let avatar = self.presences.get_mut(&agent)?;
         let outcome = crate::health::apply_damage(
             &mut avatar.health,
