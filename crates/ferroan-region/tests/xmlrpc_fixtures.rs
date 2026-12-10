@@ -873,6 +873,10 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
 /// request rather than thirty milliseconds.
 #[test]
 fn the_retained_requests_are_bounded() {
+    assert_eq!(
+        PENDING_CAP, 4_096,
+        "`docs/LIMITS.md` records `xmlrpc.pending` at 4,096 retained requests"
+    );
     let module = module_at(9100);
     module
         .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
