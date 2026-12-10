@@ -6927,7 +6927,7 @@ seen = 1
     /// do, and the first of them drives this through a script), so this is
     /// the executor-level entry the Rust half of the marshalling can have
     /// until then; the shim's own walk and push stay the recorded gap
-    /// (docs/found/Q432c.md, D179's Notes).
+    /// (docs/found/Q432c.md, D181's Notes).
     #[test]
     fn a_list_argument_decodes_the_way_the_shim_fills_it() {
         let element = |kind: c_int| FerroanSceneElement {
@@ -7002,7 +7002,7 @@ seen = 1
         assert!(error.contains("kind the engine does not have"), "{error}");
     }
 
-    /// The no-host refusal (D179): a script the region did not start on a
+    /// The no-host refusal (D181): a script the region did not start on a
     /// part — an eval, a quanta session, a restored script until P4.27c
     /// wires its routing — runs with no scene context installed, and the
     /// entry refuses its scene call with its own text and the internal

@@ -471,7 +471,7 @@ fn the_linkset_section_matches_the_phlox_recording() {
     );
 }
 
-/// The pin's null-host rule (D179) that no recording can carry: a scene
+/// The pin's null-host rule (D181) that no recording can carry: a scene
 /// call whose part is gone — the owner names no live part, in either owner
 /// shape — answers what the pin's null host answers: the read `<1, 1, 1>`
 /// (`m_host?.Scale ?? Vector3.One`, `LSLSystemAPI.cs` 2033) and the write
@@ -543,7 +543,7 @@ fn a_gone_part_answers_the_pins_null_host() {
     );
 }
 
-/// The one-call-in-flight rule (D179): the script thread is one, so a second
+/// The one-call-in-flight rule (D181): the script thread is one, so a second
 /// concurrent caller is misuse the bridge refuses rather than queues — the
 /// object-say one-in-flight rule's own — and the refusal's text stops the
 /// script the way the pin's kill stops it. A bridge whose flag is already
@@ -580,7 +580,7 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
         .expect("the frame did not answer")
 }
 
-/// The rezzed script's scene context (D179): the thread's `Command::Rez`
+/// The rezzed script's scene context (D181): the thread's `Command::Rez`
 /// runs the script's drive under `SceneOwner::Local(routing.object)` — the
 /// part's local id, the `LocalId` the pin's `TriggerRezScript` posts
 /// (`SceneObjectPartInventory.cs` 557-558). The recording cannot carry this
