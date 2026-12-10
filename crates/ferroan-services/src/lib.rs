@@ -3,15 +3,18 @@
 
 //! Grid services. This crate holds the asset service, the user-account
 //! service (including user aliases), authentication, the grid-user service,
-//! the Null, MySQL and PostgreSQL Presence stores, the agent preferences
-//! service, the raw avatar service, the viewer bake read, and the Groups V2
-//! store on SQLite.
+//! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
+//! stores, the agent preferences service, the raw avatar service, the viewer
+//! bake read, the Groups V2 store on SQLite, and the Null and MySQL regions
+//! store.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
-//! Inventory and the other Robust services are later work. Asset HTTP bodies
+//! The inventory service and the other Robust services are later work; the
+//! SQLite inventory stores are in. Asset HTTP bodies
 //! are compared with `fixtures/asset`. Account HTTP is compared with
 //! `cargo xtask live compare accounts`. Authentication HTTP is compared with
-//! `cargo xtask live compare auth`.
+//! `cargo xtask live compare auth`. Friends and mute-list HTTP are compared
+//! with `fixtures/friends` and `fixtures/mutelist`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -26,10 +29,17 @@ pub mod bakes;
 mod connector;
 pub mod estate;
 pub mod experience;
+pub mod friends;
 pub mod griduser;
 pub mod groups;
+pub mod inventory;
+pub mod library;
+pub mod mutelist;
 pub mod presence;
+pub mod regions;
 mod request_query;
+
+mod dotnet;
 
 #[cfg(test)]
 mod shard_header;
@@ -42,8 +52,10 @@ pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
 pub use estate::EstateHttp;
 pub use experience::ExperienceHttp;
+pub use friends::FriendsHttp;
 pub use griduser::GridUserHttp;
 pub use groups::{GroupData, GroupsStore};
+pub use mutelist::MuteListHttp;
 pub use presence::PresenceHttp;
 
 pub use asset::{

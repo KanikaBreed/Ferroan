@@ -12,6 +12,8 @@ Build the pinned server with `cargo xtask live build`. From the worktree, run `c
 
 The last report line names the extracted directory. To repeat extraction from the same stopped grid, use `cargo xtask live object-cross-fixtures <grid-capture-directory>`. Raw proxy and UDP captures stay in scratch.
 
+`cargo xtask live run object-cross grid --region ferroan --physics basicphysics` crosses the same linkset from a Ferroan home and needs no new capture: the comparison reuses `eastbound.request.http` and `eastbound.response.http`, byte-compares the Ferroan POST after normalising local IDs, and checks the neighbour's reply and arrival and the home viewer's silence. The unit test `a_taken_object_posts_the_pin8_body_and_reports_crossed` in `crates/ferroan-region/src/object_cross.rs` compares the same body offline.
+
 To install a new capture, set `capture_dir` to the extracted directory. From the worktree root, copy the six redacted files and regenerate their manifest in replay order.
 
 ```sh
