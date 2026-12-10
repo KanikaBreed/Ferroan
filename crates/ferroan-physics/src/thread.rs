@@ -980,12 +980,13 @@ impl Physics {
 
     /// `RecreateBody` for one placed part (`JoltPrim.IsPhysical` 1168–1221):
     /// the toggle from static to physical and back, re-cooking the shape and
-    /// carrying the transform and velocity over. `dynamics` is the part's
-    /// material for a toggle to physical; `None` falls back to the entry's
-    /// stored material and then to the actor defaults. Returns what the new
-    /// body reports and what the recreate carried, or `applied: false` when
-    /// the part is not placed, its flag did not change, or it is a welded
-    /// root, whose compound is P3.12b.
+    /// carrying the transform and velocity over. `dynamics` is the frame's
+    /// read of the part's material for a toggle to physical; `None` rebuilds
+    /// at the actor's stored density, gravity modifier and buoyancy, as
+    /// `CreateBodyInternal` reads them off the part (`JoltPrim.cs` 585, 592).
+    /// Returns what the new body reports and what the recreate carried, or
+    /// `applied: false` when the part is not placed, its flag did not change,
+    /// or it is a welded root, whose compound is P3.12b.
     pub fn set_scene_prim_physical(
         &self,
         local: u32,
