@@ -3211,6 +3211,227 @@ mod tests {
         (header, body)
     }
 
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same answers and a finding names its iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    /// A destination reply body: a token from the shapes the parsers
+    /// special-case, JSON at a random depth past any recursion limit, a huge
+    /// number, a truncated document, control-character soup, or lossy random
+    /// bytes.
+    fn fuzz_answer(rng: &mut FuzzRng) -> String {
+        match rng.below(10) {
+            0 => rng
+                .pick(&[
+                    "true", "false", "True", "FALSE", " true", "\u{feff}false",
+                    "\u{feff}true", "", " ", "fals e", "FALSEX",
+                ])
+                .to_string(),
+            1 => rng
+                .pick(&[
+                    "{}",
+                    "{\"success\":true}",
+                    "{\"success\":1,\"service_session_id\":\"tok\"}",
+                    "{\"success\":\"false\",\"service_session_id\":\"\"}",
+                    "{\"success\":true,\"service_session_id\":123}",
+                    "{\"reason\":null,\"success\":true}",
+                    "{\"negotiated_inbound_version\":0.3,\"negotiated_outbound_version\":0.3,\"success\":true}",
+                    "{\"negotiated_inbound_version\":0.0,\"negotiated_outbound_version\":0.3,\"success\":true}",
+                    "{\"version\":\"SIMULATION/0.3\",\"success\":true}",
+                    "{\"version\":\"SIMULATION/junk\",\"success\":true}",
+                    "{\"features\":[\"00000000-0000-0000-0000-000000000000\",\"junk\",123,null,true],\"success\":true,\"carried_riders\":\"yes\"}",
+                    "{\"features\":{},\"carried_riders\":true}",
+                    "{\"carried_riders\":0}",
+                ])
+                .to_string(),
+            2 => {
+                // Nesting past serde_json's recursion limit: the parser must
+                // refuse the document, not the stack.
+                let depth = 1 + rng.below(400);
+                let open = if rng.below(2) == 0 { "[" } else { "{" };
+                let close = if open == "[" { "]" } else { "}" };
+                let inner = if rng.below(2) == 0 {
+                    String::new()
+                } else {
+                    "\"k\":".repeat(depth)
+                };
+                format!(
+                    "{}{}{}",
+                    open.repeat(depth),
+                    inner,
+                    close.repeat(depth)
+                )
+            }
+            3 => rng
+                .pick(&[
+                    "1e999",
+                    "-1e-999",
+                    "123456789012345678901234567890",
+                    "[1e999]",
+                    "{\"a\":1e999}",
+                ])
+                .to_string(),
+            4 => {
+                let whole = rng.pick(&[
+                    "{\"success\":true,\"reason\":\"ok\",\"features\":[]}",
+                    "[1,2,3]",
+                    "{\"a\":{\"b\":{\"c\":[1,2,{\"d\":true}]}}}",
+                ]);
+                let cut = rng.below(whole.chars().count() + 1);
+                whole.chars().take(cut).collect()
+            }
+            5 => (0..rng.below(200))
+                .map(|_| char::from(rng.next() as u8))
+                .collect(),
+            6 => {
+                let mut bytes = vec![0u8; rng.below(512)];
+                for byte in &mut bytes {
+                    *byte = rng.next() as u8;
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            7 => {
+                let mut out = String::from("{\"success\":");
+                for _ in 0..rng.below(8) {
+                    out.push_str(rng.pick(&["true", "0", "\"x\"", "[", "{", "]", "}", ",", " "]));
+                }
+                out
+            }
+            8 => (0..rng.below(100))
+                .map(|_| {
+                    char::from_u32((rng.next() % 0x0000_FFFF) as u32)
+                        .unwrap_or('\u{FFFD}')
+                })
+                .collect(),
+            _ => {
+                let mut out = String::new();
+                for _ in 0..rng.below(64) {
+                    out.push_str(rng.pick(&["success", "reason", "features", ":", ",", "true", "false", "null", "1.5", "\"\"]{}["]));
+                }
+                out
+            }
+        }
+    }
+
+    /// Seeded fuzz (Q77): the reply parsers under bodies a neighbour region
+    /// or a failed connection can produce. `parse_create` and `parse_query`
+    /// answer a structured outcome or refuse; `object_reply_success` answers
+    /// one boolean. None of them may panic, and the boolean keeps the pin's
+    /// rule: only `false`, in any case and behind at most one BOM, refuses.
+    #[test]
+    fn the_reply_parsers_survive_fuzzed_answers() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0005);
+        let context = TransferContext {
+            inbound: 0.3,
+            outbound: 0.3,
+            wearables_count: -1,
+        };
+        for iteration in 0..5_000usize {
+            let body = fuzz_answer(&mut rng);
+            let expected_refusal = body
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&body)
+                .eq_ignore_ascii_case("false");
+            assert_eq!(
+                object_reply_success(&body),
+                !expected_refusal,
+                "iteration {iteration}: object_reply_success({body:?})"
+            );
+            let attempt = match rng.below(4) {
+                0 => Attempt::Failed("Service request failed: [404].".to_string()),
+                1 => Attempt::TimedOut,
+                _ => Attempt::Responded(body.clone()),
+            };
+            let parsed = parse_create(attempt);
+            assert!(
+                parsed.done || !parsed.success,
+                "iteration {iteration}: a refusal arrived undecorated: done={}, success={}",
+                parsed.done,
+                parsed.success
+            );
+            if parsed.success {
+                assert!(
+                    parsed.done,
+                    "iteration {iteration}: success without an answer"
+                );
+            }
+            let outcome = parse_query(Attempt::Responded(body.clone()), &context);
+            assert!(
+                !outcome.success
+                    || (outcome.inbound_version != 0.0 && outcome.outbound_version != 0.0),
+                "iteration {iteration}: a success escaped the version gate: {outcome:?}"
+            );
+            parse_query(Attempt::Failed("failed".to_string()), &context);
+            parse_query(Attempt::TimedOut, &context);
+        }
+    }
+
+    /// Random valid `String` text: controls, quotes, backslashes, ASCII,
+    /// Latin-1, CJK and astral characters, in runs and alone.
+    fn fuzz_unicode(rng: &mut FuzzRng) -> String {
+        let mut out = String::new();
+        for _ in 0..rng.below(300) {
+            let scalar: u32 = match rng.below(6) {
+                0 => (rng.next() % 0x0020) as u32,
+                1 => *rng.pick(&[0x22u32, 0x5c, 0x2f, 0x08, 0x09, 0x0a, 0x0c, 0x0d, 0x7f]),
+                2 => 0x20 + (rng.next() % 0x60) as u32,
+                3 => 0x00a0 + (rng.next() % 0x0080) as u32,
+                4 => 0x4e00 + (rng.next() % 0x1000) as u32,
+                _ => 0x1f300 + (rng.next() % 0x100) as u32,
+            };
+            out.push(char::from_u32(scalar).unwrap_or('\u{FFFD}'));
+        }
+        out
+    }
+
+    /// Seeded fuzz (Q77): the crossing writer's two halves must agree on
+    /// every string. `object_post_bound` charges `json_string_bound` per
+    /// stored string and refuses a post whose bound passes
+    /// [`MAX_OBJECT_POST`](super::MAX_OBJECT_POST) before the body is built;
+    /// `csharp_json_string` writes the body. If the bound ever undercounted
+    /// the writer — a new escape, a wider one — an oversized post would reach
+    /// the wire past the ceiling the bound exists to hold. The written value
+    /// must also be a JSON string that decodes back to the input, surrogate
+    /// pairs included.
+    #[test]
+    fn the_json_writer_matches_the_bound_and_round_trips_on_fuzzed_strings() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0006);
+        for iteration in 0..5_000usize {
+            let text = fuzz_unicode(&mut rng);
+            let bound = json_string_bound(&text);
+            let mut out = Vec::new();
+            csharp_json_string(&mut out, &text);
+            assert!(
+                bound >= out.len(),
+                "iteration {iteration}: the bound {bound} undercounts the \
+                 {} bytes written for {text:?}",
+                out.len()
+            );
+            let written = String::from_utf8(out).expect("the writer emits ASCII");
+            let decoded: String = serde_json::from_str(&written)
+                .unwrap_or_else(|error| panic!("iteration {iteration}: {error}: {written}"));
+            assert_eq!(decoded, text, "iteration {iteration}");
+        }
+    }
+
     fn leak(text: String) -> &'static str {
         Box::leak(text.into_boxed_str())
     }

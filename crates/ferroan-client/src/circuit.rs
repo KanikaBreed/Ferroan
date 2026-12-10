@@ -4186,7 +4186,7 @@ mod regression_tests;
 #[cfg(test)]
 mod derez_collect_tests {
     use super::collect_derez;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use uuid::Uuid;
 
     #[test]
@@ -4249,6 +4249,113 @@ mod derez_collect_tests {
         );
         assert!(!pending.contains_key(&Uuid::from_u128(200)));
         assert_eq!(pending.len(), super::MAX_DEREZ_TRANSACTIONS);
+    }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same packet sequence and a finding names its
+    /// iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    /// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276 at Pin10) as a model:
+    /// a count above 1 collects by transaction, ignores a repeated packet
+    /// number, and answers only when the count has all arrived; a count of 0
+    /// or 1 answers at once. The one deliberate difference is Ferroan's
+    /// documented bound: a new transaction past `MAX_DEREZ_TRANSACTIONS` is
+    /// refused and not stored (`udp.derez-transactions`), while the pin keeps
+    /// every unfinished transaction for the life of the circuit.
+    struct PinModel {
+        entries: HashMap<Uuid, (HashSet<u8>, Vec<u32>)>,
+    }
+
+    impl PinModel {
+        fn step(
+            &mut self,
+            transaction: Uuid,
+            count: u8,
+            number: u8,
+            ids: Vec<u32>,
+        ) -> Option<Vec<u32>> {
+            if count <= 1 {
+                return Some(ids);
+            }
+            if !self.entries.contains_key(&transaction)
+                && self.entries.len() >= super::MAX_DEREZ_TRANSACTIONS
+            {
+                return None;
+            }
+            let entry = self.entries.entry(transaction).or_default();
+            if !entry.0.insert(number) {
+                return None;
+            }
+            entry.1.extend_from_slice(&ids);
+            if entry.0.len() >= usize::from(count) {
+                self.entries.remove(&transaction).map(|(_, done)| done)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Seeded fuzz (Q579): adversarial `DeRezObject` sequences through the
+    /// collector. Every packet draws a transaction from a twelve-id pool (so
+    /// transactions collide, complete and reopen), a `PacketCount` of 0..=255
+    /// and a `PacketNumber` of 0..=255 as the packet's own bytes carry, and a
+    /// list of at most 1024 ids — over what a 4096-byte datagram can hold
+    /// ((4096 − the 6-byte header, the 2-byte message number, the 32-byte
+    /// `AgentData` and the 51-byte `AgentBlock`) / 4 = 1001 `ObjectDataBlock`s,
+    /// rounded up), because the collector never sees the datagram bound itself
+    /// and the bound it lives under is compositional. The pin model receives
+    /// the same sequence and must agree at every step; after every step the
+    /// collector's own bounds are asserted: at most
+    /// `MAX_DEREZ_TRANSACTIONS` entries, and at most
+    /// `MAX_DEREZ_TRANSACTIONS × 256 × 1024` ids held across them.
+    #[test]
+    fn the_collector_matches_the_pin_and_stays_bounded_on_fuzzed_sequences() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0003);
+        let transactions: Vec<Uuid> = (0..12u128).map(|n| Uuid::from_u128(n + 1)).collect();
+        let mut pending = HashMap::new();
+        let mut model = PinModel {
+            entries: HashMap::new(),
+        };
+        let held_ceiling = super::MAX_DEREZ_TRANSACTIONS * 256 * 1024;
+        for iteration in 0..10_000usize {
+            let transaction = *rng.pick(&transactions);
+            let count = rng.below(256) as u8;
+            let number = rng.below(256) as u8;
+            let id_count = rng.below(1025);
+            let ids: Vec<u32> = (0..id_count).map(|_| rng.next() as u32).collect();
+            let got = collect_derez(&mut pending, transaction, count, number, ids.clone());
+            let want = model.step(transaction, count, number, ids);
+            assert_eq!(got, want, "iteration {iteration}");
+            assert!(
+                pending.len() <= super::MAX_DEREZ_TRANSACTIONS,
+                "iteration {iteration}: {} transactions held",
+                pending.len()
+            );
+            let held: usize = pending.values().map(|entry| entry.ids.len()).sum();
+            assert!(
+                held <= held_ceiling,
+                "iteration {iteration}: {held} ids held across the transactions"
+            );
+        }
     }
 }
 

@@ -1607,4 +1607,114 @@ mod tests {
         assert_eq!(found.endpoint, "127.0.0.1:9100".parse().unwrap());
         assert_eq!(found.server_uri, "http://localhost:9200/");
     }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same maps and a finding names its iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Random text from the characters the reply parsers disagree about.
+    fn fuzz_text(rng: &mut FuzzRng, max: usize) -> String {
+        let len = rng.below(max + 1);
+        let mut out = String::with_capacity(len);
+        for _ in 0..len {
+            match rng.below(6) {
+                0 => out.push(char::from(rng.next() as u8)),
+                1 => out.push(' '),
+                2 => out.push('%'),
+                3 => out.push('-'),
+                4 => out.push(char::from(b'0' + (rng.next() % 10) as u8)),
+                _ => out.push('x'),
+            }
+        }
+        out
+    }
+
+    /// One grid reply value: a string from the shapes the parsers reach (uuid
+    /// spellings, integers, hosts, ports, empty, junk, huge), or another
+    /// `Field` variant the reply never carries and the parsers must still
+    /// survive.
+    fn fuzz_field(rng: &mut FuzzRng) -> Field {
+        match rng.below(10) {
+            0 => Field::Str(Uuid::from_u128(rng.next() as u128).to_string()),
+            1 => Field::Str(format!("{}", (rng.next() % 385) as i32 - 128)),
+            2 => Field::Str(String::new()),
+            3 => Field::Str("  ".to_string()),
+            4 => Field::Str("http://127.0.0.1:9100/".to_string()),
+            5 => Field::Str(fuzz_text(rng, 64)),
+            6 => Field::Str("x".repeat(1 + rng.below(100_000))),
+            7 => Field::Int((rng.next() % 1_000) as i32 - 500),
+            8 => Field::List(vec![fuzz_text(rng, 8)]),
+            _ => match rng.below(3) {
+                0 => Field::Null,
+                1 => Field::Bool(rng.below(2) == 0),
+                _ => Field::Uuid(Uuid::from_u128(rng.next() as u128).to_string()),
+            },
+        }
+    }
+
+    /// Seeded fuzz (Q77): the grid reply readers under random maps. A grid
+    /// server answers `get_region_by_position` with a result map, and
+    /// `parse_located`, `located_host`, `taken_u32` and `endpoint_port` read
+    /// it. Every map carries the nine keys the reader knows, sometimes with
+    /// the wrong variant, sometimes with text no parser accepts; the readers
+    /// must answer `None` or a structurally sound region and never panic.
+    #[test]
+    fn the_grid_reply_readers_survive_fuzzed_result_maps() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0004);
+        let keys = [
+            "uuid",
+            "locX",
+            "locY",
+            "sizeX",
+            "sizeY",
+            "regionName",
+            "serverIP",
+            "serverPort",
+            "serverURI",
+        ];
+        for iteration in 0..5_000usize {
+            let mut map = FieldMap::new();
+            for key in keys {
+                if rng.below(8) == 0 {
+                    continue; // a missing key takes the reader's default
+                }
+                map.insert(key.to_owned(), fuzz_field(&mut rng));
+            }
+            // An unkeyed entry must not disturb the readers either.
+            if rng.below(4) == 0 {
+                map.insert(
+                    fuzz_text(&mut rng, 12),
+                    Field::Str(Uuid::from_u128(rng.next() as u128).to_string()),
+                );
+            }
+            if let Some(region) = parse_located(&map) {
+                assert!(
+                    region.server_uri.is_empty() || region.server_uri.ends_with('/'),
+                    "iteration {iteration}: uri {:?}",
+                    region.server_uri
+                );
+            }
+            for key in keys {
+                // A missing key answers the default; a wrong variant or junk
+                // text answers `None`. Either is a structured answer.
+                let _ = taken_u32(&map, key, 7);
+            }
+            let _ = located_host(&map);
+            let _ = endpoint_port(&map);
+        }
+    }
 }
