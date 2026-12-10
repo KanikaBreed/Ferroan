@@ -9311,6 +9311,8 @@ mod tests {
         while said.len() < 2 {
             match notes.recv_timeout(Duration::from_secs(20)).unwrap() {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                // The ran-event trace (P4.6): this test carries the says.
+                ferroan_scripting::RegionNote::Ran(_) => {}
                 ferroan_scripting::RegionNote::Fault(fault) => panic!("{fault}"),
                 ferroan_scripting::RegionNote::Killed { message } => {
                     panic!("the script was killed: {message}")
@@ -9330,7 +9332,19 @@ mod tests {
                 },
             ]
         );
-        assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
+        // The resume drive completed the handler, and its ran-event trace
+        // (P4.6) may follow the says; the says are what this test carries.
+        // Only the trace is tolerated here — a stray note in the window is
+        // a failure, as thread.rs's assert_quiet and region_trace.rs's
+        // says_then_settle make it; the old `if let` swallowed a note that
+        // was not the trace.
+        loop {
+            match notes.recv_timeout(Duration::from_millis(100)) {
+                Ok(ferroan_scripting::RegionNote::Ran(_)) => {}
+                Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+                Err(_) => break,
+            }
+        }
     }
 
     /// The script-start API answers a YEngine-routed compile failure with
