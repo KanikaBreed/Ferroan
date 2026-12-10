@@ -9058,6 +9058,80 @@ mod tests {
         assert_eq!(physics_flag(&scene, refused_root), 0);
     }
 
+    /// P3.61 (Q181), the review round's end-to-end regression: the
+    /// region-load sync places every restored group's root in one batch, and
+    /// the frame's carry-out has to run over all of them. 257 physical hollow
+    /// groups — the old fixed ring cap plus one — each cross
+    /// `[Jolt] MaxPhysicalComplexity` 3 in the single startup sync; every
+    /// crossing's owner is told and every group comes back non-physical,
+    /// while the solid control keeps its flag and its body. Under the old
+    /// fixed 256 ring the 257th refusal dropped at the push, and its group
+    /// stayed physical and unalerted — the row's behavior lost for it.
+    #[test]
+    fn a_startup_sync_past_the_old_ring_cap_carries_out_every_owner() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let owner = Uuid::from_u128(0x61A0);
+        // The old fixed cap plus one crossing groups, on a grid of spawns
+        // clear of one another and of the control.
+        let mut groups: Vec<crate::ObjectGroup> = (0..257u32)
+            .map(|index| {
+                let mut group = hollow_group(
+                    0x70000 + u128::from(index),
+                    owner,
+                    [
+                        64.0 + (index % 16) as f32 * 2.0,
+                        128.0,
+                        64.0 + (index / 16) as f32 * 2.0,
+                    ],
+                );
+                group.parts[0].flags |= 1; // PrimFlags.Physics
+                group
+            })
+            .collect();
+        let mut kept = box_group(0x7FFFF, owner, [200.0, 128.0, 200.0]);
+        kept.parts[0].flags |= 1;
+        groups.push(kept);
+        let mut scene = object_scene(
+            groups,
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let feed = open_stored_viewer(&mut scene, owner);
+        // The startup sync is the `ApplyPhysics` for each restored group
+        // before the first viewer can attach; its 257 refusals are kept by
+        // the ring as one batch, and the frame's first `hand_to_physics`
+        // carries every one out.
+        sync_prim_bodies(&physics, &mut scene, true);
+        hand_to_physics(&physics, &mut scene);
+        let alerts = agent_alert_texts(&feed);
+        assert_eq!(alerts.len(), 257, "every crossing is carried out");
+        assert!(alerts.iter().all(|text| {
+            text == "Object was too complex to be made physical: (4 of 3 convex hulls)"
+        }));
+        // Every refused group is non-physical in the stored flags; the solid
+        // control keeps its flag and its dynamic body.
+        for index in 0..257u32 {
+            let root = root_of_uuid(&scene, 0x70000 + u128::from(index));
+            assert_eq!(physics_flag(&scene, root), 0, "group {index} kept its flag");
+        }
+        let kept_root = root_of_uuid(&scene, 0x7FFFF);
+        assert_eq!(physics_flag(&scene, kept_root), 1);
+        let held = physics.scene_prim_state(kept_root).unwrap().unwrap();
+        assert!(held.body && held.body_mass > 0.0, "{held:?}");
+    }
+
     /// P3.61 (Q181): the `PhysicsTooComplex` guard on the carry-out
     /// (`SceneObjectGroup.cs` 3462–3465). The refusal target answers the
     /// owner only for a live group that holds the physics flag; one clear

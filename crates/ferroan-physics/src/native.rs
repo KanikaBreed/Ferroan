@@ -1693,10 +1693,12 @@ pub(crate) struct RegionScene {
     dirty_links: Vec<DirtyLink>,
     /// The complexity refusals since the last
     /// [`Self::drain_complexity_refusals`], in the order they were raised.
-    /// Bounded by [`COMPLEXITY_REFUSAL_CAP`]; a push past the cap is counted
-    /// and not held, as the contact ring counts its drops. The refusals
-    /// themselves are not counted anywhere (`JoltPrim.CheckComplexityLimit`
-    /// keeps no counter; the row says nothing counts the refusal).
+    /// Bounded by [`Self::refusal_cap`] — the body table's bound plus
+    /// [`COMPLEXITY_REFUSAL_HEADROOM`], so one sync's whole batch fits; a
+    /// push past the cap is counted and not held, as the contact ring counts
+    /// its drops. The refusals themselves are not counted anywhere
+    /// (`JoltPrim.CheckComplexityLimit` keeps no counter; the row says
+    /// nothing counts the refusal).
     refusals: Vec<ComplexityRefusal>,
     /// Pushes the cap refused since the last drain.
     refusal_dropped: u64,
@@ -1707,13 +1709,21 @@ pub(crate) struct RegionScene {
     calls: Vec<String>,
 }
 
-/// How many complexity refusals the scene holds between drains. The frame
-/// drains them after every sync that can raise one, so the bound is a
-/// retained-work cap, not a limit the row's behavior reaches: a region's
-/// objects cross `[Jolt] MaxPhysicalComplexity` one at a time, and each
-/// crossing is reported once. Past the cap a refusal is dropped and counted
-/// as `physics.complexity-refusals`.
-const COMPLEXITY_REFUSAL_CAP: usize = 256;
+/// How many complexity refusals the ring retains beyond the body table's
+/// bound on top of [`RegionScene::refusal_cap`]. The sync batch always fits
+/// inside the bound itself: one placement sync places at most one prim per
+/// table slot (`admit_body`) and checks each touched root once, and the
+/// region-load sync places every restored group's root in a single batch, so
+/// a region whose physical groups all cross `[Jolt] MaxPhysicalComplexity`
+/// raises up to the table's bound refusals at once. C# answers every crossing
+/// as it rises, with no ring to lose one from (`JoltPrim.CheckComplexityLimit`
+/// 319–332; the load path clears `Building` per group,
+/// `SceneObjectGroup.ApplyPhysicsToParts` 3121), so the ring must retain a
+/// whole batch for the frame to carry it out. The headroom is what the
+/// per-call sources — `link_prim`'s check after the mark (`JoltPrim.cs`
+/// 2040–2041) — retain beside the batch between two drains. A push past the
+/// cap is dropped and counted as `physics.complexity-refusals`.
+const COMPLEXITY_REFUSAL_HEADROOM: usize = 256;
 
 /// One complexity refusal waiting for the frame: the object whose compound
 /// hull count crossed the configured limit, and what `RaiseComplexityError`
@@ -4205,7 +4215,7 @@ impl RegionScene {
             limit,
             detail: format!("({total} of {limit} convex hulls)"),
         };
-        if self.refusals.len() >= COMPLEXITY_REFUSAL_CAP {
+        if self.refusals.len() >= self.refusal_cap() {
             // The contact ring's rule (`JoltPhysicsBackend.cs` 5351): a push
             // past the cap is counted and not held.
             self.refusal_dropped = self.refusal_dropped.saturating_add(1);
@@ -4218,18 +4228,31 @@ impl RegionScene {
         true
     }
 
+    /// The ring's retention cap: the same body table bound
+    /// [`Self::admit_body`] places against — `[Jolt] MaxBodies` less the
+    /// terrain slot — plus [`COMPLEXITY_REFUSAL_HEADROOM`]. A sync places at
+    /// most `box_slots` prims and checks each touched root once, so one
+    /// sync's refusals always fit beside the headroom's per-call share, and
+    /// the region-load sync's full batch is retained and carried out. Only
+    /// per-call refusals past the headroom drop, counted as
+    /// `physics.complexity-refusals`.
+    fn refusal_cap(&self) -> usize {
+        self.settings.box_slots() as usize + COMPLEXITY_REFUSAL_HEADROOM
+    }
+
     /// The refusals the checks since the last drain raised, in raise order.
-    /// A drain past [`COMPLEXITY_REFUSAL_CAP`] counts
+    /// A drain past [`Self::refusal_cap`] counts
     /// `physics.complexity-refusals`, as the contact drain counts
     /// `physics.contacts`.
     pub(crate) fn drain_complexity_refusals(&mut self) -> Vec<ComplexityRefusal> {
         let refusals = std::mem::take(&mut self.refusals);
         if self.refusal_dropped > 0 {
-            let observed = (COMPLEXITY_REFUSAL_CAP as u64).saturating_add(self.refusal_dropped);
+            let cap = self.refusal_cap() as u64;
+            let observed = cap.saturating_add(self.refusal_dropped);
             ferroan_diag::drop_bound(
                 ferroan_diag::PHYSICS_COMPLEXITY_REFUSALS,
                 ferroan_diag::Kind::Hard,
-                COMPLEXITY_REFUSAL_CAP as u64,
+                cap,
                 observed,
                 "physics.complexity-refusals",
             );
@@ -13080,10 +13103,22 @@ mod tests {
         limit: i32,
         work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
     ) -> T {
+        run_complexity_scene_with(
+            SceneSettings::SHIPPED.with_max_physical_complexity(limit),
+            work,
+        )
+    }
+
+    /// The same scene with the settings the test chooses: the shipped table
+    /// for the batch tests and a small one for the ring-cap test, whose cap
+    /// the small table keeps within reach of a batch a test can place.
+    fn run_complexity_scene_with<T: Send + 'static>(
+        settings: SceneSettings,
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> T {
         let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
         physics
             .on_thread(move || {
-                let settings = SceneSettings::SHIPPED.with_max_physical_complexity(limit);
                 let mut scene = RegionScene::new(settings)?;
                 work(&mut scene)
             })
@@ -13544,17 +13579,89 @@ mod tests {
         });
     }
 
-    /// P3.61 (Q181), the ring bound: the frame drains after every sync that
-    /// can raise a refusal, so [`COMPLEXITY_REFUSAL_CAP`] is a retained-work
-    /// cap. A batch that raises past it keeps the cap refusals, drops the
-    /// rest and counts them as `physics.complexity-refusals` at the drain,
-    /// as the contact ring counts its drops.
+    /// P3.61 (Q181), the ring bound: the cap is the body table's bound —
+    /// [`SceneSettings::box_slots`], the same one [`RegionScene::admit_body`]
+    /// places against — plus [`COMPLEXITY_REFUSAL_HEADROOM`], and the frame
+    /// drains after every sync that can raise a refusal, so one sync's batch
+    /// always fits; the retention test below proves it. What can reach past
+    /// the cap is the per-call refusals: this test's small table (300 less
+    /// the terrain's slot, a 555-refusal cap) fills from a 299-root sync and
+    /// 257 repeated `link_prim` checks (`JoltPrim.cs` 2040–2041), keeps the
+    /// 555 in raise order — the sync batch in front, then the relinked root's
+    /// link refusals — and drops one, counted as `physics.complexity-refusals`
+    /// at the drain, as the contact ring counts its drops.
     #[test]
     fn the_refusal_ring_counts_what_past_the_cap_drops() {
         let _hold = hold_jolt();
         // The crate's shared limit lock: the drop count is global diag state.
         let _limits = crate::terrain::test_refusal_lock();
-        let total = COMPLEXITY_REFUSAL_CAP + 1;
+        // 300 less the terrain's slot: 299 box slots, a 299 + 256 = 555 cap.
+        let cap = 555;
+        let sync_roots = 299;
+        // The sync batch fits under the cap; the link refusals are what
+        // reach past it: 299 + 257 is one push past 555.
+        let link_calls = cap - sync_roots + 1;
+        let settings = SceneSettings::new(GRAVITY_Z, 300)
+            .expect("settings")
+            .with_max_physical_complexity(3);
+        assert_eq!(settings.box_slots(), 299);
+        run_complexity_scene_with(settings, move |scene| {
+            let prims: Vec<ScenePrim> = (0..sync_roots)
+                .map(|index| {
+                    let local = 2000 + index as u32;
+                    complexity_part(
+                        local,
+                        100.0 + 2.0 * index as f32,
+                        local,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    )
+                })
+                .collect();
+            let placed = scene.sync_prims(&[], &prims);
+            assert_eq!(placed, sync_roots);
+            // `LinkChild` checks after the mark and before the weld
+            // (`JoltPrim.cs` 2040–2041): the same link re-checked raises one
+            // refusal per call, each naming the relinked root with both of
+            // its parts counted.
+            for _ in 0..link_calls {
+                assert!(scene.link_prim(2001, 2000));
+            }
+            let before = complexity_drops();
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), cap);
+            // The sync batch is kept in front, in raise order.
+            assert_eq!(refusals[0].root, 2000);
+            assert_eq!(refusals[sync_roots - 1].root, 2000 + sync_roots as u32 - 1);
+            // The link refusals follow, and the push past the cap is the one
+            // dropped and counted, not held.
+            assert!(refusals[sync_roots..].iter().all(|refusal| {
+                refusal.root == 2000
+                    && refusal.total == 8
+                    && refusal.detail == "(8 of 3 convex hulls)"
+            }));
+            assert_eq!(complexity_drops(), before + 1);
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the review round's regression: the region-load sync
+    /// places every restored group's root in one batch, so a region whose
+    /// physical groups all cross `[Jolt] MaxPhysicalComplexity` raises up to
+    /// the body table's bound refusals at once — far past the old fixed 256.
+    /// A batch one past the old cap is kept whole: every refusal survives in
+    /// raise order with no drop counted, so the frame's carry-out tells every
+    /// crossing's owner and makes every group non-physical, as C# raises per
+    /// crossing with no ring to lose one from (`JoltPrim.cs` 319–332). Under
+    /// the old fixed cap this fails at the length: 256 kept, one dropped.
+    #[test]
+    fn one_sync_keeps_every_refusal_past_the_old_ring_cap() {
+        let _hold = hold_jolt();
+        // The crate's shared limit lock: the drop count is global diag state.
+        let _limits = crate::terrain::test_refusal_lock();
+        // The old fixed cap, plus one: the batch the review flagged.
+        let total = 257;
         run_complexity_scene(3, move |scene| {
             let prims: Vec<ScenePrim> = (0..total)
                 .map(|index| {
@@ -13573,13 +13680,15 @@ mod tests {
             assert_eq!(placed, total);
             let before = complexity_drops();
             let refusals = scene.drain_complexity_refusals();
-            assert_eq!(refusals.len(), COMPLEXITY_REFUSAL_CAP);
+            assert_eq!(refusals.len(), total, "one sync's refusals are all kept");
             assert_eq!(refusals[0].root, 2000);
-            assert_eq!(
-                refusals[COMPLEXITY_REFUSAL_CAP - 1].root,
-                2000 + COMPLEXITY_REFUSAL_CAP as u32 - 1
+            assert_eq!(refusals[total - 1].root, 2000 + total as u32 - 1);
+            assert!(
+                refusals
+                    .iter()
+                    .all(|refusal| refusal.total == 4 && refusal.limit == 3)
             );
-            assert_eq!(complexity_drops(), before + 1);
+            assert_eq!(complexity_drops(), before, "no push dropped");
             Ok(())
         });
     }
