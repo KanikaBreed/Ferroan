@@ -16190,6 +16190,31 @@ mod tests {
         }
     }
 
+    /// The pin's own steady-speed measurement against the Rust side's
+    /// measurement of the same samples, under the same host gate as
+    /// `near_floats`: bits on the pinned host, and elsewhere D150's slack for
+    /// a velocity, 0.01 m/s. The bound is not a guess. Every sample position
+    /// `near_floats` accepts is within 0.01 m of the recording's, so the two
+    /// ends of the measured span can each be 0.01 m off in opposite
+    /// directions; the three steady channels all run 55 frames at 11 Hz, the
+    /// first steady sample at 1.0 s and the last at 5.0 s, so the span is 4.0 s
+    /// and the worst distance error is 0.02 m over it — 0.005 m/s, half this
+    /// bound. The comparisons the row discriminates with are looser still: the
+    /// 2 percent band `AvatarSpeedTests.cs` 25-53 sets is 0.064 m/s at 3.20,
+    /// and walk and run must differ by more than 0.32, so no wrong speed hides
+    /// inside this slack.
+    fn near_speed(label: &str, name: &str, got: f32, want: f32) {
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        if pinned {
+            assert_eq!(got.to_bits(), want.to_bits(), "{label} {name}");
+        } else {
+            assert!(
+                (got - want).abs() <= 0.01,
+                "{label} {name}: {got} vs {want}"
+            );
+        }
+    }
+
     fn compare_avatar_state(
         label: &str,
         index: usize,
@@ -16251,7 +16276,10 @@ mod tests {
     }
 
     /// The descriptor, the intent and the native settings the port rebuilds,
-    /// against the block the recorder took while the run was alive.
+    /// against the block the recorder took while the run was alive. `desired`
+    /// is the intent the record held at attach time, which is the scenario's
+    /// request scaled when the scenario sets it in its Setup and zero when it
+    /// first asks mid-run; `flying` and `buoyancy` are what the replay set.
     #[allow(clippy::too_many_arguments)]
     fn compare_avatar_desc(
         rec: &AvatarRecording,
@@ -16260,6 +16288,8 @@ mod tests {
         scene: &SceneSettings,
         handle: u32,
         marker_handle: u32,
+        flying: bool,
+        buoyancy: f32,
     ) {
         let bits = |value: f32| format!("{:08X}", value.to_bits());
         assert_eq!(rec.field("desc_half_height"), bits(desc.half_height));
@@ -16278,6 +16308,9 @@ mod tests {
             rec.field("desc_wants_contact_events"),
             if desc.wants_contact_events { "1" } else { "0" }
         );
+        // The attachment's buoyancy the record holds (5567), the field the
+        // gravity scale reads (4118) and `SetCharacterBuoyancy` writes.
+        assert_eq!(rec.field("desc_buoyancy"), bits(buoyancy));
         assert_eq!(
             rec.field("intent_desired"),
             &format!(
@@ -16287,8 +16320,9 @@ mod tests {
                 bits(desired[2])
             )
         );
+        // No recording in this set jumps; the jump row (P3.14a) owns that.
         assert_eq!(rec.field("intent_jump"), "0");
-        assert_eq!(rec.field("intent_flying"), "0");
+        assert_eq!(rec.field("intent_flying"), if flying { "1" } else { "0" });
         assert_eq!(rec.field("carry"), "00000000 00000000 00000000");
         assert_eq!(rec.field("push"), "00000000 00000000 00000000");
         assert_eq!(rec.field_u32("character_handle"), handle);
@@ -16330,44 +16364,13 @@ mod tests {
         );
         assert_eq!(rec.field("push_cap"), bits(scene.avatar_push_max_speed));
         assert_eq!(rec.field("push_recovery"), bits(scene.avatar_push_recovery));
-        // The first step's extended update: step-up and stick-to-floor both
-        // on in these recordings (nothing loose is in the way, gravity pulls
-        // down), over the binding's defaults for the four untouched fields.
-        let ext = avatar::extended_update(desc.step_height, true, true);
-        assert_eq!(
-            rec.field("ext_step_up"),
-            &format!(
-                "{} {} {}",
-                bits(ext.walkStairsStepUp.x),
-                bits(ext.walkStairsStepUp.y),
-                bits(ext.walkStairsStepUp.z)
-            )
-        );
-        assert_eq!(
-            rec.field("ext_step_down"),
-            &format!(
-                "{} {} {}",
-                bits(ext.stickToFloorStepDown.x),
-                bits(ext.stickToFloorStepDown.y),
-                bits(ext.stickToFloorStepDown.z)
-            )
-        );
-        assert_eq!(
-            rec.field("ext_min_step_forward"),
-            bits(ext.walkStairsMinStepForward)
-        );
-        assert_eq!(
-            rec.field("ext_step_forward_test"),
-            bits(ext.walkStairsStepForwardTest)
-        );
-        assert_eq!(
-            rec.field("ext_cos_angle"),
-            bits(ext.walkStairsCosAngleForwardContact)
-        );
-        assert_eq!(
-            rec.field("ext_step_down_extra"),
-            "00000000 00000000 00000000"
-        );
+        // The six `ext_*` fields are not here: they belong to the step, which
+        // has not run at this point, and `compare_avatar_extended_update`
+        // compares them after the first heartbeat against what the step
+        // really passed. Deriving them here would set a second copy of 4249's
+        // condition beside the production term and compare the two copies
+        // with each other.
+
         // The capsule's Y-to-Z turn.
         let turn = quarter_turn_x();
         assert_eq!(
@@ -16382,11 +16385,164 @@ mod tests {
         );
     }
 
-    /// Drives one recorded avatar scenario through the real thread API and
+    /// The recording's six `ext_*` fields against the
+    /// `ExtendedUpdateSettings` the step really handed
+    /// `CharacterVirtual.ExtendedUpdate` (4250-4264), read back through the
+    /// port's test read-out. The pin stores no copy of them, so before this
+    /// the compare re-derived 4249's `stick` condition in the test and met
+    /// the oracle's own transcription of it: a production term wrong in any
+    /// of the three ways the battery names — `gz <= 0.0`, the call site
+    /// passing `true`, the `entry.flying ||` side dropped — changed nothing
+    /// the compare read. Now the value comes from the step.
+    ///
+    /// Called after the first heartbeat, the step the fixture's block
+    /// describes. The settings are the same on every step of a channel: `gz`
+    /// is the scenario's fixed gravity scale (4118), the record's `Flying`
+    /// and the descriptor's step height do not change mid-run, and
+    /// `LooseAtSide` has no writer.
+    fn compare_avatar_extended_update(
+        name: &str,
+        rec: &AvatarRecording,
+        physics: &crate::Physics,
+        handle: u32,
+    ) {
+        let bits = |value: f32| format!("{:08X}", value.to_bits());
+        let vector = |v: JPH_Vec3| format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z));
+        let read = physics
+            .scene_character_extended_update(handle)
+            .expect("the read-out reaches the scene thread");
+        let Some(ext) = read else {
+            panic!("{name} handed the controller no settings: it has not stepped");
+        };
+        assert_eq!(rec.field("ext_step_up"), vector(ext.walkStairsStepUp));
+        assert_eq!(rec.field("ext_step_down"), vector(ext.stickToFloorStepDown));
+        assert_eq!(
+            rec.field("ext_min_step_forward"),
+            bits(ext.walkStairsMinStepForward)
+        );
+        assert_eq!(
+            rec.field("ext_step_forward_test"),
+            bits(ext.walkStairsStepForwardTest)
+        );
+        assert_eq!(
+            rec.field("ext_cos_angle"),
+            bits(ext.walkStairsCosAngleForwardContact)
+        );
+        assert_eq!(
+            rec.field("ext_step_down_extra"),
+            vector(ext.walkStairsStepDownExtra)
+        );
+    }
+
+    /// The harness's ledge (`AvatarForceScenarios.cs` 47-71, with
+    /// `Harness.AddPlatform` 792-797): a fixed 4 x 4 x 0.5 m box whose top is
+    /// 3 m above the course under (170, 60), and the avatar one metre west of
+    /// its middle at the platform top plus the standing half-height. The box
+    /// carries the harness's `OtherLocalId` (1001) and the material a new prim
+    /// gets, as the stand-up-inside cube is.
+    const LEDGE_X: f32 = 170.0;
+    const LEDGE_Y: f32 = 60.0;
+    const LEDGE_HEIGHT: f32 = 3.0;
+    const LEDGE_HALF: [f32; 3] = [2.0, 2.0, 0.25];
+    const LEDGE_LOCAL: u32 = 1001;
+
+    /// The walk request ScenePresence sends at speed modifier 1
+    /// (`Harness.AvatarWalk` 783, `AvatarForceScenarios.WalkRequest`).
+    const WALK_REQUEST: f32 = 4.096;
+
+    /// The fly request, four times the walk (`Harness.AvatarFly` 785).
+    const FLY_REQUEST: f32 = WALK_REQUEST * 4.0;
+
+    /// The first heartbeat whose Input asks for the ledge's walk.
+    /// `AvatarForceScenarios.WalkAt` is 0.5 s and the harness sets
+    /// `r.Now = k * r.Dt` before each Input (1908-1916) with `r.Dt` 1/11, so
+    /// k = 6 (6/11 = 0.545) is the first at or after it. The recording agrees:
+    /// state 6 still asks nothing and state 7 asks the walk.
+    const LEDGE_INTENT_BEAT: usize = 6;
+
+    /// What one replayed avatar channel asks of the driver beyond the recording.
+    struct AvatarSpec<'a> {
+        /// The harness scenario the recording names.
+        name: &'a str,
+        fixture: &'a str,
+        /// The spawn. `None` is the harness rule — the course height under
+        /// (`x`, `y`), the standing capsule half-height under that, one
+        /// centimetre of air (`Harness.Run.AddAvatar` 607-608). `Some(h)` is
+        /// the harness's own height for a scenario that places its avatar in
+        /// the air: `Course.Ground + h` over the course under (`x`, `y`)
+        /// (`Harness.cs` 1209-1216). The ledge builds its own.
+        spawn: Option<f32>,
+        x: f32,
+        y: f32,
+        /// The target velocity in ScenePresence's request units (m/s before the
+        /// [Jolt] factors), which `desired_velocity` scales by the walk, run or
+        /// fly factor.
+        target: [f32; 3],
+        always_run: bool,
+        flying: bool,
+        /// The attachment's buoyancy, set through `SetCharacterBuoyancy` (4428)
+        /// after the create. Zero in the scenarios that set none.
+        buoyancy: f32,
+        /// The heartbeat whose Input first asks for the intent. `None` is the
+        /// create: the harness pushes the initial intent when the actor is
+        /// added (`JoltCharacter.cs` 173-174), so the record holds it at attach and
+        /// the scenario never changes it.
+        intent_beat: Option<usize>,
+        /// The harness's ledge scenario (the constants above).
+        ledge: bool,
+        /// True when the pin measured the run with `SteadyFromPath`
+        /// (`Harness.WalkSpeed` 863-879), so the Rust side measures the same
+        /// samples the same way and the driver compares the bits.
+        steady_path: bool,
+    }
+
+    /// What the replay measured on the Rust side.
+    struct AvatarReplay {
+        /// The character's position after each heartbeat — the harness's own
+        /// sample position, which `compare_avatar_sample` closes bit for bit
+        /// (`Harness.Read` 2007-2018 reads `a.Position`).
+        positions: Vec<[f32; 3]>,
+        /// The harness's sample times: `Read(r, (k + 1) * r.Dt)` at 1921, with
+        /// `Dt = 1.0 / RateHz` (1849) and `Sample.T` its first field (214).
+        times: Vec<f64>,
+        /// The recording's slope, for a test that measures against the course.
+        slope: f32,
+        /// The intent the record held at attach time: the input speed the
+        /// character received (`intent_desired`).
+        intent: [f32; 3],
+        /// The pin's own steady-speed measurement (`steady_horizontal`).
+        steady_horizontal: f32,
+    }
+
+    /// `Harness.WalkSpeed` (863-879) on level ground, in the pin's own
+    /// arithmetic: the horizontal distance from the first sample at or after
+    /// 1 s to the last — an f32 distance — over an f64 time difference, cast
+    /// back to f32.
+    fn walk_speed_measure(positions: &[[f32; 3]], times: &[f64]) -> f32 {
+        let first = times
+            .iter()
+            .position(|time| *time >= 1.0)
+            .expect("a sample at or after 1 s");
+        let last = times.len() - 1;
+        assert!(
+            times[last] > times[first],
+            "the run ends after its first steady sample"
+        );
+        let dx = positions[last][0] - positions[first][0];
+        let dy = positions[last][1] - positions[first][1];
+        let distance = (dx * dx + dy * dy).sqrt();
+        (distance as f64 / (times[last] - times[first])) as f32
+    }
+
+    /// Drives one recorded avatar channel through the real thread API and
     /// closes every line of the recording: the terrain, the descriptor and
-    /// the settings the port rebuilds, every state line and every sample.
-    fn run_avatar_recording(name: &str, fixture: &str, x: f32, y: f32, target: [f32; 3]) {
-        let rec = AvatarRecording::parse(fixture);
+    /// the settings the port rebuilds, every state line and every sample. The
+    /// scenario's own Setup order is kept — a fixed box first, then the avatar,
+    /// then its buoyancy, then the intent the record already holds — and an
+    /// intent a scenario asks for mid-run is set before that heartbeat's step.
+    fn run_avatar_channel(spec: AvatarSpec) -> AvatarReplay {
+        let name = spec.name;
+        let rec = AvatarRecording::parse(spec.fixture);
         assert_eq!(rec.field("scenario"), name);
         assert_eq!(rec.field("rate_hz"), "11");
         assert_eq!(rec.field("physics_rate_hz"), "0");
@@ -16427,10 +16583,51 @@ mod tests {
                 jolt.avatar_push_recovery,
             );
 
-        // The harness spawn: the course under the actor, the standing capsule
-        // half-height under that, one centimetre of air.
         let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
-        let spawn = [x, y, (course_height(y, rec.slope) + stand_half) + 0.01];
+        // The ledge's Setup adds its platform before the avatar
+        // (`AvatarForceScenarios.cs` 56-58), so the platform is the second
+        // body the scene registers and the avatar's query marker the third:
+        // the recording's `marker_handle` says so.
+        let (spawn, platform) = if spec.ledge {
+            let top = course_height(LEDGE_Y, rec.slope) + LEDGE_HEIGHT;
+            (
+                [LEDGE_X - 1.0, LEDGE_Y, top + stand_half],
+                Some(ScenePrim {
+                    local: LEDGE_LOCAL,
+                    shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: LEDGE_HALF }),
+                    position: [LEDGE_X, LEDGE_Y, top - 0.25],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: false,
+                    convex: false,
+                    dynamics: None,
+                    link_root: LEDGE_LOCAL,
+                    friction: 0.6,
+                    restitution: 0.5,
+                }),
+            )
+        } else {
+            // The harness spawn: the course under the actor, the standing
+            // capsule half-height under that, one centimetre of air — or the
+            // harness's own height over the course for a scenario that places
+            // its avatar in the air.
+            let course = course_height(spec.y, rec.slope);
+            let position = match spec.spawn {
+                Some(above) => [spec.x, spec.y, course + above],
+                None => [spec.x, spec.y, course + stand_half + 0.01],
+            };
+            (position, None)
+        };
+        if let Some(platform) = platform {
+            assert_eq!(
+                physics
+                    .sync_scene_prims(Vec::new(), vec![platform])
+                    .expect("sync"),
+                1,
+                "{name} platform"
+            );
+        }
         let desc = crate::marker_descriptor(crate::MarkerRequest {
             position: spawn,
             orientation: [0.0, 0.0, 0.0, 1.0],
@@ -16440,6 +16637,11 @@ mod tests {
             user_data: 1000,
         });
         let handle = physics.add_scene_character(desc).expect("character");
+        // The attachment's buoyancy, after the create and before any step: the
+        // record holds it (5567) and `StepCharacter` reads it every step (4118).
+        physics
+            .set_scene_character_buoyancy(handle, spec.buoyancy)
+            .expect("buoyancy");
         let factors = crate::SpeedFactors {
             walk: jolt.avatar_walk_speed_factor,
             run: jolt.avatar_run_speed_factor,
@@ -16447,32 +16649,71 @@ mod tests {
             fly_down: jolt.avatar_fly_down_speed_factor,
         };
         let desired = crate::desired_velocity(crate::Intent {
-            target,
-            flying: false,
-            always_run: false,
+            target: spec.target,
+            flying: spec.flying,
+            always_run: spec.always_run,
             factors,
         });
-        physics
-            .set_scene_character_movement(handle, desired, false, false)
-            .expect("movement");
+        // A scenario that asks its intent in its Setup has the record holding
+        // it at attach; one that asks mid-run holds zero there, which is what
+        // the descriptor block recorded.
+        let attach_desired = if spec.intent_beat.is_none() {
+            desired
+        } else {
+            [0.0; 3]
+        };
+        if spec.intent_beat.is_none() {
+            physics
+                .set_scene_character_movement(handle, desired, false, spec.flying)
+                .expect("movement");
+        }
         let states = physics.scene_character_states().expect("states");
         assert_eq!(states.len(), 1, "{name} character count");
         let marker_handle = states[0].marker_handle;
 
-        compare_avatar_desc(&rec, &desc, desired, &scene, handle, marker_handle);
+        // Every variant of a recording now has a recording of its own, the two
+        // flight runs included: each compares its own descriptor block, so
+        // nothing about the block is left to one variant alone and the compare
+        // is unconditional.
+        compare_avatar_desc(
+            &rec,
+            &desc,
+            attach_desired,
+            &scene,
+            handle,
+            marker_handle,
+            spec.flying,
+            spec.buoyancy,
+        );
 
         // State 0 is the state at creation, before the first heartbeat; state
         // k is the state after heartbeat k-1; sample k is the harness read
         // after heartbeat k.
         compare_avatar_state(name, 0, &states[0], &rec.states[0]);
+        let mut positions = Vec::with_capacity(rec.frames);
+        let mut times = Vec::with_capacity(rec.frames);
         for beat in 0..rec.frames {
+            if spec.intent_beat == Some(beat) {
+                physics
+                    .set_scene_character_movement(handle, desired, false, spec.flying)
+                    .expect("movement");
+            }
             physics.heartbeat(f64::from(dt)).expect("beat");
+            if beat == 0 {
+                // The step the recording's `ext_*` block describes, read back
+                // from what the step handed the controller.
+                compare_avatar_extended_update(name, &rec, &physics, handle);
+            }
             let states = physics.scene_character_states().expect("states");
             assert_eq!(states.len(), 1, "{name} character count");
             compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
             if beat + 1 < rec.frames {
                 compare_avatar_state(name, beat + 1, &states[0], &rec.states[beat + 1]);
             }
+            positions.push(states[0].position);
+            // The harness multiplies rather than divides (`(k + 1) * r.Dt` with
+            // `r.Dt = 1.0 / RateHz`), so the two differ in the last ulp.
+            times.push((beat + 1) as f64 * (1.0 / HEARTBEAT_HZ));
         }
 
         // The query marker is a query citizen: an avatar-filter ray from above
@@ -16497,27 +16738,495 @@ mod tests {
             u64::from(desc.user_data),
             "{name} marker ray user data"
         );
+
+        // The pin's own steady-speed measurement, against the Rust side's
+        // measurement of the same samples in the pin's own arithmetic.
+        if spec.steady_path {
+            let measured = walk_speed_measure(&positions, &times);
+            near_speed(
+                name,
+                "steady horizontal speed",
+                measured,
+                hex_field(&rec, "steady_horizontal"),
+            );
+            // `WalkSpeed` returns the same value for both (Harness.cs 872).
+            near_speed(name, "steady speed", measured, hex_field(&rec, "steady"));
+        }
+        AvatarReplay {
+            positions,
+            times,
+            slope: rec.slope,
+            intent: attach_desired,
+            steady_horizontal: hex_field(&rec, "steady_horizontal"),
+        }
+    }
+
+    /// A recording field the writer emits as eight hex digits of float bits
+    /// (`AvatarOracle.F`).
+    fn hex_field(rec: &AvatarRecording, key: &str) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(rec.field(key), 16)
+                .unwrap_or_else(|error| panic!("{key}: {error}")),
+        )
+    }
+
+    fn stand_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-stand",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-stand.txt"),
+            spawn: None,
+            x: 128.0,
+            y: 70.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            ledge: false,
+            // The stand scenario sets no SteadyFromPath, so the pin's number
+            // is the mean of the samples its Steady predicate accepts
+            // (Harness.cs 2149), not the path measure: the driver leaves it.
+            steady_path: false,
+        }
+    }
+
+    fn walk_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-walk",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-walk.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            ledge: false,
+            steady_path: true,
+        }
+    }
+
+    fn run_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-run",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-run.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: true,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            ledge: false,
+            steady_path: true,
+        }
     }
 
     #[test]
     fn avatar_stand_matches_the_recording() {
-        run_avatar_recording(
-            "avatar-stand",
-            include_str!("../../../fixtures/jolt-record/avatar-stand.txt"),
-            128.0,
-            70.0,
-            [0.0, 0.0, 0.0],
-        );
+        run_avatar_channel(stand_spec());
     }
 
     #[test]
     fn avatar_walk_matches_the_recording() {
-        run_avatar_recording(
-            "avatar-walk",
-            include_str!("../../../fixtures/jolt-record/avatar-walk.txt"),
-            170.0,
-            60.0,
-            [4.096, 0.0, 0.0],
+        run_avatar_channel(walk_spec());
+    }
+
+    /// Q145 (P3.13b): the run. The harness's `avatar-run` (Harness.cs
+    /// 1196-1206) asks the walk request with always-run on, as ScenePresence
+    /// sends both, so the intent is the run factor's speed and the measured
+    /// steady speed is the run's — distinct from the walk recording's in the
+    /// input, in the reported velocity and in the measured speed.
+    #[test]
+    fn avatar_run_matches_the_recording() {
+        run_avatar_channel(run_spec());
+    }
+
+    /// The harness's ledge scenario at one attachment buoyancy
+    /// (`AvatarForceScenarios.cs` 47-71).
+    fn ledge_spec(name: &'static str, fixture: &'static str, buoyancy: f32) -> AvatarSpec<'static> {
+        AvatarSpec {
+            name,
+            fixture,
+            spawn: None,
+            x: 0.0,
+            y: 0.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy,
+            intent_beat: Some(LEDGE_INTENT_BEAT),
+            ledge: true,
+            // The ledge scenarios set neither Steady nor SteadyFromPath, so
+            // the pin's steady numbers are NaN and there is nothing to
+            // measure against.
+            steady_path: false,
+        }
+    }
+
+    /// Q145: the gravity scale's zero point. `gz = Gravity.Z * (1 - 1)` is
+    /// zero, so the avatar leaves the platform with no ground hold
+    /// (`heldByGround` needs `gz <= 0` and the hold is what keeps gravity off
+    /// while it holds — 4198) and no stick-to-floor (`gz < 0` is false, 4249),
+    /// and it holds its height across the air at its walk speed. That is what
+    /// `AvatarBuoyancyHoverVelocityTests.cs` 103-116 measures upstream; the
+    /// bits above close the arithmetic.
+    #[test]
+    fn avatar_buoyancy_one_matches_the_recording() {
+        let replay = run_avatar_channel(ledge_spec(
+            "avatar-buoyancy-1",
+            include_str!("../../../fixtures/jolt-record/avatar-buoyancy-1.txt"),
+            1.0,
+        ));
+        let seat = course_height(LEDGE_Y, replay.slope)
+            + LEDGE_HEIGHT
+            + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let last = replay.positions.len() - 1;
+        assert!(
+            (replay.positions[last][2] - seat).abs() < 0.05,
+            "it did not hold its height: {} m against its {seat} m seat",
+            replay.positions[last][2]
+        );
+        assert!(
+            replay.positions[last][0] - LEDGE_X > 20.0,
+            "it did not walk across the air: x {}",
+            replay.positions[last][0]
+        );
+    }
+
+    /// Q145: the gravity scale's half point. `gz = Gravity.Z * (1 - 0.5)` is
+    /// half of gravity, so the avatar falls the 3 m to the course at half and
+    /// lands on it — `AvatarBuoyancyHoverVelocityTests.cs` 121-139 measures
+    /// the same fall at within 5 percent of `G * 0.5`.
+    #[test]
+    fn avatar_buoyancy_half_matches_the_recording() {
+        let replay = run_avatar_channel(ledge_spec(
+            "avatar-buoyancy-half",
+            include_str!("../../../fixtures/jolt-record/avatar-buoyancy-half.txt"),
+            0.5,
+        ));
+        let course = course_height(LEDGE_Y, replay.slope)
+            + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let last = replay.positions.len() - 1;
+        assert!(
+            (replay.positions[last][2] - course).abs() < 0.1,
+            "it did not land on the course: {} m against {course} m",
+            replay.positions[last][2]
+        );
+        // It fell: somewhere under the seat it started from, and not at the
+        // buoyancy-1 run's height.
+        assert!(
+            replay.positions[last][2] < course + LEDGE_HEIGHT - 2.5,
+            "it did not fall the 3 m: z {}",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q145: the gravity scale does nothing while flying, measured on both sides
+    /// rather than read off the source. The pin's harness ran `avatar-fly` twice
+    /// — once with an attachment's buoyancy set on the actor and once with none
+    /// ever set — and the two recordings agree in every one of their 426 lines
+    /// but the line that records the buoyancy, which is the pin's inertness: the
+    /// flying branch reads no `gz` (4148-4164), the late gravity needs a
+    /// `falling` the flying branch never sets (4266-4273) and `stick`
+    /// short-circuits on `Flying` (4249). A single run at buoyancy 1 could not
+    /// tell "reads no `gz`" from "reads a `gz` that is zero there", so the row
+    /// records the second run. The port then closes each recording through the
+    /// thread API, descriptor block included, and answers the same positions
+    /// either way.
+    #[test]
+    fn a_flying_avatar_ignores_buoyancy() {
+        const WITH: &str = include_str!("../../../fixtures/jolt-record/avatar-fly-buoyancy.txt");
+        const WITHOUT: &str =
+            include_str!("../../../fixtures/jolt-record/avatar-fly-buoyancy-0.txt");
+        let spec = |fixture: &'static str, buoyancy: f32| AvatarSpec {
+            name: "avatar-fly",
+            fixture,
+            // `Harness.cs` 1209-1216: 30 m over `Course.Ground`, flying east
+            // at the fly request.
+            spawn: Some(30.0),
+            x: 60.0,
+            y: 60.0,
+            target: [FLY_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: true,
+            buoyancy,
+            intent_beat: None,
+            ledge: false,
+            steady_path: true,
+        };
+        // The pin's two runs differ in the recorded buoyancy and nowhere else.
+        let with: Vec<&str> = WITH.lines().collect();
+        let without: Vec<&str> = WITHOUT.lines().collect();
+        assert_eq!(
+            with.len(),
+            without.len(),
+            "the two flight recordings differ in length"
+        );
+        let differing: Vec<(usize, &str, &str)> = with
+            .iter()
+            .zip(without.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| *a != *b)
+            .map(|(i, (a, b))| (i, *a, *b))
+            .collect();
+        assert_eq!(
+            differing.len(),
+            1,
+            "the two flight recordings differ in {} lines, the first four: {:?}",
+            differing.len(),
+            differing
+                .iter()
+                .take(4)
+                .map(|(i, a, b)| (*i, *a, *b))
+                .collect::<Vec<_>>()
+        );
+        let (line, a, b) = differing[0];
+        assert_eq!(
+            a,
+            "desc_buoyancy 3F800000",
+            "line {} of the buoyancy-1 recording",
+            line + 1
+        );
+        assert_eq!(
+            b, "desc_buoyancy 00000000",
+            "the same line of the zero-buoyancy recording"
+        );
+        // The port closes each recording, its own descriptor block included.
+        let buoyant = run_avatar_channel(spec(WITH, 1.0));
+        let plain = run_avatar_channel(spec(WITHOUT, 0.0));
+        assert_eq!(
+            buoyant.positions, plain.positions,
+            "the flight with no buoyancy moved differently"
+        );
+    }
+
+    /// `AvatarSpeedTests.Within` (36-40): the 2 percent band the row's steady
+    /// speeds sit in.
+    fn within_band(expected: f32, percent: f32, got: f32, what: &str) {
+        let tol = expected * percent / 100.0;
+        assert!(
+            got >= expected - tol && got <= expected + tol,
+            "{what}: {got} is not within {percent} percent of {expected}"
+        );
+    }
+
+    /// Q145: supported stand, walk and run at distinct input speeds and
+    /// distinct reported speeds. The input is the intent the character
+    /// receives — zero standing, the walk factor's speed walking and the run
+    /// factor's running, all from ScenePresence's one 4.096 m/s request — and
+    /// the reported speed is what the harness measured over the ground
+    /// (`Harness.WalkSpeed` 863-879), which the Rust side measures the same
+    /// way from the same samples. The band is `AvatarSpeedTests.cs` 25-53's:
+    /// 3.20 walking, 5.13 running. Standing is supported and reports no
+    /// horizontal speed: 109 of the stand recording's 110 state lines close
+    /// with `supported 1` and `gstate OnGround` above, and the one that does
+    /// not is state 0, the create frame the harness reads before the first
+    /// step.
+    #[test]
+    fn stand_walk_and_run_report_distinct_speeds() {
+        const WALK: f32 = 3.20;
+        const RUN: f32 = 5.13;
+        let stand = run_avatar_channel(stand_spec());
+        let walk = run_avatar_channel(walk_spec());
+        let run = run_avatar_channel(run_spec());
+
+        // The input speeds are distinct and each is its documented speed.
+        assert_eq!(stand.intent[0], 0.0, "standing asks nothing");
+        assert_ne!(walk.intent[0], run.intent[0], "walk and run ask alike");
+        within_band(WALK, 2.0, walk.intent[0], "the walk intent");
+        within_band(RUN, 2.0, run.intent[0], "the run intent");
+
+        // The reported speeds: the pin's own measurement and the Rust side's
+        // measurement of the same samples agree, both sit inside the band, and
+        // walk and run are distinct by far more than the band.
+        let stand_measured = walk_speed_measure(&stand.positions, &stand.times);
+        let walk_measured = walk_speed_measure(&walk.positions, &walk.times);
+        let run_measured = walk_speed_measure(&run.positions, &run.times);
+        // The stand channel sets no SteadyFromPath, so the fixture's number is
+        // the mean of the samples the scenario's Steady predicate accepts
+        // (Harness.cs 2149) and not the path measure `walk_speed_measure`
+        // takes: two definitions that both read zero on an avatar that never
+        // moves, so comparing them would compare a coincidence. What the
+        // fixture claims is asserted on its own; the port's own measurement is
+        // the `abs` below.
+        assert_eq!(
+            stand.steady_horizontal.to_bits(),
+            0.0f32.to_bits(),
+            "the harness reported a stand speed"
+        );
+        near_speed(
+            "walk",
+            "speed the pin measured",
+            walk_measured,
+            walk.steady_horizontal,
+        );
+        near_speed(
+            "run",
+            "speed the pin measured",
+            run_measured,
+            run.steady_horizontal,
+        );
+        assert!(
+            stand_measured.abs() < 0.05,
+            "the stand moved: {stand_measured}"
+        );
+        within_band(WALK, 2.0, walk_measured, "the walk speed");
+        within_band(RUN, 2.0, run_measured, "the run speed");
+        assert!(
+            run_measured - walk_measured > WALK * 0.1,
+            "walk and run report alike: {walk_measured} and {run_measured}"
+        );
+    }
+
+    /// Q145: the writer's refusal and its readout. A non-finite buoyancy is
+    /// refused and leaves the stored one, as the pin checks the value before
+    /// the table and returns (4428-4434), and a handle the scene does not hold
+    /// answers `Body` as the pin's `TryGet` miss does. The readout is the step's
+    /// asked vertical velocity: in the air with buoyancy 1 stored, the scale at
+    /// 4118 makes `gz` zero and the step asks no gravity at all, and with none
+    /// stored it asks half a step of it. The control runs last in the same
+    /// scene, so the first reading is the stored value and not a zero the step
+    /// could not have produced.
+    #[test]
+    fn a_refused_buoyancy_leaves_the_stored_one() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let handle = physics
+            .add_scene_character(crate::MarkerDesc {
+                // Three metres of air over the course, so the ground hold is
+                // not what answers and the step's gravity is visible.
+                position: [170.0, 60.0, 25.0 + 3.0 + stand_half],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            })
+            .expect("character");
+        physics
+            .set_scene_character_buoyancy(handle, 1.0)
+            .expect("buoyancy");
+
+        // A handle the scene does not hold, then the three non-finite values.
+        assert_eq!(
+            physics.set_scene_character_buoyancy(0x0200_0000, 0.5),
+            Err(crate::NativeError::Body),
+            "a handle the scene does not hold was accepted"
+        );
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                physics.set_scene_character_buoyancy(handle, bad),
+                Err(crate::NativeError::Bounds),
+                "{bad} was accepted"
+            );
+        }
+
+        physics
+            .set_scene_character_movement(handle, [0.0, 0.0, 0.0], false, false)
+            .expect("movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let asked = physics.scene_character_states().expect("states")[0].asked_velocity[2];
+        assert!(
+            asked.abs() < 1e-6,
+            "the refused writes moved the stored buoyancy: asked {asked}"
+        );
+
+        // The control: the same avatar with none stored asks a step of gravity.
+        physics
+            .set_scene_character_buoyancy(handle, 0.0)
+            .expect("buoyancy");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let asked = physics.scene_character_states().expect("states")[0].asked_velocity[2];
+        assert!(asked < -0.1, "the control did not fall: asked {asked}");
+    }
+
+    /// Q145: the create, the step and the remove the row closes on, on the run
+    /// channel's own scene and through the thread API. The create adds the
+    /// query marker and no shape; one heartbeat at the run intent moves the
+    /// avatar east and reports the run's speed; the remove takes the marker
+    /// and the controller out, the counts come back to what they were, and the
+    /// handle is refused again.
+    #[test]
+    fn the_run_channel_creates_steps_and_removes() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let before = physics.scene_counts().expect("counts");
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let handle = physics
+            .add_scene_character(crate::marker_descriptor(crate::MarkerRequest {
+                position: [170.0, 60.0, 25.0 + stand_half + 0.01],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: jolt.avatar_jump_speed,
+                subscribed_ms: 100,
+                user_data: 1000,
+            }))
+            .expect("character");
+        // The create adds the character's query marker, which registers no
+        // shape of its own.
+        let created = physics.scene_counts().expect("counts");
+        assert_eq!(created.bodies, before.bodies + 1, "the marker is one body");
+        assert_eq!(created.shapes, before.shapes, "the marker adds no shape");
+        let desired = crate::desired_velocity(crate::Intent {
+            target: [WALK_REQUEST, 0.0, 0.0],
+            flying: false,
+            always_run: true,
+            factors: crate::SpeedFactors {
+                walk: jolt.avatar_walk_speed_factor,
+                run: jolt.avatar_run_speed_factor,
+                fly: jolt.avatar_fly_speed_factor,
+                fly_down: jolt.avatar_fly_down_speed_factor,
+            },
+        });
+        physics
+            .set_scene_character_movement(handle, desired, false, false)
+            .expect("movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let state = physics.scene_character_states().expect("states");
+        assert_eq!(state.len(), 1, "one character");
+        let state = &state[0];
+        assert!(
+            state.position[0] > 170.4,
+            "the avatar did not run east: {:?}",
+            state.position
+        );
+        within_band(5.13, 2.0, state.linear_velocity[0], "the reported speed");
+        assert!(state.supported, "it left the ground: {state:?}");
+        physics.remove_scene_character(handle).expect("remove");
+        assert_eq!(
+            physics.scene_counts().expect("counts"),
+            before,
+            "the remove left something behind"
+        );
+        assert!(
+            physics.remove_scene_character(handle).is_err(),
+            "the handle left the scene"
         );
     }
 
@@ -16650,13 +17359,27 @@ mod tests {
         let states = physics.scene_character_states().expect("states");
         assert_eq!(states.len(), 1, "{NAME} character count");
         let marker_handle = states[0].marker_handle;
-        compare_avatar_desc(&rec, &desc, desired, &scene, handle, marker_handle);
+        compare_avatar_desc(
+            &rec,
+            &desc,
+            desired,
+            &scene,
+            handle,
+            marker_handle,
+            false,
+            0.0,
+        );
 
         // State 0 is the state at creation, before the first heartbeat; the
         // first step is the set-out step.
         compare_avatar_state(NAME, 0, &states[0], &rec.states[0]);
         for beat in 0..rec.frames {
             physics.heartbeat(f64::from(dt)).expect("beat");
+            if beat == 0 {
+                // The set-out step, the one the recording's `ext_*` block
+                // describes, read back from what it handed the controller.
+                compare_avatar_extended_update(NAME, &rec, &physics, handle);
+            }
             let states = physics.scene_character_states().expect("states");
             assert_eq!(states.len(), 1, "{NAME} character count");
             compare_avatar_sample(NAME, beat, &states[0], &rec.samples[beat]);
