@@ -231,8 +231,27 @@ impl PostgresContainer {
         }
         let container = Self { name: name.clone() };
         for _ in 0..90 {
+            // `-h 127.0.0.1` puts the probe over TCP, which is the server the
+            // published port reaches. Without it `pg_isready` takes the container's
+            // socket, and the temporary server `initdb` starts answers that too: a
+            // measurement of a cold `postgres:16` container had the socket check
+            // succeed at 4 s and the TCP check at 5 s, and a schema load started
+            // inside that window fails with "the database system is shutting down",
+            // which is what this command did once before the flags were added.
             let ready = Command::new("docker")
-                .args(["exec", name, "pg_isready", "-U", "ferroan", "-d", "ferroan"])
+                .args([
+                    "exec",
+                    name,
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-p",
+                    "5432",
+                    "-U",
+                    "ferroan",
+                    "-d",
+                    "ferroan",
+                ])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
