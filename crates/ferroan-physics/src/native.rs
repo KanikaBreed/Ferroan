@@ -13838,8 +13838,8 @@ mod tests {
     #[test]
     fn a_resized_static_part_wakes_around_its_new_box() {
         let _hold = hold_jolt();
-        let (control_active, asleep_after_recook, resized_active, stored_friction) = run_scene(
-            |scene| {
+        let (control_active, asleep_after_recook, resized_active, stored_friction) =
+            run_scene(|scene| {
                 scene.set_height_map(&level_map(25.0))?;
                 let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
                 let platform = |size: [f32; 3]| ScenePrim {
@@ -13919,16 +13919,12 @@ mod tests {
                     resized_active,
                     stored_friction,
                 ))
-            },
-        );
+            });
         assert!(
             !control_active,
             "the 1 m box woke the witness 1.5 m from its centre"
         );
-        assert!(
-            !asleep_after_recook,
-            "the re-cook itself woke the witness"
-        );
+        assert!(!asleep_after_recook, "the re-cook itself woke the witness");
         assert!(
             resized_active,
             "the 4 m box did not wake the witness it now covers"
