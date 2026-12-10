@@ -13,11 +13,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ferroan_region::xmlrpc::{
-    Bound, FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT, NOT_FOUND_WARNING,
-    OutboundCall, OutboundResult, PENDING_CAP, REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS,
-    REMOVE_COMPLETED_WARNING, RemoveOutcome, ReplyError, ReplyMatch, RpcRequest, Throw,
-    XmlRpcConfig, XmlRpcError, XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid,
-    outbound_call, parse_call, port_from, try_parse_uuid,
+    BODY_BYTE_CAP, Bound, CHANNEL_CAP, FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT,
+    NOT_FOUND_WARNING, OUTBOUND_CAP, OutboundCall, OutboundResult, PENDING_CAP,
+    REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS, REMOVE_COMPLETED_WARNING, RemoveOutcome,
+    ReplyError, ReplyMatch, RpcRequest, Throw, VALUE_BYTE_CAP, XmlRpcConfig, XmlRpcError,
+    XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid, outbound_call, parse_call,
+    parse_reply_members, port_from, try_parse_uuid,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -894,7 +895,393 @@ fn the_retained_requests_are_bounded() {
     );
 }
 
-// ---------------------------------------------------------------- outbound
+// ------------------------------------------------------------------- bounds
+
+/// A distinct item id, so the channel test can fill the map with items rather
+/// than reopen one.
+fn item_of(index: u32) -> Uuid {
+    Uuid::from_fields(index, 0x4000, 0x8000, &[0; 8])
+}
+
+/// The refusal readouts of one limit id, counted from the diag metrics, the way
+/// the snapshot tests in `ferroan-scripting` count them. Each bound test below
+/// touches one id and no other, so the counts cannot race a sibling test's
+/// refusal.
+fn refuse_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A `methodCall` whose whole body is exactly `total` bytes. The padding is in
+/// the method name, which no bound charges, so the body charge is the only one
+/// in play.
+fn call_body_of_len(total: usize) -> Vec<u8> {
+    const HEAD: &str = "<methodCall><methodName>";
+    const TAIL: &str = "</methodName></methodCall>";
+    assert!(
+        total > HEAD.len() + TAIL.len(),
+        "a body of at least the frame"
+    );
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(HEAD.as_bytes());
+    out.extend(std::iter::repeat_n(b'a', total - HEAD.len() - TAIL.len()));
+    out.extend_from_slice(TAIL.as_bytes());
+    assert_eq!(out.len(), total);
+    out
+}
+
+/// A `methodResponse` whose whole body is exactly `total` bytes: three members
+/// whose value texts split the padding, each well under `VALUE_BYTE_CAP`, so a
+/// refusal here is the body charge and not the value charge.
+fn reply_body_of_len(total: usize) -> Vec<u8> {
+    const HEAD: &[u8] = b"<methodResponse><params><param><value><struct>";
+    const TAIL: &[u8] = b"</struct></value></param></params></methodResponse>";
+    const NAMES: [&str; 3] = ["Channel", "IntValue", "StringValue"];
+    const FRAME: &[u8] = b"<member><name></name><value></value></member>";
+    let frame = HEAD.len()
+        + TAIL.len()
+        + NAMES.iter().map(|name| name.len()).sum::<usize>()
+        + NAMES.len() * FRAME.len();
+    assert!(total > frame, "a reply body of at least {frame} bytes");
+    let texts = total - frame;
+    let share = texts / NAMES.len();
+    assert!(
+        share <= VALUE_BYTE_CAP,
+        "each value text must stay under the value cap, got {share}"
+    );
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(HEAD);
+    for (index, name) in NAMES.iter().enumerate() {
+        out.extend_from_slice(b"<member><name>");
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b"</name><value>");
+        let last = index + 1 == NAMES.len();
+        let text = if last { texts - share * index } else { share };
+        out.extend(std::iter::repeat_n(b'0', text));
+        out.extend_from_slice(b"</value></member>");
+    }
+    out.extend_from_slice(TAIL);
+    assert_eq!(out.len(), total);
+    out
+}
+
+/// A `methodCall` whose first parameter struct holds one member, so a member
+/// name and a member value can be charged separately.
+fn one_member_call(name: &str, value: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
+         <params><param><value><struct>\
+         <member><name>{name}</name><value><string>{value}</string></value></member>\
+         </struct></value></param></params></methodCall>"
+    )
+}
+
+/// `xmlrpc.body-bytes`: the two inbound documents are charged whole, before
+/// either is parsed, and the cap is one the document may reach.
+#[test]
+fn the_two_inbound_bodies_are_charged_before_they_are_parsed() {
+    assert_eq!(
+        BODY_BYTE_CAP, 16_384,
+        "`docs/LIMITS.md` records `xmlrpc.body-bytes` at 16,384 bytes"
+    );
+    let id = ferroan_diag::XMLRPC_BODY_BYTES;
+    let before = refuse_hits(id);
+
+    // A body at the cap parses: the charge is `len <= cap`, not `len < cap`.
+    let call = call_body_of_len(BODY_BYTE_CAP);
+    let parsed = parse_call(&call).expect("a body at the cap parses");
+    assert!(
+        !parsed.method.is_empty() && parsed.method.chars().all(|ch| ch == 'a'),
+        "the padding is the method name, which no bound charges"
+    );
+    assert!(parsed.param.is_none(), "the frame carries no params");
+
+    assert_eq!(
+        parse_call(&call_body_of_len(BODY_BYTE_CAP + 1)).unwrap_err(),
+        XmlRpcError::Bound(Bound::Body),
+        "one byte past the cap refuses the whole body"
+    );
+    assert_eq!(refuse_hits(id), before + 1, "the refusal reports {id}");
+
+    let reply = reply_body_of_len(BODY_BYTE_CAP);
+    let members = parse_reply_members(&reply).expect("a body at the cap parses");
+    assert_eq!(members.len(), 3);
+    assert!(
+        members.iter().all(
+            |(_, value)| matches!(value, XmlValue::Text(text) if text.len() <= VALUE_BYTE_CAP)
+        ),
+        "every value text stays under the value cap, so the body is what is charged"
+    );
+
+    assert_eq!(
+        parse_reply_members(&reply_body_of_len(BODY_BYTE_CAP + 1)).unwrap_err(),
+        XmlRpcError::Bound(Bound::Body),
+        "the reply is charged the same way"
+    );
+    assert_eq!(refuse_hits(id), before + 2, "each refusal reports {id}");
+}
+
+/// `xmlrpc.value-bytes`: every string the module keeps is charged before it
+/// keeps it — a member name, a member value, and the three texts
+/// `RemoteDataReply` and `llSendRemoteData` take from outside — and the charge
+/// comes before the UUID constructors and before the URL filter.
+#[test]
+fn the_strings_the_module_keeps_are_charged() {
+    assert_eq!(
+        VALUE_BYTE_CAP, 8_192,
+        "`docs/LIMITS.md` records `xmlrpc.value-bytes` at 8,192 bytes"
+    );
+    let id = ferroan_diag::XMLRPC_VALUE_BYTES;
+    let before = refuse_hits(id);
+    let over = "x".repeat(VALUE_BYTE_CAP + 1);
+
+    // A member name, charged first and with the body still under the body cap,
+    // so only this bound can refuse.
+    let name = one_member_call(&over, "ping");
+    assert!(
+        name.len() < BODY_BYTE_CAP,
+        "the body must stay under the body cap to isolate this bound"
+    );
+    assert_eq!(
+        parse_call(name.as_bytes()).unwrap_err(),
+        XmlRpcError::Bound(Bound::Value)
+    );
+    assert_eq!(refuse_hits(id), before + 1, "the name reports {id}");
+
+    // A member value text. A name at the cap with an empty value parses, and
+    // so does a value at the cap: the charge is `len <= cap`.
+    let at = one_member_call(&"n".repeat(VALUE_BYTE_CAP), "");
+    assert_eq!(
+        parse_call(at.as_bytes())
+            .unwrap()
+            .param
+            .expect("a struct")
+            .len(),
+        1
+    );
+    let at = one_member_call("Channel", &over[..VALUE_BYTE_CAP]);
+    assert_eq!(
+        parse_call(at.as_bytes())
+            .unwrap()
+            .param
+            .expect("a struct")
+            .len(),
+        1
+    );
+    assert_eq!(
+        parse_call(one_member_call("Channel", &over).as_bytes()).unwrap_err(),
+        XmlRpcError::Bound(Bound::Value)
+    );
+    assert_eq!(refuse_hits(id), before + 2, "the value text reports {id}");
+    // `parse_reply_members` charges its members through the same `read_members`.
+    let reply = format!(
+        "<methodResponse><params><param><value><struct>\
+         <member><name>StringValue</name><value><string>{over}</string></value></member>\
+         </struct></value></param></params></methodResponse>"
+    );
+    assert_eq!(
+        parse_reply_members(reply.as_bytes()).unwrap_err(),
+        XmlRpcError::Bound(Bound::Value)
+    );
+    assert_eq!(refuse_hits(id), before + 3);
+
+    // A reply's channel, message id and `Sdata`, charged in that order before
+    // either UUID is constructed.
+    let module = module_at(9101);
+    let zero = "00000000-0000-4000-8000-000000000000";
+    for (channel, message_id, sdata) in [
+        (over.as_str(), zero, "ping"),
+        (CHANNEL, &over, "ping"),
+        (CHANNEL, zero, &over),
+    ] {
+        assert_eq!(
+            module
+                .remote_data_reply(channel, message_id, sdata, 1)
+                .unwrap_err(),
+            ReplyError::Bound(Bound::Value)
+        );
+    }
+    assert_eq!(refuse_hits(id), before + 6, "all three texts report {id}");
+
+    // `llSendRemoteData` charges the channel, the destination and the `Sdata`
+    // before the filter runs, so a long `Sdata` refuses even at a destination
+    // the filter would have refused and the transport never runs.
+    let mut sent = 0usize;
+    for (channel, dest, sdata) in [
+        (over.as_str(), "http://example.invalid/rpc", "ping"),
+        (CHANNEL, &over, "ping"),
+        (CHANNEL, "http://10.0.0.1/rpc", &over),
+    ] {
+        let id_out = module.send_remote_data(
+            1,
+            uuid_str(ITEM),
+            channel,
+            dest,
+            3,
+            sdata,
+            &Default::default(),
+            &mut |_| {
+                sent += 1;
+                unreachable!("a refused text must not reach the transport")
+            },
+        );
+        assert_eq!(id_out.unwrap_err(), Bound::Value);
+    }
+    assert_eq!(sent, 0);
+    assert_eq!(refuse_hits(id), before + 9, "all three report {id}");
+}
+
+/// `xmlrpc.channels`: the cap counts open channels, which is one entry per
+/// item, so reopening an item is not charged.
+#[test]
+fn the_channel_map_is_bounded() {
+    assert_eq!(
+        CHANNEL_CAP, 4_096,
+        "`docs/LIMITS.md` records `xmlrpc.channels` at 4,096 open channels"
+    );
+    let id = ferroan_diag::XMLRPC_CHANNELS;
+    let module = module_at(9102);
+    let before = refuse_hits(id);
+
+    let first = module
+        .open_channel(11, item_of(1), Uuid::nil())
+        .expect("the first channel opens");
+    assert_ne!(first, Uuid::nil(), "a nil proposal draws a random channel");
+
+    for index in 2..=(CHANNEL_CAP as u32) {
+        let channel = module
+            .open_channel(11, item_of(index), Uuid::nil())
+            .unwrap_or_else(|error| panic!("channel {index}: {error:?}"));
+        assert_ne!(channel, Uuid::nil());
+    }
+    assert_eq!(refuse_hits(id), before, "the cap-th open is not refused");
+
+    // A second open for an item already open returns the first channel and is
+    // charged nothing, so the map is full of items, not of opens.
+    assert_eq!(
+        module
+            .open_channel(11, item_of(1), Uuid::nil())
+            .expect("a reopen returns the first channel"),
+        first
+    );
+    assert_eq!(refuse_hits(id), before, "the reopen reports nothing");
+
+    assert_eq!(
+        module
+            .open_channel(11, item_of(CHANNEL_CAP as u32 + 1), Uuid::nil())
+            .unwrap_err(),
+        Bound::Channels
+    );
+    assert_eq!(refuse_hits(id), before + 1, "the refusal reports {id}");
+
+    // Closing a channel frees its slot, so the next open is not refused.
+    // `CloseXMLRPCChannel` (201-210) removes by channel id; the pin's
+    // `DeleteChannels` does not, which is TB273.
+    module.close_channel(first);
+    let opened = module
+        .open_channel(11, item_of(CHANNEL_CAP as u32 + 1), Uuid::nil())
+        .expect("the close freed a slot");
+    assert_ne!(opened, Uuid::nil());
+    assert_eq!(
+        refuse_hits(id),
+        before + 1,
+        "the freed open reports nothing"
+    );
+}
+
+/// `xmlrpc.outbound`: `m_pendingSRDResponses` is bounded too, and an entry stays
+/// there until the script side drains it, so the cap counts undrained sends.
+#[test]
+fn the_outbound_list_is_bounded() {
+    assert_eq!(
+        OUTBOUND_CAP, 4_096,
+        "`docs/LIMITS.md` records `xmlrpc.outbound` at 4,096 pending sends"
+    );
+    let id = ferroan_diag::XMLRPC_OUTBOUND;
+    let module = module_at(9103);
+    let before = refuse_hits(id);
+    let mut send = |_: OutboundCall| -> OutboundResult { OutboundResult::Members(Vec::new()) };
+
+    for index in 0..OUTBOUND_CAP {
+        let sent = module
+            .send_remote_data(
+                1,
+                uuid_str(ITEM),
+                CHANNEL,
+                "http://example.invalid/rpc",
+                3,
+                "ping",
+                &Default::default(),
+                &mut send,
+            )
+            .unwrap_or_else(|error| panic!("send {index}: {error:?}"));
+        assert_ne!(sent, Uuid::nil(), "an allowed destination gets an id");
+    }
+    assert_eq!(refuse_hits(id), before, "the cap-th send is not refused");
+
+    assert_eq!(
+        module
+            .send_remote_data(
+                1,
+                uuid_str(ITEM),
+                CHANNEL,
+                "http://example.invalid/rpc",
+                3,
+                "ping",
+                &Default::default(),
+                &mut send,
+            )
+            .unwrap_err(),
+        Bound::Outbound
+    );
+    assert_eq!(refuse_hits(id), before + 1, "the refusal reports {id}");
+
+    // A disallowed destination answers the zero UUID and is charged nothing, so
+    // a full list does not turn a refused destination into a refusal.
+    assert_eq!(
+        module
+            .send_remote_data(
+                1,
+                uuid_str(ITEM),
+                CHANNEL,
+                "http://10.0.0.1/rpc",
+                3,
+                "ping",
+                &Default::default(),
+                &mut |_| unreachable!("a refused destination must not be sent"),
+            )
+            .unwrap(),
+        Uuid::nil()
+    );
+    assert_eq!(refuse_hits(id), before + 1, "the refusal reports nothing");
+
+    // Draining one frees a slot, and the next send is not refused.
+    assert!(module.next_completed_send().is_some(), "a send completed");
+    assert_ne!(
+        module
+            .send_remote_data(
+                1,
+                uuid_str(ITEM),
+                CHANNEL,
+                "http://example.invalid/rpc",
+                3,
+                "ping",
+                &Default::default(),
+                &mut send,
+            )
+            .expect("the drain freed a slot"),
+        Uuid::nil()
+    );
+    assert_eq!(
+        refuse_hits(id),
+        before + 1,
+        "the freed send reports nothing"
+    );
+}
 
 #[test]
 fn a_refused_destination_answers_the_zero_uuid() {
