@@ -573,12 +573,16 @@ pub fn inventory_cross_sqlite() -> ExitCode {
 
 /// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
 /// `MySQLXInventoryData` reads them, then the reverse, on the shared MySQL
-/// server the other cross-reads use. No PostgreSQL, no HTTP and no live
+/// server the other cross-reads use. The filter also runs the row bound's
+/// refusal test, so the running-total refusal has an automated leg on this
+/// backend; the inventory module's mutex serialises the pair inside the one
+/// cargo test process, so the bound's 45,000 rows cannot land between the
+/// cross-read's before-and-after counts. No PostgreSQL, no HTTP and no live
 /// harness; PostgreSQL is P1.5c.
 pub fn inventory_cross_mysql() -> ExitCode {
     run_plugin_cross(
         &INVENTORY_CROSS,
-        "inventory_mysql_plugins_cross_read",
+        "inventory_mysql",
         "FERROAN_INVENTORY_MYSQL_CROSS",
         true,
     )

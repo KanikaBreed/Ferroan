@@ -62,7 +62,9 @@
 //! inventory store read each other's `inventoryfolders` and `inventoryitems`
 //! rows on one SQLite file, in both directions. `inventory cross mysql` does
 //! the same against the shared MySQL server with the pinned
-//! `MySQLXInventoryData`. No HTTP and no live harness; PostgreSQL is P1.5c.
+//! `MySQLXInventoryData`, and its filter also runs the row bound's refusal
+//! test, so the running-total refusal has an automated leg on that backend.
+//! No HTTP and no live harness; PostgreSQL is P1.5c.
 //!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
