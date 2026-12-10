@@ -98,7 +98,7 @@ When `[ClientStack.LindenUDP] SupportViewerObjectsCache` is on, an eligible stor
 
 ## Coalesced objects
 
-`ferroan-scene` writes coalesced inventory assets as ordered original-format linksets. The wrapper records the combined world bounds and each root's offset from the minimum. The member reader follows `TryFromXml` and restores positions from the parts. Rez must also parse the wrapper sizes and offsets and refuse invalid values, as `GetObjectsToRez` does (3185–3208). The member reader alone cannot place these groups for rez. Crossings carry the source inventory item UUID separately in `ExtraFromItemID`.
+`ferroan-scene` writes coalesced inventory assets as ordered original-format linksets. The wrapper records the combined world bounds and each root's offset from the minimum. The member reader follows `TryFromXml` and restores positions from the parts. Rez must also parse the wrapper sizes and offsets and refuse invalid values, as `GetObjectsToRez` does (3185–3208). The numbers are read with the runtime's grammar under the culture the pin fixes at en-US (`Culture.cs`): group separators, the runtime's numeric whitespace and trailing NULs, `NaN` at the runtime's bits, the `Infinity` family refused — probed on the runtime the pin ships and recorded in `docs/found/Q73.md`. The member reader alone cannot place these groups for rez. Crossings carry the source inventory item UUID separately in `ExtraFromItemID`.
 
 ## Permissions
 
