@@ -35,8 +35,8 @@
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The two RSA functions of P4.F1.10 follow llSignRSA (20749-20772) and
-// llVerifyRSA (20775-20799). The C# source is not copied.
+// The two RSA functions of P4.F1.10 follow llSignRSA (20749-20773) and
+// llVerifyRSA (20775-20800). The C# source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -249,7 +249,7 @@ fn key_within_bound(pem: &[u8]) -> bool {
     true
 }
 
-/// `llSignRSA` (LSLSystemAPI.cs 20749-20772): the base64 of the PKCS#1 v1.5
+/// `llSignRSA` (LSLSystemAPI.cs 20749-20773): the base64 of the PKCS#1 v1.5
 /// signature over `data` with the key the PEM names, or the empty string for
 /// every answer the pin's catch gives. `data` is the argument's UTF-8 bytes,
 /// which is what `Encoding.UTF8.GetBytes` (20764) produces from the same LSL
@@ -276,7 +276,7 @@ pub fn sign_rsa(data: &[u8], private_key_pem: &[u8], algorithm: &[u8]) -> Vec<u8
     }
 }
 
-/// `llVerifyRSA` (LSLSystemAPI.cs 20775-20799): 1 when the pin's `VerifyData`
+/// `llVerifyRSA` (LSLSystemAPI.cs 20775-20800): 1 when the pin's `VerifyData`
 /// answers true, and 0 for a false answer and for every exception its catch
 /// swallows — an algorithm the switch does not name, `SHA224`, a PEM it refuses,
 /// a signature that will not base64-decode, or a signature the key rejects.

@@ -39,8 +39,8 @@
 // 0, which is what makes the hash and the data part of the comparison rather than the
 // key alone.
 //
-// None of the three `os`/`iw` names is gated: `osTemperature2sRGB` (11960-11985),
-// `iwColorConvert` (18245-18255) and `iwNameToColor` (18257-18261) carry no `OsslCheck`,
+// None of the three `os`/`iw` names is gated: `osTemperature2sRGB` (11960-11986),
+// `iwColorConvert` (18245-18256) and `iwNameToColor` (18257-18262) carry no `OsslCheck`,
 // so the run records their bodies whatever `AllowOSFunctions` says and the gate is not
 // part of this row's evidence - Q418's `ossl` set records it for the names that do check
 // it. Ferroan's engine declares all three at their full length through the routing patch,

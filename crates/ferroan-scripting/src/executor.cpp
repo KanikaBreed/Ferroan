@@ -2120,10 +2120,10 @@ void populate_vector(IEnvironment &, lua_State *L) {
 // ── The F1.10 colour family (Q344) ─────────────────────────────────────────
 //
 // Phlox at Pin10 7dbaf74dd6 declares the three `ll` spellings at
-// LSLSystemAPI.cs 17068-17092, with `llsRGB2Linear` forwarding to
-// `llSRGB2Linear` at 21550, `osTemperature2sRGB` at 11960-11985, and
-// `iwColorConvert` and `iwNameToColor` at 18245-18261 with their five helpers
-// at 18266-18348. Each body below is the pin's own arithmetic, widened and
+// LSLSystemAPI.cs 17068-17093, with `llsRGB2Linear` forwarding to
+// `llSRGB2Linear` at 21550, `osTemperature2sRGB` at 11960-11986, and
+// `iwColorConvert` and `iwNameToColor` at 18245-18262 with their five helpers
+// at 18266-18349. Each body below is the pin's own arithmetic, widened and
 // narrowed where C# does: `Math.Pow` and `MathF.Pow` run on doubles and their
 // answer narrows to float, an int literal beside a float is float arithmetic
 // because the literal converts, and `Math.Clamp` leaves a NaN alone. The
@@ -2161,8 +2161,8 @@ void populate_vector(IEnvironment &, lua_State *L) {
 //   * The `os*` and `iw*` names are declared by D167's patch
 //     (slua-patch/ossl-builtins.txt 61, 62 and 366) and route to the `ossl`
 //     and `iw` tables under their full names. None of the three bodies is
-//     gated: `osTemperature2sRGB` (11960-11985), `iwColorConvert` (18245-18255)
-//     and `iwNameToColor` (18257-18261) carry no `OsslCheck`, so the gate does
+//     gated: `osTemperature2sRGB` (11960-11986), `iwColorConvert` (18245-18256)
+//     and `iwNameToColor` (18257-18262) carry no `OsslCheck`, so the gate does
 //     not change what any of them answers and Q418's `ossl` recording covers
 //     the gate for the names that do check it.
 //
@@ -2295,7 +2295,7 @@ float to_linear(float c) {
 }
 
 int ll_linear2srgb(lua_State *L) {
-    // Phlox 17068-17079: each component through `ToSRGB`, then `Math.Max` over
+    // Phlox 17068-17080: each component through `ToSRGB`, then `Math.Max` over
     // `Math.Min`, which is `srgb_clamp` and not `clamp01`.
     const float *v = luaL_checkvector(L, 1);
     push_vector3(L, srgb_clamp(to_srgb(v[0])), srgb_clamp(to_srgb(v[1])), srgb_clamp(to_srgb(v[2])));
@@ -2303,14 +2303,14 @@ int ll_linear2srgb(lua_State *L) {
 }
 
 int ll_srgb2linear(lua_State *L) {
-    // Phlox 17081-17092, and 21550 forwards `llsRGB2Linear` here.
+    // Phlox 17081-17093, and 21550 forwards `llsRGB2Linear` here.
     const float *v = luaL_checkvector(L, 1);
     push_vector3(L, srgb_clamp(to_linear(v[0])), srgb_clamp(to_linear(v[1])), srgb_clamp(to_linear(v[2])));
     return 1;
 }
 
 int ll_os_temperature2srgb(lua_State *L) {
-    // Phlox 11960-11985. The two endpoints are literals there and the tests
+    // Phlox 11960-11986. The two endpoints are literals there and the tests
     // are `<=` and `>=`, so 1000 and 40000 answer them and 6600 takes the
     // second branch. Every literal in the two polynomials carries an `f`
     // suffix, so the arithmetic is float; `MathF.Pow` widens and narrows
@@ -2504,7 +2504,7 @@ void rgb_to_hsl(float r, float g, float b, float out[3]) {
 }
 
 int ll_iw_color_convert(lua_State *L) {
-    // Phlox 18245-18255. The same space answers the input unchanged; a source
+    // Phlox 18245-18256. The same space answers the input unchanged; a source
     // space of 1 or 2 converts to RGB first and a target space of 1 or 2
     // converts out of RGB. Any other space number is treated as already RGB on
     // both sides, so 0 to 0, 3 to 3 and 5 to 1 all answer what they say.
@@ -2760,7 +2760,7 @@ const KnownColour *find_known_colour(const char *folded, size_t len) {
 }
 
 int ll_iw_name_to_color(lua_State *L) {
-    // Phlox 18257-18261: `Color.FromName(name.Replace(" ", null))`, then R, G
+    // Phlox 18257-18262: `Color.FromName(name.Replace(" ", null))`, then R, G
     // and B over 255. The replacement deletes every U+0020 and nothing else —
     // a tab, a line feed and a Unicode space all survive and make the name
     // unresolvable — so "White Smoke", "Re d" and "  Red  " reach the table and
