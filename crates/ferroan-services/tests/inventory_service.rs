@@ -65,6 +65,11 @@ async fn open() -> (InventoryHttp, Pool, ferroan_testkit::TempDir) {
 
 #[tokio::test]
 async fn sqlite_inventory_http_matches_the_pin() {
+    // Held for the whole replay, which reads no counter of its own: this is the
+    // one test whose request set grows with the oracle, and a step that crossed
+    // a bound would otherwise be free to land between another test's `before`
+    // snapshot and its re-read. See BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
     replay(&http, &pool, &fixture()).await;
     // The service opened the pool from configuration; close it before the
@@ -982,11 +987,21 @@ async fn sharded_post(http: &InventoryHttp, body: &str) -> (u64, String, Vec<u8>
 /// in this one process, so every test that reads a counter holds this mutex for
 /// its whole body: a refusal from one landing between another's `before`
 /// snapshot and its re-read would pass the delta even when that test's own
-/// request never reported. No test outside the guard moves an `inventory.` or
-/// `http.` counter either — the replay's 111 steps are all served (statuses 200
-/// and one 403 shard refusal, which reports nothing, and no Failure document),
-/// its largest `COUNT` is 4 and its largest `ITEMS` list 2, and the shard and
-/// open tests cross no bound.
+/// request never reported. The replay holds it too, though it reads no counter,
+/// because it is the one test whose request set grows with the oracle.
+///
+/// No test outside the guard moves an `inventory.` or `http.` counter, and the
+/// reason is not that the replay answers no Failure document: 28 of its 85 posts
+/// do, for a required field that is missing or not parseable, and a Failure from
+/// a field is not a bound refusal and reports nothing. It is that no step
+/// crosses a bound — its largest `COUNT` is 4 and its largest `ITEMS` list 2
+/// against `inventory.multi-ids`' 4,096, its largest `FOLDERS` list 3. The
+/// shard test posts one id, the trusted-grid test replays its record's six
+/// `GETROOTFOLDER` bodies and none of them carries an id list, and the open
+/// tests post nothing, so none of the three crosses either.
+/// `a_multi_id_read_at_the_bound_is_served` posts exactly at the bound and
+/// reports nothing, which is what its served-document assertion pins; were it to
+/// start reporting, it would be the test to hold this mutex.
 static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
