@@ -10,6 +10,13 @@
 //! `[Network] port`, shares this listener. Any other port is its own
 //! listener, and `GET /texture` is not mounted here.
 //!
+//! The login connector gates the same way — listed in `[ServiceList]` or
+//! `[Startup] ServiceConnectors`, or, with no list, when `[LoginService]` is
+//! present — and the process refuses it: the native login service is the
+//! next part of the row (P1.13b), and the pin's Robust survives a connector
+//! whose module will not load where this build refuses the startup, a
+//! difference `docs/found/Q36a.md` records.
+//!
 //! Configuration is loaded the way `GridServerConfigSource` loads it.
 //! `--inimaster` defaults to `OpenSim.Server.GridServer.ini` in the working
 //! directory. Repeat `--inifile` for extra files. `--inidirectory` defaults
@@ -51,7 +58,7 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, InventoryHttp, MuteListHttp,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, InventoryHttp, LoginSetup, MuteListHttp,
     PresenceHttp, authorization_router, listen_address, network_port, open_authorization,
 };
 
@@ -124,6 +131,7 @@ fn run() -> Result<(), String> {
         let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
         let experiences =
             ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let login = LoginSetup::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
             && !accounts
@@ -138,13 +146,23 @@ fn run() -> Result<(), String> {
             && !mutelist
             && !estates
             && !experiences
+            && !login
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, FriendsService, InventoryService or MuteListService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, FriendsService, InventoryService, MuteListService or LoginService section"
                     .to_string(),
             );
+        }
+        if login {
+            // The native login service is the next part of the row
+            // (P1.13b, Q36b): open() validates every read the pin's
+            // connector makes, and this build refuses the module because it
+            // has no login service to serve yet. Q36b replaces the refusal
+            // with the open-and-merge the estate lane uses.
+            let setup = LoginSetup::open(config).map_err(|error| error.to_string())?;
+            return Err(setup.refusal());
         }
         let mut router = Router::new();
         let mut pools = status::Pools::default();
