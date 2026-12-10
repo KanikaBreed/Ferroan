@@ -948,7 +948,7 @@ fn validate_console(target: ConsoleTarget, out: &mut Vec<String>) -> bool {
     match target {
         ConsoleTarget::NoRegion => {
             // The pin carries a note of its own here: with a root console
-            // region every module prints this line, which TB273 records. The
+            // region every module prints this line, which TB286 records. The
             // text names the Sun parameters, as the pin's wind module does.
             out.push(
                 "Please change to a specific region in order to set Sun parameters.".to_string(),
