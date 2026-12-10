@@ -1226,6 +1226,147 @@ async fn a_parent_walk_past_the_bound_is_refused() {
     dir.assert_removed();
 }
 
+/// `inventory.purge-depth` on the walk's blind side: a cycle whose member is
+/// Trash passes the walk — the Trash leg of the test at 942 reads the parent
+/// correctly — so the default `DELETEFOLDERS` admits it and the purge
+/// recursion would run forever on it, as the pin's does and overflows its
+/// stack (TB280). The depth bound refuses the branch past [`ferroan_services::inventory::MAX_PURGE_DEPTH`]
+/// nested levels; each caller discards the refusal and deletes the folder's
+/// row, as the pin discards the recursion's answer, so the cycle's rows go
+/// and the method still answers true. The walk never reports: it admitted
+/// every level it ran at.
+#[tokio::test]
+async fn a_trash_headed_cycle_is_bounded_by_the_purge_depth() {
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (http, pool, dir) = open().await;
+    let agent = "11111111-1111-4111-8111-111111111111";
+    let a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa001";
+    let b = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa002";
+    for (id, kind, name, parent) in [(a, 14, "Cycle Trash", b), (b, -1, "Cycle Plain", a)] {
+        sqlx::query(
+            "insert into inventoryfolders (folderName, type, version, folderID, agentID, parentFolderID) values (?, ?, 1, ?, ?, ?)",
+        )
+        .bind(name)
+        .bind(kind)
+        .bind(id)
+        .bind(agent)
+        .bind(parent)
+        .execute(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap();
+    }
+    let router = http.clone().into_router();
+    let before_depth = limit_hits(ferroan_diag::INVENTORY_PURGE_DEPTH);
+    let before_walk = limit_hits(ferroan_diag::INVENTORY_PARENT_WALK);
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=DELETEFOLDERS&PRINCIPAL={agent}&FOLDERS%5B%5D={a}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        pin_success_document(),
+        "the bounded purge discards its refusal and the delete still answers true"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_PURGE_DEPTH),
+        before_depth + 1,
+        "inventory.purge-depth reported the recursion once"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_PARENT_WALK),
+        before_walk,
+        "the walk admitted the Trash-headed cycle and never reported"
+    );
+    let found = sqlx::query("select count(*) as n from inventoryfolders where agentID = ?")
+        .bind(agent)
+        .fetch_one(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap();
+    let count: i64 = found.get("n");
+    assert_eq!(count, 0, "the unwind removed the cycle's rows");
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+/// `inventory.purge-depth` on the path the walk never sees: `ONLYIFTRASH=false`
+/// is the negation the connector accepts, and it sends no id through
+/// `ParentIsTrashOrLost`, so a plain cycle — the one `inventory.parent-walk`
+/// catches on the default path — recurses here with no gate at all, as the
+/// pin's does and overflows its stack (TB280). The depth bound refuses the
+/// branch past [`ferroan_services::inventory::MAX_PURGE_DEPTH`] nested levels and the rows go as in the
+/// test above; the walk reports nothing because it never runs.
+#[tokio::test]
+async fn a_cycle_deleted_with_only_if_trash_false_is_bounded_by_the_purge_depth() {
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (http, pool, dir) = open().await;
+    let agent = "11111111-1111-4111-8111-111111111111";
+    let a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa001";
+    let b = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa002";
+    for (id, name, parent) in [(a, "Cycle A", b), (b, "Cycle B", a)] {
+        sqlx::query(
+            "insert into inventoryfolders (folderName, type, version, folderID, agentID, parentFolderID) values (?, -1, 1, ?, ?, ?)",
+        )
+        .bind(name)
+        .bind(id)
+        .bind(agent)
+        .bind(parent)
+        .execute(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap();
+    }
+    let router = http.clone().into_router();
+    let before_depth = limit_hits(ferroan_diag::INVENTORY_PURGE_DEPTH);
+    let before_walk = limit_hits(ferroan_diag::INVENTORY_PARENT_WALK);
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=DELETEFOLDERS&PRINCIPAL={agent}&FOLDERS%5B%5D={a}&ONLYIFTRASH=false"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        body,
+        pin_success_document(),
+        "the bounded purge discards its refusal and the delete still answers true"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_PURGE_DEPTH),
+        before_depth + 1,
+        "inventory.purge-depth reported the recursion once"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_PARENT_WALK),
+        before_walk,
+        "the walk never ran, so it never reported"
+    );
+    let found = sqlx::query("select count(*) as n from inventoryfolders where agentID = ?")
+        .bind(agent)
+        .fetch_one(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap();
+    let count: i64 = found.get("n");
+    assert_eq!(count, 0, "the unwind removed the cycle's rows");
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
 /// `inventory.parent-walk` on the other side of the comparison: a chain whose
 /// walk reads exactly `MAX_PARENT_WALK` parents and then a missing one is served
 /// without reporting, where a check that refused at the bound rather than past

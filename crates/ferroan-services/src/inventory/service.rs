@@ -179,6 +179,22 @@ const CREATE_LOCK_STRIPES: usize = 64;
 /// the folder and a purge refuses.
 pub const MAX_PARENT_WALK: usize = 1024;
 
+/// The nested [`InventoryService::purge`] levels the recursion descends before
+/// it refuses the branch and reports `inventory.purge-depth`
+/// (`docs/LIMITS.md`). The pin's `PurgeFolder` (624–644, the recursion at 637)
+/// carries no depth or cycle guard and overflows its stack on a cyclic tree —
+/// TB280 — which `MoveFolder` and `MoveItems` make reachable and the walk gate
+/// does not catch: a Trash-headed cycle passes the walk's Trash leg, and
+/// `ONLYIFTRASH=false` skips the walk entirely. The bound is Ferroan's, and a
+/// smaller number than the walk's because each nested level holds its poll
+/// frame on the serving thread's stack: 1025 levels overflow a 2 MiB thread
+/// stack in a debug build, where the frames are largest, and 256 keeps the
+/// descent comfortable while still far above the tens of levels a tree the
+/// system folders or a viewer build reaches. Past it the branch answers false,
+/// which its caller discards and deletes the folder's row for, as the pin
+/// discards the recursion's answer.
+pub const MAX_PURGE_DEPTH: usize = 256;
+
 /// `InventoryFolderBase` as the connector's `EncodeFolder` encodes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderView {
@@ -1100,9 +1116,11 @@ impl InventoryService {
 
     /// `DeleteFolders` (598–617): false at once when deletes are off, and
     /// otherwise one pass over the ids — an id the walk refuses is skipped,
-    /// and one it admits is purged and then deleted by its own id. The
-    /// purge's answer is discarded, as the pin discards it, and the method
-    /// answers true for every id it does not skip, skipped ones included.
+    /// and one it admits is purged and then deleted by its own id.
+    /// `ONLYIFTRASH=false` sends no id through the walk at all, leaving the
+    /// purge's depth bound the recursion's only refusal. The purge's answer
+    /// is discarded, as the pin discards it, and the method answers true for
+    /// every id it does not skip, skipped ones included.
     pub async fn delete_folders(
         &self,
         _principal: Uuid,
@@ -1116,7 +1134,7 @@ impl InventoryService {
             if only_if_trash && !self.parent_is_trash_or_lost(*id).await? {
                 continue;
             }
-            let _purged = self.purge(*id, only_if_trash).await?;
+            let _purged = self.purge(*id, only_if_trash, 0).await?;
             let _deleted = self
                 .store
                 .delete_folder("folderID", &id.to_string())
@@ -1128,7 +1146,7 @@ impl InventoryService {
     /// `PurgeFolder(InventoryFolderBase)` (619–622): the connector's form,
     /// trash-or-lost included.
     pub async fn purge_folder(&self, folder: &FolderBase) -> Result<bool, StoreError> {
-        self.purge(folder.id, true).await
+        self.purge(folder.id, true, 0).await
     }
 
     /// `PurgeFolder(InventoryFolderBase, bool)` (624–644): the walk's refusal
@@ -1136,12 +1154,33 @@ impl InventoryService {
     /// in turn — its answer discarded, as the pin discards it — and deleted,
     /// and then the folder's own items are deleted by `parentFolderID`. The
     /// recursion is boxed because an `async fn` that awaits itself does not
-    /// have a finite future type; the pin recurses on the stack and overflows
-    /// it on a deep or cyclic tree, where this grows the heap instead. The
-    /// per-read `inventory.rows` bound caps the fan-out of one level, not the
-    /// depth, and `docs/found/Q28e.md` names the shape.
-    async fn purge(&self, folder_id: Uuid, only_if_trash: bool) -> Result<bool, StoreError> {
+    /// have a finite future type, and bounded at [`MAX_PURGE_DEPTH`] nested
+    /// levels: the pin's recursion has no bound and overflows its stack on a
+    /// cyclic tree (TB280), which `MoveFolder` and `MoveItems` make reachable
+    /// and the walk does not catch — a Trash-headed cycle passes the walk's
+    /// Trash leg, and `ONLYIFTRASH=false` skips the walk entirely. Past the
+    /// bound the branch answers false and reports `inventory.purge-depth`;
+    /// its caller discards the answer and deletes the folder's row, as the
+    /// pin discards the recursion's answer, so a cycle's rows go and the
+    /// method still answers true. The per-read `inventory.rows` bound caps
+    /// the fan-out of one level, not the depth.
+    async fn purge(
+        &self,
+        folder_id: Uuid,
+        only_if_trash: bool,
+        depth: usize,
+    ) -> Result<bool, StoreError> {
         if !self.allow_delete {
+            return Ok(false);
+        }
+        if depth > MAX_PURGE_DEPTH {
+            ferroan_diag::refuse(
+                ferroan_diag::INVENTORY_PURGE_DEPTH,
+                ferroan_diag::Kind::Hard,
+                MAX_PURGE_DEPTH as u64,
+                depth as u64,
+                "inventory",
+            );
             return Ok(false);
         }
         if only_if_trash && !self.parent_is_trash_or_lost(folder_id).await? {
@@ -1153,7 +1192,7 @@ impl InventoryService {
             .get_folders(&["parentFolderID"], &[id.as_str()])
             .await?;
         for sub in &subfolders {
-            let _purged = Box::pin(self.purge(sub.folder_id, only_if_trash)).await?;
+            let _purged = Box::pin(self.purge(sub.folder_id, only_if_trash, depth + 1)).await?;
             let _deleted = self
                 .store
                 .delete_folder("folderID", &sub.folder_id.to_string())
