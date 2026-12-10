@@ -30,14 +30,18 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Configuration shared by the estate and Experience connectors: whether the
-//! connector is listed, the `AuthType`, and `AllowllHTTPRequestIn`.
+//! Configuration shared by the estate, Experience and inventory connectors:
+//! whether the connector is listed, the `AuthType`, and `AllowllHTTPRequestIn`.
 //!
 //! A section-only ini serves the connector when its section is present. An
 //! ini with `[Startup] ServiceConnectors` or `[ServiceList]` serves it only
 //! when that list names the connector, as Robust does. The shipped
 //! `GridServer.ini.example` has `[EstateService]` and `[ExperienceService]`
-//! and leaves both connector lines commented out, so neither is served.
+//! and leaves both connector lines commented out, so neither is served; the
+//! inventory line under the same `[ServiceList]` at 110 is not commented out,
+//! and it and `[Network] port` at 158 are both `${Const|PrivatePort}`, so an ini
+//! derived from the example serves the route rather than refusing the entry's
+//! port. One that replaces the list without the line does not.
 
 use ferroan_config::Config;
 
