@@ -18993,6 +18993,102 @@ mod tests {
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
     }
 
+    /// A part the frame created is not in `StoredScene`'s uuid index, which is
+    /// built once from the admitted groups, so `media_facts` finds it by
+    /// scanning the runtime layer instead. Every recorded get replays an
+    /// admitted part, so this is the only test of that branch — and the read
+    /// answers the same facts through both, which is what makes the branch a
+    /// lookup and not a second behaviour.
+    ///
+    /// The duplicate also carries the source's stored list and URL onto the
+    /// copy: `link.rs`'s `copy_part` starts from `let mut dupe = part.clone();`
+    /// (919) and never touches `shape` or `media_url`, which is why the pin's
+    /// `OnSceneObjectPartCopy` rewrite has no Ferroan counterpart.
+    #[test]
+    fn a_duplicate_answers_the_media_get_through_the_runtime_layer() {
+        fn stored_face() -> crate::payloads::MediaFace {
+            crate::payloads::MediaFace {
+                alt_image_enable: false,
+                auto_loop: false,
+                auto_play: false,
+                auto_scale: false,
+                auto_zoom: false,
+                controls: 0,
+                current_url: Some("https://one.example/a".to_owned()),
+                first_click_interact: false,
+                height_pixels: 0,
+                home_url: None,
+                perms_control: 0,
+                perms_interact: 0,
+                whitelist: None,
+                whitelist_enable: false,
+                width_pixels: 0,
+            }
+        }
+
+        let owner = Uuid::from_u128(95);
+        let mut source = link_part(41, owner, [120.0, 128.0, 30.0]);
+        source.media_url = "https://stored.example/v".to_owned();
+        source.shape.media_entries = Some(vec![stored_face()]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let source_uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, source_uuid);
+        assert_eq!(copy.media_url, "https://stored.example/v");
+        // `StoredScene`'s uuid index is built once from the groups it was
+        // constructed with and never written again, so the copy is not in it
+        // and the read below can only have found it by scanning the runtime
+        // layer. The admitted set is the observable half of that claim.
+        let admitted: Vec<u32> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|part| part.local_id))
+            .collect();
+        assert_eq!(admitted, vec![source_id]);
+        assert!(!admitted.contains(&copy.local_id));
+
+        // The same facts through the admitted index and through the scan.
+        for uuid in [source_uuid, copy.uuid] {
+            let facts = frame
+                .object_media(uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_eq!(facts.sides, 6, "{uuid}");
+            assert_eq!(facts.media_url, "https://stored.example/v", "{uuid}");
+            assert_eq!(
+                facts.entries,
+                Some(vec![stored_face()]),
+                "{uuid}: the stored list"
+            );
+            assert_eq!(facts.flags, vec![false; 6], "{uuid}");
+        }
+    }
+
     /// One packet naming two groups counts each copy against the updated
     /// total: the first copy takes the last prim of the room, and the second
     /// is refused and reported with the kept count one prim over the cap.

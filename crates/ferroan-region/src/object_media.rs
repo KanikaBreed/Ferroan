@@ -514,14 +514,21 @@ mod tests {
     /// pin rewrites every entry through OSD in `OnSceneObjectPartCopy`
     /// (120–138): the copy holds the same entries as distinct objects, a null
     /// entry stays null, and editing the copy leaves the source's first URL
-    /// where the recording left it.
+    /// where the recording left it. The first half of this test reads those
+    /// four claims out of the recording, so a change in what the pin does is
+    /// red here rather than in a Rust type.
     ///
-    /// This models the duplicate instead of calling it. `link.rs`'s `copy_part`
-    /// is private and its first statement is `let mut dupe = part.clone();`
-    /// (919), which never touches `shape`, and `MediaFace` owns its strings, so
-    /// the entry the copy carries is already its own; the frame's duplicate path
-    /// is a viewer-driven group copy rather than `SceneObjectPart.Copy`, and
-    /// driving it here would exercise that path instead.
+    /// The second half is the invariant the porting note rests on, not a test
+    /// of Ferroan's duplicate path, and it does not claim to be one.
+    /// `link.rs`'s `copy_part` is private, its first statement is
+    /// `let mut dupe = part.clone();` (919) and it never touches `shape`;
+    /// `MediaFace` owns its strings, so a memberwise clone is deep and the
+    /// assertion fails if the type ever gains a shared field. What it cannot
+    /// show is that the frame's duplicate path reaches `copy_part`, because
+    /// `TerrainFrame`'s public surface from another crate cannot read the
+    /// runtime layer back. That path is driven in `ferroan-scene`, whose own
+    /// test module can see it:
+    /// `a_duplicate_answers_the_media_get_through_the_runtime_layer`.
     #[test]
     fn a_part_copy_carries_its_own_media_entries() {
         let row = &cases()["copy"];
