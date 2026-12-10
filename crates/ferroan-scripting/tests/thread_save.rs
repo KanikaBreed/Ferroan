@@ -20,8 +20,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, HostSay, RegionNote, RegionSink, STATE_BYTES,
-    ScheduleError, ScriptThread,
+    CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, EngineLayout, HostSay, RegionNote, RegionSink,
+    STATE_BYTES, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -53,6 +53,19 @@ fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
         let _ = tx.send(note);
     });
     (sink, rx)
+}
+
+/// The routing these starts carry, as the script thread's own tests do: no
+/// stored choice, on a region with the shipped ini's layout (Phlox the
+/// default, both engines loaded, no saved state). The saved sources carry
+/// no `//YEngine:` header, so the routing selects nothing and every start
+/// stays on Phlox, exactly as before the merge.
+fn test_routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
 }
 
 /// Every say that reaches the sink until `count` have, then the settle
@@ -108,7 +121,15 @@ fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
     let (sink, notes) = channel_sink();
 
     let start = thread
-        .region_start(item, asset(9), &src, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset(9),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+        )
         .unwrap();
     assert_eq!(
         start.says,
@@ -199,6 +220,7 @@ fn save_scripts_saves_every_held_scripts_thread() {
             CHANGED_REGION_START,
             true,
             sink_a,
+            test_routing(),
         )
         .unwrap();
     thread
@@ -209,6 +231,7 @@ fn save_scripts_saves_every_held_scripts_thread() {
             CHANGED_REGION_START,
             true,
             sink_b,
+            test_routing(),
         )
         .unwrap();
 
@@ -280,7 +303,15 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
     let item = Uuid::from_u128(0x28606);
     let (sink, notes) = channel_sink();
     thread
-        .region_start(item, asset(12), &src, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset(12),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+        )
         .unwrap();
 
     // Submitted at once, so it races the scheduler's drives.
@@ -321,7 +352,15 @@ fn restore_refuses_an_item_already_held() {
     let item = Uuid::from_u128(0x28608);
     let (sink, _notes) = channel_sink();
     thread
-        .region_start(item, asset(13), &src, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset(13),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+        )
         .unwrap();
     let saved = thread.save_scripts().unwrap();
 
@@ -422,7 +461,15 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
     let item = Uuid::from_u128(0x2860b);
     let (sink, _notes) = channel_sink();
     thread
-        .region_start(item, asset(14), &src, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset(14),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+        )
         .unwrap();
     let saved = thread.save_scripts().unwrap();
     assert_eq!(saved.len(), 1, "the held script is saved");
