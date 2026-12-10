@@ -12408,7 +12408,10 @@ mod tests {
             physics
                 .sync_scene_prims(
                     Vec::new(),
-                    vec![part(700, [128.0, 128.0, 40.0]), part(701, [128.0, 128.0, 43.0])]
+                    vec![
+                        part(700, [128.0, 128.0, 40.0]),
+                        part(701, [128.0, 128.0, 43.0])
+                    ]
                 )
                 .expect("sync"),
             2
