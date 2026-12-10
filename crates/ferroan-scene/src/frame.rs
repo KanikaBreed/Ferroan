@@ -10120,6 +10120,120 @@ mod tests {
         assert_eq!(physics_flag(&scene, refused_root), 0);
     }
 
+    /// P3.61 (Q181), the self-review's coverage gap, end to end: the row is a
+    /// *compound* threshold and the carry-out is `CarryOutPhysicsRefusal`'s
+    /// `UpdateFlags(false, …)`, which clears the PHYSICS bit on every part of
+    /// the group (`SceneObjectGroup.cs` 3528–3544). The recording's `hollow`
+    /// framework case is this shape and its numbers — `fgroup 50 parts 2`, two
+    /// hollow boxes, `state 50 uses 0 physical 0 parts 2 told 1 flags 0 0`, and
+    /// the alert `(8 of 5 convex hulls)` at a limit of 5
+    /// (`fixtures/jolt-record/complexity.txt` 133–149) — and its six-part
+    /// siblings `llsetstatus` and `link-sixth` read `flags 0 0 0 0 0 0`. Every
+    /// carry-out test above builds a one-part group and `physics_flag` reads
+    /// one part, so a clear narrowed to the root would leave a linkset's
+    /// children physical with all of them still green. This drives the same
+    /// two-part group through the frame at the same limit, and reads the flag
+    /// on every member, which is what `apply_flag_edit`'s group walk does.
+    #[test]
+    fn a_refused_linkset_clears_the_physics_flag_on_every_part() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 5\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let owner = Uuid::from_u128(0x61A0);
+        let watcher = Uuid::from_u128(0x61A1);
+        // The refused linkset: a hollow box root and a hollow box child four
+        // metres along X, four cells each and eight merged, both parts holding
+        // the Physics flag before the sync. `scene_prim` reads the group's
+        // physics from the root's flag and gives every member its `link_root`,
+        // so both parts are placed and both count.
+        let mut refused = hollow_group(0x61A2, owner, [124.0, 128.0, 40.0]);
+        refused.parts[0].flags |= 1; // PrimFlags.Physics
+        refused.parts[0].link_num = 1;
+        let mut child = hollow_group(0x61A3, owner, [124.0, 128.0, 40.0])
+            .parts
+            .remove(0);
+        child.link_num = 2;
+        child.offset = [4.0, 0.0, 0.0];
+        child.flags |= 1;
+        refused.parts.push(child);
+        // The control: a solid box, one hull, under the limit.
+        let mut kept = box_group(0x61A4, watcher, [132.0, 128.0, 40.0]);
+        kept.parts[0].flags |= 1;
+        let mut scene = object_scene(
+            vec![refused, kept],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let feed = open_stored_viewer(&mut scene, owner);
+        let other = open_stored_viewer(&mut scene, watcher);
+        let refused_root = root_of_uuid(&scene, 0x61A2);
+        let members = scene
+            .objects
+            .group_local_ids(refused_root)
+            .expect("the linkset");
+        assert_eq!(members.len(), 2, "the refused group is two parts");
+        assert_ne!(members[0], members[1], "a linkset's two parts");
+        // Both parts hold the flag before the sync, so the clear below has
+        // something to clear on each of them.
+        for member in &members {
+            assert_eq!(physics_flag(&scene, *member), 1, "part {member:x}");
+        }
+        sync_prim_bodies(&physics, &mut scene, true);
+        hand_to_physics(&physics, &mut scene);
+        // The recording's own detail string for two hollow boxes at 5.
+        assert_eq!(
+            agent_alert_texts(&feed),
+            ["Object was too complex to be made physical: (8 of 5 convex hulls)"]
+        );
+        assert!(agent_alert_texts(&other).is_empty());
+        // Every part of the refused group, not only its root.
+        for member in &members {
+            assert_eq!(
+                physics_flag(&scene, *member),
+                0,
+                "part {member:x} of the refused linkset is still physical"
+            );
+        }
+        let kept_root = root_of_uuid(&scene, 0x61A4);
+        assert_eq!(physics_flag(&scene, kept_root), 1);
+        // The re-sync in the same tick leaves every part a static body holding
+        // its pose, and the control a dynamic one that falls.
+        let mut held = Vec::new();
+        for member in &members {
+            let state = physics
+                .scene_prim_state(*member)
+                .unwrap()
+                .unwrap_or_else(|| panic!("part {member:x} has no body"));
+            assert_eq!(state.body_mass, 0.0, "part {member:x} is not static");
+            held.push(state.position);
+        }
+        let moved = physics.scene_prim_state(kept_root).unwrap().unwrap();
+        assert!(moved.body_mass > 0.0, "{moved:?}");
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        for (member, position) in members.iter().zip(&held) {
+            let after = physics.scene_prim_state(*member).unwrap().unwrap();
+            assert_eq!(
+                after.position, *position,
+                "part {member:x} moved: a static body holds its pose"
+            );
+        }
+        let fallen = physics.scene_prim_state(kept_root).unwrap().unwrap();
+        assert!(
+            fallen.position[2] < moved.position[2],
+            "the control did not fall: {fallen:?}"
+        );
+    }
+
     /// P3.61 (Q181), the review round's end-to-end regression: the
     /// region-load sync places every restored group's root in one batch, and
     /// the frame's carry-out has to run over all of them. 257 physical hollow
