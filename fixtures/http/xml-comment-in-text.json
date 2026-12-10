@@ -1,0 +1,10 @@
+{
+  "kind": "xml-parse",
+  "input": "<ServerResponse><a>x<!-- c -->y</a></ServerResponse>",
+  "parsed": {
+    "a": {
+      "t": "str",
+      "v": "xy"
+    }
+  }
+}

@@ -116,8 +116,8 @@ use uuid::Uuid;
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
     MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
-    RegionStart, admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script, run_script_says, run_snapshot_script,
+    RegionStart, admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow,
+    memory_host, memory_pair, run_script, run_script_says, run_snapshot_script,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceRun, run_conformance};
@@ -192,6 +192,25 @@ pub const DEBUG_CHANNEL: i32 = 2147483647;
 /// it must not wait on the caller or on the region frame: hand the note to
 /// a bounded queue and return.
 pub type RegionSink = Box<dyn FnMut(RegionNote) + Send>;
+
+/// One held script's saved thread, as [`ScriptThread::save_scripts`] writes
+/// it for a restart.
+///
+/// `state` is the engine's `serializeState` payload for the script's thread:
+/// the executor state only — sleep, memory limit, fault, the state registers
+/// and the thread blob. Host state (listens, the timer, the queue, the
+/// grants, the sensor repeat and the start parameter) is P4.27b and is not
+/// in it. The asset the payload restores onto is the item's own compiled
+/// bytecode, which the region reads again at the restart; the payload does
+/// not carry it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedScript {
+    /// The item id the session is held by.
+    pub item: Uuid,
+    /// The engine's saved-thread payload, at most
+    /// [`STATE_BYTES`](crate::STATE_BYTES) bytes.
+    pub state: Vec<u8>,
+}
 
 /// Permission-grant sessions the thread keeps (P4.12).
 ///
@@ -314,6 +333,24 @@ enum Command {
     RegionState {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
+    },
+    /// Save every held script's thread. The command runs on this thread's
+    /// command loop, which only runs between execute calls, so the save
+    /// waits behind any drive in flight and reads a resting script.
+    SaveAll {
+        reply: Sender<Result<Vec<SavedScript>, ScheduleError>>,
+    },
+    /// Restore one saved script as a held session, driven by the scheduler
+    /// from where its payload left it. `asset` is the script asset's UUID
+    /// the pin's kill shout carries, as the region start's is (Q336). The
+    /// body carries the source and the payload; the caller copies them only
+    /// after the queue admits it.
+    Restore {
+        item: Uuid,
+        asset: Uuid,
+        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        sink: RegionSink,
+        reply: Sender<Result<RegionStart, ScheduleError>>,
     },
     /// Run one LSL script with its snapshot globals written in. The source
     /// and the encoded globals arrive together, after the queue accepts them.
@@ -471,6 +508,13 @@ pub enum ScheduleError {
     Parked,
     /// The chunk is longer than the executor's byte cap.
     Chunk,
+    /// The restored asset or the saved state is longer than its byte cap.
+    Saved,
+    /// The restored payload's memory limit is above the engine default
+    /// ([`executor::DEFAULT_MEMORY_LIMIT`]): the engine applies the
+    /// payload's own limit, and the session is refused rather than hand one
+    /// script a heap past the default.
+    MemoryLimit,
     /// The clock step or the quanta is not a finite value the shim can run.
     Clock,
     /// The slice was still preempted when the resume cap stopped it.
@@ -500,6 +544,10 @@ impl fmt::Display for ScheduleError {
             Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Parked => f.write_str("script is not due"),
             Self::Chunk => f.write_str("script chunk is too long"),
+            Self::Saved => f.write_str("saved script state or asset is past its byte cap"),
+            Self::MemoryLimit => {
+                f.write_str("the saved state carries a memory limit above the engine default")
+            }
             Self::Clock => f.write_str("script clock is not finite"),
             Self::Resume => f.write_str("quanta resume did not finish"),
             Self::Engine(message) => f.write_str(message),
@@ -917,6 +965,8 @@ fn count(value: usize) -> u64 {
 fn from_exec(error: ExecError) -> ScheduleError {
     match error {
         ExecError::Chunk => ScheduleError::Chunk,
+        ExecError::Saved => ScheduleError::Saved,
+        ExecError::MemoryLimit => ScheduleError::MemoryLimit,
         ExecError::Clock => ScheduleError::Clock,
         ExecError::Resume => ScheduleError::Resume,
         ExecError::Backlog => ScheduleError::Backlog,
@@ -1679,6 +1729,74 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Save every held script's thread, the region stop's save half.
+    ///
+    /// The command runs on the script thread's command loop, and that loop
+    /// only runs between execute calls: a script still inside an execute
+    /// call waits until that call returns, because the save request sits in
+    /// the queue behind the drive in flight. The pin's shutdown waits for
+    /// its scheduler thread the same way before the final save
+    /// (`PhloxEngine.cs` `OnShutdown` → `SaveStateAtStop`); this is the
+    /// structural half of that wait, on the thread that owns the engine.
+    ///
+    /// Every held session's thread is written through the engine's
+    /// `serializeState`: sleep, memory limit, fault, the state registers and
+    /// the thread blob. Host state is P4.27b and is not in the payload.
+    /// Items come back sorted by id. Any script whose save the engine
+    /// refuses fails the whole save with its text: a partial save at region
+    /// stop is worse than none, and the caller can retry.
+    pub fn save_scripts(&self) -> Result<Vec<SavedScript>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::SaveAll { reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Restore one saved script as a held session the scheduler drives.
+    ///
+    /// `source` is the item's own LSL text, compiled the way the fresh start
+    /// compiles it, and `state` the payload [`Self::save_scripts`] saved for
+    /// it. `asset` is the script asset's UUID, `TaskInventoryItem.AssetID`;
+    /// the engine does not read it, but the pin's kill shout speaks
+    /// `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475), and a
+    /// restored script killed mid-handler shouts it the same way (Q336). The
+    /// engine's `restoreState` rebuilds the instance from the
+    /// payload: the registers come back as they were, a handler in flight
+    /// resumes where it stopped, a pending state change is still pending,
+    /// and a script asleep inside a handler parks on the sleep heap and
+    /// resumes inside that handler when its wake passes. The session takes
+    /// the item's place in the held set, so it counts against
+    /// [`REGION_HELD`] and a held item is refused. Both lengths are checked
+    /// before the bytes are copied, on `script.chunk-bytes` or
+    /// `script.state-bytes`. The compile is the fresh start's own, but the
+    /// routing a fresh start carries (Q294, D125) does not ride the restore:
+    /// a compile refusal here is an ordinary error rather than the
+    /// YEngine-only refusal, and the routing inputs are region-lifecycle data
+    /// P4.27c wires.
+    pub fn restore_script(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        state: &[u8],
+        sink: RegionSink,
+    ) -> Result<RegionStart, ScheduleError> {
+        admit_source_len(source.len()).map_err(from_exec)?;
+        admit_state_len(state.len()).map_err(from_exec)?;
+        let (reply, rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::Restore {
+            item,
+            asset,
+            body: body_rx,
+            sink,
+            reply,
+        })?;
+        body_tx
+            .send((source.to_vec(), state.to_vec()))
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
     /// Stop counting `id`. False when it was not counted.
     pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
         let (reply, rx) = mpsc::channel();
@@ -2190,6 +2308,108 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::SaveAll { reply } => {
+                note(&ran);
+                // The command loop only runs between execute calls, so every
+                // held script is resting here: a drive in flight returned
+                // before this command was taken up.
+                let mut items: Vec<Uuid> = started.keys().copied().collect();
+                items.sort();
+                let mut saved = Vec::with_capacity(items.len());
+                let mut buf = Vec::new();
+                let mut failure = None;
+                for item in items {
+                    let Some(held) = started.get_mut(&item) else {
+                        continue;
+                    };
+                    buf.clear();
+                    match executor::region_save(&held.session, &mut buf) {
+                        Ok(()) => saved.push(SavedScript {
+                            item,
+                            state: buf.clone(),
+                        }),
+                        Err(error) => {
+                            failure = Some(from_exec(error));
+                            break;
+                        }
+                    }
+                }
+                let _ = reply.send(match failure {
+                    Some(error) => Err(error),
+                    None => Ok(saved),
+                });
+            }
+            Command::Restore {
+                item,
+                asset,
+                body,
+                sink,
+                reply,
+            } => {
+                let result = match body.recv() {
+                    Ok((source, state)) => {
+                        if started.contains_key(&item) {
+                            Err(ScheduleError::Engine(
+                                "the item is already held on the script thread".to_owned(),
+                            ))
+                        } else if started.len() >= REGION_HELD {
+                            refuse(
+                                SCRIPT_REGION_HELD,
+                                Kind::Hard,
+                                count(REGION_HELD),
+                                count(started.len()).saturating_add(1),
+                                "script region",
+                            );
+                            Err(ScheduleError::Held)
+                        } else {
+                            let clock = RegionClock {
+                                sim_fps: account.region_fps(),
+                                time_dilation: account.region_time_dilation(),
+                            };
+                            match executor::region_restore(&source, &state, clock) {
+                                Ok((session, state)) => {
+                                    let held_id = next_held;
+                                    next_held = next_held.wrapping_add(1);
+                                    // The scheduler drives the restored
+                                    // session from where its payload left
+                                    // it: a sleep parks on the heap, work
+                                    // left goes on the run queue, and a
+                                    // finished script stays held.
+                                    schedule_held(
+                                        &mut region_host,
+                                        held_id,
+                                        false,
+                                        &state,
+                                        region_clock(epoch),
+                                    );
+                                    started.insert(
+                                        item,
+                                        RegionHeld {
+                                            session,
+                                            held_id,
+                                            paused: false,
+                                            asset,
+                                            sink,
+                                            state: state.clone(),
+                                        },
+                                    );
+                                    Ok(state)
+                                }
+                                Err(fault) => {
+                                    // A refused restore hands nothing on:
+                                    // the session never opened, and no drive
+                                    // ran, so there are no says. The engine's
+                                    // refusal text is the answer.
+                                    Err(from_exec(fault.error))
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => Err(ScheduleError::Closed),
+                };
+                note(&ran);
+                let _ = reply.send(result);
             }
             Command::Snapshot { body, reply } => {
                 let id = std::thread::current().id();

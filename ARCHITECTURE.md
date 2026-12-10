@@ -24,7 +24,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-robust`](crates/ferroan-robust/README.md) | The grid-services process | 1 | Serves the implemented services beside C# Robust |
 | [`ferroan-client`](crates/ferroan-client/README.md) | Region side of one LLUDP circuit, the seed capability and the event queue | 2 | In progress |
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
-| [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, parcels, estates and OAR loads | 2 | In progress; gate pending |
+| [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, parcels, estates, OAR loads and the routing that hands shape-only prim changes to the worker's in-place re-cook | 2 | In progress; gate pending |
 | [`ferroan-physics`](crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
 | [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua, YEngine state and the engine routing that refuses a script only YEngine can compile (the only crate that links SLua) | 4 | In progress; the `ossl` and `iw` tables route every declared name and the region frame installs the `[OSSL]` master switch (Q418), and the `ll`, `os`, `iw` and `bot` function bodies remain |
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
