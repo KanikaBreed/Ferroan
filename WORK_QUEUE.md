@@ -341,7 +341,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q34e | P1.11e: profiles service and its eighteen methods | READY after Q34d |
 | Q34f | P1.11f: `live compare profiles` and `--rust profiles` | READY after Q34b, Q34c and Q34e |
 | Q35 | P1.12: estates and Experiences over Robust | DONE (#552) |
-| Q36 | P1.13: login | READY after Q35 |
+| Q36 | P1.13: login | SPLIT into Q36a to Q36g |
+| Q36a | P1.13a: the login wire layer, the handlers and the failed replies | READY after Q24 |
+| Q36b | P1.13b: login service startup and admission | READY after Q24, Q25, Q26b, Q26d and Q29c |
+| Q36c | P1.13c: the inventory gate, presence login, home region and start locations | READY after Q26d, Q28d, Q29c, Q29d and Q29e |
+| Q36d | P1.13d: the avatar fetch, the agent launch and the circuit | READY after Q24, Q26b and Q27b1 |
+| Q36e | P1.13e: the reply's inventory, library, home, region, seed and DST sections | READY after Q28f |
+| Q36f | P1.13f: the reply's key sets, buddy list and both serializers | READY after Q28d and Q36e |
+| Q36g | P1.13g: `--rust login`, the folded reply compare and the bot logins | READY after Q36a, Q36b, Q36c, Q36d and Q36f |
 | Q37 | P1.14: hypergrid (split first) | READY after Q36 |
 | Q38 | P1.15: money server | READY after Q37 |
 | Q39 | P1.16: all-Rust Robust in the harness | READY after Q38 |
@@ -1424,6 +1431,16 @@ Q217 stays `READY after Q216` until the manager retargets it to the last part. P
 The `after` column now names real dependencies only. P1.5 to P1.12 depend on P1.1 (Q24, DONE), and P1.7 on P1.6, so the chain from Q28 to Q35 was order, not dependency, and the parts can run in parallel. Q30 stays after Q29. One order link is left outside this split: Q36 (P1.13) still reads after Q35, while P1.13 depends on P1.2 to P1.6 (Q25 to Q29, so the Q28 and Q29 parts), not on P1.12. Its line is the manager's to retarget. Q37 after Q36 is a real dependency (P1.14 depends on P1.13).
 
 Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; whether the Phase 5 plan rows P5.23c, P5.23g and P5.23h, which own region-side group chat (`GroupsMessagingModule.cs`) and which P1.10 now points at, get TASKS.md rows and queue ids (P1.10 and #73 close only after they do); what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's unquoted mixed-case column reads are matched or fixed (Q28c).
+
+### Q36 split (Q580)
+
+**10 December 2026.** Q36 (P1.13, login) is split into day-sized rows the way Q429 split Q28, Q29, Q33 and Q34: Q36a to Q36g (P1.13a to P1.13g), each part about a day, with its own acceptance and its Pin10 `7dbaf74dd6` files and lines on its TASKS.md row. The parts follow the login flow in the order the pin runs it — wire layer, startup and admission, inventory gate and destination, launch, the reply's content, the reply's wire form, then the live run — and the parts close the row together. Login has no store of its own; its database coverage is the services it calls.
+
+The `after` column names real dependencies only, which retargets the one order link the Q429 section left open: Q36 read "READY after Q35" while P1.13 depends on P1.2 to P1.6, not on P1.12. The parts name the services login calls — accounts (P1.1), authentication (P1.2), the GridUser and Presence services (P1.3b, P1.3d), the grid service's id, name and list lookups (P1.6c to P1.6e), the inventory service's reads and the library (P1.5d, P1.5f) and the avatar service (P1.4b1) — plus the two within-row chains (P1.13f after P1.13e; P1.13g after the flow parts). Q37 stays after the parent until the manager retargets it to the last part, as with Q217. The reply's buddy list follows the pin's null-or-configured `FriendsService` rule and the harness account's list is empty on both sides, so no P1.8 dependency is added: the row's dependencies stay P1.2 to P1.6.
+
+The Pin3 note is satisfied by the pin: the OnlineFlagIsStale fix (`5efede620f` on `dev-build`) is `8628c4762d` on `develop`, and `LLLoginService.cs`, `LLLoginResponse.cs`, `LLLoginServiceInConnector.cs`, `LLLoginHandlers.cs` and `AgentHandlers.cs` are unchanged from `40432e0f83` to Pin10. The only change in the launch area is `SimulationServiceConnector.cs` (the QueryAccess features parse, CloseAgent and CreateObject's AddSampleAge); P1.13d cites it at Pin10. The Q429 open question about folding Q28f into P1.13 is settled by the merge: the library stayed its own row (#556) and P1.13e consumes it.
+
+Open for the manager: whether Q37 is retargeted to Q36g when the parts land; the Q28f row still reads READY while #556 is on main, and the Q31 row still reads IN PROGRESS while #562 is on main — sync them if they are stale; and whether the standalone region-hosted login constructor (`LLLoginServiceInConnector` 48–61, the scene's simulation and library services) ever gets a row — the parts cover the grid-mode Robust path the harness runs.
 
 ## Found while working
 
