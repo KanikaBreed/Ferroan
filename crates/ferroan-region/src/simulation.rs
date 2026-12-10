@@ -6344,9 +6344,9 @@ mod tests {
         // 288 and `ChildAgentDataUpdate.cs` 207 at Pin10), so it accepts
         // `{"handle": 7}`. `agent_position_seeds` matches that through
         // `osd_string`; `child_seeds` reads `Value::as_str` and skips it. Which
-        // of the two the circuit unpack should answer is another row's, and
-        // `docs/found/Q585.md` records it among the divergences this item did
-        // not change.
+        // of the two the circuit unpack answers is another row's, and
+        // `docs/found/Q585.md` records it under "Divergences observed and not
+        // changed", with both lines of the pin, for that row to find from here.
         let mut numbers = Map::new();
         numbers.insert(
             "children_seeds".to_string(),
