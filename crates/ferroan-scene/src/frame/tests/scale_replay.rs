@@ -586,13 +586,22 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 /// (`SceneObjectPartInventory.cs` 557-558). The recording cannot carry this
 /// path — the oracle rezzes through the region's own entry — and the
 /// null-host test's local id resolves to no part, so this drives the frame's
-/// rez path on a linkset child whose scale is distinctive from the root's:
-/// the script reads the part's own scale and writes it, so an owner that
-/// resolved to the linkset root, to no part, or to nothing at all says a
-/// different line, and the frame's own reads after the run show the write
-/// landing on the child with the root untouched. The script says truncated
-/// integers — exact for these values — because this path proves the owner,
-/// not the recording's hex format.
+/// rez path on a linkset child whose scale is distinctive from the root's.
+///
+/// Each run drives one scene call, because the rez path keeps only the
+/// first chat as the run's say (`ChatSink::FirstSay`, executor.cpp 321, and
+/// the frame's `RezScript` answer carries that one say): the read run's
+/// single say is then unambiguously the read's answer. A run that said
+/// something else before its scene call would put the scale line past the
+/// first say and the compare below would fail on that other line instead of
+/// on the owner. The write run says only a marker — the runner refuses a run
+/// whose `state_entry` says nothing (`state_entry did not say`, executor.cpp
+/// 2995) — and its write is proven by the frame's own read, not by that say.
+/// An owner that resolved to the linkset root, to no part, or to nothing at
+/// all says a different line, and the frame's own reads after the runs show
+/// the write landing on the child with the root untouched. The script says
+/// truncated integers — exact for these values — because this path proves
+/// the owner, not the recording's hex format.
 #[test]
 fn a_rezzed_script_answers_its_own_part() {
     let live = Uuid::from_u128(SCALE_ROOT_UUID);
@@ -608,7 +617,7 @@ fn a_rezzed_script_answers_its_own_part() {
     // LSL reads no meaning in the layout, so the continuation's own
     // whitespace-skip is the script's shape. The cast style is the
     // recording script's own: a cast wraps a parenthesized expression.
-    let source = b"default\n\
+    let read_source = b"default\n\
         {\n\
             state_entry()\n\
             {\n\
@@ -617,7 +626,19 @@ fn a_rezzed_script_answers_its_own_part() {
                 integer iy = (integer)(s.y);\n\
                 integer iz = (integer)(s.z);\n\
                 llSay(0, \"read \" + (string)(ix) + \" \" + (string)(iy) + \" \" + (string)(iz));\n\
+            }\n\
+        }\n";
+    // The write run still has to say: the rez path's default-script runner
+    // refuses a run whose `state_entry` says nothing (`state_entry did not
+    // say`, executor.cpp 2995), so the marker keeps the run admissible. Its
+    // write is not proven by that say — the frame's own read after the run
+    // is — so the marker's content carries nothing to compare.
+    let write_source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
                 llSetScale(<9.0, 8.0, 7.0>);\n\
+                llSay(0, \"wrote\");\n\
             }\n\
         }\n";
     let routing = RezRouting {
@@ -625,20 +646,31 @@ fn a_rezzed_script_answers_its_own_part() {
         flags: 0,
         layout: shipped_layout(),
     };
+    // The read run: one scene call, and its only say is the read's answer.
     let answer = frame
-        .rez_script(7, source, true, routing)
+        .rez_script(7, read_source, true, routing.clone())
         .unwrap()
         .blocking_wait()
         .unwrap();
     let say = match answer {
         Ok(say) => say,
-        Err(error) => panic!("the rez did not run: {error:?}"),
+        Err(error) => panic!("the read rez did not run: {error:?}"),
     };
     assert_eq!(say.channel, 0, "the script did not say on channel 0");
     assert_eq!(
         &say.message, b"read 1 2 0",
         "the rezzed script did not read the child's own scale (the root would say <2,0,1> and a gone host <1,1,1>)"
     );
+    // The write run: one scene call, and its say is only the marker above.
+    match frame
+        .rez_script(8, write_source, true, routing)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+    {
+        Ok(_) => {}
+        Err(error) => panic!("the write rez did not run: {error:?}"),
+    }
     assert!(
         same_scale(read_scale(&frame, child), [9.0, 8.0, 7.0]),
         "the child's write did not land on the child"
