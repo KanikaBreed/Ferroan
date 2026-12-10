@@ -42,3 +42,4 @@ pub mod staff;
 pub mod status;
 pub mod take_drive;
 pub mod viewer_bakes;
+pub mod xmlrpc;

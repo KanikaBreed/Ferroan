@@ -706,6 +706,26 @@ impl ScriptHttp {
         Some(allowed_answers(&self.filter, &answers, parts.port))
     }
 
+    /// The `SendRemoteData` gate (XMLRPCModule.cs 385-389) over every absolute
+    /// URI: `Uri.TryCreate(dest, UriKind.Absolute)` accepts any scheme, and
+    /// `CheckAllowed` (OutboundUrlFilter.cs 432-463) then resolves `url.Host`
+    /// and judges `url.Port` whatever they are, so `ftp://127.0.0.1/x` is
+    /// refused like an http one. `None` answers the text `parse_absolute_url`
+    /// does not judge, which the pin does not filter at this gate, and
+    /// `Some(true)` is the lookup failure `CheckAllowed`'s catch allows. The
+    /// http and https path is [`ScriptHttp::check_allowed`] with the scheme
+    /// restriction lifted: the same authority parse and the same check.
+    pub fn check_allowed_absolute(&mut self, url: &str, dns: &Dns) -> Option<bool> {
+        let parts = parse_absolute_url(url)?;
+        let now = self.now_seconds.saturating_mul(TICKS_PER_SECOND);
+        self.filter.refresh(now, dns);
+        let answers = match dns.lookup(&parts.host) {
+            Ok(answers) => answers,
+            Err(()) => return Some(true),
+        };
+        Some(allowed_answers(&self.filter, &answers, parts.port))
+    }
+
     pub fn connect(
         &mut self,
         url: &str,
@@ -1376,6 +1396,7 @@ fn parse_http_url(input: &str) -> Option<UrlParts> {
     if scheme != "http" && scheme != "https" || rest.is_empty() {
         return None;
     }
+    let default_port = if scheme == "https" { 443 } else { 80 };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let mut authority = &rest[..end];
     let tail = &rest[end..];
@@ -1391,9 +1412,91 @@ fn parse_http_url(input: &str) -> Option<UrlParts> {
         return None;
     }
     let (host, port) = if authority.starts_with('[') {
-        split_ipv6(authority, &scheme)?
+        split_ipv6(authority, default_port)?
     } else {
-        split_host_port(authority, &scheme)?
+        split_host_port(authority, default_port)?
+    };
+    let host = canonical_host(&host)?;
+    let mut parts = UrlParts {
+        scheme,
+        userinfo,
+        host,
+        port,
+        path: normalize_tail(tail),
+        absolute: String::new(),
+    };
+    parts.absolute = absolute_of(&parts);
+    Some(parts)
+}
+
+/// The port `Uri.Port` answers when the authority carries none, for the
+/// schemes the outbound gate can meet. `http` and `https` are the ports
+/// [`parse_http_url`] already answers; `ftp` is the registered default the
+/// `send-ftp-exception-port` oracle case measures at the pin. A scheme with
+/// no registered default answers -1 in the pin's `Uri`, which matches no
+/// endpoint and no host exception; 0 matches none either unless a config
+/// posts a `:0` entry. That reading is Ferroan's and is recorded in
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
+fn default_port(scheme: &str) -> u16 {
+    match scheme {
+        "http" => 80,
+        "https" => 443,
+        "ftp" => 21,
+        _ => 0,
+    }
+}
+
+/// RFC 3986's scheme: an alpha first character, then alphanumerics and `+`,
+/// `-` and `.`. [`parse_http_url`] answers the narrower all-alpha rule its
+/// two schemes need; the gate over every absolute URI takes the wider one.
+fn is_uri_scheme(scheme: &str) -> bool {
+    let mut characters = scheme.chars();
+    matches!(characters.next(), Some(first) if first.is_ascii_alphabetic())
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')
+        })
+}
+
+/// `Uri.TryCreate(input, UriKind.Absolute)` over every scheme that carries an
+/// authority, with the same authority rules [`parse_http_url`] models: the
+/// scheme is [`is_uri_scheme`]'s, the authority ends at `/`, `?` or `#`,
+/// carries no `\` and at most one `@`, the host is [`canonical_host`]'s, and
+/// the port is the authority's explicit one or [`default_port`] for the
+/// scheme. `None` is the text this parse does not judge: an opaque form such
+/// as `mailto:x@y`, which `Uri.TryCreate` accepts but carries no authority
+/// for the host check to resolve, or a malformed authority. The pin's gate
+/// runs `CheckAllowed` on an opaque form too, and its answer there hangs on
+/// what `Uri.Host` is for the scheme and on the DNS lookup that follows — a
+/// lookup that fails is `CheckAllowed`'s catch allowing it, the same the gate
+/// here takes by not judging. That reading is Ferroan's and is recorded in
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
+fn parse_absolute_url(input: &str) -> Option<UrlParts> {
+    // `new Uri` trims, as in `parse_http_url`.
+    let input = input.trim();
+    let (scheme, rest) = input.split_once("://")?;
+    if !is_uri_scheme(scheme) || rest.is_empty() {
+        return None;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    let default = default_port(&scheme);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let mut authority = &rest[..end];
+    let tail = &rest[end..];
+    if authority.contains('\\') || authority.matches('@').count() > 1 {
+        return None;
+    }
+    let mut userinfo = String::new();
+    if let Some(index) = authority.rfind('@') {
+        userinfo = authority[..index].to_owned();
+        authority = &authority[index + 1..];
+    }
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        split_ipv6(authority, default)?
+    } else {
+        split_host_port(authority, default)?
     };
     let host = canonical_host(&host)?;
     let mut parts = UrlParts {
@@ -1434,14 +1537,13 @@ fn is_dns_host(host: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn split_ipv6(authority: &str, scheme: &str) -> Option<(String, u16)> {
+fn split_ipv6(authority: &str, default_port: u16) -> Option<(String, u16)> {
     let close = authority.find(']')?;
     if close == 0 {
         return None;
     }
     let host = authority[..=close].to_owned();
     let rest = &authority[close + 1..];
-    let default_port = if scheme == "https" { 443 } else { 80 };
     if rest.is_empty() {
         return Some((host, default_port));
     }
@@ -1470,15 +1572,14 @@ fn normalize_tail(tail: &str) -> String {
     }
 }
 
-fn split_host_port(authority: &str, scheme: &str) -> Option<(String, u16)> {
+fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
     if let Some((host, port_text)) = authority.rsplit_once(':') {
         if host.is_empty() || host.contains(':') {
             return None;
         }
         // `http://8.8.8.8:/` is the default port. `Uri.AbsoluteUri` omits it.
         if port_text.is_empty() {
-            let port = if scheme == "https" { 443 } else { 80 };
-            return Some((host.to_owned(), port));
+            return Some((host.to_owned(), default_port));
         }
         if !port_text.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -1489,8 +1590,7 @@ fn split_host_port(authority: &str, scheme: &str) -> Option<(String, u16)> {
         }
         return Some((host.to_owned(), port as u16));
     }
-    let port = if scheme == "https" { 443 } else { 80 };
-    Some((authority.to_owned(), port))
+    Some((authority.to_owned(), default_port))
 }
 
 fn absolute_of(parts: &UrlParts) -> String {
