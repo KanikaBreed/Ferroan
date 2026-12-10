@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ferroan_region::xmlrpc::{
     BODY_BYTE_CAP, Bound, CHANNEL_CAP, FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT,
@@ -541,7 +541,7 @@ fn the_channel_map_matches_the_pin() {
 
 /// Open a channel, post `body` and answer it from a pump thread the way a
 /// region's script engine does: drain `next_completed_request` under the lock
-/// and reply. Returns the handler's outcome and the request the pump drained.
+/// and reply. Returns the handler's outcome and the request the wait drained.
 fn post_and_answer(
     body: &str,
     sdata: &str,
@@ -555,54 +555,48 @@ fn post_and_answer(
     let call = parse_call(body.as_bytes()).unwrap();
     let sdata = sdata.to_owned();
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    let pump = {
-        let module = std::sync::Arc::clone(&module);
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline {
-                let Some(request) = module.next_completed_request() else {
-                    std::thread::sleep(Duration::from_millis(1));
-                    continue;
-                };
-                let message = if by_message_id {
-                    request.message.to_string()
-                } else {
-                    Uuid::nil().to_string()
-                };
-                let matched = module
-                    .remote_data_reply(&request.channel.to_string(), &message, &sdata, idata)
-                    .unwrap();
-                let _ = tx.send((request, matched));
-                return;
-            }
-            panic!("the pump never saw the queued request");
-        })
-    };
-
+    // The reply is driven from inside the `wait` closure rather than from a pump
+    // thread. `handle_request` builds the queue cell under `state()` and releases
+    // it before the wait loop, so the closure holds no lock the drain or the
+    // reply needs, and `next_completed_request` and `remote_data_reply` both take
+    // `&self`. That removes the race the thread introduced: the closure polls once
+    // a millisecond, so the handler gave up after about thirty milliseconds of
+    // real time, and on a loaded host the pump could be scheduled later than that
+    // and the handler would answer `Script timeout` instead of the reply. Answering
+    // from the closure makes the count exactly one poll every time.
     let mut polls = 0_usize;
+    let mut answered: Option<(RpcRequest, ReplyMatch)> = None;
     let outcome = module
-        // One millisecond per poll rather than the pin's 300: the poll count is
-        // what the assertions read, and sleeping the real interval costs nine
-        // seconds in the tests that time out.
         .handle_request(&call, &mut |_| {
             polls += 1;
-            std::thread::sleep(Duration::from_millis(1));
+            if answered.is_some() {
+                return;
+            }
+            let Some(request) = module.next_completed_request() else {
+                return;
+            };
+            let message = if by_message_id {
+                request.message.to_string()
+            } else {
+                Uuid::nil().to_string()
+            };
+            let matched = module
+                .remote_data_reply(&request.channel.to_string(), &message, &sdata, idata)
+                .unwrap();
+            answered = Some((request, matched));
         })
         .unwrap();
-    // The loop tests the processed flag before it sleeps, so an answered
-    // request stops within a poll or two. A loop that only counts time polls
-    // the full thirty and still answers, which is why the count is asserted and
-    // not just the outcome. The bound is the full count rather than a tight one
-    // so a loaded machine cannot make this fail.
-    assert!(
-        polls < 30,
-        "the answered request polled {polls} times; the wait loop must stop when the flag is set"
+    // The loop tests the processed flag before it sleeps, so answering on the
+    // first poll ends it there. A loop that ignored the flag polls the full thirty
+    // and still answers, which is why the count is asserted and not only the
+    // outcome; the count is exact rather than a bound because nothing is racing it
+    // now, and an expectation loose enough to survive a loaded machine is also
+    // loose enough to survive a loop that never stops.
+    assert_eq!(
+        polls, 1,
+        "the answered request must stop at the poll that set the flag"
     );
-    let (drained, matched) = rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the pump delivered the request");
-    pump.join().unwrap();
+    let (drained, matched) = answered.expect("the wait closure answered the request");
     (outcome, drained, matched)
 }
 
