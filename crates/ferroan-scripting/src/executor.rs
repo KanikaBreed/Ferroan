@@ -35,10 +35,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE,
-    SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
-    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
-    drop_bound, hit, refuse,
+    SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY,
+    SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS,
+    SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
+    SCRIPT_START_SAYS, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -2302,11 +2302,25 @@ struct FerroanRegion {
 }
 
 // ---------------------------------------------------------------------------
-// The JSON getters of P4.F2.6 (Q360). The logic is Rust, in the `json`
-// module; the shim in executor.cpp marshals the Lua values and calls the
-// entries below. The ids, the kind and tag codes and the status codes match
-// the `FERROAN_JSON_*` constants in that file, and the three structs mirror
-// the C structs there field for field.
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361). The logic is Rust,
+// in the `json` module; the shim in executor.cpp marshals the Lua values and
+// calls the entries below. The ids, the kind and tag codes and the status
+// codes match the `FERROAN_JSON_*` constants in that file, and the structs
+// mirror the C structs there field for field.
+//
+// The getters stop a script on text the runtime cannot transcode; the setters
+// never throw — the pin's bare catch (LSLSystemAPI.cs 17904, 18166) answers
+// the same text with `JSON_INVALID` — and they bound every text argument at
+// [`crate::json::JSON_BUDGET`] before the boundary copies it, the same budget
+// the document parse uses (docs/LIMITS.md, `script.json-bytes`).
+//
+// The entries below also charge the specifier and value lists themselves:
+// every element is charged its block and the text it carries against the same
+// budget ([`crate::json::JSON_ENTRY_BYTES`], [`json_entries_charge`]), and a
+// list past it is refused before the boundary copies it — a getter stops the
+// script, the setters answer `JSON_INVALID`. The shim's marshalling runs the
+// same arithmetic through [`ferroan_json_entries_ok`] before it resizes, so
+// the refusal leaves its readout at the layer that would allocate too.
 // ---------------------------------------------------------------------------
 
 /// The function ids, matching `FERROAN_JSON_GET_*` in executor.cpp.
@@ -2314,8 +2328,14 @@ const JSON_GET_VALUE: c_int = 0;
 const JSON_GET_VALUE_TYPE: c_int = 1;
 
 /// The specifier kinds the shim reports, matching `FERROAN_JSON_SPEC_*`.
+/// Kind 2 (`FERROAN_JSON_SPEC_OTHER`, every element the shim cannot name — a
+/// list, a null, an error) is the `_` arm of both mappings, so no Rust
+/// constant names it.
 const JSON_SPEC_INT: c_int = 0;
 const JSON_SPEC_STR: c_int = 1;
+const JSON_SPEC_FLOAT: c_int = 3;
+const JSON_SPEC_VECTOR: c_int = 4;
+const JSON_SPEC_QUATERNION: c_int = 5;
 
 /// The statuses the entries below return, matching `FERROAN_JSON_OK_*`.
 const JSON_OK_STR: c_int = 0;
@@ -2329,12 +2349,18 @@ const JSON_ELEMENT_FLOAT: c_int = 1;
 const JSON_ELEMENT_STR: c_int = 2;
 
 /// One specifier element, mirroring `FerroanJsonSpecifier` in executor.cpp.
-/// A `JSON_SPEC_STR` element's `str_ptr` and `str_len` name the bytes the
-/// shim read off the Lua stack; they are valid for the call.
+/// `int_value` carries a `JSON_SPEC_INT` element, `float_bits` the f32 bits
+/// of a `JSON_SPEC_FLOAT` element, `components` a `JSON_SPEC_VECTOR`
+/// element's three components or a `JSON_SPEC_QUATERNION` element's four, and
+/// a `JSON_SPEC_STR` element's `str_ptr` and `str_len` name the bytes the shim
+/// read off the Lua stack or the engine's cast rendered for a key; they are
+/// valid for the call.
 #[repr(C)]
 pub struct FerroanJsonSpecifier {
     pub kind: c_int,
     pub int_value: c_int,
+    pub float_bits: u32,
+    pub components: [f32; 4],
     pub str_ptr: *const u8,
     pub str_len: usize,
 }
@@ -2362,6 +2388,34 @@ pub struct FerroanJsonList {
     pub strings: *const u8,
     pub strings_len: usize,
     pub strings_cap: usize,
+}
+
+/// The value kinds an `llList2Json` element carries, matching
+/// `FERROAN_JSON_LIST_*` in executor.cpp.
+const JSON_LIST_INT: c_int = 0;
+const JSON_LIST_FLOAT: c_int = 1;
+const JSON_LIST_STR: c_int = 2;
+const JSON_LIST_RENDERED: c_int = 3;
+const JSON_LIST_VECTOR: c_int = 4;
+const JSON_LIST_QUATERNION: c_int = 5;
+const JSON_LIST_NULL: c_int = 6;
+
+/// One `llList2Json` value element, mirroring `FerroanJsonListValue` in
+/// executor.cpp. `int_value` carries a `JSON_LIST_INT` element,
+/// `float_value` a `JSON_LIST_FLOAT` element, `components` a
+/// `JSON_LIST_VECTOR` element (its first three) or a
+/// `JSON_LIST_QUATERNION` element (all four), and a `JSON_LIST_STR` or
+/// `JSON_LIST_RENDERED` element's `str_ptr` and `str_len` name the bytes the
+/// shim read off the Lua stack or the engine's cast rendered for a key, a
+/// list or an error; they are valid for the call.
+#[repr(C)]
+pub struct FerroanJsonListValue {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub str_ptr: *const u8,
+    pub str_len: usize,
 }
 
 fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
@@ -2434,7 +2488,26 @@ pub unsafe extern "C" fn ferroan_json_get(
         write_json_err(err, err_cap, "json call without specifier blocks");
         return JSON_INTERNAL;
     }
+    // The entries charge bounds the list before the boundary copies it
+    // (docs/LIMITS.md, `script.json-bytes`): every element is charged its
+    // block and the text it carries, and a list past the budget stops the
+    // script with the refusal's text, as a document past the budget fails
+    // its parse.
+    let entries = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut text_charge: u64 = 0;
+    if json_entries_charge(entries, text_charge).is_none() {
+        write_json_err(err, err_cap, "the specifier list is past the budget");
+        return JSON_THROW;
+    }
     let json = json_bytes(json, json_len);
+    // The document is bounded before the transcode copies it, as the
+    // setter's is: the copy repairs the engine's surrogate bytes and
+    // allocates the whole document, and a refusal here answers the same
+    // JSON_INVALID the parse-level bound answers, with the readout ahead
+    // of the copy (docs/LIMITS.md, `script.json-bytes`).
+    if json_bound_len(json).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
     // FIX 4: the boundary decodes the raw UTF-16 the engine's string
     // conversions can hold before the getters see the text. An unpaired unit
     // stops the script with the runtime's exact message.
@@ -2456,6 +2529,12 @@ pub unsafe extern "C" fn ferroan_json_get(
         let spec = unsafe { &*specs.add(index) };
         if spec.kind == JSON_SPEC_STR {
             let bytes = json_bytes(spec.str_ptr, spec.str_len);
+            text_charge =
+                text_charge.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            if json_entries_charge(entries, text_charge).is_none() {
+                write_json_err(err, err_cap, "the specifier list is past the budget");
+                return JSON_THROW;
+            }
             keys.push(
                 crate::json::transcode(bytes)
                     .ok()
@@ -2475,9 +2554,14 @@ pub unsafe extern "C" fn ferroan_json_get(
                 Some(key) => specifiers.push(crate::json::Specifier::Key(key)),
                 None => specifiers.push(crate::json::Specifier::Other),
             },
-            // A float, a key, a vector, a rotation, a list, a null or an
-            // error: the pin's `seg is int` and `seg is string` arms both
-            // miss, and the find fails (17808-17818).
+            // A float, a vector, a rotation, and every element the shim
+            // cannot name — a list, a null, an error: the pin's `seg is int`
+            // and `seg is string` arms both miss, and the find fails
+            // (17808-17818). A key never lands here: the pin's lists hold
+            // keys as strings (16127-16129), so the shim renders the key's
+            // cast text as `JSON_SPEC_STR` above, and the pin's string arm
+            // reads it as that text. The setter reads a float's, a vector's
+            // and a rotation's own kind; the getter keeps Q360's `Other`.
             _ => specifiers.push(crate::json::Specifier::Other),
         }
     }
@@ -2530,6 +2614,18 @@ pub unsafe extern "C" fn ferroan_json_2_list(
         return JSON_INTERNAL;
     }
     let json = json_bytes(json, json_len);
+    // The document is bounded at the parse, not before this copy, and
+    // deliberately: `llJson2List`'s answer for a document past the budget
+    // is a one-item list of the source (docs/LIMITS.md,
+    // `script.json-bytes`), so the source crosses the boundary as the
+    // contract's answer whatever bound fires, and a refusal here would
+    // answer differently. A bound ahead of this copy would not bound the
+    // allocation either, because the answer *is* the document: this entry
+    // copies it into the element's string and into the strings block below
+    // and the shim copies it into the Lua string, while `transcode`
+    // allocates nothing for a valid-UTF-8 document, which passes through
+    // borrowed. The parse bound reports the crossing before any element is
+    // built.
     let text = match crate::json::transcode(json) {
         Ok(text) => text,
         Err(error) => {
@@ -2653,6 +2749,404 @@ pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
             list.strings_cap,
         ));
     }
+}
+
+/// Write a string result as the heap block the shim frees with
+/// [`ferroan_json_free_string`] after its push copied the bytes.
+fn write_json_out(
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    value: String,
+) -> c_int {
+    let mut block = std::mem::ManuallyDrop::new(value.into_bytes());
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return, and frees the block with `ferroan_json_free_string`
+    // using the length and capacity this writes.
+    unsafe {
+        *out = block.as_mut_ptr();
+        *out_len = block.len();
+        *out_cap = block.capacity();
+    }
+    JSON_OK_STR
+}
+
+/// The [`crate::json::JSON_INVALID`] result. The setters answer the texts the
+/// boundary refuses with it, never with a throw.
+fn write_json_invalid(out: *mut *mut u8, out_len: *mut usize, out_cap: *mut usize) -> c_int {
+    write_json_out(out, out_len, out_cap, crate::json::JSON_INVALID.to_owned())
+}
+
+/// The entries charge check the shim's marshalling runs before it allocates
+/// (docs/LIMITS.md, `script.json-bytes`): `1` when `entries` elements carrying
+/// `text` bytes of texts between them stay inside [`crate::json::JSON_BUDGET`],
+/// `0` when they do not — the `script.json-bytes` refusal is reported before
+/// the `0` comes back, so the readout exists at the marshalling site as well
+/// as at the entries below.
+///
+/// # Safety
+///
+/// Pure arithmetic and a diagnostic report: no pointer is named, nothing is
+/// kept. The shim calls it on the script thread; the diag counters are locked
+/// inside.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_entries_ok(entries: u64, text: u64) -> c_int {
+    i32::from(json_entries_charge(entries, text).is_some())
+}
+
+/// Writes the [`crate::json::JSON_INVALID`] result block the setters answer a
+/// list the shim's marshalling refused before the entry ran with (docs/LIMITS.md,
+/// `script.json-bytes`). The block is a heap block the caller frees with
+/// [`ferroan_json_free_string`] after its push copied the bytes, as always.
+///
+/// # Safety
+///
+/// `out`, `out_len` and `out_cap` are writable, and the caller frees the
+/// written block exactly once with [`ferroan_json_free_string`] using the
+/// length and capacity written here. A null slot writes nothing and answers
+/// [`JSON_INTERNAL`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_invalid(
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        return JSON_INTERNAL;
+    }
+    write_json_invalid(out, out_len, out_cap)
+}
+
+/// Refuse a script-supplied text longer than [`crate::json::JSON_BUDGET`]
+/// before the boundary copies it — the same budget the document parse uses,
+/// and the same `script.json-bytes` readout (docs/LIMITS.md). `Some` when the
+/// length is inside the budget.
+fn json_bound_len(bytes: &[u8]) -> Option<u64> {
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if len > crate::json::JSON_BUDGET {
+        refuse(
+            SCRIPT_JSON_BYTES,
+            Kind::Hard,
+            crate::json::JSON_BUDGET,
+            len,
+            "script.json",
+        );
+        None
+    } else {
+        Some(len)
+    }
+}
+
+/// The charge `entries` boundary elements carry with `text` bytes of their
+/// texts between them — [`crate::json::JSON_ENTRY_BYTES`] per element plus the
+/// text — and whether it stays inside [`crate::json::JSON_BUDGET`]. Past the
+/// budget the `script.json-bytes` refusal is reported here and the result is
+/// `None`, so every caller refuses before it copies the list (docs/LIMITS.md).
+/// The shim's marshalling runs the same arithmetic through
+/// [`ferroan_json_entries_ok`].
+fn json_entries_charge(entries: u64, text: u64) -> Option<u64> {
+    let charge = entries
+        .saturating_mul(crate::json::JSON_ENTRY_BYTES)
+        .saturating_add(text);
+    if charge > crate::json::JSON_BUDGET {
+        refuse(
+            SCRIPT_JSON_BYTES,
+            Kind::Hard,
+            crate::json::JSON_BUDGET,
+            charge,
+            "script.json",
+        );
+        None
+    } else {
+        Some(charge)
+    }
+}
+
+/// `llJsonSetValue`: running [`crate::json::json_set_value`]. The result is a
+/// string block the shim frees with [`ferroan_json_free_string`] after its
+/// push copied the bytes. The setter never throws: a document the boundary
+/// cannot transcode, a value past the budget or one the boundary cannot
+/// transcode, and a specifier key that will not carry are all
+/// [`crate::json::JSON_INVALID`], the answers the pin's bare catch (17904)
+/// gives. A status other than [`JSON_OK_STR`] is an internal error carrying
+/// its text in `err`.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `specs` names `spec_count`
+/// specifier blocks the shim built for the call, each filled per the struct's
+/// contract; a `JSON_SPEC_STR` block's bytes are valid for the call.
+/// `has_value` is 0 or 1; when it is 1, `value` names `value_len` bytes with
+/// the same null rule. `out`, `out_len` and `out_cap` are writable, and `err`
+/// names `err_cap` writable bytes. None of the pointers are kept past the
+/// call except the block written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_set(
+    json: *const u8,
+    json_len: usize,
+    specs: *const FerroanJsonSpecifier,
+    spec_count: c_int,
+    has_value: c_int,
+    value: *const u8,
+    value_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if spec_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative specifier count");
+        return JSON_INTERNAL;
+    }
+    if has_value != 0 && has_value != 1 {
+        write_json_err(err, err_cap, "json call with a malformed value flag");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
+    if specs.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without specifier blocks");
+        return JSON_INTERNAL;
+    }
+    // The entries charge bounds the list before the boundary copies it
+    // (docs/LIMITS.md, `script.json-bytes`): every element is charged its
+    // block and the text it carries, and a list past the budget answers
+    // JSON_INVALID with the refusal reported, as a value past the budget does.
+    let entries = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut text_charge: u64 = 0;
+    if json_entries_charge(entries, text_charge).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    let json = json_bytes(json, json_len);
+    let value = json_bytes(value, value_len);
+    // The document is bounded before the transcode copies it, as the value
+    // below is: the copy repairs the engine's surrogate bytes and allocates
+    // the whole document, so a refusal here answers the same JSON_INVALID
+    // the parse-level bound answers, with the readout ahead of the copy
+    // (docs/LIMITS.md, `script.json-bytes`).
+    if json_bound_len(json).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    // A document the runtime cannot transcode is JSON_INVALID here, where a
+    // getter stops the script: the pin's Parse throws the runtime's
+    // ArgumentException on a raw document and the bare catch (17904) answers
+    // JSON_INVALID (probe F).
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(_) => return write_json_invalid(out, out_len, out_cap),
+    };
+    // The specifier keys are bounded and transcoded before they are copied.
+    // A key past the budget or one the runtime cannot transcode becomes
+    // `Other`, which fails the set where the pin would have keyed the member
+    // with its rendering (a documented divergence, docs/found/Q361.md). A
+    // vector's and a rotation's member name is not script text: the Rust side
+    // writes it from the four components the shim copied, so its length is
+    // the component formatter's and needs no bound of its own.
+    let mut keys: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `specs` names `spec_count` blocks and `index` is below it.
+        let spec = unsafe { &*specs.add(index) };
+        if spec.kind == JSON_SPEC_STR {
+            let bytes = json_bytes(spec.str_ptr, spec.str_len);
+            match json_bound_len(bytes) {
+                None => keys.push(None),
+                Some(len) => {
+                    text_charge = text_charge.saturating_add(len);
+                    if json_entries_charge(entries, text_charge).is_none() {
+                        return write_json_invalid(out, out_len, out_cap);
+                    }
+                    keys.push(
+                        crate::json::transcode(bytes)
+                            .ok()
+                            .map(|text| text.into_owned()),
+                    );
+                }
+            }
+        } else {
+            keys.push(None);
+        }
+    }
+    let mut specifiers: Vec<crate::json::SetSpecifier<'_>> = Vec::with_capacity(count);
+    for (index, key) in keys.iter().enumerate() {
+        // SAFETY: the same `spec_count` blocks, read again.
+        let spec = unsafe { &*specs.add(index) };
+        match spec.kind {
+            JSON_SPEC_INT => specifiers.push(crate::json::SetSpecifier::Index(spec.int_value)),
+            JSON_SPEC_FLOAT => specifiers.push(crate::json::SetSpecifier::Float(f32::from_bits(
+                spec.float_bits,
+            ))),
+            JSON_SPEC_VECTOR => specifiers.push(crate::json::SetSpecifier::Vector([
+                spec.components[0],
+                spec.components[1],
+                spec.components[2],
+            ])),
+            JSON_SPEC_QUATERNION => {
+                specifiers.push(crate::json::SetSpecifier::Quaternion(spec.components))
+            }
+            JSON_SPEC_STR => match key {
+                Some(key) => specifiers.push(crate::json::SetSpecifier::Key(key)),
+                None => specifiers.push(crate::json::SetSpecifier::Other),
+            },
+            // A key, a list or an error: the pin would render it as text
+            // (17924, 17962); this port has no rendering for it and the set
+            // fails. A vector and a rotation are not here — the shim hands
+            // their components across and [`crate::json`] writes the text the
+            // pin's `Vector3.ToString()` and `Quaternion.ToString()` do.
+            _ => specifiers.push(crate::json::SetSpecifier::Other),
+        }
+    }
+    // The value is bounded and transcoded before the setter copies it. The
+    // pin embeds a lone unit in the value and returns it; this port refuses
+    // (a documented divergence, docs/found/Q361.md), and a value past the
+    // budget reports the refusal.
+    let value_text = if has_value == 0 {
+        None
+    } else if json_bound_len(value).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    } else {
+        match crate::json::transcode(value) {
+            Ok(text) => Some(text),
+            Err(_) => return write_json_invalid(out, out_len, out_cap),
+        }
+    };
+    let result = crate::json::json_set_value(&text, &specifiers, value_text.as_deref());
+    write_json_out(out, out_len, out_cap, result)
+}
+
+/// `llList2Json`: running [`crate::json::list_2_json`]. The result is a
+/// string block the shim frees with [`ferroan_json_free_string`] after its
+/// push copied the bytes. This entry never throws: a nil list, a type the
+/// boundary cannot carry, and a text element that will not carry are all
+/// [`crate::json::JSON_INVALID`], the answers the pin's bare catch (18166)
+/// gives. A status other than [`JSON_OK_STR`] is an internal error carrying
+/// its text in `err`.
+///
+/// # Safety
+///
+/// `kind` names `kind_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `has_list` is 0 or 1; when it
+/// is 1, `values` names `value_count` value blocks the shim built for the
+/// call, each filled per the struct's contract; a `JSON_LIST_STR` or
+/// `JSON_LIST_RENDERED` block's bytes are valid for the call. `out`,
+/// `out_len` and `out_cap` are writable, and `err` names `err_cap` writable
+/// bytes. None of the pointers are kept past the call except the block
+/// written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_list2json(
+    kind: *const u8,
+    kind_len: usize,
+    values: *const FerroanJsonListValue,
+    value_count: c_int,
+    has_list: c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if value_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative value count");
+        return JSON_INTERNAL;
+    }
+    if has_list != 0 && has_list != 1 {
+        write_json_err(err, err_cap, "json call with a malformed list flag");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(value_count).unwrap_or(usize::MAX);
+    if values.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without value blocks");
+        return JSON_INTERNAL;
+    }
+    if has_list == 0 {
+        // The pin's null list (18135).
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    // The entries charge bounds the list before the boundary copies it
+    // (docs/LIMITS.md, `script.json-bytes`): every element is charged its
+    // block and the text it carries, and a list past the budget answers
+    // JSON_INVALID with the refusal reported, as an element text past the
+    // budget does.
+    let entries = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut text_charge: u64 = 0;
+    if json_entries_charge(entries, text_charge).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    let kind = json_bytes(kind, kind_len);
+    // A type argument past the budget or one the runtime cannot transcode
+    // matches neither constant and is JSON_INVALID, as the pin's comparison
+    // answers (18137, 18148, 18165).
+    let Some(kind_text) = (match json_bound_len(kind) {
+        Some(_) => crate::json::transcode(kind)
+            .ok()
+            .map(|text| text.into_owned()),
+        None => None,
+    }) else {
+        return write_json_invalid(out, out_len, out_cap);
+    };
+    // The text elements are bounded and transcoded before the builder copies
+    // them. One past the budget or one the runtime cannot transcode answers
+    // JSON_INVALID for the whole call; the pin embeds a lone unit and returns
+    // it (a documented divergence, docs/found/Q361.md).
+    let mut texts: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `values` names `value_count` blocks and `index` is below it.
+        let value = unsafe { &*values.add(index) };
+        if value.tag == JSON_LIST_STR || value.tag == JSON_LIST_RENDERED {
+            let bytes = json_bytes(value.str_ptr, value.str_len);
+            match json_bound_len(bytes) {
+                None => texts.push(None),
+                Some(len) => {
+                    text_charge = text_charge.saturating_add(len);
+                    if json_entries_charge(entries, text_charge).is_none() {
+                        return write_json_invalid(out, out_len, out_cap);
+                    }
+                    texts.push(
+                        crate::json::transcode(bytes)
+                            .ok()
+                            .map(|text| text.into_owned()),
+                    );
+                }
+            }
+        } else {
+            texts.push(None);
+        }
+    }
+    let mut built: Vec<crate::json::ListValue<'_>> = Vec::with_capacity(count);
+    for (index, text) in texts.iter().enumerate() {
+        // SAFETY: the same `value_count` blocks, read again.
+        let value = unsafe { &*values.add(index) };
+        match value.tag {
+            JSON_LIST_INT => built.push(crate::json::ListValue::Int(value.int_value)),
+            JSON_LIST_FLOAT => built.push(crate::json::ListValue::Float(value.float_value)),
+            JSON_LIST_VECTOR => built.push(crate::json::ListValue::Vector([
+                value.components[0],
+                value.components[1],
+                value.components[2],
+            ])),
+            JSON_LIST_QUATERNION => {
+                built.push(crate::json::ListValue::Quaternion(value.components))
+            }
+            JSON_LIST_NULL => built.push(crate::json::ListValue::Null),
+            _ => match text {
+                Some(text) if value.tag == JSON_LIST_STR => {
+                    built.push(crate::json::ListValue::Str(text.as_str()))
+                }
+                Some(text) => built.push(crate::json::ListValue::Rendered(text.as_str())),
+                None => return write_json_invalid(out, out_len, out_cap),
+            },
+        }
+    }
+    let result = crate::json::list_2_json(&kind_text, Some(&built));
+    write_json_out(out, out_len, out_cap, result)
 }
 
 #[repr(C)]
@@ -3380,6 +3874,794 @@ seen = 1
         assert_eq!(above.eval(b"return ll.SetMemoryLimit(131073)").unwrap(), 0);
     }
 
+    /// The refusal readouts of one limit id, counted from the diag metrics.
+    fn refuse_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The most entries whose blocks alone fit the budget.
+    fn max_entries() -> usize {
+        (crate::json::JSON_BUDGET / crate::json::JSON_ENTRY_BYTES) as usize
+    }
+
+    /// One zeroed specifier block: kind 0 is `JSON_SPEC_INT`, so the charge
+    /// loops read it without following any pointer.
+    fn int_spec() -> FerroanJsonSpecifier {
+        FerroanJsonSpecifier {
+            kind: JSON_SPEC_INT,
+            int_value: 0,
+            float_bits: 0,
+            components: [0.0; 4],
+            str_ptr: std::ptr::null(),
+            str_len: 0,
+        }
+    }
+
+    /// One zeroed value block, the `JSON_LIST_INT` twin of [`int_spec`].
+    fn int_value() -> FerroanJsonListValue {
+        FerroanJsonListValue {
+            tag: JSON_LIST_INT,
+            int_value: 0,
+            float_value: 0.0,
+            components: [0.0; 4],
+            str_ptr: std::ptr::null(),
+            str_len: 0,
+        }
+    }
+
+    /// The entries charge at the setter (docs/LIMITS.md,
+    /// `script.json-bytes`): a list whose blocks alone pass the budget, and a
+    /// list whose texts pass it mid-walk, answer `JSON_INVALID` and report
+    /// the refusal; the list at the charge exactly — blocks alone, and
+    /// blocks plus texts — stays through, so the counters are the difference
+    /// between the two. The lock serializes the spans against the byte-budget
+    /// test's own refusals in this binary.
+    #[test]
+    fn the_entry_charge_bounds_the_setter() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+        let max = max_entries();
+
+        // The blocks alone, one past: refused before any copy.
+        let specs: Vec<FerroanJsonSpecifier> = (0..=max).map(|_| int_spec()).collect();
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+        // SAFETY: `specs` names exactly the `max + 1` blocks this test built,
+        // the document is its two bytes, `out`, `out_len`, `out_cap` and `err`
+        // are this test's writable buffers, and the written block is read and
+        // freed exactly once below.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, JSON_OK_STR,
+            "the refusal is an answer, not an internal error"
+        );
+        // SAFETY: `out`, `out_len` and `out_cap` are the block this call
+        // wrote; it is read here and freed exactly once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(
+            bytes,
+            crate::json::JSON_INVALID.as_bytes(),
+            "the refusal is the pin's JSON_INVALID"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the refusal reports script.json-bytes"
+        );
+
+        // The texts on top of the blocks, past it mid-walk: twenty elements
+        // of 61,440 bytes cross the budget at the eighteenth.
+        let text = vec![b'x'; 61_440];
+        let specs: Vec<FerroanJsonSpecifier> = (0..20)
+            .map(|_| FerroanJsonSpecifier {
+                kind: JSON_SPEC_STR,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_spec()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                20,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the text crossing reports script.json-bytes"
+        );
+
+        // At the charge exactly, blocks alone: 10,922 elements stay through.
+        // The path then fails on the document and the answer may be the same
+        // bytes, so the counter is the difference.
+        let specs: Vec<FerroanJsonSpecifier> = (0..max).map(|_| int_spec()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let _bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget is not a refusal"
+        );
+
+        // At the charge exactly with texts: 10,000 blocks (960,000) plus one
+        // 88,576-byte text is 1,048,576 — the budget — and stays through; one
+        // byte more refuses.
+        let big = vec![b'x'; 88_576];
+        let mut specs: Vec<FerroanJsonSpecifier> = (0..9_999).map(|_| int_spec()).collect();
+        specs.push(FerroanJsonSpecifier {
+            kind: JSON_SPEC_STR,
+            str_ptr: big.as_ptr(),
+            str_len: big.len(),
+            ..int_spec()
+        });
+        // SAFETY: the same contract as above; the text block names the buffer
+        // this test holds for the call.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                10_000,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let _bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget with texts is not a refusal"
+        );
+        let mut specs: Vec<FerroanJsonSpecifier> = (0..9_999).map(|_| int_spec()).collect();
+        let big = vec![b'x'; 88_577];
+        specs.push(FerroanJsonSpecifier {
+            kind: JSON_SPEC_STR,
+            str_ptr: big.as_ptr(),
+            str_len: big.len(),
+            ..int_spec()
+        });
+        // SAFETY: the same contract as the call above.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                10_000,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 3,
+            "one byte past the charge with texts refuses"
+        );
+    }
+
+    /// The entries charge at `llList2Json`: the same arithmetic answers the
+    /// same refusals, and the list at the charge builds the array the pin's
+    /// rules write.
+    #[test]
+    fn the_entry_charge_bounds_list2json() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+        let max = max_entries();
+        let kind = crate::json::JSON_ARRAY.as_bytes();
+
+        // The blocks alone, one past.
+        let values: Vec<FerroanJsonListValue> = (0..=max).map(|_| int_value()).collect();
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+        // SAFETY: `values` names exactly the `max + 1` blocks this test built,
+        // `kind` is the constant's bytes, the out slots and `err` are this
+        // test's writable buffers, and the written block is read and freed
+        // exactly once below.
+        let status = unsafe {
+            ferroan_json_list2json(
+                kind.as_ptr(),
+                kind.len(),
+                values.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1);
+
+        // The texts past the budget mid-walk: twenty elements of 61,440 bytes.
+        let text = vec![b'x'; 61_440];
+        let values: Vec<FerroanJsonListValue> = (0..20)
+            .map(|_| FerroanJsonListValue {
+                tag: JSON_LIST_STR,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_value()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_json_list2json(
+                kind.as_ptr(),
+                kind.len(),
+                values.as_ptr(),
+                20,
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 2);
+
+        // At the charge exactly: the list builds, ten thousand nine hundred
+        // and twenty-two zeros in the array the pin's rules write.
+        let values: Vec<FerroanJsonListValue> = (0..max).map(|_| int_value()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks.
+        let status = unsafe {
+            ferroan_json_list2json(
+                kind.as_ptr(),
+                kind.len(),
+                values.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(
+            bytes,
+            format!("[{}]", (0..max).map(|_| "0").collect::<Vec<_>>().join(",")).as_bytes(),
+            "the array at the charge builds byte for byte"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget is not a refusal"
+        );
+    }
+
+    /// The entries charge at the getters: the same arithmetic stops the
+    /// script with the refusal's text, as a document past the budget fails
+    /// its parse, and the list at the charge stays through.
+    #[test]
+    fn the_entry_charge_bounds_the_getter() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+        let max = max_entries();
+
+        // The blocks alone, one past: the getter stops.
+        let specs: Vec<FerroanJsonSpecifier> = (0..=max).map(|_| int_spec()).collect();
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+        // SAFETY: `specs` names exactly the `max + 1` blocks this test built,
+        // the document is its three bytes, the out slots and `err` are this
+        // test's writable buffers, and no block is written on a throw.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[1]".as_ptr(),
+                3,
+                specs.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_THROW, "the getter stops the script");
+        let end = err.iter().position(|&b| b == 0).unwrap_or(err.len());
+        let text: Vec<u8> = err[..end].iter().map(|&b| b as u8).collect();
+        let message = String::from_utf8_lossy(&text);
+        assert!(
+            message.contains("past the budget"),
+            "the stop carries the refusal's text: {message}"
+        );
+        assert_eq!(refuse_hits(id), before + 1);
+
+        // The texts past the budget mid-walk: the getter stops too.
+        let text = vec![b'x'; 61_440];
+        let specs: Vec<FerroanJsonSpecifier> = (0..20)
+            .map(|_| FerroanJsonSpecifier {
+                kind: JSON_SPEC_STR,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_spec()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE_TYPE,
+                b"[1]".as_ptr(),
+                3,
+                specs.as_ptr(),
+                20,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_THROW);
+        assert_eq!(refuse_hits(id), before + 2);
+
+        // At the charge exactly: the getter answers, and the counters stay.
+        let specs: Vec<FerroanJsonSpecifier> = (0..max).map(|_| int_spec()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[1]".as_ptr(),
+                3,
+                specs.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let _bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget is not a refusal"
+        );
+    }
+
+    /// The two shim entries and the charge's derivation: the exports answer
+    /// what the marshalling relies on, and the per-element charge is the sum
+    /// of the copies the boundary makes per element.
+    #[test]
+    fn the_entries_export_reports_and_answers() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+
+        // The check answers 1 at the charge and 0 past it, reporting only
+        // the crossing.
+        // SAFETY: the entry names no pointer; it is arithmetic and a diag
+        // report on the values this test chooses.
+        let at_charge = unsafe { ferroan_json_entries_ok(max_entries() as u64, 0) };
+        assert_eq!(at_charge, 1);
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the charge at the budget is silent"
+        );
+        // SAFETY: the same contract as the call above.
+        let past_charge = unsafe { ferroan_json_entries_ok(max_entries() as u64 + 1, 0) };
+        assert_eq!(past_charge, 0);
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the crossing reports script.json-bytes"
+        );
+        // SAFETY: the same contract as the call above.
+        let text_past = unsafe { ferroan_json_entries_ok(0, crate::json::JSON_BUDGET + 1) };
+        assert_eq!(text_past, 0);
+        assert_eq!(refuse_hits(id), before + 2);
+        // SAFETY: the same contract as the call above.
+        let text_at = unsafe { ferroan_json_entries_ok(0, crate::json::JSON_BUDGET) };
+        assert_eq!(text_at, 1);
+        assert_eq!(refuse_hits(id), before + 2);
+
+        // The invalid-block writer: the fixed JSON_INVALID text, and a null
+        // slot an internal error without a write.
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        // SAFETY: the slots are this test's writable buffers, and the written
+        // block is read and freed exactly once below.
+        let status = unsafe { ferroan_json_invalid(&mut out, &mut out_len, &mut out_cap) };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(
+            bytes,
+            crate::json::JSON_INVALID.as_bytes(),
+            "the block is the pin's JSON_INVALID"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        // SAFETY: a null slot names no buffer; the entry writes nothing and
+        // the length and capacity slots keep their initial values.
+        let refused =
+            unsafe { ferroan_json_invalid(std::ptr::null_mut(), &mut out_len, &mut out_cap) };
+        assert_eq!(refused, JSON_INTERNAL);
+        assert_eq!(refuse_hits(id), before + 2);
+    }
+
+    /// The charge's derivation on the 64-bit targets the repository builds:
+    /// the per-element charge is the shim's block, the key slot and the
+    /// specifier the call builds. The C++ `static_assert`s hold the two block
+    /// sizes; this holds the Rust side and the sum.
+    #[test]
+    fn the_entry_charge_mirrors_the_copies() {
+        assert_eq!(std::mem::size_of::<FerroanJsonSpecifier>(), 48);
+        assert_eq!(std::mem::size_of::<FerroanJsonListValue>(), 48);
+        assert_eq!(std::mem::size_of::<Option<String>>(), 24);
+        assert_eq!(std::mem::size_of::<crate::json::SetSpecifier>(), 24);
+        assert_eq!(std::mem::size_of::<crate::json::ListValue>(), 24);
+        assert_eq!(std::mem::size_of::<crate::json::Specifier>(), 24);
+        assert_eq!(
+            (48 + 24 + 24) as u64,
+            crate::json::JSON_ENTRY_BYTES,
+            "the charge is the block plus the key slot plus the specifier"
+        );
+    }
+
+    /// The self-review's finding at the post-merge tip: the document
+    /// argument reached `transcode` before any bound fired, and the
+    /// transcode allocates the whole document when it repairs the engine's
+    /// surrogate bytes — the same charge-before-copy gap the entries charge
+    /// closed for the lists. The setter and the getter now bound the
+    /// document at the entry, ahead of the copy; `llJson2List` keeps the
+    /// parse-level bound, because its answer for a past-budget document is
+    /// the source itself. The sections pin the answers and the readouts,
+    /// and — with a past-budget document whose tail the runtime cannot
+    /// transcode — the order: without the entry bound the transcode fails
+    /// on the tail and reports nothing, with it the refusal reports first.
+    #[test]
+    fn the_document_bound_precedes_the_copy() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let big = vec![b'x'; (crate::json::JSON_BUDGET + 1) as usize];
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+
+        // The setter: the JSON_INVALID answer with the readout.
+        let before = refuse_hits(id);
+        // SAFETY: the document names `big`, the specifier list is empty,
+        // `out`, `out_len`, `out_cap` and `err` are this test's writable
+        // buffers, and the written block is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_set(
+                big.as_ptr(),
+                big.len(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR, "the refusal is an answer");
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1, "the document bound reports");
+
+        // The getter: the same JSON_INVALID answer its parse-level bound
+        // answers, with the readout.
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the setter's call, `func` is the
+        // value getter and the specifier list is empty.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                big.as_ptr(),
+                big.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR, "the refusal is an answer");
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1, "the getter's bound reports");
+
+        // `llJson2List` keeps the parse-level bound: the answer is the
+        // one-item list of the source, and the readout is the parse's.
+        let before = refuse_hits(id);
+        let mut list_out: *mut FerroanJsonList = std::ptr::null_mut();
+        // SAFETY: the document names `big`, `list_out` and `err` are this
+        // test's writable buffers, and the list block is freed once below.
+        let status = unsafe {
+            ferroan_json_2_list(
+                big.as_ptr(),
+                big.len(),
+                &mut list_out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_LIST, "the answer is the one-item list");
+        // SAFETY: the list block came from this call; it is read here and
+        // freed exactly once below, and the element's text names bytes
+        // inside it.
+        unsafe {
+            let list = &*list_out;
+            assert_eq!(list.element_count, 1);
+            let element = &*list.elements;
+            assert_eq!(element.tag, JSON_ELEMENT_STR);
+            let text = std::slice::from_raw_parts(element.str_ptr, element.str_len);
+            assert_eq!(text, big.as_slice(), "the one item is the source");
+        }
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_list_free(list_out) };
+        assert_eq!(refuse_hits(id), before + 1, "the parse bound reports");
+
+        // The order: a past-budget document the runtime cannot transcode.
+        let mut broken = big.clone();
+        broken.push(0xFF);
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the setter's first call, with the
+        // document naming `broken`.
+        let status = unsafe {
+            ferroan_json_set(
+                broken.as_ptr(),
+                broken.len(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the bound reports ahead of the transcode's failure"
+        );
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the getter's first call, with the
+        // document naming `broken`.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                broken.as_ptr(),
+                broken.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, JSON_OK_STR,
+            "the bound answers before the transcode fails"
+        );
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the getter's bound reports ahead"
+        );
+
+        // The guard lets an in-budget document through: the setter writes
+        // the document it set, the getter reads the element it found, and
+        // neither reports a refusal.
+        let before = refuse_hits(id);
+        let mut spec = int_spec();
+        spec.int_value = 1;
+        let specs = [spec];
+        let value = b"5";
+        // SAFETY: `specs` names the one block this test built, the document
+        // and the value name their own bytes, `out`, `out_len`, `out_cap`
+        // and `err` are this test's writable buffers, and the written block
+        // is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_set(
+                b"[1,2]".as_ptr(),
+                5,
+                specs.as_ptr(),
+                1,
+                1,
+                value.as_ptr(),
+                value.len(),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, b"[1,5]", "the in-budget document sets");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the in-budget setter reports nothing"
+        );
+
+        let specs = [int_spec()];
+        // SAFETY: the same contract, the document names its own bytes and
+        // the written block is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[7,8]".as_ptr(),
+                5,
+                specs.as_ptr(),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, b"7", "the in-budget getter reads the element");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the in-budget getter reports nothing"
+        );
+    }
+
     #[test]
     fn one_chunk_returns_its_integer_on_the_script_thread() {
         let worker = ScriptThread::start().unwrap();
@@ -3467,33 +4749,12 @@ seen = 1
     /// pin's exception wording.
     #[test]
     fn the_strings_match_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-        let json = include_str!("../../../fixtures/script-oracle/json.txt");
-        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-        let json_list =
-            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`strings.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/strings.sha256");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut recorded_script = None;
         let mut says: Vec<(i32, Vec<u8>)> = Vec::new();

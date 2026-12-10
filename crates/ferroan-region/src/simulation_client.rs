@@ -35,11 +35,13 @@
 //   Source/OpenSim.Framework/Animation.cs
 //   Source/OpenSim.Framework/VersionInfo.cs
 //   Source/OpenSim.Framework/WebUtil.cs (ServiceOSDRequest)
+//   Source/OpenSim.Framework/Util.cs (RegionGridLocToHandle)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (CopyTo, CopyFrom)
 //   Source/OpenSim.Region.Framework/Scenes/GodController.cs (State)
 //   Source/OpenSim.Region.Framework/Scenes/Animation/{AnimationSet,ScenePresenceAnimator}.cs
 //   OpenMetaverse.StructuredData/JSON/OSDJson.cs @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   RegionGridLocToHandle rechecked at 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -114,6 +116,13 @@ impl TransferContext {
 pub struct ChildSeed {
     pub handle: u64,
     pub seed: String,
+}
+
+/// `Util.RegionGridLocToHandle`: map tiles to the wire region handle. A
+/// `children_seeds` entry is keyed by it, and `GetChildSeed` reads the entry
+/// back by the destination's `RegionHandle` (`EntityTransferModule.cs` 1060).
+pub fn wire_handle(grid_x: u32, grid_y: u32) -> u64 {
+    (u64::from(grid_x) << 40) | (u64::from(grid_y) << 8)
 }
 
 /// One worn item. A wearable slot is a list of these.

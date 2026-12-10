@@ -331,13 +331,23 @@ pub struct NoticeData {
 /// reach; probed against the pin's `UtopiaSkye.OpenMetaverse` 1.2.9 on
 /// .NET 10 over fifteen spellings, all answering alike.
 pub fn omv_uuid(text: &str) -> Uuid {
+    omv_uuid_parsed(text).unwrap_or_else(Uuid::nil)
+}
+
+/// The same parse, answering whether it succeeded.
+///
+/// `PGSQLXInventoryData.MoveItem` (132-135) and `MoveFolder` (247-251) test
+/// `UUID.TryParse` and answer false without writing when it fails, so the
+/// caller has to tell a failure apart from an id that parsed to the zero UUID,
+/// which is one the pin accepts and stores. [`omv_uuid`] cannot: both come back
+/// nil. The PostgreSQL inventory store is the first caller that needs the
+/// difference, and the rule stays here so the two cannot drift.
+pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
     let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36)
-        && let Ok(id) = Uuid::parse_str(text)
-    {
-        return id;
+    if matches!(text.len(), 32 | 36) {
+        return Uuid::parse_str(text).ok();
     }
-    Uuid::nil()
+    None
 }
 
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a

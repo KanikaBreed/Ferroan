@@ -35,7 +35,11 @@
 // UserManagementModule.cs (GetUserUUI) and Util.cs (CleanString)
 // at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 
-//! A new prim from `ObjectAdd`. The geometric ray is ported. The physics ray stays with P3.16b.
+//! A new prim from `ObjectAdd`. The geometric ray is ported. `GetNewRezLocation`'s
+//! filtered physics ray (P3.16b) is ported in `ferroan-physics`
+//! (`rez_ray::rez_block`, `rez_ray::rez_placement`); composing it into this
+//! placement is the live-switch row's work, so the terrain rule below is
+//! still what a rez gets.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -171,8 +175,17 @@ pub(crate) struct Placement<'a> {
 /// 0.25. A miss falls through to that bump. An unknown target uses
 /// `GetClosestIntersectingPrim`: a hit is the intersection point, and a miss is
 /// `RayEnd` with no bump. Water, when the ray crosses it downward, replaces a
-/// lower point. `basicphysics` does not support the filtered ray, so that
-/// branch stays with P3.16b.
+/// lower point.
+///
+/// This is `GetNewRezLocation` from the geometric trace on (`Scene.cs`
+/// 2595–2666), which is also what a miss of the filtered physics ray falls
+/// through to. That ray is P3.16b: `ferroan_physics::rez_block` gates it and
+/// gives its direction and length, and `ferroan_physics::rez_placement`
+/// selects the hit and offsets it. C# runs it first (`Scene.cs` 2535–2594),
+/// so a hit is the placement and this rule only answers a miss. Wiring it
+/// into `frame.rs`'s `add_prim` is the live-switch row's work; `basicphysics`
+/// does not support the filtered ray, which is why the P2.8a capture has no
+/// ray either.
 pub(crate) fn rez_position(place: Placement<'_>) -> [f32; 3] {
     let dir = [
         place.ray_end[0] - place.ray_start[0],
