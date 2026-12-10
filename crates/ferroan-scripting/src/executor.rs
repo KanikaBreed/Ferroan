@@ -30,6 +30,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "conformance")]
@@ -38,8 +39,13 @@ use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
     SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
+    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
+    drop_bound, hit, refuse,
+};
+use crate::scene::{
+    EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
+    SceneExpect, SceneOwner, SceneValue,
 };
 
 /// Bytes one chunk may contain.
@@ -2932,6 +2938,648 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
+}
+
+// ---------------------------------------------------------------------------
+// The scene-call bindings of Q432c. The frame thread answers them (D39: it
+// owns the scene state): the shim's trampoline marshals the arguments into
+// the block below, `ferroan_scene_call` decodes it and hands the call to the
+// bridge the region frame installed on the script thread, and the answer
+// comes back as a value the shim pushes. This is the D123 boundary for the
+// scene path, as the pure section above is for the pure one: the
+// foreign-pointer operations stay in this module, and the values, the codec,
+// the charging and the thread's host context are `crate::scene`'s safe Rust.
+// ---------------------------------------------------------------------------
+
+/// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
+/// caps are the marker grammar's: at most four text slots (`s` and `k`
+/// between them, a key crossing as its text), four integers, two floats, two
+/// vectors, two rotations and two lists, in call order within each kind. A
+/// list argument is the flat preorder the engine's own type numbers mark;
+/// the pointers it carries are the shim's for the duration of the call.
+#[repr(C)]
+pub(crate) struct FerroanSceneArgs {
+    pub text_ptr: [*const u8; 4],
+    pub text_len: [usize; 4],
+    pub text_count: c_int,
+    pub ints: [c_int; 4],
+    pub int_count: c_int,
+    pub floats: [f32; 2],
+    pub float_count: c_int,
+    pub vectors: [[f32; 3]; 2],
+    pub vector_count: c_int,
+    pub rotations: [[f32; 4]; 2],
+    pub rotation_count: c_int,
+    pub lists: [*const FerroanSceneElement; 2],
+    /// The flat slots each list argument's array holds.
+    pub list_slots: [usize; 2],
+    /// The top-level child count each list argument carries.
+    pub list_tops: [usize; 2],
+    pub list_count: c_int,
+}
+
+/// One element of a scene list, mirroring `FerroanSceneElement` in
+/// `executor.cpp`. `kind` is the engine's own `LSLIType` number
+/// ([`SCENE_KIND_*`] below); a list element's children are the
+/// `child_span` slots that follow it in preorder, `child_count` of them.
+#[repr(C)]
+pub(crate) struct FerroanSceneElement {
+    pub kind: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub text_ptr: *const u8,
+    pub text_len: usize,
+    pub child_count: usize,
+    pub child_span: usize,
+}
+
+/// The list block a scene answer carries, mirroring `FerroanSceneList` in
+/// `executor.cpp`. The shim reads the elements, pushes them and frees the
+/// whole block with [`ferroan_scene_free_result`].
+#[repr(C)]
+pub(crate) struct FerroanSceneList {
+    pub elements: *const FerroanSceneElement,
+    pub element_count: usize,
+    pub element_cap: usize,
+    pub strings: *const u8,
+    pub strings_len: usize,
+    pub strings_cap: usize,
+    pub top_count: usize,
+}
+
+/// The result slot [`ferroan_scene_call`] writes, mirroring
+/// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
+/// status the call returns says which fields carry the answer.
+#[repr(C)]
+pub(crate) struct FerroanSceneResult {
+    pub integer: c_int,
+    pub number: f32,
+    pub vector: [f32; 3],
+    pub quaternion: [f32; 4],
+    pub text_ptr: *mut u8,
+    pub text_len: usize,
+    pub text_cap: usize,
+    pub list: *mut FerroanSceneList,
+}
+
+/// The status codes [`ferroan_scene_call`] returns. A text, key or list
+/// status carries a heap block the shim frees with
+/// [`ferroan_scene_free_result`] after its push copied the bytes. A throw or
+/// an internal error carries its text in `err`.
+pub(crate) const SCENE_VOID: c_int = 0;
+pub(crate) const SCENE_INT: c_int = 1;
+pub(crate) const SCENE_FLOAT: c_int = 2;
+pub(crate) const SCENE_VECTOR: c_int = 3;
+pub(crate) const SCENE_ROTATION: c_int = 4;
+pub(crate) const SCENE_TEXT: c_int = 5;
+pub(crate) const SCENE_KEY: c_int = 6;
+pub(crate) const SCENE_LIST: c_int = 7;
+/// The script dies: the shim raises a Lua error with the text in `err`.
+pub(crate) const SCENE_THROW: c_int = 8;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const SCENE_INTERNAL: c_int = 9;
+
+/// The list element kinds: the engine's own `LSLIType` numbers (llsl.h), so
+/// a list element crosses as the type the engine gave it.
+pub(crate) const SCENE_KIND_NULL: c_int = 0;
+pub(crate) const SCENE_KIND_INTEGER: c_int = 1;
+pub(crate) const SCENE_KIND_FLOATINGPOINT: c_int = 2;
+pub(crate) const SCENE_KIND_STRING: c_int = 3;
+pub(crate) const SCENE_KIND_KEY: c_int = 4;
+pub(crate) const SCENE_KIND_VECTOR: c_int = 5;
+pub(crate) const SCENE_KIND_QUATERNION: c_int = 6;
+pub(crate) const SCENE_KIND_LIST: c_int = 7;
+
+/// The heap blocks [`ferroan_scene_call`] has handed the shim and the shim
+/// has not freed yet. The shim frees every block it is handed — after the
+/// push copied its bytes and on the VM's refusal of the push both (the
+/// guard in `scene_invoke`) — so the count returns to its baseline after
+/// every call, and a refused push that leaks its block is what a test sees.
+/// The two ends run on the script thread; the run's reply channel is what
+/// orders a test's reading after its own runs.
+static SCENE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+
+/// Test-only: the blocks handed to the shim and not yet freed, as
+/// [`pure_blocks_in_flight`] is for the pure path. Other tests' script
+/// threads can be mid-call when this is read, so a leak test compares the
+/// count over many calls, where one leaked block per call outweighs any
+/// transient in-flight block.
+#[cfg(test)]
+pub(crate) fn scene_blocks_in_flight() -> u64 {
+    SCENE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
+/// id; the argument block, the result slot and the error text follow the
+/// contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanSceneArgs` whose
+/// pointers and lengths the shim's readers bounds-checked and whose pointees
+/// live for the call, and `result`, `err` and `err_cap` are valid for
+/// writing per the contract. The shim calls this on the script thread; the
+/// bridge may block for the frame's answer, and no state this module holds
+/// is shared across calls.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_call(
+    func: c_int,
+    args: *const FerroanSceneArgs,
+    result: *mut FerroanSceneResult,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if args.is_null() {
+        write_err(err, err_cap, "scene call without arguments");
+        return SCENE_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the slots it declares hold what the shim's
+    // readers produced.
+    let args = unsafe { &*args };
+    // The thread's host context: the bridge the region frame installed and
+    // the part the driven session belongs to. A script the region did not
+    // start on a part — an eval, a quanta session, a restored script until
+    // P4.27c wires its routing — runs without one, and its scene calls are
+    // refused here with the text below rather than answered from nowhere.
+    let answer = crate::scene::with_scene_context(|owner, bridge| {
+        // The dispatch, generated from the same marker scan as the ids
+        // (Q432c): one arm per scene binding id, in id order. An arm checks
+        // the block's counts against the marker's `args`, decodes it, hands
+        // the call to the bridge and admits the answer only in the kind the
+        // marker's `result` names. A binding row edits nothing here.
+        let answer: Result<SceneValue, c_int> =
+            include!(concat!(env!("OUT_DIR"), "/ferroan_scene_dispatch.rs"));
+        answer
+    });
+    let Some(answer) = answer else {
+        write_err(
+            err,
+            err_cap,
+            "scene call without a host: the script is not a region script",
+        );
+        return SCENE_INTERNAL;
+    };
+    match answer {
+        Ok(value) => encode_scene_result(value, result, err, err_cap),
+        Err(status) => status,
+    }
+}
+
+/// One generated arm's work: the count check against the marker's `args`,
+/// the decode, the bridge call and the kind admission. `counts` is the
+/// marker's (text, integer, float, vector, rotation, list) argument counts,
+/// and `expect` the kind its `result` names.
+fn scene_arm(
+    args: &FerroanSceneArgs,
+    owner: SceneOwner,
+    bridge: &Arc<dyn SceneBridge>,
+    func: c_int,
+    counts: (c_int, c_int, c_int, c_int, c_int, c_int),
+    expect: SceneExpect,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Result<SceneValue, c_int> {
+    if args.text_count != counts.0
+        || args.int_count != counts.1
+        || args.float_count != counts.2
+        || args.vector_count != counts.3
+        || args.rotation_count != counts.4
+        || args.list_count != counts.5
+    {
+        write_err(err, err_cap, "scene call argument count");
+        return Err(SCENE_INTERNAL);
+    }
+    let decoded = match decode_scene_args(args) {
+        Ok(decoded) => decoded,
+        Err(text) => {
+            write_err(err, err_cap, &text);
+            return Err(SCENE_INTERNAL);
+        }
+    };
+    match bridge.call(SceneCall {
+        func,
+        owner,
+        args: decoded,
+    }) {
+        SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
+        SceneAnswer::Value(_) => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        SceneAnswer::Failed(text) => {
+            write_err(err, err_cap, &text);
+            Err(SCENE_THROW)
+        }
+    }
+}
+
+/// Decodes the argument block into the owned [`SceneArgs`] the bridge
+/// carries. The counts were checked against the marker before this ran, and
+/// the pointers and lengths are the shim's readers' own bounds — the text
+/// slots the chunk cap, the key slots the key cap, the list slots the
+/// charging — so a slot that contradicts them is the malformed shape a
+/// charged walk cannot produce: this refuses it rather than read past it.
+fn decode_scene_args(args: &FerroanSceneArgs) -> Result<SceneArgs, String> {
+    let malformed = || "scene call argument slot is malformed".to_string();
+    let text_count = usize::try_from(args.text_count).map_err(|_| malformed())?;
+    let int_count = usize::try_from(args.int_count).map_err(|_| malformed())?;
+    let float_count = usize::try_from(args.float_count).map_err(|_| malformed())?;
+    let vector_count = usize::try_from(args.vector_count).map_err(|_| malformed())?;
+    let rotation_count = usize::try_from(args.rotation_count).map_err(|_| malformed())?;
+    let list_count = usize::try_from(args.list_count).map_err(|_| malformed())?;
+    let mut texts = Vec::with_capacity(text_count);
+    for i in 0..text_count {
+        let ptr = args.text_ptr.get(i).copied().ok_or_else(malformed)?;
+        let len = *args.text_len.get(i).ok_or_else(malformed)?;
+        texts.push(scene_text_bytes(ptr, len)?);
+    }
+    let ints = args
+        .ints
+        .get(..int_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let floats = args
+        .floats
+        .get(..float_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let vectors = args
+        .vectors
+        .get(..vector_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let rotations = args
+        .rotations
+        .get(..rotation_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let mut lists = Vec::with_capacity(list_count);
+    for i in 0..list_count {
+        let slots = *args.list_slots.get(i).ok_or_else(malformed)?;
+        let tops = *args.list_tops.get(i).ok_or_else(malformed)?;
+        if slots == 0 && tops == 0 {
+            // An empty list: the shim's arena holds no element, and its
+            // data pointer is null with the slots to say so.
+            lists.push(Vec::new());
+            continue;
+        }
+        let elements = match args.lists.get(i).copied() {
+            Some(elements) if !elements.is_null() => elements,
+            // A null pointer with slots to show is the malformed shape a
+            // charged walk cannot produce; the empty list above took the
+            // null-without-slots case.
+            _ => return Err("scene list argument is malformed".to_string()),
+        };
+        // SAFETY: the pointer names `slots` elements the shim's walk built
+        // under the charging, and they outlive the call.
+        let elements = unsafe { std::slice::from_raw_parts(elements, slots) };
+        let raw = raw_elements(elements)?;
+        lists.push(crate::scene::decode_list(&raw, tops)?);
+    }
+    Ok(SceneArgs {
+        texts,
+        ints,
+        floats,
+        vectors,
+        rotations,
+        lists,
+    })
+}
+
+/// One text slot: the bytes the shim's reader produced, owned. A null
+/// pointer with a zero length is the empty text; any other null is the
+/// malformed shape a bounded reader cannot produce.
+fn scene_text_bytes(ptr: *const u8, len: usize) -> Result<Vec<u8>, String> {
+    if ptr.is_null() {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        return Err("scene text argument is malformed".to_string());
+    }
+    // SAFETY: the caller guarantees the pointer names `len` bytes the shim
+    // read off the Lua stack — bounded by its reader's own caps — and that
+    // they outlive the call.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+}
+
+/// The C array into the flat view the codec walks. A kind outside the
+/// engine's `LSLIType` numbers is the shape a charged walk cannot produce,
+/// and a text or key element's bytes are the shim's, bounded by the
+/// charging.
+fn raw_elements(elements: &[FerroanSceneElement]) -> Result<Vec<RawElement<'_>>, String> {
+    let mut out = Vec::with_capacity(elements.len());
+    for element in elements {
+        out.push(match element.kind {
+            SCENE_KIND_NULL => RawElement::Null,
+            SCENE_KIND_INTEGER => RawElement::Int(element.int_value),
+            SCENE_KIND_FLOATINGPOINT => RawElement::Float(element.float_value),
+            SCENE_KIND_STRING | SCENE_KIND_KEY => {
+                let text: &[u8] = if element.text_ptr.is_null() {
+                    if element.text_len != 0 {
+                        return Err("scene list element is malformed".to_string());
+                    }
+                    &[]
+                } else {
+                    // SAFETY: the pointer names `text_len` bytes the shim's
+                    // walk read off the Lua stack, bounded by the charging,
+                    // and they outlive the call.
+                    unsafe { std::slice::from_raw_parts(element.text_ptr, element.text_len) }
+                };
+                if element.kind == SCENE_KIND_STRING {
+                    RawElement::Text(text)
+                } else {
+                    RawElement::Key(text)
+                }
+            }
+            SCENE_KIND_VECTOR => RawElement::Vector([
+                element.components[0],
+                element.components[1],
+                element.components[2],
+            ]),
+            SCENE_KIND_QUATERNION => RawElement::Rotation(element.components),
+            SCENE_KIND_LIST => RawElement::List {
+                child_count: element.child_count,
+                child_span: element.child_span,
+            },
+            _ => {
+                return Err(
+                    "scene list element carries a kind the engine does not have".to_string(),
+                )
+            }
+        });
+    }
+    Ok(out)
+}
+
+/// Writes the answer into the result slot: the scalar statuses inline, the
+/// text and key statuses as a heap block and the list status as the block
+/// [`crate::scene::encode_list`] built. The blocks are counted, as the pure
+/// path's string blocks are: the shim frees every block it is handed, and
+/// the count returns to its baseline after every call.
+fn encode_scene_result(
+    value: SceneValue,
+    result: *mut FerroanSceneResult,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if result.is_null() {
+        write_err(err, err_cap, "scene call without a result slot");
+        return SCENE_INTERNAL;
+    }
+    match value {
+        SceneValue::Void => SCENE_VOID,
+        SceneValue::Int(integer) => {
+            // SAFETY: the caller passes a writable result slot for an
+            // integer-status return.
+            unsafe {
+                (*result).integer = integer;
+            }
+            SCENE_INT
+        }
+        SceneValue::Float(number) => {
+            // SAFETY: the caller passes a writable result slot for a
+            // float-status return.
+            unsafe {
+                (*result).number = number;
+            }
+            SCENE_FLOAT
+        }
+        SceneValue::Vector(vector) => {
+            // SAFETY: the caller passes a writable result slot for a
+            // vector-status return.
+            unsafe {
+                (*result).vector = vector;
+            }
+            SCENE_VECTOR
+        }
+        SceneValue::Rotation(quaternion) => {
+            // SAFETY: the caller passes a writable result slot for a
+            // rotation-status return.
+            unsafe {
+                (*result).quaternion = quaternion;
+            }
+            SCENE_ROTATION
+        }
+        SceneValue::Text(bytes) => write_scene_text(bytes, result, SCENE_TEXT),
+        SceneValue::Key(bytes) => {
+            // The key cap (docs/LIMITS.md, `script.scene-key-bytes`) bounds
+            // the answer the same way the shim's key reader bounds an
+            // argument: the pin's keys are UUID text, and a longer answer
+            // is this side's bug, reported rather than pushed.
+            let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            if len > crate::scene::SCENE_KEY_BYTES {
+                refuse(
+                    SCRIPT_SCENE_KEY_BYTES,
+                    Kind::Hard,
+                    crate::scene::SCENE_KEY_BYTES,
+                    len,
+                    "script.scene",
+                );
+                write_err(err, err_cap, "scene call answered a key past its byte cap");
+                return SCENE_INTERNAL;
+            }
+            write_scene_text(bytes, result, SCENE_KEY)
+        }
+        SceneValue::List(items) => write_scene_list(items, result, err, err_cap),
+    }
+}
+
+/// Writes a text or key answer as the heap block the shim frees with
+/// [`ferroan_scene_free_result`] after its push copied the bytes.
+fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
+    let mut block = std::mem::ManuallyDrop::new(bytes);
+    // SAFETY: the caller passes a writable result slot for a text-status
+    // return, and frees the block with `ferroan_scene_free_result` using
+    // the pointer, length and capacity written here.
+    unsafe {
+        (*result).text_ptr = block.as_mut_ptr();
+        (*result).text_len = block.len();
+        (*result).text_cap = block.capacity();
+    }
+    SCENE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    status
+}
+
+/// Writes a list answer as the block [`crate::scene::encode_list`] built:
+/// the flat preorder elements and the strings they point into, boxed the way
+/// [`ferroan_json_2_list`] boxes its list. A list past the charging is
+/// refused there, with the refusal reported, and answered with the
+/// refusal's text.
+fn write_scene_list(
+    items: Vec<ListValue>,
+    result: *mut FerroanSceneResult,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    let encoded = match crate::scene::encode_list(&items) {
+        Ok(encoded) => encoded,
+        Err(text) => {
+            write_err(err, err_cap, &text);
+            return SCENE_INTERNAL;
+        }
+    };
+    // The strings one concatenation, then the elements pointing into it, as
+    // the JSON list's does.
+    let strings = std::mem::ManuallyDrop::new(encoded.strings);
+    let base = strings.as_ptr();
+    let mut elements: Vec<FerroanSceneElement> = Vec::with_capacity(encoded.elements.len());
+    for element in &encoded.elements {
+        let mut slot = FerroanSceneElement {
+            kind: SCENE_KIND_NULL,
+            int_value: 0,
+            float_value: 0.0,
+            components: [0.0; 4],
+            text_ptr: ptr::null(),
+            text_len: 0,
+            child_count: 0,
+            child_span: 0,
+        };
+        match element {
+            EncodedElement::Null => {}
+            EncodedElement::Int(value) => {
+                slot.kind = SCENE_KIND_INTEGER;
+                slot.int_value = *value;
+            }
+            EncodedElement::Float(value) => {
+                slot.kind = SCENE_KIND_FLOATINGPOINT;
+                slot.float_value = *value;
+            }
+            EncodedElement::Text { offset, len } => {
+                slot.kind = SCENE_KIND_STRING;
+                // The pointer names `len` bytes of the strings block
+                // below, which outlives the element block's life; an empty
+                // element never dereferences it, as the JSON list's does.
+                slot.text_ptr = base.wrapping_add(*offset);
+                slot.text_len = *len;
+            }
+            EncodedElement::Key { offset, len } => {
+                slot.kind = SCENE_KIND_KEY;
+                slot.text_ptr = base.wrapping_add(*offset);
+                slot.text_len = *len;
+            }
+            EncodedElement::Vector(components) => {
+                slot.kind = SCENE_KIND_VECTOR;
+                slot.components[..3].copy_from_slice(components);
+            }
+            EncodedElement::Rotation(components) => {
+                slot.kind = SCENE_KIND_QUATERNION;
+                slot.components = *components;
+            }
+            EncodedElement::List {
+                child_count,
+                child_span,
+            } => {
+                slot.kind = SCENE_KIND_LIST;
+                slot.child_count = *child_count;
+                slot.child_span = *child_span;
+            }
+        }
+        elements.push(slot);
+    }
+    let top_count = encoded.top_count;
+    let elements = std::mem::ManuallyDrop::new(elements);
+    let list = FerroanSceneList {
+        elements: elements.as_ptr(),
+        element_count: elements.len(),
+        element_cap: elements.capacity(),
+        strings: base,
+        strings_len: strings.len(),
+        strings_cap: strings.capacity(),
+        top_count,
+    };
+    // SAFETY: the caller receives the one block and frees it with
+    // `ferroan_scene_free_result` using the counts and capacities this
+    // writes.
+    unsafe {
+        (*result).list = Box::into_raw(Box::new(list));
+    }
+    SCENE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    SCENE_LIST
+}
+
+/// Frees the blocks [`ferroan_scene_call`] wrote: a text block for a text or
+/// key answer, the boxed list for a list answer. The shim calls it after its
+/// push copied the bytes, on the push's success and on the VM's refusal of
+/// the push both. A null slot frees nothing.
+///
+/// # Safety
+///
+/// `result` is exactly the slot the last [`ferroan_scene_call`] wrote, its
+/// blocks are freed at most once, and the shim finished reading them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResult) {
+    if result.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the slot came from one
+    // `ferroan_scene_call` return, that no other call frees its blocks and
+    // that the shim finished reading them. The vectors and the boxed list
+    // are the ones this module pushed; their pointers are plain data with no
+    // drop glue.
+    unsafe {
+        let slot = &mut *result;
+        if !slot.text_ptr.is_null() {
+            drop(Vec::from_raw_parts(slot.text_ptr, slot.text_len, slot.text_cap));
+            slot.text_ptr = ptr::null_mut();
+            slot.text_len = 0;
+            slot.text_cap = 0;
+            SCENE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        }
+        if !slot.list.is_null() {
+            let list = Box::from_raw(slot.list);
+            drop(Vec::from_raw_parts(
+                list.elements as *mut FerroanSceneElement,
+                list.element_count,
+                list.element_cap,
+            ));
+            drop(Vec::from_raw_parts(
+                list.strings as *mut u8,
+                list.strings_len,
+                list.strings_cap,
+            ));
+            slot.list = ptr::null_mut();
+            SCENE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The scene list charging the shim's walk runs before it copies
+/// ([`crate::scene::charge_ok`]): 1 when the charges are inside the budget,
+/// 0 for a refusal the function reported on the id that tripped.
+///
+/// # Safety
+///
+/// `entries` and `text` are the shim's running charges and `depth` the
+/// nesting it is entering; none is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_charge(entries: u64, text: u64, depth: u64) -> c_int {
+    i32::from(crate::scene::charge_ok(entries, text, depth))
+}
+
+/// Reports a key argument or key answer past
+/// [`crate::scene::SCENE_KEY_BYTES`] (docs/LIMITS.md,
+/// `script.scene-key-bytes`): the shim's key reader's refusal, reported
+/// where it fires, as the JSON marshalling reports its own.
+///
+/// # Safety
+///
+/// `observed` is the length that crossed the cap; it is not kept past the
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
+    refuse(
+        SCRIPT_SCENE_KEY_BYTES,
+        Kind::Hard,
+        crate::scene::SCENE_KEY_BYTES,
+        observed,
+        "script.scene",
+    );
 }
 
 #[repr(C)]
@@ -5843,6 +6491,153 @@ seen = 1
         assert!(
             delta < 8,
             "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
+        );
+    }
+
+    /// The scene answer block lifecycle (Q432c): an answer that materializes
+    /// a block — text, key or list — raises the in-flight count, and the
+    /// free the shim runs after its push (on the push's success and on the
+    /// VM's refusal of it both, the `scene_invoke` guard) returns it to the
+    /// baseline and zeroes the slot. This is the Rust half of that guard:
+    /// the shipped scene bindings answer a vector and void, which cross
+    /// inline, so the text, key and list paths — what a later G12 row's
+    /// markers generate against — are exercised here on the encode and free
+    /// themselves. No other test of this binary makes a scene call, so the
+    /// baseline is stable for the strict per-answer compares.
+    #[test]
+    fn a_scene_answer_block_returns_to_the_baseline_when_freed() {
+        // (the answer, the status it answers, the blocks it materializes)
+        let answers: Vec<(SceneValue, c_int, u64)> = vec![
+            (SceneValue::Void, SCENE_VOID, 0),
+            (SceneValue::Int(4), SCENE_INT, 0),
+            (SceneValue::Float(1.5), SCENE_FLOAT, 0),
+            (SceneValue::Vector([1.0, 2.0, 3.0]), SCENE_VECTOR, 0),
+            (
+                SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]),
+                SCENE_ROTATION,
+                0,
+            ),
+            (SceneValue::Text(b"hello".to_vec()), SCENE_TEXT, 1),
+            (SceneValue::Key(b"0123456789abcdef".to_vec()), SCENE_KEY, 1),
+            (
+                SceneValue::List(vec![
+                    ListValue::Int(7),
+                    ListValue::Text(b"inner".to_vec()),
+                    ListValue::List(vec![ListValue::Float(1.5), ListValue::Null]),
+                ]),
+                SCENE_LIST,
+                1,
+            ),
+        ];
+        let baseline = scene_blocks_in_flight();
+        for (answer, status, blocks) in answers {
+            // The answer's bytes, kept because the answer moves into the
+            // encode below.
+            let want = match &answer {
+                SceneValue::Text(bytes) | SceneValue::Key(bytes) => Some(bytes.clone()),
+                _ => None,
+            };
+            let mut result = FerroanSceneResult {
+                integer: 0,
+                number: 0.0,
+                vector: [0.0; 3],
+                quaternion: [0.0; 4],
+                text_ptr: ptr::null_mut(),
+                text_len: 0,
+                text_cap: 0,
+                list: ptr::null_mut(),
+            };
+            let mut err = [0 as c_char; 512];
+            let got = encode_scene_result(answer, &mut result, err.as_mut_ptr(), err.len());
+            assert_eq!(got, status, "the answer's status is not its kind");
+            assert_eq!(
+                scene_blocks_in_flight(),
+                baseline + blocks,
+                "the materialized answer does not hold its block"
+            );
+            // SAFETY: `result` is the slot this call just wrote; the test
+            // owns its blocks and reads them before the free, exactly as the
+            // shim does after its push.
+            unsafe {
+                if let Some(want) = &want {
+                    assert_eq!(result.text_len, want.len());
+                    assert!(!result.text_ptr.is_null());
+                    let bytes = std::slice::from_raw_parts(result.text_ptr, result.text_len);
+                    assert_eq!(bytes, want.as_slice());
+                }
+                if status == SCENE_LIST {
+                    let list = &*result.list;
+                    // The flat preorder: 7, "inner", the nested list, then
+                    // the nested list's own elements.
+                    assert_eq!(list.top_count, 3);
+                    assert_eq!(list.element_count, 5);
+                    assert_eq!((*list.elements).kind, SCENE_KIND_INTEGER);
+                    let text = &*list.elements.add(1);
+                    assert_eq!(text.kind, SCENE_KIND_STRING);
+                    // The text element's pointer names its bytes of the
+                    // strings block, which the boxed list outlives.
+                    let bytes = std::slice::from_raw_parts(text.text_ptr, text.text_len);
+                    assert_eq!(bytes, b"inner".as_slice());
+                    let nested = &*list.elements.add(2);
+                    assert_eq!(nested.kind, SCENE_KIND_LIST);
+                    assert_eq!(nested.child_count, 2);
+                    assert_eq!(
+                        (*list.elements.add(3)).kind,
+                        SCENE_KIND_FLOATINGPOINT
+                    );
+                    assert_eq!((*list.elements.add(4)).kind, SCENE_KIND_NULL);
+                }
+                ferroan_scene_free_result(&mut result);
+            }
+            assert_eq!(
+                scene_blocks_in_flight(),
+                baseline,
+                "the freed answer left its block in flight"
+            );
+            assert!(result.text_ptr.is_null() && result.list.is_null());
+            assert_eq!(result.text_len, 0);
+            assert_eq!(result.text_cap, 0);
+        }
+    }
+
+    /// A key answer past the byte cap (`script.scene-key-bytes`) is reported
+    /// and answered internal: no block is materialized for it, and the
+    /// refusal's text is written to the error slot.
+    #[test]
+    fn a_key_answer_past_its_cap_materializes_no_block() {
+        let baseline = scene_blocks_in_flight();
+        let mut result = FerroanSceneResult {
+            integer: 0,
+            number: 0.0,
+            vector: [0.0; 3],
+            quaternion: [0.0; 4],
+            text_ptr: ptr::null_mut(),
+            text_len: 0,
+            text_cap: 0,
+            list: ptr::null_mut(),
+        };
+        let mut err = [0 as c_char; 512];
+        let over = vec![
+            b'k';
+            usize::try_from(crate::scene::SCENE_KEY_BYTES + 1)
+                .expect("the cap fits a usize")
+        ];
+        let got = encode_scene_result(
+            SceneValue::Key(over),
+            &mut result,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(got, SCENE_INTERNAL);
+        assert_eq!(scene_blocks_in_flight(), baseline);
+        let text = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert!(
+            text.contains("key past its byte cap"),
+            "the refusal's text is not the cap's: {text}"
         );
     }
 

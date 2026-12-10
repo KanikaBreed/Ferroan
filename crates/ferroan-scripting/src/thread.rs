@@ -123,6 +123,7 @@ use crate::executor::{
 use crate::executor::{ConformanceRun, run_conformance};
 use crate::ossl_gate::{OsslError, OsslGate};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
+use crate::scene::{SceneBridge, SceneOwner, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -327,7 +328,12 @@ enum Command {
         /// The part, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: StartRouting,
-        reply: Sender<Result<RegionStart, ScheduleError>>,
+        /// Runs on this worker with the record, after the start ran or was
+        /// refused. A completion, not a reply channel (Q432c): the region
+        /// frame answers its own request loop while the start runs, so a
+        /// `state_entry` that makes a scene call is answered instead of
+        /// deadlocking the frame that waits for this command.
+        done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     },
     /// The record of the region-start session `item` keeps, if it is held.
     RegionState {
@@ -448,10 +454,13 @@ enum Command {
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
         done: Box<dyn FnOnce(Result<HostSay, RezError>) + Send>,
     },
-    /// Stop counting `id`. The reply is whether it was counted.
+    /// Stop counting `id`. `done` runs on this worker with whether it was
+    /// counted, as [`Command::RegionStart`]'s does: the frame answers its
+    /// own request loop while the command waits for a drive to end, and a
+    /// drive that makes a scene call must be answerable (Q432c).
     Derez {
         id: u64,
-        reply: Sender<(bool, ThreadId)>,
+        done: Box<dyn FnOnce(bool) + Send>,
     },
     /// One region frame: fold the measured time and store the frame's
     /// dilation, and its sim FPS when it carries one. The frame does not
@@ -477,8 +486,19 @@ enum Command {
         reply: Sender<bool>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
+    /// `done` runs on this worker with it, as [`Command::RegionStart`]'s
+    /// does (Q432c).
     Clock {
-        reply: Sender<(RegionClock, ThreadId)>,
+        done: Box<dyn FnOnce(RegionClock) + Send>,
+    },
+    /// The scene-call bridge the region frame installed at startup (Q432c):
+    /// every drive of a session with an owner runs under it, and the reply
+    /// is whether the shim took it. The gate's own shape
+    /// ([`Command::Ossl`]), for the same reason: it must be in place before
+    /// the first script runs, and commands run in order.
+    SceneBridge {
+        bridge: Arc<dyn SceneBridge>,
+        reply: Sender<bool>,
     },
     #[cfg(test)]
     Hold {
@@ -774,6 +794,11 @@ struct RegionHeld {
     /// The script asset's UUID, the one the pin's kill shout carries
     /// (`ScriptAsset.AssetId`, `PhloxExecutionScheduler.cs` 3475).
     asset: Uuid,
+    /// The part the session's script belongs to, the owner its scene calls
+    /// name (Q432c). `None` on a restored session: the restore does not
+    /// carry the routing a fresh start does (Q294), and P4.27c wires it; a
+    /// restored script's scene calls are refused until then.
+    owner: Option<SceneOwner>,
     sink: RegionSink,
     state: RegionStart,
 }
@@ -877,6 +902,7 @@ fn drive_held(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
+    bridge: Option<&Arc<dyn SceneBridge>>,
     held_id: u64,
     epoch: Instant,
 ) {
@@ -899,7 +925,15 @@ fn drive_held(
         sim_fps: account.region_fps(),
         time_dilation: account.region_time_dilation(),
     };
-    match executor::region_continue(&mut held.session, clock) {
+    // The drive runs under the session's scene-call context (Q432c): a
+    // scene call the drive's script makes is answered by the bridge the
+    // region frame installed, for the part the session belongs to. A
+    // restored session has no owner yet and runs without one.
+    let continued = {
+        let _context = drive_context(bridge, held.owner);
+        executor::region_continue(&mut held.session, clock)
+    };
+    match continued {
         Ok(mut state) => {
             state.paused = false;
             hand_says(&mut held.sink, &state);
@@ -939,6 +973,7 @@ fn region_work(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
+    bridge: Option<&Arc<dyn SceneBridge>>,
     epoch: Instant,
 ) {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
@@ -946,7 +981,7 @@ fn region_work(
     let _ = host.tick(region_clock(epoch));
     let runnable = std::mem::take(&mut host.running);
     for held_id in runnable {
-        drive_held(started, host, account, held_id, epoch);
+        drive_held(started, host, account, bridge, held_id, epoch);
     }
 }
 
@@ -1689,6 +1724,43 @@ impl ScriptThread {
         sink: RegionSink,
         routing: StartRouting,
     ) -> Result<RegionStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.region_start_async(
+            item,
+            asset,
+            source,
+            change,
+            run,
+            sink,
+            routing,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// [`Self::region_start`] without waiting: `done` receives the record on
+    /// this thread when the start ran or was refused (Q432c). The region
+    /// frame answers its own request loop while a start runs, so a
+    /// `state_entry` that makes a scene call is answered instead of the
+    /// frame waiting here for the reply it would need to answer with. A
+    /// refusal of the admission itself (an oversize source, a full held set,
+    /// a full command queue, a stopped thread) comes back as the `Err` of
+    /// this call and `done` does not run; once the command is queued,
+    /// `done` runs whichever way the start goes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_async(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
+    ) -> Result<(), ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
             refuse(
@@ -1700,7 +1772,6 @@ impl ScriptThread {
             );
             return Err(ScheduleError::Chunk);
         }
-        let (reply, rx) = mpsc::channel();
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::RegionStart {
             item,
@@ -1710,12 +1781,13 @@ impl ScriptThread {
             run,
             sink,
             routing,
-            reply,
+            done,
         })?;
-        body_tx
-            .send(owned_source(source))
-            .map_err(|_| ScheduleError::Closed)?;
-        rx.recv().map_err(|_| ScheduleError::Closed)?
+        // A failed send leaves the command queued with an empty body: the
+        // worker's `recv` fails and answers `Closed` through `done`, as a
+        // stopped thread drops the queue and its senders together.
+        let _ = body_tx.send(owned_source(source));
+        Ok(())
     }
 
     /// The record of the last drive of the region-start session `item`
@@ -1800,9 +1872,20 @@ impl ScriptThread {
     /// Stop counting `id`. False when it was not counted.
     pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
         let (reply, rx) = mpsc::channel();
-        self.submit_stats(Command::Derez { id, reply })?;
-        let (removed, _) = rx.recv().map_err(|_| StatsError::Closed)?;
-        Ok(removed)
+        self.derez_async(id, Box::new(move |removed| {
+            let _ = reply.send(removed);
+        }))?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// [`Self::derez`] without waiting: `done` receives whether the id was
+    /// counted, on this thread when the command ran (Q432c). The frame
+    /// answers its own request loop while the command waits for a drive to
+    /// end, so a drive that makes a scene call is answered instead of the
+    /// frame waiting here. A refusal of the admission itself comes back as
+    /// the `Err` of this call and `done` does not run.
+    pub fn derez_async(&self, id: u64, done: Box<dyn FnOnce(bool) + Send>) -> Result<(), StatsError> {
+        self.submit_stats(Command::Derez { id, done })
     }
 
     /// Puts `gate`'s master switch in front of every `os*` name the scripts
@@ -1927,9 +2010,38 @@ impl ScriptThread {
 
     fn region_clock(&self) -> Result<RegionClock, StatsError> {
         let (reply, rx) = mpsc::channel();
-        self.submit_stats(Command::Clock { reply })?;
-        let (clock, _) = rx.recv().map_err(|_| StatsError::Closed)?;
-        Ok(clock)
+        self.region_clock_async(Box::new(move |clock| {
+            let _ = reply.send(clock);
+        }))?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// [`Self::region_clock`] without waiting: `done` receives the pair on
+    /// this thread when the command ran (Q432c), as [`Self::derez_async`]'s
+    /// does. The frame's script-clock answer runs this way, so a drive that
+    /// makes a scene call is answered while the frame reads the clock.
+    pub fn region_clock_async(
+        &self,
+        done: Box<dyn FnOnce(RegionClock) + Send>,
+    ) -> Result<(), StatsError> {
+        self.submit_stats(Command::Clock { done })
+    }
+
+    /// Installs the scene-call bridge the region frame answers through
+    /// (Q432c), the gate's own shape: commands run in order, so every script
+    /// started after this returns runs its drives under the bridge, and the
+    /// frame's own start installs it before the first request. A thread that
+    /// never gets one refuses every scene call with its own text, as a
+    /// thread with no gate runs with the switch on.
+    pub fn set_scene_bridge(&self, bridge: Arc<dyn SceneBridge>) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::SceneBridge { bridge, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        rx.recv().map_err(|_| ScheduleError::Closed)?;
+        Ok(())
     }
 
     fn submit_stats(&self, command: Command) -> Result<(), StatsError> {
@@ -2121,6 +2233,10 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
     let mut rezzed: HashSet<u64> = HashSet::new();
     let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
     let mut next_held = 1u64;
+    // The scene-call bridge the region frame installed at startup (Q432c):
+    // the drives of a session with an owner run under it, and a thread
+    // without one refuses every scene call with its own text.
+    let mut scene_bridge: Option<Arc<dyn SceneBridge>> = None;
     // The region sessions' own run queue and sleep heap, apart from the
     // injected-clock lists the schedule commands drive, on the thread's own
     // monotonic clock.
@@ -2137,7 +2253,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         // session is runnable, otherwise wait for a command or the earliest
         // wake. A command is taken between passes, so a busy script does not
         // shut the thread's callers out.
-        region_work(&mut started, &mut region_host, &account, epoch);
+        region_work(&mut started, &mut region_host, &account, scene_bridge.as_ref(), epoch);
         let next = if !region_host.running.is_empty() {
             match rx.try_recv() {
                 Ok(command) => Some(command),
@@ -2207,7 +2323,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 run,
                 mut sink,
                 routing,
-                reply,
+                done,
             } => {
                 let result = match source.recv() {
                     Ok(source) => {
@@ -2229,7 +2345,17 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 sim_fps: account.region_fps(),
                                 time_dilation: account.region_time_dilation(),
                             };
-                            match executor::region_open(&source, change, run, clock) {
+                            // The first drive runs under the start's scene-call
+                            // context (Q432c): a `state_entry` that makes a scene
+                            // call is answered by the bridge for the part the
+                            // item belongs to, and the session keeps the owner
+                            // for its later drives.
+                            let owner = SceneOwner::Part(routing.object);
+                            let opened = {
+                                let _context = drive_context(scene_bridge.as_ref(), Some(owner));
+                                executor::region_open(&source, change, run, clock)
+                            };
+                            match opened {
                                 Ok((session, mut state)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
@@ -2249,6 +2375,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             held_id,
                                             paused: !run,
                                             asset,
+                                            owner: Some(owner),
                                             sink,
                                             state: state.clone(),
                                         },
@@ -2304,7 +2431,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     Err(_) => Err(ScheduleError::Closed),
                 };
                 note(&ran);
-                let _ = reply.send(result);
+                done(result);
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
@@ -2390,6 +2517,12 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             held_id,
                                             paused: false,
                                             asset,
+                                            // A restored session carries no
+                                            // owner until P4.27c wires the
+                                            // routing a fresh start does
+                                            // (Q294): its scene calls are
+                                            // refused until then (Q432c).
+                                            owner: None,
                                             sink,
                                             state: state.clone(),
                                         },
@@ -2454,7 +2587,18 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     continue;
                 };
                 note(&ran);
-                match timed_run(&mut account, &source, lsl) {
+                // The rezzed script's `state_entry` runs under the scene-call
+                // context of its part (Q432c): `RezRouting.object` is the
+                // part's local id, the `LocalId` the pin's `TriggerRezScript`
+                // posts (`SceneObjectPartInventory.cs` 557-558).
+                let ran_result = {
+                    let _context = drive_context(
+                        scene_bridge.as_ref(),
+                        Some(SceneOwner::Local(routing.object)),
+                    );
+                    timed_run(&mut account, &source, lsl)
+                };
+                match ran_result {
                     Ok(say) => {
                         rezzed.insert(id);
                         deliver(&say);
@@ -2482,9 +2626,9 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     Err(error) => done(Err(RezError::Exec(error))),
                 }
             }
-            Command::Derez { id, reply } => {
+            Command::Derez { id, done } => {
                 note(&ran);
-                let _ = reply.send((rezzed.remove(&id), std::thread::current().id()));
+                done(rezzed.remove(&id));
             }
             Command::EndFrame {
                 sim_fps,
@@ -2514,13 +2658,18 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 note(&ran);
                 let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
             }
-            Command::Clock { reply } => {
+            Command::SceneBridge { bridge, reply } => {
+                note(&ran);
+                scene_bridge = Some(bridge);
+                let _ = reply.send(true);
+            }
+            Command::Clock { done } => {
                 note(&ran);
                 let clock = RegionClock {
                     sim_fps: account.region_fps(),
                     time_dilation: account.region_time_dilation(),
                 };
-                let _ = reply.send((clock, std::thread::current().id()));
+                done(clock);
             }
             Command::Grow {
                 requested,
@@ -3594,6 +3743,7 @@ mod tests {
                 held_id: 1,
                 paused: false,
                 asset: asset(40),
+                owner: None,
                 sink: slow_sink,
                 state: slow_state,
             },
@@ -3605,6 +3755,7 @@ mod tests {
                 held_id: 2,
                 paused: false,
                 asset: asset(41),
+                owner: None,
                 sink,
                 state,
             },
@@ -3618,7 +3769,7 @@ mod tests {
         };
         let epoch = Instant::now();
         let pass_start = region_clock(epoch);
-        region_work(&mut started, &mut host, &account, epoch);
+        region_work(&mut started, &mut host, &account, None, epoch);
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");
