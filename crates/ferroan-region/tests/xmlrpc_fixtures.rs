@@ -371,11 +371,30 @@ fn the_outbound_bodies_are_the_pin_bytes() {
     let call = outbound_call(CHANNEL, "http://127.0.0.1:9/rpc", 3, "a<b>&\"c'd");
     assert_eq!(call.body, String::from_utf8_lossy(&recorded));
 
-    for id in ["send-allowed", "send-channel-as-method", "send-escaped"] {
+    // An empty channel is not a channel that failed to parse. `SendRequest`'s
+    // `string.IsNullOrEmpty(Channel)` guard at 707 keeps the method name
+    // `llRemoteData` and adds no `Channel` member, so the empty text does not
+    // become the method name the way text that is not a UUID does. The recorded
+    // case is what says so: a bare `UUID.TryParse` reading predicts an empty
+    // `<methodName>`, and the pin's own bytes rule that out.
+    let recorded = file("sent-empty-channel.xml");
+    assert_eq!(recorded.len(), 312);
+    let call = outbound_call("", "http://127.0.0.1:9/rpc", 3, "ping");
+    assert_eq!(call.method, "llRemoteData");
+    assert_eq!(call.body, String::from_utf8_lossy(&recorded));
+    assert!(!call.body.contains("<name>Channel</name>"));
+
+    for id in [
+        "send-allowed",
+        "send-channel-as-method",
+        "send-escaped",
+        "send-empty-channel",
+    ] {
         assert!(line_of(id).contains("xml-rpc="), "{id}");
     }
     assert!(line_of("send-allowed").contains("xml-rpc=llRemoteData"));
     assert!(line_of("send-channel-as-method").contains("xml-rpc=myRemoteMethod"));
+    assert!(line_of("send-empty-channel").contains("xml-rpc=llRemoteData"));
 }
 
 /// `(Hashtable) request.Params[0]` (460) on a parameter that is not a struct:
@@ -1537,6 +1556,7 @@ const COVERED: &[&str] = &[
     "send-allowed",
     "send-channel-as-method",
     "send-connection-refused",
+    "send-empty-channel",
     "send-escaped",
     "send-fault-reply",
     "send-refused-loopback",

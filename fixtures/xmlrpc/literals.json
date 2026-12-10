@@ -116,6 +116,10 @@
     "line": "send-connection-refused | finished=True sdata-nonempty=True idata=3"
   },
   {
+    "id": "send-empty-channel",
+    "line": "send-empty-channel | xml-rpc=llRemoteData"
+  },
+  {
     "id": "send-escaped",
     "line": "send-escaped | xml-rpc=llRemoteData"
   },

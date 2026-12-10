@@ -491,6 +491,26 @@ static class Program
             Files["sent-channel-method.xml"] = CanonicalRequest(captured.Body);
         }
 
+        // An empty channel is not a channel that failed to parse. `SendRequest`
+        // (707) guards the whole `TryParse` with `string.IsNullOrEmpty`, so the
+        // method name stays `llRemoteData` and no `Channel` member is added; the
+        // empty text does not become the method name, which is what a bare
+        // `TryParse` reading would predict.
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Reply("pong", "7")));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, "", $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            Drain(module);
+            var captured = Only(listener);
+            // The method name says the guard took the empty text; the canonical
+            // bytes beside it say no `Channel` member went out, since `verify`
+            // compares that file member-sorted and the test reads it.
+            Line("send-empty-channel", $"xml-rpc={XmlRpcMethod(captured.Body)}");
+            Files["sent-empty-channel.xml"] = CanonicalRequest(captured.Body);
+        }
+
         // The same text on the way out: `SendRemoteDataRequest.SendRequest` (713)
         // puts `Sdata` in the struct and `XmlRpcRequestSerializer` writes it.
         using (var listener = Listener())

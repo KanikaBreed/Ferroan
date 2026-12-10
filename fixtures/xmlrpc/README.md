@@ -9,7 +9,7 @@ Ferroan round trip.
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 36 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 37 ids).
 
 ## The response bodies
 
@@ -44,12 +44,21 @@ is .NET's, so the module records that it threw rather than a body.
 | `sent-allowed.xml` | 417 | `llSendRemoteData` to an allowed destination, members in ordinal order |
 | `sent-allowed-raw.xml` | 417 | the same capture as it arrived, in the order .NET's `Hashtable` enumerated |
 | `sent-channel-method.xml` | 314 | a channel that is not a UUID, which becomes the method name |
+| `sent-empty-channel.xml` | 312 | an empty channel, which is neither a UUID nor a method name |
 | `sent-escaped.xml` | 432 | an `Sdata` of `a<b>&"c'd` |
 
 `sent-allowed-raw.xml` and `sent-allowed.xml` are the same length and differ
 only in member order, which is the point: the order is not reproducible across
 processes, so the canonical file is the one compared. `IntValue` is a
-`<string>` in all four, because `SendRequest` (714) stores `Convert.ToString(Idata)`.
+`<string>` in all five, because `SendRequest` (714) stores `Convert.ToString(Idata)`.
+
+The three channel cases are the whole of 706-711, and the empty one is the
+reason all three are recorded. `string.IsNullOrEmpty(Channel)` at 707 guards the
+`UUID.TryParse` at 708, so an empty channel leaves `mName` at its `llRemoteData`
+default (706) and adds no `Channel` member: it is neither a UUID, which would
+make it a member (711), nor text that failed to parse, which would make it the
+method name (709). Reading 708 alone predicts an empty `<methodName>`, and
+`sent-empty-channel.xml` is the pin's bytes ruling that out.
 
 ## The escaping rule
 

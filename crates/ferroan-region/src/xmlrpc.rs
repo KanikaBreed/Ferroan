@@ -634,8 +634,12 @@ impl XmlRpcReply {
 /// The `methodCall` `SendRemoteDataRequest.SendRequest` (699-718) builds.
 ///
 /// `IntValue` goes out as text, because the pin stores `Convert.ToString(Idata)`
-/// (714), and the channel is a member only when it is a UUID: text that is not
-/// a UUID becomes the method name instead (706-711).
+/// (714). The channel is a member only when it parses as a UUID (711), text that
+/// does not parse becomes the method name instead (709), and an empty channel is
+/// neither: the `string.IsNullOrEmpty` guard at 707 keeps the method name
+/// `llRemoteData` and adds no member, so the empty text is not run through
+/// `UUID.TryParse` at all. `send-empty-channel` records the pin's own bytes for
+/// that third case, which is what rules out reading 708 on its own.
 pub fn outbound_call(channel: &str, dest: &str, idata: i32, sdata: &str) -> OutboundCall {
     let mut members: Vec<(&str, Written)> = Vec::new();
     let method = if channel.is_empty() {
