@@ -1336,6 +1336,13 @@
       "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c524553554c543e46616c73653c2f524553554c543e0a3c2f536572766572526573706f6e73653e"
     }
   ],
+  "shard_allowed": {
+    "body": "METHOD=GETMULTIPLEITEMS\u0026PRINCIPAL=not-a-uuid\u0026ITEMS=11111111-2222-4222-8222-222222222201",
+    "shard": true,
+    "status": 200,
+    "contentType": "application/xml",
+    "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e7365202f3e"
+  },
   "rows": {
     "folders": [
       {

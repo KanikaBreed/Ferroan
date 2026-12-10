@@ -571,13 +571,27 @@ async fn a_body_past_the_query_limit_is_refused() {
     dir.assert_removed();
 }
 
-/// `AllowllHTTPRequestIn` in the section, which is where `ServiceAuth.Create`
-/// reads it after `[Network]`: the shard header is served instead of refused.
-/// The fixture's "shard refused" step covers the other answer, the default.
-/// The served document is compared with the same request sent without the
-/// header against this same seeded store, not with a fixture step: the fixture
-/// replies were recorded against its own seed, and a reply from another state
-/// would not be the pin's bytes for this one.
+/// `AllowllHTTPRequestIn`, which `ServiceAuth.Create` reads from `[Network]`
+/// then the service section, the later overwriting (`ServiceAuth.cs` 44,
+/// `Util.cs` 2154-2174): the shard header is served instead of refused. The
+/// fixture's "shard refused" step covers the other answer, the default.
+///
+/// The served answer is evidence from the pin, not from this test: the record
+/// `shard_allowed` is what the oracle's handler — built by the pin's own
+/// `ServiceAuth.Create` from a config carrying the flag in `[Network]` —
+/// answered for the request the record names, with the shard header, its status,
+/// content type and bytes. That request answers before the store is read (a
+/// principal that is not UUID text takes the empty result set at
+/// `XInventoryInConnector.cs` 622-627), so its bytes are the pin's from any
+/// state and this test's seed does not enter into them. It is posted under both
+/// sections the pin reads, because the oracle records from `[Network]` and the
+/// open walks the same two in the same order (`open.rs`, `config_bool_either`).
+///
+/// The seeded `GETROOTFOLDER` below is compared with the same request sent
+/// without the header instead, because its document depends on the seed and the
+/// fixture's replies were recorded against its own: what that pair pins is that
+/// the flag changes nothing about the served document, which the record alone
+/// cannot show for a request whose reply the seed decides.
 #[tokio::test]
 async fn a_script_header_is_served_when_the_section_allows_it() {
     let dir = ferroan_testkit::TempDir::new("ferroan-inventory-shard");
@@ -632,8 +646,36 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
         ferroan_services::inventory::FAILURE_XML,
         "the seeded root was served, not a Failure"
     );
+    // The recorded flag-true answer, under both sections the pin reads.
+    let recorded = fixture()["shard_allowed"].clone();
+    let recorded_body = recorded["body"].as_str().expect("the recorded request");
+    let recorded_reply = unhex(recorded["reply"].as_str().expect("the recorded reply"));
+    let mut network_cfg = config(&connection);
+    network_cfg.set("Network", "AllowllHTTPRequestIn", "true");
+    let network_http = InventoryHttp::open(&network_cfg).await.unwrap();
+    for (label, allowed) in [
+        ("the flag under the service section", &http),
+        ("the flag under [Network]", &network_http),
+    ] {
+        let (status, content_type, reply) = sharded_post(allowed, recorded_body).await;
+        assert_eq!(
+            status,
+            recorded["status"].as_u64().expect("the recorded status"),
+            "{label}: the pin answered the status the record names"
+        );
+        assert_eq!(
+            content_type,
+            recorded["contentType"].as_str().expect("the recorded content type"),
+            "{label}: the pin answered the content type the record names"
+        );
+        assert_eq!(
+            reply, recorded_reply,
+            "{label}: the flag-true reply is the pin's recorded bytes"
+        );
+    }
     pool.close().await;
     http.closer().close().await;
+    network_http.closer().close().await;
     dir.assert_removed();
 }
 
@@ -743,6 +785,32 @@ async fn seed_folder(pool: &Pool, id: &str, name: &str, kind: i32, version: i32,
     .execute(pool.sqlite().expect("a SQLite pool"))
     .await
     .unwrap();
+}
+
+/// One POST to `/xinventory` carrying the shard header, as the record's request
+/// is sent: the status, the content type and the bytes.
+async fn sharded_post(http: &InventoryHttp, body: &str) -> (u64, String, Vec<u8>) {
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/xinventory")
+                .header("X-SecondLife-Shard", "fixture")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16() as u64;
+    let content_type = response.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .expect("the content type header")
+        .to_owned();
+    let reply = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, content_type, reply)
 }
 
 /// The diag counters are process-global and libtest runs `#[tokio::test]`

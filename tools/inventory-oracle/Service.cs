@@ -161,6 +161,51 @@ static class InventoryServiceCases
             steps.Add(step);
         }
 
+        /// The answer with `AllowllHTTPRequestIn` true, recorded apart from the
+        /// steps because the steps all run under the default configuration.
+        /// `ServiceAuth.Create` reads the flag from `[Network]` then the service
+        /// section (`ServiceAuth.cs` 44, `Util.cs` 2154-2174, the later section
+        /// overwriting), and with the flag true and the default `AuthType` of
+        /// None it adds no authenticator, so `Create` returns null and
+        /// `BaseStreamHandler.Handle` runs no authentication at all
+        /// (`BaseStreamHandler.cs` 55-70). The handler is the one the pin's own
+        /// `Initialise` builds from that config, replaced on the running server
+        /// through its own `RemoveStreamHandler`, as a second server would need
+        /// a second port.
+        ///
+        /// The request answers without reading the store: a principal that is
+        /// not UUID text takes the empty result set at
+        /// `XInventoryInConnector.cs` 622-627, before `ITEMS` is read, so a
+        /// replay reproduces those bytes from any state. The headerless step of
+        /// the same body above records the document the pin answers without the
+        /// header, and "shard refused" records the 403 this flag removes.
+        JsonObject AllowedShard()
+        {
+            const string body = "METHOD=GETMULTIPLEITEMS&PRINCIPAL=not-a-uuid&ITEMS=" + ItemNote;
+            config.AddConfig("Network").Set("AllowllHTTPRequestIn", "true");
+            server.RemoveStreamHandler("POST", "/xinventory");
+            server.AddStreamHandler(
+                new XInventoryConnectorPostHandler(
+                    service,
+                    ServiceAuth.Create(config, "InventoryService"),
+                    new OpenSim.Server.Handlers.Base.ControlPlaneAccess(config)));
+            using var request =
+                new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:" + port + "/xinventory");
+            request.Content = new StringContent(
+                body, Encoding.UTF8, "application/x-www-form-urlencoded");
+            request.Headers.TryAddWithoutValidation("X-SecondLife-Shard", "fixture");
+            using var response = client.Send(request);
+            byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            return new JsonObject
+            {
+                ["body"] = body,
+                ["shard"] = true,
+                ["status"] = (int)response.StatusCode,
+                ["contentType"] = response.Content.Headers.ContentType?.ToString() ?? "",
+                ["reply"] = Convert.ToHexStringLower(reply),
+            };
+        }
+
         // The rows this fixture owns are removed before the first step, and the
         // removal is recorded as a step, so a replay clears the same ids.
         foreach (string agent in Agents)
@@ -175,9 +220,14 @@ static class InventoryServiceCases
         Sql("clear the root-level item", $"delete from inventoryitems where parentFolderID = '{Zero}'");
 
         server.Start(false, false);
+        JsonObject shardAllowed;
         try
         {
             Steps(Post, Sql);
+            // Last, after every step and before the stop: the flag is set on
+            // the config the steps' handler was built from, and the handler is
+            // replaced rather than a second server started.
+            shardAllowed = AllowedShard();
         }
         finally
         {
@@ -186,7 +236,15 @@ static class InventoryServiceCases
 
         JsonNode rows = Snapshot(ado);
         var json = JsonSerializer.Serialize(
-            new { pin, backend = "sqlite", suite = "inventory", steps, rows },
+            new
+            {
+                pin,
+                backend = "sqlite",
+                suite = "inventory",
+                steps,
+                shard_allowed = shardAllowed,
+                rows,
+            },
             new JsonSerializerOptions { WriteIndented = true }).ReplaceLineEndings("\n") + "\n";
         if (action == "generate")
         {
