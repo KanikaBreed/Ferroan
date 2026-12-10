@@ -14,7 +14,12 @@
 //!
 //! The merge caps are new. The parse and file caps were already in the reader
 //! and returned a [`ConfigError::Limit`] with no readout, so AGENTS.md section
-//! 6 was not met; these tests pin both halves — the refusal and the counter.
+//! 6 was not met. The parse cap's two halves — the refusal and the counter —
+//! are pinned here. The file cap's readout is not: it is pinned by
+//! `the_file_byte_cap_reports` in `src/parse.rs`, which calls `read_bounded`
+//! directly, because `Config::parse_file` falls through to `Config::parse` and
+//! both report `config.ini-bytes`, so a counter assertion at the public entry
+//! point is satisfied by the second site whether or not the first one reports.
 //!
 //! Four tests. Three raise a limit id, one apiece, and the fourth is the merge
 //! control, which raises none, so no id is raised by two tests. `ferroan_diag`'s

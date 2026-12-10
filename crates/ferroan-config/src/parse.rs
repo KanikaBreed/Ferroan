@@ -507,3 +507,94 @@ fn trim_end_ws(text: &mut String) {
     let trimmed = text.trim_end();
     text.truncate(trimmed.len());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TEXT, read_bounded};
+    use crate::ConfigError;
+
+    /// The count `ferroan_diag::metrics()` holds for refusals under
+    /// `config.ini-bytes`, and 0 before the first.
+    ///
+    /// `metrics()` reports one counter per (limit, action) pair and carries no
+    /// per-call value, so the count is the only handle a test has on a single
+    /// refusal. A missing line reads as 0, which makes the first refusal a delta
+    /// of one and a stripped report a delta of zero.
+    fn ini_bytes_refusals() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"config.ini-bytes\",action=\"refuse\"} ";
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(count) = line.strip_prefix(needle) {
+                return count.trim().parse().expect("the counter is an integer");
+            }
+        }
+        0
+    }
+
+    /// The file byte cap, on its own site and through its own function.
+    ///
+    /// This is a unit test and not a case in `tests/config_limits.rs` because
+    /// the report cannot be pinned from outside the module. `Config::parse_file`
+    /// calls `read_bounded` and then `Config::parse`, and both report
+    /// `config.ini-bytes` through the same `ini_bytes_limit`, so at the public
+    /// entry point a counter delta of one is satisfied by the second site
+    /// whether or not the first one reports at all: deleting the report from
+    /// `read_bounded` leaves `parse` to raise the id on the bytes it was handed.
+    /// Calling `read_bounded` directly removes the second site from the
+    /// question, which is what makes the assertion below able to fail.
+    ///
+    /// The file is sparse. `set_len` is what `stat` reports, `read_bounded`
+    /// refuses on the declared length before it reads a byte, and the 16 MiB the
+    /// file names costs no disk — the same shape as the bound's own purpose,
+    /// which is a file whose declared length is the only thing checkable before
+    /// reading it, as one left by another writer is.
+    ///
+    /// The second charge in `read_bounded`, on the bytes actually read, is not
+    /// reachable by any portable input and no test pins it. `take(MAX_TEXT + 1)`
+    /// caps the read one byte past the bound, so a regular file over the cap
+    /// always trips the declared length first; that charge fires only where the
+    /// declared length understates the file, a file under a writer or a special
+    /// file. The row in `docs/LIMITS.md` says so rather than claiming both.
+    #[test]
+    fn the_file_byte_cap_reports() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q587-ini-bytes");
+        let path = dir.path().join("over-the-cap.ini");
+        std::fs::File::create(&path)
+            .expect("create the file")
+            .set_len(MAX_TEXT as u64 + 1)
+            .expect("extend it past the cap");
+
+        let before = ini_bytes_refusals();
+        let result = read_bounded(&path);
+        // The refusal is asserted before the value is unwrapped, because
+        // `expect_err` on an `Ok` prints the whole `Vec` and this one holds
+        // 16 MiB of zeros: a regression would answer with 32 MiB of log.
+        assert!(result.is_err(), "the file byte cap did not refuse");
+        let error = result.expect_err("the file byte cap");
+        assert_eq!(error, ConfigError::Limit { what: "ini bytes" });
+        assert_eq!(
+            ini_bytes_refusals(),
+            before + 1,
+            "the file path's refusal was not reported through ferroan-diag"
+        );
+
+        // A file of exactly the cap is not over it, so the read runs to the end
+        // of the sparse file and reports nothing. The boundary is the point: the
+        // check is `>`, and a file one byte shorter would pass the same way
+        // without pinning it, while this one fails if the check becomes `>=`.
+        let at = dir.path().join("at-the-cap.ini");
+        std::fs::File::create(&at)
+            .expect("create the file")
+            .set_len(MAX_TEXT as u64)
+            .expect("extend it to the cap");
+        let before = ini_bytes_refusals();
+        let bytes = read_bounded(&at).expect("a file at the cap is under it");
+        assert_eq!(bytes.len(), MAX_TEXT);
+        assert_eq!(
+            ini_bytes_refusals(),
+            before,
+            "a file at the cap reported the cap"
+        );
+
+        dir.assert_removed();
+    }
+}
