@@ -318,6 +318,14 @@ static class Program
         outputs["request-strings.json"] =
             Encoding.UTF8.GetBytes(StringGrammar(revision) + "\n");
 
+        // The deserializer's integer and boolean grammar, text by text:
+        // the CLR type and value each arm produced, or the exception it
+        // threw. Both arms run one parser, so every text is recorded under
+        // <i4>, <int> and <boolean> alike, and the type is recorded beside
+        // the value so an Int32 42 and a String "42" cannot be confused.
+        outputs["request-integers.json"] =
+            Encoding.UTF8.GetBytes(IntegerGrammar(revision) + "\n");
+
         // The forwarded-for and classification rules (59-71).
         outputs["request-addresses.json"] =
             Encoding.UTF8.GetBytes(AddressCases(revision) + "\n");
@@ -476,7 +484,7 @@ static class Program
             json.WriteStartArray("cases");
             foreach (var input in inputs)
             {
-                var xml = EncodeDoubleCase(input);
+                var xml = EncodeGrammarCase(input);
                 var body = "<methodCall><methodName>m</methodName><params><param><value><double>"
                     + xml + "</double></value></param></params></methodCall>";
                 json.WriteStartObject();
@@ -502,10 +510,11 @@ static class Program
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    /// <summary>The character references a double text needs in the
-    /// body: the controls the reader refuses raw and the structural
-    /// characters, everything else as written.</summary>
-    static string EncodeDoubleCase(string text)
+    /// <summary>The character references a grammar text needs in the body:
+    /// the controls the reader refuses raw and the structural characters,
+    /// everything else as written. Every grammar recording shares it, so a
+    /// reference decodes the same way in each.</summary>
+    static string EncodeGrammarCase(string text)
     {
         var sb = new StringBuilder();
         foreach (var c in text)
@@ -618,6 +627,114 @@ static class Program
         }
         return sb.ToString();
     }
+    /// <summary>
+    /// Q36a round fourteen's grammar recording: every text through the
+    /// pinned deserializer's <c>&lt;i4&gt;</c>, <c>&lt;int&gt;</c> and
+    /// <c>&lt;boolean&gt;</c> arms, the CLR type and value each answers or
+    /// the exception it threw, and the character references the body
+    /// carried. These are the rows round two's probe read and no committed
+    /// fixture carried, the class of claim this item retracted three times
+    /// for <c>&lt;double&gt;</c> because no recording stood behind it: the
+    /// parser's white set and its NUL tail, the sign, the digits, the group
+    /// separator, the hex and currency refusals, the i32 range at both ends,
+    /// the empty element, and the boolean arm's 0 and 1 against every other
+    /// integer and every word-bool.
+    /// </summary>
+    static string IntegerGrammar(string revision)
+    {
+        char tab = (char)0x09, cr = (char)0x0D, lf = (char)0x0A, nul = (char)0x00;
+        char vt = (char)0x0B, ff = (char)0x0C, soh = (char)0x01;
+        char nbsp = (char)0xA0, nel = (char)0x85, ideo = (char)0x3000;
+        string[] inputs =
+        {
+            "42",
+            " 42 ",
+            " 2 ",
+            "" + tab + "42" + cr,
+            "" + lf + "42",
+            "" + vt + "42",
+            "" + ff + "42",
+            "" + nbsp + "42",
+            "" + nel + "42",
+            "" + ideo + "42",
+            "" + soh + "42",
+            "+42",
+            "+2",
+            "-42",
+            "007",
+            "02",
+            "0",
+            "1",
+            "2",
+            "-1",
+            "-0",
+            "00",
+            "7",
+            "0x10",
+            "$5",
+            "1,5",
+            "1 000",
+            "",
+            " ",
+            "" + tab + tab,
+            "42" + nul,
+            "42" + nul + " ",
+            "" + nul + " " + "42",
+            "2147483647",
+            "2147483648",
+            "-2147483648",
+            "-2147483649",
+            "99999999999999",
+            "32767",
+            "32768",
+            "-32768",
+            "-32769",
+            "true",
+            "false",
+            "True",
+        };
+        string[] members = { "i4", "int", "boolean" };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The CLR type and value XmlRpcRequestDeserializer produced for each <i4>, <int> and <boolean> text, or the exception it threw, and the character references the body carried. The two integer arms answer alike. The boolean arm's overflow rows name the narrower type it parses with, so every text is recorded under all three members and both ends of that range are carried.");
+            json.WriteStartArray("cases");
+            foreach (var member in members)
+            {
+                foreach (var input in inputs)
+                {
+                    var xml = EncodeGrammarCase(input);
+                    var body = "<methodCall><methodName>m</methodName><params><param><value><"
+                        + member + ">" + xml + "</" + member + "></value></param></params></methodCall>";
+                    json.WriteStartObject();
+                    json.WriteString("member", member);
+                    json.WriteString("input", input);
+                    json.WriteString("xml", xml);
+                    try
+                    {
+                        using var ms = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                        var request = (XmlRpcRequest)new XmlRpcRequestDeserializer()
+                            .Deserialize(new StreamReader(ms, Encoding.UTF8));
+                        var value = request.Params.Count > 0 ? request.Params[0] : null;
+                        json.WriteString("type", value?.GetType().FullName ?? "null");
+                        json.WriteString("value", Convert.ToString(value, CultureInfo.InvariantCulture));
+                    }
+                    catch (Exception e)
+                    {
+                        json.WriteString("exception", e.GetType().Name + ": " + e.Message);
+                    }
+                    json.WriteEndObject();
+                }
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
     /// <summary>The failed LLSD credentials reply, from the real handler.</summary>
     static byte[] LlsdFailedCredentials()
     {
