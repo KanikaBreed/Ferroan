@@ -1286,8 +1286,9 @@ async fn pg_seed_round(url: &str, rng: &mut Rng, run: &str, round: usize) -> PgR
 }
 
 /// Run the read matrix on the PostgreSQL store and assert the answers: every
-/// read `Ok` with the round's own cells, `groups_count` structured (the
-/// `"Location" = ""` statement the pin fails on PostgreSQL 16).
+/// read `Ok` with the round's own cells, and `groups_count` answering exactly
+/// the engine's refusal of the pin's `"Location" = ""` statement, which every
+/// PostgreSQL rejects (the TB row in `docs/TRANQUILLITY_BUGS.md`).
 async fn pg_read_matrix(store: &PgGroupsStore, round: &PgRound) {
     let group = store
         .retrieve_group(round.group)
@@ -1323,9 +1324,16 @@ async fn pg_read_matrix(store: &PgGroupsStore, round: &PgRound) {
         .expect("the PG batch reads");
     assert_eq!(batches.len(), 1);
 
+    // The engine's own refusal is the pinned answer, asserted exactly: the
+    // pin's statement carries a zero-length delimited identifier that
+    // PostgreSQL rejects wherever it runs (the TB row in
+    // `docs/TRANQUILLITY_BUGS.md`), the driver renders it as
+    // `StoreError::Db`, and the cross-read compares that both sides refuse
+    // with the same message. `Ok` would mean the statement stopped failing —
+    // the question the TB row leaves open — and must redden here first.
     match store.groups_count().await {
-        Ok(_) | Err(StoreError::Db(_)) => {}
-        Err(other) => panic!("the PG groups count answered {other:?}"),
+        Err(StoreError::Db(_)) => {}
+        other => panic!("the PG groups count answered {other:?}"),
     }
 
     let member = store
