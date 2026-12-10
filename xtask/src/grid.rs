@@ -82,6 +82,8 @@ mod avatars_capture;
 mod bakes_capture;
 #[path = "child_capture.rs"]
 mod child_capture;
+#[path = "child_teleport_capture.rs"]
+mod child_teleport_capture;
 #[path = "edit_linkset.rs"]
 mod edit_linkset;
 #[path = "edit_transform.rs"]
@@ -105,6 +107,8 @@ mod parcel_hide_capture;
 mod parcel_properties;
 #[path = "parcel_timing.rs"]
 mod parcel_timing;
+#[path = "perm_deny_capture.rs"]
+mod perm_deny_capture;
 #[path = "prim_arrival.rs"]
 mod prim_arrival;
 #[path = "rez_prim.rs"]
@@ -1398,6 +1402,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .block_on(crate::ferrobot::run_with(&harness, &config, companion_udp))
             .map(|lines| BotReport {
                 child: None,
+                teleport: None,
+                perm: None,
                 lines,
                 // Read the complete proxy evidence after grid.stop drains it.
                 http: Vec::new(),
@@ -1424,6 +1430,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ))?;
         Ok(BotReport {
             child: None,
+            teleport: None,
+            perm: None,
             lines: line,
             http: Vec::new(),
         })
@@ -1638,6 +1646,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else if compare == ferroan_bot::register::Compare::SeatedCross {
         let capture = login_capture::seated_cross::extract(&root)?;
         Ok(format!("{}\n{capture}", report.lines))
+    } else if let Some(trace) = report.perm {
+        let line = perm_deny_capture::finish(&root, &trace, ferroan)?;
+        Ok(format!("{}\n{line}", report.lines))
+    } else if let Some(seen) = report.teleport {
+        let line = child_teleport_capture::finish(&root, &seen, ferroan)?;
+        Ok(format!("{}\n{line}", report.lines))
     } else if let Some(observation) = report.child {
         let line = child_capture::finish(&root, &observation, ferroan, row.name == "child-mirror")?;
         Ok(format!("{}\n{line}", report.lines))
@@ -1975,6 +1989,8 @@ struct ProxyPaths {
 #[cfg(target_os = "linux")]
 struct BotReport {
     child: Option<ferroan_bot::scenario::child_view::Observation>,
+    teleport: Option<ferroan_bot::scenario::child_teleport::ChildTeleport>,
+    perm: Option<ferroan_bot::scenario::perm_deny::Trace>,
     lines: String,
     http: Vec<ferroan_capture::Record>,
 }
@@ -2217,6 +2233,45 @@ fn run_bot(
             ),
             http: Vec::new(),
             child: Some(evidence),
+            teleport: None,
+            perm: None,
+        });
+    }
+    if ferroan_bot::register::get(scenario)
+        .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ChildTeleport)
+    {
+        let seen = runtime.block_on(async {
+            let seen =
+                ferroan_bot::scenario::child_teleport::run(&harness, HOME_NAME, NEIGHBOUR_NAME)
+                    .await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            Ok::<_, String>(seen)
+        })?;
+        return Ok(BotReport {
+            lines: ferroan_bot::scenario::child_teleport::line(&seen)?,
+            http: Vec::new(),
+            child: None,
+            teleport: Some(seen),
+            perm: None,
+        });
+    }
+    if ferroan_bot::register::get(scenario)
+        .is_some_and(|row| row.bot == ferroan_bot::register::Bot::PermDeny)
+    {
+        let trace = runtime.block_on(async {
+            let http = ferroan_bot::login::http_client().map_err(|e| e.to_string())?;
+            let trace = ferroan_bot::scenario::perm_deny::observe(&http, &harness).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            Ok::<_, String>(trace)
+        })?;
+        return Ok(BotReport {
+            lines: trace.line.clone(),
+            http: Vec::new(),
+            child: None,
+            teleport: None,
+            perm: Some(trace),
         });
     }
     let harness_ref = &harness;
@@ -2279,6 +2334,8 @@ fn run_bot(
     ))?;
     Ok(BotReport {
         child: None,
+        teleport: None,
+        perm: None,
         lines,
         http: harness.http_trace.records(),
     })

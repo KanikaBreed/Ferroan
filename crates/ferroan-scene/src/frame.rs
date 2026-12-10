@@ -586,6 +586,15 @@ pub struct ViewerLink {
     /// attach. `is_god` and `friend_roots` stay unset in production, as in
     /// Pin8: god mode is not granted, and the friend path is dead through TB96.
     pub rights: DeleteRights,
+    /// `ScenePresence.IsViewerUIGod`, the viewer's parcel-hide exception
+    /// (`GodController.cs` 129): the region sets it at attach from the
+    /// controller's initial `viewergodlevel`, which `automatic_gods` without
+    /// `implicit_gods` fills with the rights level. A viewer marked here is
+    /// never hidden from, and a subject marked here crosses a border without
+    /// losing the avatars on its parcels. The runtime viewer toggle
+    /// (`RequestGodlikePowers`), the child `GodData` sync and `IsGod` itself
+    /// are not ported on this row; they stay with a GodController row.
+    pub viewer_god: bool,
 }
 
 /// God, group powers and friend modify grants for `CanDeleteObject`.
@@ -686,6 +695,10 @@ enum Request {
     Read {
         agent: Uuid,
         reply: oneshot::Sender<Option<Presence>>,
+    },
+    ViewerGod {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<bool>>,
     },
     Motion {
         agent: Uuid,
@@ -2507,6 +2520,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `ScenePresence.IsViewerUIGod` as the attach path stored it on the
+    /// viewer's link; the frame's hide checks read the same flag
+    /// (`viewer_is_god`). `None` when no viewer carries that agent. This
+    /// does not take an inbound slot.
+    pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerGod { agent, reply })?;
+        Ok(answer)
+    }
+
     pub fn frames(&self) -> Result<Pending<u64>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Frames { reply })?;
@@ -2839,6 +2862,14 @@ fn answer(
         }
         Request::Read { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.pose));
+        }
+        Request::ViewerGod { agent, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| viewer.link.viewer_god),
+            );
         }
         Request::Motion { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.body.view()));
@@ -5139,9 +5170,20 @@ impl Scene {
         }
     }
 
-    /// `ParcelHideThisAvatar`: the hide bit stored with the subject's parcel,
-    /// and the viewer's parcel id differs. The subject's own viewer shares
-    /// the id. `IsViewerUIGod` is not stored; a viewer here is not one.
+    /// `ScenePresence.IsViewerUIGod` for the hide checks. The flag lives on
+    /// the viewer's link, set at attach from the GodController's initial
+    /// `viewergodlevel`; an agent without a link is not one.
+    fn viewer_is_god(&self, agent: Uuid) -> bool {
+        self.viewers
+            .get(&agent)
+            .is_some_and(|viewer| viewer.link.viewer_god)
+    }
+
+    /// `ParcelHideThisAvatar` with the viewer's god exception: the hide bit
+    /// stored with the subject's parcel, the viewer's parcel id differs, and
+    /// the viewer is not `IsViewerUIGod` (`ScenePresence.cs` 2522 and the
+    /// other hide checks). The subject's own viewer shares the id. The
+    /// subject's own god flag does not lift this: C# reads the receiver's.
     fn hides_from(&self, subject: Uuid, viewer: Uuid) -> bool {
         if subject == viewer {
             return false;
@@ -5155,6 +5197,9 @@ impl Scene {
         let Some(parcel_id) = subject_avatar.parcel else {
             return false;
         };
+        if self.viewer_is_god(viewer) {
+            return false;
+        }
         self.presences.get(&viewer).and_then(|avatar| avatar.parcel) != Some(parcel_id)
     }
 
@@ -5201,8 +5246,10 @@ impl Scene {
 
     /// `ParcelCrossCheck` for a parcel id that changed (`ScenePresence.cs`
     /// 7455–7570). `check` is false: this is a crossing, not a flag edit.
-    /// `IsViewerUIGod` is not stored, so each god test takes the other
-    /// branch. A child subject returns. `viewsToSendme` skips a child.
+    /// The god tests read `IsViewerUIGod`: a viewer marked as a god is not
+    /// killed on the crossing, and a god subject keeps the avatars on its
+    /// parcels and is shown to everyone it passes. A child subject returns.
+    /// `viewsToSendme` skips a child.
     fn parcel_cross_check(
         &self,
         subject: Uuid,
@@ -5238,13 +5285,18 @@ impl Scene {
         let mut kills_me = Vec::new();
         let mut views_to = Vec::new();
         let mut views_me = Vec::new();
+        let subject_god = self.viewer_is_god(subject);
         let previous_known = previous_hide && !previous.is_nil();
         if current_hide {
             if previous_known {
                 for (agent, parcel, child) in &others {
                     if *parcel == Some(previous) {
-                        kills_to.push(*agent);
-                        kills_me.push((*agent, *child));
+                        if !self.viewer_is_god(*agent) {
+                            kills_to.push(*agent);
+                        }
+                        if !subject_god {
+                            kills_me.push((*agent, *child));
+                        }
                     }
                     if *parcel == Some(current) {
                         views_to.push(*agent);
@@ -5253,7 +5305,7 @@ impl Scene {
                 }
             } else {
                 for (agent, parcel, child) in &others {
-                    if *parcel != Some(current) {
+                    if !self.viewer_is_god(*agent) && *parcel != Some(current) {
                         kills_to.push(*agent);
                     } else {
                         views_me.push((*agent, *child));
@@ -5262,7 +5314,7 @@ impl Scene {
             }
         } else if previous_known {
             for (agent, parcel, child) in &others {
-                if *parcel == Some(previous) {
+                if !subject_god && *parcel == Some(previous) {
                     kills_me.push((*agent, *child));
                 } else {
                     views_to.push(*agent);
@@ -5287,14 +5339,15 @@ impl Scene {
         }
     }
 
-    /// `HasMovedAway(true)` (`ScenePresence.cs` 7580–7595): when the leaver's
+    /// `HasMovedAway(true)` (`ScenePresence.cs` 7586–7605): when the leaver's
     /// parcel hides, every other root on that parcel is killed on the
-    /// leaver's viewer. No god is stored, so the god return is not taken.
+    /// leaver's viewer. A god leaver returns first (`IsViewerUIGod`), so it
+    /// keeps the avatars on its parcels.
     fn kill_same_parcel_on_leaver(&self, leaver: Uuid) {
         let Some(avatar) = self.presences.get(&leaver) else {
             return;
         };
-        if !avatar.parcel_hide {
+        if !avatar.parcel_hide || self.viewer_is_god(leaver) {
             return;
         }
         let Some(parcel) = avatar.parcel else {
@@ -6998,6 +7051,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
+            viewer_god: false,
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -8706,6 +8760,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
+            viewer_god: false,
         };
         let local_id = frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         (local_id, feed, seeds)
@@ -9237,11 +9292,30 @@ mod tests {
         open_viewer_flags(scene, agent, open, 1 << 7)
     }
 
+    /// A viewer attached with `IsViewerUIGod`: the parcel-hide exception.
+    fn open_viewer_god(
+        scene: &mut Scene,
+        agent: Uuid,
+        open: bool,
+    ) -> (Arc<ViewerFeed>, Arc<AtomicBool>) {
+        open_viewer_god_flags(scene, agent, open, 1 << 7, true)
+    }
+
     fn open_viewer_flags(
         scene: &mut Scene,
         agent: Uuid,
         open: bool,
         teleport_flags: u32,
+    ) -> (Arc<ViewerFeed>, Arc<AtomicBool>) {
+        open_viewer_god_flags(scene, agent, open, teleport_flags, false)
+    }
+
+    fn open_viewer_god_flags(
+        scene: &mut Scene,
+        agent: Uuid,
+        open: bool,
+        teleport_flags: u32,
+        god: bool,
     ) -> (Arc<ViewerFeed>, Arc<AtomicBool>) {
         let feed = Arc::new(ViewerFeed::new(scene.board.clone()));
         let circuit_open = Arc::new(AtomicBool::new(open));
@@ -9252,6 +9326,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags,
             rights: DeleteRights::default(),
+            viewer_god: god,
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -10631,6 +10706,198 @@ mod tests {
         assert!(!scene.presences[&leaving].parcel_hide);
     }
 
+    /// The viewer-side `IsViewerUIGod` exception (`ScenePresence.cs` 2522 and
+    /// the other hide checks): a god viewer is sent the hidden avatar's full
+    /// update, appearance and animations instead of a kill, at arrival, in
+    /// `SendInitialData` and in the animation pack. The subject's own god
+    /// flag does not lift the hide: C# reads the receiver's flag.
+    #[tokio::test]
+    async fn a_viewer_god_sees_the_hidden_avatar_and_a_god_subject_stays_hidden() {
+        let parcels = Arc::new(region_parcel_map().await);
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        assert!(parcels.at_metres(128.0, 128.0).unwrap().see_avs);
+        let mut scene = scene_with(&parcels);
+        let god = Uuid::from_u128(90);
+        let plain = Uuid::from_u128(91);
+        let hidden_one = Uuid::from_u128(92);
+        let (god_feed, _) = open_viewer_god(&mut scene, god, true);
+        let (plain_feed, _) = open_viewer(&mut scene, plain, true);
+        // The subject is a god too: its own flag must not lift the hide.
+        let (hidden_feed, _) = open_viewer_god(&mut scene, hidden_one, true);
+        arrive_in(&mut scene, hidden_one, [10.0, 2.0, 25.0]);
+        let hidden_local = scene.viewers[&hidden_one].local_id;
+        // Arrival: the god viewer is shown the avatar, the plain one killed.
+        assert_eq!(
+            packet_kinds(&god_feed),
+            [
+                ('F', hidden_one.as_u128()),
+                ('A', hidden_one.as_u128()),
+                ('M', hidden_one.as_u128())
+            ]
+        );
+        assert_eq!(
+            packet_kinds(&plain_feed),
+            [('F', hidden_one.as_u128()), ('K', u128::from(hidden_local))]
+        );
+        let _ = god_feed.take_avatar_packets(usize::MAX);
+        let _ = plain_feed.take_avatar_packets(usize::MAX);
+        let _ = hidden_feed.take_avatar_packets(usize::MAX);
+        // `SendInitialData` for the god viewer: the same show, no kill.
+        scene.send_initial_data(god);
+        assert_eq!(
+            packet_kinds(&god_feed),
+            [
+                ('F', hidden_one.as_u128()),
+                ('A', hidden_one.as_u128()),
+                ('M', hidden_one.as_u128())
+            ]
+        );
+        // The animation pack reaches the god viewer, not the plain one.
+        let dance = Uuid::from_u128(0xda);
+        apply(
+            Inbound::Animations {
+                agent: hidden_one,
+                changes: vec![(dance, true)],
+            },
+            &mut scene,
+        );
+        scene.send_animation_packs();
+        assert_eq!(packet_kinds(&god_feed), [('M', hidden_one.as_u128())]);
+        assert!(packet_kinds(&plain_feed).is_empty());
+        // The hide reads the receiver's flag: the god subject stays hidden
+        // from the plain viewer.
+        assert!(!scene.hides_from(hidden_one, god));
+        assert!(scene.hides_from(hidden_one, plain));
+    }
+
+    /// `ParcelCrossCheck`'s subject god test (`ScenePresence.cs` 7531): a god
+    /// walker leaving a hidden parcel is not killed on the avatar it left,
+    /// and it is shown to the one it passes (`viewsToSendto`). A plain
+    /// walker takes the kill on the avatar it left and sends none.
+    #[tokio::test]
+    async fn a_god_walker_keeps_the_hidden_avatar_and_is_shown_to_the_one_it_leaves() {
+        let parcels = Arc::new(region_parcel_map().await);
+        let hidden = parcels.at_metres(10.0, 2.0).unwrap();
+        let shown = parcels.at_metres(128.0, 128.0).unwrap();
+        assert!(!hidden.see_avs);
+        assert!(shown.see_avs);
+        for god_walker in [true, false] {
+            let mut scene = scene_with(&parcels);
+            let walker = Uuid::from_u128(93);
+            let left_behind = Uuid::from_u128(94);
+            let (walker_feed, _) = if god_walker {
+                open_viewer_god(&mut scene, walker, true)
+            } else {
+                open_viewer(&mut scene, walker, true)
+            };
+            let (left_feed, _) = open_viewer(&mut scene, left_behind, true);
+            arrive_in(&mut scene, walker, [10.0, 2.0, 25.0]);
+            arrive_in(&mut scene, left_behind, [11.0, 2.0, 25.0]);
+            let left_local = scene.viewers[&left_behind].local_id;
+            let _ = walker_feed.take_avatar_packets(usize::MAX);
+            let _ = left_feed.take_avatar_packets(usize::MAX);
+            arm_initial(&mut scene, walker);
+            let _ = walker_feed.take_avatar_packets(usize::MAX);
+            let _ = left_feed.take_avatar_packets(usize::MAX);
+            // Walk off the hidden parcel.
+            scene.presences.get_mut(&walker).unwrap().pose.position = [128.0, 128.0, 25.0];
+            note_parcel_crossings(&mut scene);
+            if god_walker {
+                // The god keeps the avatar it left: no kill reaches it, and
+                // the walker is shown to the one it passed.
+                assert!(packet_kinds(&walker_feed).is_empty());
+                assert_eq!(
+                    packet_kinds(&left_feed),
+                    [
+                        ('F', walker.as_u128()),
+                        ('A', walker.as_u128()),
+                        ('M', walker.as_u128())
+                    ]
+                );
+            } else {
+                // The plain walker loses the avatar it left, and sends none.
+                assert_eq!(packet_kinds(&walker_feed), [('K', u128::from(left_local))]);
+                assert!(packet_kinds(&left_feed).is_empty());
+            }
+        }
+    }
+
+    /// `ParcelCrossCheck`'s viewer god test on a crossing in
+    /// (`ScenePresence.cs` 7482–7489): the plain outside viewer is killed on
+    /// the walker, the god outside viewer is not (`!p.IsViewerUIGod`), and
+    /// the walker sees the god avatar (`viewsToSendme`).
+    #[tokio::test]
+    async fn a_god_outside_viewer_is_not_killed_when_a_walker_crosses_in() {
+        let parcels = Arc::new(region_parcel_map().await);
+        let hidden = parcels.at_metres(10.0, 2.0).unwrap();
+        let shown = parcels.at_metres(128.0, 128.0).unwrap();
+        assert!(!hidden.see_avs);
+        assert!(shown.see_avs);
+        let mut scene = scene_with(&parcels);
+        let walker = Uuid::from_u128(95);
+        let god_out = Uuid::from_u128(96);
+        let plain_out = Uuid::from_u128(97);
+        let (walker_feed, _) = open_viewer(&mut scene, walker, true);
+        let (god_feed, _) = open_viewer_god(&mut scene, god_out, true);
+        let (plain_feed, _) = open_viewer(&mut scene, plain_out, true);
+        // All three stand on the visible parcel; the walker crosses in.
+        arrive_in(&mut scene, walker, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, god_out, [130.0, 128.0, 25.0]);
+        arrive_in(&mut scene, plain_out, [132.0, 128.0, 25.0]);
+        let walker_local = scene.viewers[&walker].local_id;
+        let _ = walker_feed.take_avatar_packets(usize::MAX);
+        let _ = god_feed.take_avatar_packets(usize::MAX);
+        let _ = plain_feed.take_avatar_packets(usize::MAX);
+        arm_initial(&mut scene, walker);
+        let _ = walker_feed.take_avatar_packets(usize::MAX);
+        let _ = god_feed.take_avatar_packets(usize::MAX);
+        let _ = plain_feed.take_avatar_packets(usize::MAX);
+        // Walk onto the hidden parcel.
+        scene.presences.get_mut(&walker).unwrap().pose.position = [10.0, 2.0, 25.0];
+        note_parcel_crossings(&mut scene);
+        assert_eq!(packet_kinds(&plain_feed), [('K', u128::from(walker_local))]);
+        assert!(packet_kinds(&god_feed).is_empty());
+        assert_eq!(
+            packet_kinds(&walker_feed),
+            [
+                ('F', god_out.as_u128()),
+                ('A', god_out.as_u128()),
+                ('M', god_out.as_u128())
+            ]
+        );
+    }
+
+    /// `HasMovedAway(true)` (`ScenePresence.cs` 7592): a god leaver returns
+    /// before the same-parcel kills, so it keeps the avatars on its hidden
+    /// parcel. A plain leaver is killed on them.
+    #[tokio::test]
+    async fn a_god_leaver_keeps_the_avatars_on_its_hidden_parcel() {
+        let parcels = Arc::new(region_parcel_map().await);
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        for god_leaver in [true, false] {
+            let mut scene = scene_with(&parcels);
+            let leaver = Uuid::from_u128(98);
+            let same_parcel = Uuid::from_u128(99);
+            let (leaver_feed, _) = if god_leaver {
+                open_viewer_god(&mut scene, leaver, true)
+            } else {
+                open_viewer(&mut scene, leaver, true)
+            };
+            let (same_feed, _) = open_viewer(&mut scene, same_parcel, true);
+            arrive_in(&mut scene, leaver, [10.0, 2.0, 25.0]);
+            arrive_in(&mut scene, same_parcel, [11.0, 2.0, 25.0]);
+            let same_local = scene.viewers[&same_parcel].local_id;
+            let _ = leaver_feed.take_avatar_packets(usize::MAX);
+            let _ = same_feed.take_avatar_packets(usize::MAX);
+            scene.kill_same_parcel_on_leaver(leaver);
+            if god_leaver {
+                assert!(packet_kinds(&leaver_feed).is_empty());
+            } else {
+                assert_eq!(packet_kinds(&leaver_feed), [('K', u128::from(same_local))]);
+            }
+        }
+    }
+
     /// `HasMovedAway(true)` kills every other root on the leaver's hidden
     /// parcel, on the leaver's viewer. The provisional child flag keeps the
     /// parcel (`EntityTransferModule.cs` 1418). The near hop then clears it,
@@ -11615,6 +11882,7 @@ mod tests {
             look: look_of("closed"),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
+            viewer_god: false,
         };
         frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         feed
