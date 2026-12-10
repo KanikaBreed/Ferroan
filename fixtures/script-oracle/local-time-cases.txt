@@ -1,0 +1,71 @@
+default-min-utc	-2147483648	1	
+default-min-local	-2147483648	0	
+default-epoch-utc	0	1	
+default-epoch-local	0	0	
+default-minus1-utc	-1	1	
+default-minus1-local	-1	0	
+default-winter-utc	1768478400	1	
+default-winter-local	1768478400	0	
+default-swbefore-utc	1774745999	1	
+default-swbefore-local	1774745999	0	
+default-swat-utc	1774746000	1	
+default-swat-local	1774746000	0	
+default-swafter-utc	1774746001	1	
+default-swafter-local	1774746001	0	
+default-fallovl1-utc	1792888200	1	
+default-fallovl1-local	1792888200	0	
+default-falleve-utc	1792889999	1	
+default-falleve-local	1792889999	0	
+default-fallat-utc	1792890000	1	
+default-fallat-local	1792890000	0	
+default-fallovl2-utc	1792891800	1	
+default-fallovl2-local	1792891800	0	
+default-max-utc	2147483647	1	
+default-max-local	2147483647	0	
+zzz-min-local	-2147483648	0	zzz
+zzz-epoch-local	0	0	zzz
+zzz-minus1-local	-1	0	zzz
+zzz-winter-local	1768478400	0	zzz
+zzz-swbefore-local	1774745999	0	zzz
+zzz-swat-local	1774746000	0	zzz
+zzz-swafter-local	1774746001	0	zzz
+zzz-fallovl1-local	1792888200	0	zzz
+zzz-falleve-local	1792889999	0	zzz
+zzz-fallat-local	1792890000	0	zzz
+zzz-fallovl2-local	1792891800	0	zzz
+zzz-max-local	2147483647	0	zzz
+zzz-epoch-utc	0	1	zzz
+iso-swat-utc	1774746000	1	yyyy-MM-dd HH:mm:ss
+iso-swat-local	1774746000	0	yyyy-MM-dd HH:mm:ss
+ampm-winter-utc	1768478400	1	h:mm:ss tt
+ampm-winter-local	1768478400	0	h:mm:ss tt
+longdate-swat-utc	1774746000	1	dddd, dd MMMM yyyy
+longdate-swat-local	1774746000	0	dddd, dd MMMM yyyy
+round-max-utc	2147483647	1	yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK
+round-max-local	2147483647	0	yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK
+literal-epoch-utc	0	1	at yyyyQQdd
+literal-epoch-local	0	0	at yyyyQQdd
+zwidth-swat-local	1774746000	0	HH:z
+zwidth2-swat-local	1774746000	0	HH:zz
+zwidth3-swat-local	1774746000	0	HH:zzzz
+frac-winter-local	1768478400	0	fff
+fracF-winter-local	1768478400	0	FF
+era-swat-local	1774746000	0	gg
+isutc2-epoch	0	2	yyyy-MM-dd HH:mm:ss
+std-d-swat-local	1774746000	0	d
+std-D-swat-local	1774746000	0	D
+std-t-swat-local	1774746000	0	t
+std-T-swat-local	1774746000	0	T
+std-g-swat-local	1774746000	0	g
+std-G-swat-local	1774746000	0	G
+std-m-swat-local	1774746000	0	m
+std-o-swat-local	1774746000	0	o
+std-r-swat-local	1774746000	0	r
+std-s-swat-local	1774746000	0	s
+std-u-swat-local	1774746000	0	u
+std-U-swat-local	1774746000	0	U
+std-y-swat-local	1774746000	0	y
+std-o-swat-utc	1774746000	1	o
+std-u-swat-utc	1774746000	1	u
+std-U-swat-utc	1774746000	1	U
+std-r-swat-utc	1774746000	1	r
