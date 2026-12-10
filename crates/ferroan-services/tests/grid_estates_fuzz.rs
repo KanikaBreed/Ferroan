@@ -13,9 +13,12 @@
 //! count is a constant, no test opens a network connection, and the whole file
 //! runs in `cargo test` in seconds. The contract each loop holds is the one the
 //! brief sets: no input panics, hangs, or grows an allocation or a loop past
-//! its bound. An operation that does not answer within [`OP_TIMEOUT`] fails the
-//! test as a hang; a result past a published bound fails it as an unbounded
-//! growth; anything else must be a structured refusal.
+//! its bound. An operation that goes through a store or the router and does not
+//! answer within [`OP_TIMEOUT`] fails the test as a hang; a result past a
+//! published bound fails it as an unbounded growth; anything else must be a
+//! structured refusal. The two parser loops are synchronous and no async
+//! timeout can interrupt one, so they carry the bound assertions and not the
+//! wall-clock one.
 //!
 //! The database-backed paths run where the pin's store allows one without a
 //! server: the estate connector on a copy of the committed SQLite
@@ -31,9 +34,12 @@
 //! The reference is Tranquillity at the pin in `docs/REFERENCES.md`,
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The bounds these loops hold are
 //! the ones `docs/LIMITS.md` publishes for `regions.*`, `estate.list-rows`,
-//! `estate.text-bytes`, `experience.list-rows` and `http.query-bytes`; a bound
-//! this file asserts is written out as a constant here so raising a cap fails
-//! the test, as `regions_null_bounds.rs` does for `regions.results`.
+//! `estate.text-bytes` and `http.query-bytes`, each written out as a constant
+//! here and crossed by a fuzzed input one row or one byte past the cap. Two
+//! published bounds are not crossed: `experience.list-rows`, which this file's
+//! pool refuses every store call before it can reach, and `regions.results`,
+//! which no fuzzed input grows to 1,024 rows and which `regions_null_bounds.rs`
+//! 66–78 refuses one row past.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1274,18 +1280,20 @@ async fn the_estate_http_survives_fuzzed_requests() {
     // oracle can post bytes that are not UTF-8 — `tools/estate-experience-oracle/Steps.cs`
     // 24 sends every body as a string in `Encoding.UTF8` — while D13 bars a C#
     // probe outside `tools/*-oracle`.
-    let broken: &[u8] = b"Fuzz\xc3(\xff\x80Estate";
-    // The guard on the fixture itself. A `str::from_utf8` call here would warn
-    // `invalid_from_utf8` — rustc already proves the literal is not valid UTF-8
-    // — and `-D warnings` turns that into a failure, so the bytes are checked
-    // directly: 0xC3 0x28 is a truncated two-byte sequence, and neither 0xFF
-    // nor a bare 0x80 can appear in one.
+    // The fixture's bytes that are not UTF-8, built at runtime so the check
+    // below reads the value and not a literal rustc can see through: 0xC3 0x28
+    // is a truncated two-byte sequence, and neither 0xFF nor a bare 0x80 can
+    // start a valid one. A literal passed straight to `str::from_utf8` would
+    // warn `invalid_from_utf8`, and `-D warnings` turns that into a failure.
+    let mut broken = b"Fuzz".to_vec();
+    broken.extend_from_slice(&[0xc3, b'(', 0xff, 0x80]);
+    broken.extend_from_slice(b"Estate");
     assert!(
-        broken.contains(&0xc3) && broken.contains(&0xff) && broken.contains(&0x80),
-        "the fixture lost the bytes that are not UTF-8"
+        std::str::from_utf8(&broken).is_err(),
+        "the fixture body carried no invalid UTF-8"
     );
     let mut body = format!("OP=STORE&EstateID={}&EstateName=", es.estate_id).into_bytes();
-    body.extend_from_slice(broken);
+    body.extend_from_slice(&broken);
     let request = Request::builder()
         .method("POST")
         .uri("/estates/estate")
