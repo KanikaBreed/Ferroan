@@ -981,7 +981,9 @@ impl Physics {
     /// `RecreateBody` for one placed part (`JoltPrim.IsPhysical` 1168–1221):
     /// the toggle from static to physical and back, re-cooking the shape and
     /// carrying the transform and velocity over. `dynamics` is the frame's
-    /// read of the part's material for a toggle to physical; `None` rebuilds
+    /// read of the part's material for a toggle to physical, and it replaces
+    /// the actor's stored fields under the setters' own clamp and refuse
+    /// rules; the body is built from the actor either way — `None` rebuilds
     /// at the actor's stored density, gravity modifier and buoyancy, as
     /// `CreateBodyInternal` reads them off the part (`JoltPrim.cs` 585, 592).
     /// Returns what the new body reports and what the recreate carried, or

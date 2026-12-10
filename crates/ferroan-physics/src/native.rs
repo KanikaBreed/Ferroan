@@ -3351,19 +3351,22 @@ impl RegionScene {
         // live setters write those fields and no descriptor (`JoltPrim.cs`
         // 1292–1309, 1436–1447). The caller's `dynamics` is the frame's read
         // of the part's material, the pin's setter calls that precede the
-        // toggle, so it wins where the frame supplies one; `None` rebuilds
-        // from what the actor already holds. A part placed without a
-        // descriptor starts its actor at the SOP defaults `AddToPhysics`
-        // hands over (`place_prim`'s `ActorFields`: 1000, 1, 0), which is
-        // what the old fallback chain's last resort was
-        // (`SceneObjectPart.cs` 5072–5076, `JoltPrim.cs` 1294–1311).
+        // toggle, so it replaces what the actor holds wherever the setters'
+        // rules accept it; the build below reads the actor either way, and a
+        // toggle that supplies none rebuilds from what the actor already
+        // holds. A part placed without a descriptor starts its actor at the
+        // SOP defaults `AddToPhysics` hands over (`place_prim`'s
+        // `ActorFields`: 1000, 1, 0), which is what the old fallback chain's
+        // last resort was (`SceneObjectPart.cs` 5072–5076, `JoltPrim.cs`
+        // 1294–1311).
         //
         // Where the frame supplies one, the actor stores it under the
         // setters' own rules — a finite density clamps to 1..=22587 and a
         // finite modifier to −1..=28, a non-finite one is refused and leaves
         // the stored field (`JoltPrim.cs` 1297, 1441) — so the write-back
         // below and a later setter's equality guard both compare against the
-        // value the new body holds.
+        // value the new body holds, and the build reads those same stored
+        // fields.
         if let Some(supplied) = dynamics {
             if let Some(clamped) = crate::materials::density_set(supplied.density) {
                 actor.sim_density = clamped;
@@ -3375,24 +3378,28 @@ impl RegionScene {
                 actor.buoyancy = supplied.buoyancy;
             }
         }
-        let (density, gravity_factor) = match dynamics {
-            Some(supplied) => (
-                supplied.physical_density(),
-                supplied.gravity_factor(gravity_z),
+        // The build reads the actor alone, as `CreateBodyInternal` reads the
+        // part's own fields: the supplied material above has already landed
+        // on the actor under the setters' rules, so a clamped supply builds
+        // clamped and a refused one builds at what was stored. Reading the
+        // supplied fields raw instead would build the body at
+        // `PrimDynamics`' own fallbacks for a field the setter would have
+        // refused — the unscaled `BODY_DEFAULT_DENSITY` where a non-finite
+        // density was refused, modifier 1, buoyancy 0 — and the body, the
+        // actor and the mirrored descriptor would then each hold a different
+        // material.
+        let (density, gravity_factor) = (
+            actor.physical_density(),
+            crate::gravity::script_gravity_factor(
+                actor.buoyancy,
+                actor.gravity_modifier,
+                crate::gravity::GravityScale {
+                    max_linear: MAX_LINEAR_SPEED,
+                    step_rate: MAX_PHYSICS_STEP_RATE,
+                    gravity_length: gravity_z.abs(),
+                },
             ),
-            None => (
-                actor.physical_density(),
-                crate::gravity::script_gravity_factor(
-                    actor.buoyancy,
-                    actor.gravity_modifier,
-                    crate::gravity::GravityScale {
-                        max_linear: MAX_LINEAR_SPEED,
-                        step_rate: MAX_PHYSICS_STEP_RATE,
-                        gravity_length: gravity_z.abs(),
-                    },
-                ),
-            ),
-        };
+        );
         // `JoltPrim.BodyLayer` (`JoltPrim.cs` 241–245): a volume detector
         // wins over the phantom, the phantom over the physical layer.
         let layer = if stored_prim.sensor {
@@ -14491,9 +14498,14 @@ mod tests {
     /// stores it on the actor under the setters' own rules, so a later
     /// setter's equality guard compares against the value the body holds and
     /// not against a placement a live set has moved on from. Before the fix
-    /// the guard's "unchanged" early return (`native.rs` 2845's counterpart,
-    /// `JoltPrim.cs` 1300) skipped a real change: the body held 500's mass
-    /// while the actor still read the placement's 1000.
+    /// the guard's "unchanged" early return in `set_prim_density`
+    /// (`JoltPrim.cs` 1300) skipped a real change: the body held 500's mass
+    /// while the actor still read the placement's 1000. The refusal leg at
+    /// the end carries the same rule through the build: a non-finite supply
+    /// is refused onto the actor and leaves it, and the body is still built
+    /// at what the actor holds — the recorded one-metre box mass and factor
+    /// 0 — where a build that read the supplied fields raw would answer the
+    /// unscaled default density's mass and the fallback modifier's factor.
     #[test]
     fn a_supplied_toggle_stores_its_material_on_the_actor() {
         let _hold = hold_jolt();
@@ -14595,6 +14607,61 @@ mod tests {
                 scene.prim_read(7602).expect("the part reads").mass,
                 Some(10.0),
                 "the applied mass followed the set"
+            );
+            // The refusal leg: a non-finite supply is refused onto the actor
+            // and leaves it (`JoltPrim.cs` 1297, 1441), and the body is built
+            // at what the actor holds — density 1000 and modifier 0 from the
+            // legs above — so the one-metre box weighs the recorded 10.0 at
+            // factor 0. A build that read the supplied fields raw would build
+            // at `PrimDynamics`' fallbacks instead: the unscaled default
+            // density 1000.0, which weighs 1000.0 through the same one-metre
+            // box, and the fallback modifier 1, which gives factor 1.
+            let refused = PrimDynamics {
+                density: f32::NAN,
+                gravity_modifier: f32::NAN,
+                buoyancy: f32::NAN,
+            };
+            assert!(
+                scene
+                    .set_prim_physical(7602, false, None)
+                    .expect("toggle")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7602, true, Some(refused))
+                    .expect("toggle")
+                    .applied
+            );
+            let after_refusal = scene.prim_read(7602).expect("the part reads");
+            assert_eq!(
+                after_refusal.mass,
+                Some(10.0),
+                "the refused supply built the body at the actor's density, not the fallback's"
+            );
+            assert_eq!(
+                after_refusal.gravity_factor.to_bits(),
+                0.0f32.to_bits(),
+                "and at the actor's modifier 0, not the fallback modifier 1"
+            );
+            assert_eq!(
+                after_refusal.sim_density.to_bits(),
+                1000.0f32.to_bits(),
+                "the refusal left the actor's stored density"
+            );
+            assert_eq!(
+                after_refusal.gravity_modifier.to_bits(),
+                0.0f32.to_bits(),
+                "the refusal left the actor's stored modifier"
+            );
+            assert_eq!(
+                scene.prims[&7602].prim.dynamics,
+                Some(PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                "the mirror follows the actor the refusal left"
             );
             Ok(())
         });
