@@ -528,7 +528,7 @@ fn the_double_spelling_matches_the_recording() {
 fn the_double_grammar_matches_the_recording() {
     let recorded = recording("request-doubles.json");
     let cases = recorded["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 30, "the recording's own case count");
+    assert_eq!(cases.len(), 40, "the recording's own case count");
     let mut deviations = 0;
     for case in cases {
         let input = case["input"].as_str().expect("input");
@@ -551,11 +551,20 @@ fn the_double_grammar_matches_the_recording() {
                             other => panic!("{input:?}: decoded to {}", other.clr_type()),
                         };
                         let expected = want.parse::<f64>().expect("the recording's own text");
-                        assert_eq!(
-                            got.to_bits(),
-                            expected.to_bits(),
-                            "{input:?}: the value the pin produced"
-                        );
+                        if expected.is_nan() {
+                            // The recording's NaN carries no sign - the
+                            // serializer writes the word - so the observable
+                            // agreement is is_nan: Rust's parse keeps the
+                            // sign of "-NaN" where the pin canonicalises,
+                            // and neither sign ever reaches the wire.
+                            assert!(got.is_nan(), "{input:?}: the value the pin produced");
+                        } else {
+                            assert_eq!(
+                                got.to_bits(),
+                                expected.to_bits(),
+                                "{input:?}: the value the pin produced"
+                            );
+                        }
                     }
                     Err(error) => {
                         assert!(

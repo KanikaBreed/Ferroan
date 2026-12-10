@@ -618,21 +618,37 @@ fn parse_value(value: &Element) -> Result<XmlValue, XmlRpcError> {
             Err(_) => return Err(XmlRpcError::Bad("a boolean that is not an integer")),
         },
         // The grammar the recording carries: [`pin_trim`]'s white and NUL
-        // tail, then Rust's float parse, which agrees with `Double.Parse`
-        // on the overflow to infinity, the underflow to zero, the Infinity
-        // and NaN words, the dot forms, the sign and the hex, currency,
-        // space-grouped and empty refusals. The one divergence is the
-        // recorded one: the pinned parse reads the comma-grouped thousands
-        // ("1,5" is 15) and this arm refuses them.
+        // tail, then the pinned words - the whole word `infinity` in any
+        // case with either sign, and the whole word `nan`, which Rust's
+        // float parse also reads, keeping the sign of `-NaN` where the
+        // pin canonicalises - a sign the serializer never writes - and
+        // then Rust's parse, which agrees
+        // with `Double.Parse` on the overflow to infinity, the underflow
+        // to zero, the dot forms, the sign and the hex, currency,
+        // space-grouped and empty refusals. Two things are recorded and
+        // handled here: the abbreviations `inf` and friends in any case,
+        // which Rust's parse reads and the pin refuses with a
+        // FormatException, are refused before the parse; and the
+        // comma-grouped thousands the pin reads ("1,5" is 15) and this
+        // arm refuses - the one kept divergence.
         // `fixtures/login/request-doubles.json` carries every row and
         // `the_double_grammar_matches_the_recording` replays it. No login
         // call carries a Real; the first surface that puts one on the wire
         // matches the pinned grammar then.
-        "double" => XmlValue::Real(
-            pin_trim(&text)
-                .parse()
-                .map_err(|_| XmlRpcError::Bad("a double that is not a number"))?,
-        ),
+        "double" => {
+            let trimmed = pin_trim(&text);
+            if trimmed
+                .trim_start_matches(['+', '-'])
+                .eq_ignore_ascii_case("inf")
+            {
+                return Err(XmlRpcError::Bad("a double that is not a number"));
+            }
+            XmlValue::Real(
+                trimmed
+                    .parse()
+                    .map_err(|_| XmlRpcError::Bad("a double that is not a number"))?,
+            )
+        }
         "base64" => XmlValue::Binary(
             base64::engine::general_purpose::STANDARD
                 .decode(text.split_ascii_whitespace().collect::<String>())
@@ -1014,6 +1030,22 @@ mod tests {
         assert_eq!(decode("5.").unwrap().params[0], XmlValue::Real(5.0));
         assert_eq!(decode("+1.5").unwrap().params[0], XmlValue::Real(1.5));
         assert_eq!(decode(" 1.5 ").unwrap().params[0], XmlValue::Real(1.5));
+        // Round 11's rows: the abbreviations Rust's parse reads and the
+        // pin refuses, and the signed and upper-case words both read.
+        assert!(decode("inf").is_err());
+        assert!(decode("+inf").is_err());
+        assert!(decode("-inf").is_err());
+        assert!(decode("INF").is_err());
+        assert_eq!(
+            decode("+Infinity").unwrap().params[0],
+            XmlValue::Real(f64::INFINITY)
+        );
+        assert_eq!(
+            decode("INFINITY").unwrap().params[0],
+            XmlValue::Real(f64::INFINITY)
+        );
+        assert!(matches!(decode("+NaN").unwrap().params[0], XmlValue::Real(v) if v.is_nan()));
+        assert!(matches!(decode("-NaN").unwrap().params[0], XmlValue::Real(v) if v.is_nan()));
         // The NUL tail the probe recorded for both parsers: NULs after
         // the digits swallow, and white after a NUL refuses.
         assert_eq!(decode("1.5&#0;").unwrap().params[0], XmlValue::Real(1.5));

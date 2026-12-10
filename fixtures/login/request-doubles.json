@@ -93,6 +93,56 @@
       "value": "NaN"
     },
     {
+      "input": "inf",
+      "xml": "inf",
+      "exception": "FormatException: The input string \u0027inf\u0027 was not in a correct format."
+    },
+    {
+      "input": "\u002Binf",
+      "xml": "\u002Binf",
+      "exception": "FormatException: The input string \u0027\u002Binf\u0027 was not in a correct format."
+    },
+    {
+      "input": "-inf",
+      "xml": "-inf",
+      "exception": "FormatException: The input string \u0027-inf\u0027 was not in a correct format."
+    },
+    {
+      "input": "INF",
+      "xml": "INF",
+      "exception": "FormatException: The input string \u0027INF\u0027 was not in a correct format."
+    },
+    {
+      "input": "\u002BInfinity",
+      "xml": "\u002BInfinity",
+      "value": "Infinity"
+    },
+    {
+      "input": "-Infinity",
+      "xml": "-Infinity",
+      "value": "-Infinity"
+    },
+    {
+      "input": "INFINITY",
+      "xml": "INFINITY",
+      "value": "Infinity"
+    },
+    {
+      "input": "NaN",
+      "xml": "NaN",
+      "value": "NaN"
+    },
+    {
+      "input": "\u002BNaN",
+      "xml": "\u002BNaN",
+      "value": "NaN"
+    },
+    {
+      "input": "-NaN",
+      "xml": "-NaN",
+      "value": "NaN"
+    },
+    {
       "input": ".5",
       "xml": ".5",
       "value": "0.5"
