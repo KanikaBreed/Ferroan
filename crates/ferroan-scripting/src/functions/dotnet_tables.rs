@@ -2930,4 +2930,40 @@ mod tests {
         assert_eq!(decomp(0xABFF), vec![0xABFF]);
         assert_eq!(decomp(0x1F600), vec![0x1F600]);
     }
+
+    /// The widest canonical decomposition sets the ceiling on
+    /// [`culture_target`]'s build, which runs before `script.match-search-steps`
+    /// starts counting and is bounded by this figure and by
+    /// `script.regex-bytes` rather than by the steps total: at most four code
+    /// points for each code point of a pattern, so a pattern at the byte
+    /// ceiling builds at most 2,097,152 of them. U+1F82 is the widest, and the
+    /// Hangul branch of `decompose` pushes at most three. Measured over the
+    /// table's 2081 keys; docs/found/Q347.md records the shape and the figures.
+    #[test]
+    fn the_widest_decomposition_bounds_the_target_build() {
+        let widths: Vec<u32> = DECOMP_OFF.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(
+            widths.iter().max(),
+            Some(&4),
+            "the widest canonical decomposition decides the build's ceiling"
+        );
+        let widest = DECOMP_OFF
+            .windows(2)
+            .position(|w| w[1] - w[0] == 4)
+            .expect("a four-code-point decomposition");
+        assert_eq!(
+            DECOMP_KEYS[widest], 0x1F82,
+            "the first key the table decomposes to four code points"
+        );
+        assert_eq!(
+            &DECOMP_VALS[DECOMP_OFF[widest] as usize..DECOMP_OFF[widest + 1] as usize],
+            &[0x3B1, 0x313, 0x300, 0x345],
+            "Greek small letter alpha with dasia and prosgegrammeni"
+        );
+        assert_eq!(
+            widths.iter().filter(|w| **w == 4).count(),
+            36,
+            "how many keys reach the ceiling"
+        );
+    }
 }

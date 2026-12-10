@@ -666,9 +666,19 @@ pub fn iw_match_string(str_: &[u8], pattern: &[u8], match_type: i32) -> RegexCal
     }
 }
 
-/// The three culture-aware types of [`iw_match_string`], sharing one steps
-/// total: the pattern's [`culture_target`] build against the source, and the
-/// work bound's refusal when the total passes the cap.
+/// The three culture-aware types of [`iw_match_string`]: the pattern's
+/// [`culture_target`] build against the source, the comparison that walks it,
+/// and the work bound's refusal when the walk's total passes the cap.
+///
+/// The build runs before the counter starts and is not inside that total, and
+/// it is bounded without one: [`culture_target`] contributes at most the four
+/// code points the widest canonical decomposition holds (U+1F82, pinned by
+/// `the_widest_decomposition_bounds_the_target_build`), and
+/// [`first_over_budget`] has already refused a pattern past
+/// [`REGEX_INPUT_BYTES`], so a pattern at the ceiling builds at most 2,097,152
+/// code points — 3.1% of [`MATCH_SEARCH_STEPS`] — where the comparison is the
+/// open work the row stands in for. Measured in
+/// [found/Q347.md](../../../docs/found/Q347.md).
 fn iw_culture_match(source_units: &[u16], pattern_units: &[u16], match_type: i32) -> RegexCall {
     iw_culture_match_capped(source_units, pattern_units, match_type, MATCH_SEARCH_STEPS)
 }
