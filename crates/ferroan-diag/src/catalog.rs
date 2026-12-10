@@ -402,3 +402,6 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+
+/// Bytes in one draw command's extra-parameters string.
+pub const DRAW_PARAMS_BYTES: &str = "modules.draw-params-bytes";

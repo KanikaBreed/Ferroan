@@ -30,7 +30,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
-| [`ferroan-modules`](crates/ferroan-modules/README.md) | Map tiles and dynamic textures: the vector draw list, its pre-encode bitmap and the encoders that store them | 5 | Skeleton; the draw-command parameters land here (Q602) |
+| [`ferroan-modules`](crates/ferroan-modules/README.md) | Map tiles and dynamic textures: the vector draw list, its pre-encode bitmap and the encoders that store them | 5 | In progress; the draw-command parameters and the bitmap they size and clear, recorded by `tools/vector-render-oracle` and checked by `cargo xtask vector-render verify` (Q602) |
 
 Other tools are not crates: the [live harness guide](tools/live/README.md), the [Tranquillity capture patch](tools/capture/README.md), and the C# oracles under `tools/*-oracle`, each with its own README.
 

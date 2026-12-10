@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The vector draw list a script hands to `osSetDynamicTextureData`.
+//!
+//! [`params`] is the extra-parameters walk of
+//! `VectorRenderModule.Draw` (294–429 at Pin10): the width, the height, the
+//! alpha, the background colour and the delimiter. [`canvas`] is the bitmap
+//! `Draw` allocates from them (442–453) and clears. The commands
+//! `GDIDraw` (558–933) draws onto it, the font, the codestream and the
+//! outbound filter the `Image` command reaches are later rows.
+
+mod canvas;
+mod colour;
+mod dotnet;
+mod named_colours;
+mod params;
+
+#[cfg(test)]
+mod recordings;
+
+pub use canvas::Bitmap;
+pub use colour::SkColor;
+pub use params::{DrawParams, ParamError, parse};

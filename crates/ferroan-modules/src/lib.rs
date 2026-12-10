@@ -10,7 +10,7 @@
 //! scene crates that already hold presence, archives and status, and this row
 //! adds no crate beyond it.
 //!
-//! The port it carries follows Tranquillity's
+//! [`draw`] is the vector draw list. It follows Tranquillity's
 //! `Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs`
 //! at the pin in [docs/REFERENCES.md](../../../docs/REFERENCES.md). The C#
 //! draws with SkiaSharp, which [D8](../../../docs/DECISIONS.md) does not allow
@@ -18,10 +18,18 @@
 //! [section 5 item 1](../../../docs/plans/PHASE5-REGION-FEATURES.md) accepted:
 //! `tiny-skia` for the rasterizer, a font crate for the glyphs, and the J2K
 //! crate for the codestream. The accepted tolerances are the ones that plan
-//! records: the pre-encode bitmap from a compiled C# call, flat fills channel
-//! for channel, other non-text pixels within 2 per channel, and the font
-//! tolerance decided on 27 November 2026.
+//! records: the comparison is the pre-encode bitmap from a compiled C# call,
+//! flat fills match channel for channel, other non-text pixels pass within 2
+//! per channel and fail above 2, and text pixels use the font tolerance
+//! decided on 27 November 2026. Both sides name one font file, and that file's
+//! path and SHA-256 are recorded in the fixture.
 //!
-//! The crate is a skeleton on this row. Q602 (P5.61) adds the draw-command
-//! parameters here; the encoders, the map tiles and the asset on the face are
-//! later rows (P5.61a, P5.57 to P5.59, P5.60).
+//! Q602 (P5.61) lands the draw-command parameters and the bitmap they size and
+//! clear. The codestream parameters and the font setting are P5.61a (Q603), the
+//! asset on the face is P5.60 (Q604), the blend is P5.60b (Q606), reuse and
+//! expiry are P5.62 (Q607), and the map tiles are P5.57 to P5.59 (Q672 to
+//! Q675).
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod draw;
