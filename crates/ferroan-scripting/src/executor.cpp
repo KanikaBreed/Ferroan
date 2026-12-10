@@ -1960,6 +1960,43 @@ int32_t ferroan_format_entries_ok(uint64_t entries, uint64_t text_bytes);
 int32_t ferroan_format_over_limit_shout(char *out, size_t cap);
 }
 
+// Releases the marshalling before a raise. `luaL_error` is the VM's longjmp
+// and skips destructors, so the file's order — nothing heap-owning alive
+// across a longjmp the shim does not control, `pure_invoke`'s comment —
+// releases the vector's buffer and the rendered texts here, at the two
+// points this binding controls: the budget's refusal and every raise after
+// the Rust call has read the marshalling. The marshal's own raising calls
+// (a wrong-typed element, the cast's memory refusal) are the JSON marshal's
+// pre-existing class and stay with it.
+void release_format_marshalling(std::vector<FerroanFormatMember> &members,
+                                std::deque<std::string> &rendered) {
+    members = std::vector<FerroanFormatMember>{};
+    rendered = std::deque<std::string>{};
+}
+
+// A protected call's refusal left the VM's error object on the stack. Read
+// its text, restore the stack, free the block — the release the longjmp
+// would skip, and with it the in-flight charge — and re-raise the VM's own
+// error, so the script dies as the engine's memory error kills it and not
+// as a new failure of the shim's.
+[[noreturn]] void raise_format_refusal(lua_State *L, int top, const FerroanFormatOut &out,
+                                       const char *fallback) {
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : fallback);
+}
+
 // Read the member list into the flat blocks the Rust call takes. A missing
 // or nil list is empty — an LSL call always carries one, and an SLua call
 // that passes none gets the empty-list answer. A non-table is the caller's
@@ -2098,6 +2135,9 @@ int format_invoke(lua_State *L, int32_t func) {
     if (!marshal_format_members(L, 2, format_len, members, rendered)) {
         // The budget refused the call; the refusal is reported in the
         // marshalling. A plain fault: the pin builds its lists with no cap.
+        // The half-marshalled containers are released before the raise: the
+        // longjmp would skip their destructors.
+        release_format_marshalling(members, rendered);
         luaL_error(L, "%s: the call is over the script.format-bytes budget", name);
         return 0;
     }
@@ -2113,6 +2153,11 @@ int format_invoke(lua_State *L, int32_t func) {
         func, reinterpret_cast<const uint8_t *>(format), format_len,
         members.empty() ? nullptr : members.data(), static_cast<int32_t>(members.size()), &out, err,
         sizeof(err));
+    // The call has read the marshalling, and every path below raises or runs
+    // a VM call the memory limit can refuse — so the containers go here:
+    // nothing heap-owning stays alive across a longjmp the shim does not
+    // control.
+    release_format_marshalling(members, rendered);
     if (status == FERROAN_FORMAT_KILL) {
         // The pin's throw: mark the fault first so the engine keeps it
         // (Script.cpp setLuaFaultFromStatus does not clobber an existing
@@ -2134,7 +2179,12 @@ int format_invoke(lua_State *L, int32_t func) {
         // The iw over-limit path (15751-15754): `LSLError` shouts on
         // DEBUG_CHANNEL (277, 658-662) and `ChatSleep` writes its 15, which
         // the Rust side answers as the call's last sleep. The shout goes
-        // before the result push, the way the pin's runs inside the call.
+        // before the result push, the way the pin's runs inside the call,
+        // and protected the way the push is: the call frame is the VM's
+        // allocation, a memory refusal at the script's limit is a longjmp,
+        // and the result block plus its in-flight charge must not outlive
+        // the call — so a refused shout frees the block and re-raises the
+        // VM's own error.
         char shout[512];
         if (ferroan_format_over_limit_shout(shout, sizeof(shout)) == 0) {
             lua_getglobal(L, "ll");
@@ -2143,7 +2193,10 @@ int format_invoke(lua_State *L, int32_t func) {
                 if (lua_isfunction(L, -1)) {
                     luaSL_pushnativeinteger(L, kDebugChannel);
                     lua_pushlstring(L, shout, std::strlen(shout));
-                    lua_call(L, 2, 0);
+                    int shouted = lua_pcall(L, 2, 0, 0);
+                    if (shouted != 0) {
+                        raise_format_refusal(L, top, out, "format over-limit shout failed");
+                    }
                 } else {
                     lua_pop(L, 1);
                 }
@@ -2169,24 +2222,12 @@ int format_invoke(lua_State *L, int32_t func) {
         ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
         return 1;
     }
-    // The refusal left the VM's error object on the stack. Read its text,
-    // drop it, free the block, and re-raise the VM's own error, so the script
+    // The refusal left the VM's error object on the stack. The helper reads
+    // its text, restores the stack, frees the block — the release the
+    // longjmp would skip — and re-raises the VM's own error, so the script
     // dies as the engine's memory error kills it and not as a new failure of
     // the shim's.
-    char msg[512];
-    msg[0] = '\0';
-    if (lua_type(L, -1) == LUA_TSTRING) {
-        size_t msg_len = 0;
-        const char *text = lua_tolstring(L, -1, &msg_len);
-        if (text != nullptr) {
-            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
-            std::memcpy(msg, text, n);
-            msg[n] = '\0';
-        }
-    }
-    lua_settop(L, top);
-    ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
-    luaL_error(L, "%s", msg[0] != '\0' ? msg : "format result push failed");
+    raise_format_refusal(L, top, out, "format result push failed");
     return 0;
 }
 
