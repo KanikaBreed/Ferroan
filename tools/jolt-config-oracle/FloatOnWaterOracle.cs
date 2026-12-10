@@ -269,18 +269,28 @@ static partial class RecordOracle
             },
         };
 
-        c.Control = Harness.Run(Scenario(false), options);
-        c.Called = Harness.Run(Scenario(true), options);
-        RequireRun(c.Control, name + " control");
-        RequireRun(c.Called, name + " called");
-        c.Identical = SameTrace(c.Control, c.Called, name);
-        c.Slept = SleptOnce(c.Control);
-        // The bare part's finalizer removes the actor through ParentGroup,
-        // which a probe part does not have. Clearing the actor keeps any
-        // later disposal off that path; the calls are all done.
-        if (c.Part != null)
+        try
         {
-            c.Part.PhysActor = null;
+            c.Control = Harness.Run(Scenario(false), options);
+            c.Called = Harness.Run(Scenario(true), options);
+            RequireRun(c.Control, name + " control");
+            RequireRun(c.Called, name + " called");
+            c.Identical = SameTrace(c.Control, c.Called, name);
+            c.Slept = SleptOnce(c.Control);
+        }
+        finally
+        {
+            // The bare part's finalizer removes the actor through
+            // ParentGroup, which a probe part does not have. Clearing the
+            // actor keeps any later disposal off that path; the calls are
+            // all done. The clear runs on every exit: when the comparison
+            // throws — which is exactly the signal that the setter stopped
+            // being a no-op — a part that still holds the harness's native
+            // actor would die in the finalizer and mask the real failure.
+            if (c.Part != null)
+            {
+                c.Part.PhysActor = null;
+            }
         }
         return c;
     }
