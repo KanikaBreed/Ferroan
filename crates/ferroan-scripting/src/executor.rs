@@ -6887,6 +6887,28 @@ seen = 1
         );
     }
 
+    /// A zeroed argument block: every count zero and every pointer null,
+    /// the shape the shim's readers leave when a call carries nothing.
+    fn args_block() -> FerroanSceneArgs {
+        FerroanSceneArgs {
+            text_ptr: [ptr::null(); 4],
+            text_len: [0; 4],
+            text_count: 0,
+            ints: [0; 4],
+            int_count: 0,
+            floats: [0.0; 2],
+            float_count: 0,
+            vectors: [[0.0; 3]; 2],
+            vector_count: 0,
+            rotations: [[0.0; 4]; 2],
+            rotation_count: 0,
+            lists: [ptr::null(); 2],
+            list_slots: [0; 2],
+            list_tops: [0; 2],
+            list_count: 0,
+        }
+    }
+
     /// The list argument's decode path — the same `decode_scene_args` the
     /// scene arm runs over the slot the shim's walk fills — on the shapes
     /// the boundary can produce and the malformed shapes it cannot: a
@@ -6909,28 +6931,11 @@ seen = 1
             child_count: 0,
             child_span: 0,
         };
-        let args_block = || FerroanSceneArgs {
-            text_ptr: [ptr::null(); 4],
-            text_len: [0; 4],
-            text_count: 0,
-            ints: [0; 4],
-            int_count: 0,
-            floats: [0.0; 2],
-            float_count: 0,
-            vectors: [[0.0; 3]; 2],
-            vector_count: 0,
-            rotations: [[0.0; 4]; 2],
-            rotation_count: 0,
-            lists: [ptr::null(); 2],
-            list_slots: [0; 2],
-            list_tops: [0; 2],
-            list_count: 0,
-        };
         // The flat preorder of [7, [2.5, null], "text"]: the child list
         // names its two children one slot ahead, and the text's bytes ride
         // beside the array, as the shim's walk leaves them.
         let text = b"text".to_vec();
-        let mut elements = vec![
+        let mut elements = [
             element(SCENE_KIND_INTEGER),
             element(SCENE_KIND_LIST),
             element(SCENE_KIND_FLOATINGPOINT),
@@ -6978,7 +6983,7 @@ seen = 1
         assert!(error.contains("malformed"), "{error}");
         // A kind outside the engine's numbers is the same shape one level
         // down: the walk cannot produce it, and the decode refuses it.
-        let mut elements = vec![element(99)];
+        let elements = [element(99)];
         let mut args = args_block();
         args.lists[0] = elements.as_ptr();
         args.list_slots[0] = 1;
@@ -6986,6 +6991,65 @@ seen = 1
         args.list_count = 1;
         let error = decode_scene_args(&args).expect_err("the kind is impossible");
         assert!(error.contains("kind the engine does not have"), "{error}");
+    }
+
+    /// The no-host refusal (D179): a script the region did not start on a
+    /// part — an eval, a quanta session, a restored script until P4.27c
+    /// wires its routing — runs with no scene context installed, and the
+    /// entry refuses its scene call with its own text and the internal
+    /// status rather than answering from nowhere. The refusal is
+    /// script-visible, so it carries this test's own check: the text exact,
+    /// the status the internal one, the slot untouched and no block held.
+    #[test]
+    fn a_scene_call_without_a_context_is_refused_with_its_own_text() {
+        let baseline = scene_blocks_in_flight();
+        let args = args_block();
+        let mut result = FerroanSceneResult {
+            integer: 0,
+            number: 0.0,
+            vector: [0.0; 3],
+            quaternion: [0.0; 4],
+            text_ptr: ptr::null_mut(),
+            text_len: 0,
+            text_cap: 0,
+            list: ptr::null_mut(),
+        };
+        let mut err = [0 as c_char; 512];
+        // SAFETY: this test thread installs no scene context, which is the
+        // state the refusal answers, and `args` and `result` are this
+        // test's own blocks, alive for the whole call; the entry reads
+        // nothing else the test does not own.
+        let status = unsafe {
+            ferroan_scene_call(
+                crate::scene_ids::SCENE_GET_SCALE,
+                &args,
+                &mut result,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, SCENE_INTERNAL,
+            "the refusal is not the internal status"
+        );
+        // SAFETY: `write_err` NUL-terminated the refusal's text within the
+        // buffer's capacity, and nothing else reaches the buffer; this test
+        // thread owns it.
+        let text = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(
+            text,
+            "scene call without a host: the script is not a region script"
+        );
+        assert_eq!(
+            scene_blocks_in_flight(),
+            baseline,
+            "the refusal held a block"
+        );
+        assert!(result.text_ptr.is_null() && result.list.is_null());
     }
 
     /// The hash family's refused push holds no string (P4.F1.9's review
