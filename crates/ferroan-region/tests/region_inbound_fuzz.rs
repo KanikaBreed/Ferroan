@@ -41,10 +41,10 @@
 //! `the_create_body_at_the_post_ceiling_is_answered` requires the body at
 //! [`POST_BODY`] to be read and answered 200 and one byte past it to be refused
 //! with 413, which ties the literal to the cap the region enforces in both
-//! directions. [`CROSS_POST_BYTES`] is the one figure nothing binds — the
-//! connector's bound is a private function, so the loop can only compare its own
-//! posts against the literal and a raised cap leaves it green — and
-//! `docs/found/Q585.md` records that gap.
+//! directions. [`CROSS_POST_BYTES`] is bound in
+//! `the_published_figures_are_the_modules_own_caps` against the connector's own
+//! `simulation_client::MAX_OBJECT_POST`, which is what a raised cap fails; the
+//! connector's estimate function is private, so the loop bounds its own draws.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -2337,9 +2337,14 @@ async fn the_neighbour_connector_survives_fuzzed_replies() {
             Ok(()) => answered += 1,
             Err(_) => refused += 1,
         }
-        // Every post this loop makes stays far under `region.cross-post-bytes`,
-        // so a `false` answer is the neighbour's, not the connector's refusal.
-        assert!(post.xml2.len() + post.extra.len() + post.state.len() + 512 <= CROSS_POST_BYTES);
+        // The three fields cannot exceed the spans they were drawn with, and that
+        // is the bound this loop can state: the connector's estimate function is
+        // private, so `region.cross-post-bytes` itself is tied by the published
+        // figures below and not here. A post near that ceiling would make a
+        // `false` answer the connector's refusal rather than the neighbour's, and
+        // these draws stay under a thousand bytes against it.
+        let drawn = post.xml2.len() + post.extra.len() + post.state.len();
+        assert!(drawn <= 256 + 128 + 64, "the drawn post was {drawn} bytes");
         tick(started, iteration, "neighbour connector");
     }
     println!(
@@ -2354,14 +2359,17 @@ async fn the_neighbour_connector_survives_fuzzed_replies() {
 }
 
 /// The figures `docs/LIMITS.md` publishes for the three modules these loops
-/// fuzz, written out as literals here rather than read from the modules under
-/// test. An import moves with a raised cap and the loop that asserts it keeps
-/// passing; these do not, so raising a cap fails here as well as in the loop
-/// that asserts it. `http.post-body` and `region.cross-post-bytes` are the two
-/// the loops already write out, as [`POST_BODY`] and [`CROSS_POST_BYTES`].
+/// fuzz, and the connector's object-post cap, written out here rather than read
+/// from the modules under test. An import moves with a raised cap and the loop
+/// that asserts it keeps passing; these do not, so raising a cap fails here as
+/// well as in the loop that asserts it. `region.cross-post-bytes` is one of them,
+/// against [`CROSS_POST_BYTES`]; `http.post-body` is not asserted here, because
+/// the region's own cap is private and the router loop ties [`POST_BODY`] to it
+/// behaviourally, requiring the body at the ceiling to be answered 200 and one
+/// byte past it to be 413.
 #[test]
 fn the_published_figures_are_the_modules_own_caps() {
-    use ferroan_region::{email, lsl_http, script_http};
+    use ferroan_region::{email, lsl_http, script_http, simulation_client};
     // `lsl-http.*`
     assert_eq!(15_000, lsl_http::URL_CAP, "lsl-http.urls");
     assert_eq!(4_096, lsl_http::REQUEST_CAP, "lsl-http.requests");
@@ -2417,4 +2425,12 @@ fn the_published_figures_are_the_modules_own_caps() {
     assert_eq!(50, email::QUEUE_DEFAULT, "email.queue");
     assert_eq!(4_096, email::THROTTLE_KEY_CAP, "email.throttle-keys");
     assert_eq!(100_000, email::MAILBOX_CAP, "email.mailboxes");
+    // `region.cross-post-bytes`, the one figure the loops do not reach: the
+    // connector's estimate is private, so the cap it estimates against is the
+    // public side of the same row and this ties the two.
+    assert_eq!(
+        CROSS_POST_BYTES,
+        simulation_client::MAX_OBJECT_POST,
+        "region.cross-post-bytes"
+    );
 }
