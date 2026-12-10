@@ -135,6 +135,7 @@ pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
+pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
@@ -339,3 +340,14 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
+/// Regions held by the Null regions provider per process.
+pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
+
+/// Rows one regions lookup may return.
+pub const REGIONS_RESULTS: &str = "regions.results";
+
+/// Additional fields on one regions row.
+pub const REGIONS_FIELDS: &str = "regions.fields";
+
+/// Bytes in one regions row: its name, ids, field keys and field values.
+pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
