@@ -471,7 +471,11 @@ mod tests {
     /// slots C#'s `ToAvatarAppearance` fills, the field count and the reply
     /// bytes are all the pinned C#'s own. A worker that wrote a form the
     /// pinned service would reject, or one that dropped or added a field,
-    /// diverges from the capture and fails here. The two scenarios differ:
+    /// diverges from the capture and fails here. The capture's fifth step, the
+    /// read-back after the write, is not consulted here: every value an
+    /// assertion on it could take is already pinned by those exact comparisons,
+    /// and `the_capture_stores_the_job_it_records` checks that row against the
+    /// job on its own terms. The two scenarios differ:
     /// "partial" stores only the two default wearable rows, so the form must
     /// carry the HAIR and EYES defaults C# fills into the empty slots;
     /// "defaults" stores the whole default appearance, so every stored row
@@ -547,45 +551,68 @@ mod tests {
                 pairs(&write["fields"]),
                 "{name}: the setavatar form differs from the connector's"
             );
-            // The capture's last step read the row back after the write, and the
-            // row the pinned service stored carries the job's height and
-            // parameters. The comparison is against the form this worker posted
-            // and not against the fixture's job, so it reads `save()`'s output:
-            // a worker that wrote a different height or parameter set diverges
-            // from the row the reference ended up storing. It is implied by the
-            // exact-form comparison above and cannot fail independently of it,
-            // which is what each message below says. Parsed, not searched, so a
-            // substring elsewhere in the reply cannot pass for it.
-            let after = ferroan_http::parse_xml_response(
+            // The capture's fifth step — the row the pinned service read back
+            // after the write — is deliberately not consulted here. Every value
+            // an assertion on it could take is already pinned by the two exact
+            // comparisons above, so such an assertion cannot fail for anything
+            // `save()` does; `the_capture_stores_the_job_it_records` below checks
+            // that row on its own terms, against the job.
+        }
+    }
+
+    /// The capture's own consistency, not the worker's: the row the pinned
+    /// service read back after the write carries the job's height and visual
+    /// parameters. This test cannot fail for anything `save()` does, and that is
+    /// its purpose — a regenerated capture that recorded the read before the
+    /// write, or from another agent, fails here instead of leaving the test above
+    /// to pass against a row that never happened. Numeric rather than textual,
+    /// because `1.95` and `1.950` are the same height and a string comparison
+    /// would call them different.
+    #[test]
+    fn the_capture_stores_the_job_it_records() {
+        let fixture = connector_fixture();
+        let scenarios = fixture["scenarios"].as_array().expect("the scenarios");
+        assert_eq!(scenarios.len(), 2, "two recorded scenarios");
+        for scenario in scenarios {
+            let name = scenario["name"].as_str().expect("a scenario name");
+            let reply = ferroan_http::parse_xml_response(
                 scenario["stored_after_reply"]
                     .as_str()
                     .expect("the captured stored-after reply"),
             )
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-            let after = match after.get("result") {
+            let result = match reply.get("result") {
                 Some(Field::Map(map)) => map,
                 other => panic!("{name}: the stored-after reply has no result map: {other:?}"),
             };
-            let value = |name: &str| match after.get(name) {
-                Some(Field::Str(text)) => Some(text.as_str()),
-                _ => None,
+            let stored = |field: &str| match result.get(field) {
+                Some(Field::Str(text)) => text.as_str(),
+                other => panic!("{name}: the stored row has no readable {field}: {other:?}"),
             };
-            let posted = &state.posts[0];
-            let posted_value = |name: &str| {
-                posted
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, text)| text.as_str())
-            };
-            assert_eq!(
-                value("AvatarHeight"),
-                posted_value("AvatarHeight"),
-                "{name}: the row the pinned service stored is not the height the worker posted"
+            let stored_height = stored("AvatarHeight")
+                .parse::<f64>()
+                .unwrap_or_else(|error| panic!("{name}: AvatarHeight is not a number: {error}"));
+            let job_height = scenario["job"]["height"]
+                .as_f64()
+                .expect("the job's height");
+            assert!(
+                (stored_height - job_height).abs() < 1e-6,
+                "{name}: the row the service stored is height {stored_height}, not the job's {job_height}"
             );
+            let stored_params: Vec<u64> = stored("VisualParams")
+                .split(',')
+                .map(|part| part.trim().parse::<u64>().ok())
+                .collect::<Option<Vec<u64>>>()
+                .unwrap_or_else(|| panic!("{name}: VisualParams is not a list of bytes"));
+            let job_params: Vec<u64> = scenario["job"]["visual_params"]
+                .as_array()
+                .expect("the job's visual parameters")
+                .iter()
+                .map(|value| value.as_u64().expect("a parameter byte"))
+                .collect();
             assert_eq!(
-                value("VisualParams"),
-                posted_value("VisualParams"),
-                "{name}: the row the pinned service stored is not the parameters the worker posted"
+                stored_params, job_params,
+                "{name}: the row the service stored is not the job's parameters"
             );
         }
     }
