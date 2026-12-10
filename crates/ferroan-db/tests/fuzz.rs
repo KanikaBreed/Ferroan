@@ -15,9 +15,12 @@
 //! Inputs come from [`Rng`] seeded with a fixed constant or from the literal
 //! tables, so a failure names the same input in every profile. The iteration
 //! counts are fixed and the resources are small, so the file runs in
-//! `cargo test` in seconds. The bound a large resource exhausts is covered by
-//! [`the_oversized_resource_is_refused_before_it_is_read`], which is the only
-//! test here that writes more than a few kilobytes.
+//! `cargo test` in seconds. Two tests write more than a few kilobytes:
+//! [`the_oversized_resource_is_refused_before_it_is_read`] exhausts the per-file
+//! bound with a 2 MiB resource, and
+//! [`an_invalid_marker_does_not_put_its_line_in_the_error`] stays under it with
+//! a 64 KiB one, so the marker reader runs on a long line that the bound never
+//! refuses.
 //!
 //! The contract on every directory is the one AGENTS.md section 6 states: the
 //! call returns, it does not panic, an `Ok` result satisfies the invariants a
@@ -346,6 +349,57 @@ fn the_oversized_resource_is_refused_before_it_is_read() {
             "ferroan_limit_hits_total{limit=\"db.migration-file-bytes\",action=\"refuse\"}"
         ),
         "the refusal was not reported through ferroan-diag"
+    );
+}
+
+/// The refusal names the line's number and never its text.
+///
+/// A resource holding no newline is one line, so an invalid marker whose line
+/// runs to tens of kilobytes would put those kilobytes into the error if the
+/// text were embedded: on the unfixed tree a 64 MiB resource returned a
+/// 67,109,058-byte string (Q587, measured on `origin/main` `560e817882`).
+/// [`the_oversized_resource_is_refused_before_it_is_read`] does not cover this:
+/// its resource is 2 MiB, so it is refused on its declared length and
+/// `max_version_marker` never runs. This one is 64 KiB, under both size bounds,
+/// so the reader really reaches the long line.
+///
+/// The line number is what the pin logs for the same condition — `Migration.cs`
+/// 389 names the file and the line, never the text — so asserting it here is
+/// asserting the reference's observable, not a value read back from this
+/// implementation. Re-embedding the line turns the test red twice over: the
+/// error passes `MAX_ERROR_BYTES` and it carries the padding.
+#[test]
+fn an_invalid_marker_does_not_put_its_line_in_the_error() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-q587-longline");
+    // No newline after the padding, so the whole rest of the file is the line
+    // the marker reader is on and its text is what a reverted error would
+    // embed. The padding is 64 KiB of `q`, which no temporary path holds.
+    let padding = "q".repeat(64 * 1024);
+    let text = format!(":VERSION 1\n:VERSION {padding}");
+    assert!(
+        text.len() < 1024 * 1024,
+        "the resource reached the per-file bound: {} bytes",
+        text.len()
+    );
+    std::fs::write(dir.path().join("AssetStore.migrations"), &text).expect("write");
+    let message = match run(|| store_versions_in_dir(dir.path())) {
+        Ok(Ok(_)) => panic!("an invalid marker was accepted"),
+        Ok(Err(message)) => message,
+        Err(()) => panic!("store_versions_in_dir panicked"),
+    };
+    assert!(
+        message.contains("line 2"),
+        "the refusal does not name the line: {message}"
+    );
+    assert!(
+        !message.contains(&"q".repeat(64)),
+        "the refusal carries the marker's text: {} bytes",
+        message.len()
+    );
+    assert!(
+        message.len() <= MAX_ERROR_BYTES,
+        "the refusal was {} bytes",
+        message.len()
     );
 }
 
