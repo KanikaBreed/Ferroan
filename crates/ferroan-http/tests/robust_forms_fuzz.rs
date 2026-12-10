@@ -693,20 +693,6 @@ fn is_structured_refusal(error: &HttpError) -> bool {
     matches!(error, HttpError::Limit { .. })
 }
 
-/// The refusal readouts of one limit id, counted from the diag metrics.
-///
-/// `ferroan_diag::refuse` increments the counter even when its log line is
-/// suppressed by the rate limit, so the delta across one call is exact and a
-/// cap that refuses without reporting reads as zero.
-fn refuse_hits(id: &str) -> u64 {
-    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
-    ferroan_diag::metrics()
-        .lines()
-        .find_map(|line| line.strip_prefix(&prefix))
-        .and_then(|count| count.trim().parse().ok())
-        .unwrap_or(0)
-}
-
 /// A parsed form body stores no more fields than the bytes it came from can
 /// hold terms for: every field costs at least one byte of the body.
 fn assert_form_result(result: &Result<FieldMap, HttpError>, body: &str, tally: &mut Tally) {
@@ -1333,6 +1319,14 @@ fn the_generators_stop_at_the_input_cap() {
 /// built in full before anything is refused, while charging each term stops at
 /// the first one past the cap. The second property is what makes the cap a
 /// bound on the work and not only on the result.
+///
+/// The readout is **not** counted here. `ferroan_diag`'s counters are process
+/// global and cargo runs this file's tests in parallel, and three of them drive
+/// a map past the cap, so a delta measured here counts the others' hits: the
+/// first `cargo xtask check` of this branch failed on exactly that, reading two
+/// readouts for one refusal. `crates/ferroan-http/tests/built_query_readout.rs`
+/// measures one readout per refusal in its own binary, in one test and in
+/// sequence, for the same reason `xml_depth_readout.rs` exists.
 #[test]
 fn a_built_query_past_its_cap_is_refused_reported_and_stops_inside_the_list() {
     /// `z` is url-safe, so an item encodes to itself and one term costs its key,
@@ -1349,12 +1343,7 @@ fn a_built_query_past_its_cap_is_refused_reported_and_stops_inside_the_list() {
         Field::List((0..ITEMS).map(|_| item.clone()).collect()),
     );
 
-    let before = refuse_hits(ferroan_diag::HTTP_BUILT_BYTES);
     let built = build_query_string(&map);
-    // No other family in this file builds past the cap: the generated bodies
-    // and maps are at most `MAX_INPUT` and `random_map`'s four levels of keys,
-    // and no family parses a document into a map it then builds.
-    let reported = refuse_hits(ferroan_diag::HTTP_BUILT_BYTES).saturating_sub(before);
 
     let error = match built {
         Ok(text) => panic!(
@@ -1373,7 +1362,6 @@ fn a_built_query_past_its_cap_is_refused_reported_and_stops_inside_the_list() {
         got <= BUILT_QUERY_BUDGET + ITEM_LEN + KEY.len() + 4,
         "the refusal reports {got} bytes, so the whole list was built before the cap was charged"
     );
-    assert_eq!(reported, 1, "the cap left {reported} readouts");
 
     // The same list at an eighth of the size builds, so the cap is not firing
     // on a map that fits.
