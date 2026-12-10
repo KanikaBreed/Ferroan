@@ -837,6 +837,16 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.sync_prims(&remove, &place)))
     }
 
+    /// Re-cook the prims the frame changed: `PhysicsActor.Size` and `Shape`
+    /// (`JoltPrim.cs` 1141–1168). A part the scene holds keeps what holds it —
+    /// a lone part's body and handle, a welded part's place in its root's
+    /// compound — and takes the new shape, whose old contacts the engine drops
+    /// with the swap. A part the scene does not hold is placed. Returns how
+    /// many were applied.
+    pub fn recook_scene_prims(&self, place: Vec<crate::ScenePrim>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| Ok(scene.recook_prims(&place)))
+    }
+
     /// Give placed prims a new friction and restitution in place, keeping
     /// each body's pose and velocity. Each entry is a part's local id, its
     /// friction and its restitution. Returns how many had a body. A batch

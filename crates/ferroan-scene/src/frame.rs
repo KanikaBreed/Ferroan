@@ -82,7 +82,8 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::{
-    EngineLayout, ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread,
+    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
+    ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1481,6 +1482,11 @@ impl TerrainFrame {
             parcels.update_geometry(map.as_ref());
         }
         let parcels = parcels.map(Arc::new);
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251) reads the gate
+        // from the region's config before anything runs; a value the gate
+        // refuses throws out of the module's `Initialise`, and the region
+        // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
+        let ossl = OsslGate::new(&frame_physics.config)?;
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -1573,6 +1579,7 @@ impl TerrainFrame {
                     frame_wake,
                     ready_tx,
                     frame_physics,
+                    ossl,
                 )
             })
             .map_err(|_| TerrainError::Thread)?;
@@ -4031,8 +4038,12 @@ fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
 /// does not touch the actor (a name or a description,
 /// `SceneObjectPart.cs` 1152–1157) leaves a falling body where it has
 /// fallen. A root whose parts changed only friction or restitution gives the
-/// bodies the new material in place (`JoltPrim.cs` 1382–1432). Any other
-/// changed root loses the bodies it had and gets the ones its parts make now.
+/// bodies the new material in place (`JoltPrim.cs` 1382–1432). A root whose
+/// parts changed only their size or shape re-cooks them where they are
+/// (`JoltPrim.cs` 1141–1168): a lone part keeps its body and its handle, a
+/// welded part keeps its place in its root's compound, and the old shape's
+/// contacts go with the swap. Any other changed root loses the bodies it had
+/// and gets the ones its parts make now.
 fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let roots = if all {
         scene.objects.physics_roots()
@@ -4045,6 +4056,7 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let mut remove = Vec::new();
     let mut place = Vec::new();
     let mut materials = Vec::new();
+    let mut recook = Vec::new();
     for root in roots {
         let prims = scene.objects.physics_prims(root);
         if let Some(old) = scene.physics_placed.remove(&root) {
@@ -4062,6 +4074,22 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
                 scene.physics_placed.insert(root, prims);
                 continue;
             }
+            if shape_only(&old, &prims) {
+                // `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168) re-cook
+                // the part where it is: a lone part keeps its body and its
+                // handle, and a welded part keeps its place in its root's
+                // compound, whose rebuild replaces the root's body. The old
+                // shape's contacts go with the swap, so what the old geometry
+                // was touching is reported no more.
+                recook.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was.shape != now.shape)
+                        .map(|(_, now)| *now),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
             remove.extend(old.iter().map(|prim| prim.local));
         }
         if !prims.is_empty() {
@@ -4073,6 +4101,22 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
         && let Err(error) = physics.set_scene_prim_materials(materials)
     {
         log::error!("ferroan-scene: physics materials: {error}");
+    }
+    if !recook.is_empty() {
+        // The re-cook's own count is the readout for a part the guard refused:
+        // `JoltPrim.Size` returns before the assignment, so that part keeps the
+        // geometry the worker placed it with while `physics_placed` above already
+        // carries the new shape. The warning is what the placement below makes for
+        // the same shortfall, so a refused re-cook is not silent.
+        let wanted = recook.len();
+        match physics.recook_scene_prims(recook) {
+            Ok(applied) if applied < wanted => log::warn!(
+                "ferroan-scene: {applied} of {wanted} prims re-cooked in place; \
+                 the rest keep the geometry the physics scene placed them with"
+            ),
+            Ok(_) => {}
+            Err(error) => log::error!("ferroan-scene: physics re-cook: {error}"),
+        }
     }
     if remove.is_empty() && place.is_empty() {
         return;
@@ -4096,6 +4140,26 @@ fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
                 restitution: now.restitution,
                 ..*was
             } == *now
+        })
+}
+
+/// Whether `now` is `was` with the same parts in the same order, every part
+/// carrying the same pose, flags, material and dynamics, and at least one
+/// part's shape changed: its size or its profile, which is what
+/// `JoltPrim.Size` and `JoltPrim.Shape` (`JoltPrim.cs` 1141–1168) set. Such a
+/// root re-cooks where it is instead of losing the bodies it has.
+fn shape_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
+    was.len() == now.len()
+        && now.iter().any(|now| {
+            was.iter()
+                .any(|was| was.local == now.local && was.shape != now.shape)
+        })
+        && was.iter().zip(now).all(|(was, now)| {
+            was.local == now.local
+                && ferroan_physics::ScenePrim {
+                    shape: now.shape,
+                    ..*was
+                } == *now
         })
 }
 
@@ -4184,12 +4248,25 @@ fn restore_held(
     }
 }
 
+/// Put the region's OSSL gate in front of the script thread before any
+/// script starts on it (Q418, D167): the pin's engine holds the gate it read
+/// at `Initialise` and every `os*` call meets it. The thread is fresh and
+/// the denial text is the gate's own, so the only refusals left are a
+/// stopped thread or a full command queue, neither possible before the first
+/// command; either is logged.
+fn install_ossl_gate(thread: &ScriptThread, gate: &OsslGate) {
+    if let Err(error) = thread.set_ossl_gate(gate) {
+        log::error!("ferroan-scene: the OSSL gate did not reach the script thread: {error}");
+    }
+}
+
 /// The region's ini, plus the stock drop when a test opts into that box.
 struct FramePhysics {
     config: Config,
     stock_heartbeat: Option<f32>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     map: Option<Heightmap>,
     mut scene: Scene,
@@ -4198,6 +4275,7 @@ fn run(
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
     frame_physics: FramePhysics,
+    ossl: OsslGate,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
@@ -4238,6 +4316,7 @@ fn run(
     *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
     match ScriptThread::start() {
         Ok(thread) => {
+            install_ossl_gate(&thread, &ossl);
             let thread = Arc::new(thread);
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
@@ -7767,6 +7846,135 @@ mod tests {
         assert_eq!(gone, RegionScriptOutcome::Stopped);
     }
 
+    /// One stored running LSL item in a frame opened on `ini`, the region's
+    /// own ini as `ferroan-region` passes it, then the item's region start
+    /// with `source` and every note the script thread hands the sink.
+    fn region_start_on_ini(
+        ini: &str,
+        source: &[u8],
+    ) -> (RegionScriptOutcome, Vec<ferroan_scripting::RegionNote>) {
+        let part_id = Uuid::from_u128(0x4180_0051);
+        let item_id = Uuid::from_u128(0x4180_0053);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        let mut item_row = crate::xml::blank_item(1);
+        item_row.item_id = item_id;
+        item_row.inv_type = INV_TYPE_LSL;
+        item_row.running = true;
+        part.items.push(item_row);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            ferroan_config::Config::parse(ini).unwrap(),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let outcome = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
+                shipped_layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut notes = Vec::new();
+        while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
+            notes.push(note);
+        }
+        (outcome, notes)
+    }
+
+    /// The region's `[OSSL] AllowOSFunctions = false` reaches the scripts
+    /// through the frame's own startup, not a test call (Q418): an `os*`
+    /// call in a region start stops the script with the pin's text, the one
+    /// `fixtures/script-oracle/ossl.txt` recorded from Phlox at the pin, and
+    /// the start is refused with it. With the switch on, the same script
+    /// runs past the call.
+    #[test]
+    fn the_region_ini_gate_stops_os_calls_in_a_region_start() {
+        let source = include_bytes!("../../../fixtures/script-oracle/ossl-disabled.lsl");
+        let recorded = include_str!("../../../fixtures/script-oracle/ossl.txt");
+        let stop = recorded
+            .lines()
+            .find_map(|line| line.split_once(" terminated=").map(|(_, text)| text))
+            .expect("the recording holds the stop");
+        assert_eq!(
+            stop,
+            "OSSL Permission Error: All unsafe OSSL funtions disabled"
+        );
+
+        let (outcome, notes) = region_start_on_ini(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n",
+            source,
+        );
+        assert_eq!(outcome, RegionScriptOutcome::Refused(stop.to_owned()));
+        assert!(
+            matches!(
+                notes.last(),
+                Some(ferroan_scripting::RegionNote::Killed { message }) if message == stop
+            ),
+            "the last note is not the pin's stop: {notes:?}"
+        );
+
+        let (outcome, notes) = region_start_on_ini(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n",
+            source,
+        );
+        assert!(
+            matches!(outcome, RegionScriptOutcome::Started { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            !notes
+                .iter()
+                .any(|note| matches!(note, ferroan_scripting::RegionNote::Killed { .. })),
+            "the open gate stopped the script: {notes:?}"
+        );
+    }
+
+    /// A master switch that is neither `true` nor `false` fails the frame's
+    /// start, as the pin's `PhloxEngine.Initialise` throws and the region
+    /// does not start.
+    #[test]
+    fn an_unreadable_ossl_switch_fails_the_frame_start() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n",
+        )
+        .unwrap();
+        let started = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            config,
+        );
+        assert!(
+            matches!(started, Err(TerrainError::Ossl(_))),
+            "the frame started with an unreadable OSSL switch"
+        );
+    }
+
     /// The live continuation: a start that sleeps is answered at once, and
     /// the script thread's own scheduler loop resumes it with no further
     /// frame request, handing each drive's says to the sink once, the start
@@ -8264,6 +8472,349 @@ mod tests {
             .collect();
         assert_eq!(top.position_bits.to_vec(), want, "Pin9's fallen top face");
         assert_eq!(top.id, root);
+    }
+
+    /// Q137: the frame's routing decision. `sync_prim_bodies` compares each root
+    /// against the parts it placed last and sends a root whose parts changed only
+    /// their size or shape to `Physics::recook_scene_prims`, so the body the worker
+    /// holds is not lost (`JoltPrim.Size` and `Shape` 1141–1168, `Rebuild`
+    /// 960–984). `shape_only` is that comparison, and a part's own shape is the one
+    /// field a re-cook may change: a pose, a material, a parent or a part count
+    /// takes the remove-and-place path, where the body is new anyway.
+    #[test]
+    fn only_a_shape_change_is_the_one_the_worker_recooks() {
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let root = scene.objects.physics_roots()[0];
+        let was = scene.objects.physics_prims(root);
+        assert_eq!(was.len(), 1, "the group is one part");
+
+        // The same part at the same pose and the same material with a different
+        // shape: the size a resize leaves behind.
+        let mut now = was.clone();
+        now[0].shape = ferroan_physics::ScenePrimShape::Bounds {
+            half: [0.5, 0.5, 0.25],
+        };
+        assert!(
+            super::shape_only(&was, &now),
+            "a size change is not a re-cook"
+        );
+
+        // Nothing changed is not a re-cook either.
+        assert!(
+            !super::shape_only(&was, &was),
+            "an unchanged part is not a re-cook"
+        );
+
+        // A pose, a material, a parent and a part count all take the
+        // remove-and-place path instead.
+        let mut moved = was.clone();
+        moved[0].position = [129.5, 64.5, 40.0];
+        assert!(!super::shape_only(&was, &moved), "a move is shape-only");
+        let mut rubbed = was.clone();
+        rubbed[0].friction = 0.9;
+        assert!(
+            !super::shape_only(&was, &rubbed),
+            "a material is shape-only"
+        );
+        let mut parented = was.clone();
+        parented[0].link_root = root + 1;
+        assert!(
+            !super::shape_only(&was, &parented),
+            "a parent is shape-only"
+        );
+        let mut dropped = was.clone();
+        dropped.pop();
+        assert!(
+            !super::shape_only(&was, &dropped),
+            "a lost part is shape-only"
+        );
+
+        // A pose and a shape together is not shape-only: the body would be
+        // replaced, and a re-cook would keep the pose the part was placed at.
+        let mut both = now;
+        both[0].position = [129.5, 64.5, 40.0];
+        assert!(
+            !super::shape_only(&was, &both),
+            "a move and a resize are shape-only"
+        );
+    }
+
+    /// Q137: the frame's re-cook branch, driven from the wire rather than from
+    /// the predicate. A viewer's `MultipleObjectUpdate` scale block reaches
+    /// `StoredObjects::apply_change` — `ClientChangeObject` and `doChangeObject`,
+    /// the one caller `HandleMultipleObjUpdate` has — which stamps the root
+    /// physics-dirty (`stamp_changed`), and the next hand-off compares it against
+    /// the parts the worker holds and, only their size having changed, sends it to
+    /// `Physics::recook_scene_prims` instead of removing the bodies and placing
+    /// new ones.
+    ///
+    /// The observation is the box's own, on the Q156 drop twelve heartbeats into
+    /// its fall: the fixture's `restore` ray, horizontal at the restore height,
+    /// misses while the body is where the fall left it, and the fixture's `top`
+    /// ray meets the top face. A re-cook keeps the body, its transform and its
+    /// handle and swaps the smaller shape onto it, so the top face drops by the
+    /// quarter metre the halved Z takes off and `restore` still misses. A remove
+    /// and a place would put a new body back at the pose the stored part still
+    /// carries — the restore height, because the scene never learns the body
+    /// fell — and `restore` would hit. The last edit is a position block, which is
+    /// not shape-only and does take the remove-and-place path, so the same ray
+    /// that missed above hits after it.
+    ///
+    /// The rays witness the transform's coarse side, and every recorded re-cook
+    /// case is static — `resize-cells.txt` reads back a velocity the recording
+    /// never changes — so the motion half of the promise needs this test's own
+    /// moving body. It is given a pure yaw spin about the vertical axis the
+    /// `top` ray runs down, which leaves every ray's geometry untouched, and
+    /// the actor readout — `scene_prim_state`, the pin's `JoltPrim` getters at
+    /// 1046–1075, 1571–1573 and 1594–1596 — requires the pose, the velocity
+    /// and the spin to be the same words they were before the edit. One more
+    /// heartbeat then has to find the body still falling from the pose the
+    /// resize left with the velocity it carried before: a re-cook that reset
+    /// the linear velocity, put the body into its hold or zeroed the saved
+    /// angular motion would stop that fall or change those words.
+    #[test]
+    fn a_scale_edit_recooks_the_body_the_fall_left() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+
+        // The resize recording's filter, with the terrain out of it, so a ray
+        // answers on the box and not on the ground under it.
+        let resize = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let filter: u32 = resize
+            .lines()
+            .find_map(|line| line.strip_prefix("filter "))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the resize recording carries its filter");
+        // `ray <name> origin <x y z> dir <x y z> len <d>`: the origin is words
+        // 3 to 5, the direction 7 to 9 and the length word 11.
+        let cast = |name: &str| {
+            let words: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bit = |at: usize| f32::from_bits(u32::from_str_radix(words[at], 16).unwrap());
+            physics
+                .scene_rays(
+                    [bit(3), bit(4), bit(5)],
+                    [bit(7), bit(8), bit(9)],
+                    bit(11),
+                    filter,
+                    4,
+                )
+                .expect("the closest-hit query")
+        };
+
+        // The body is where the fall left it.
+        assert!(
+            cast("restore").is_empty(),
+            "the box never left its restore height"
+        );
+        let before = cast("top");
+        assert_eq!(before.len(), 1, "the fixture's top ray meets one body");
+
+        // The body is twelve heartbeats into a fall the fixture's own rays pin
+        // to Pin9's trajectory, carrying that fall's speed. Give it the spin a
+        // re-cook must not lose — pure yaw about the vertical axis the `top`
+        // ray runs down, so the ray's geometry is untouched — and read the
+        // actor's state before the edit: the velocity it carries into the
+        // re-cook is the fall's speed, and the spin is the one just set.
+        let local = scene.objects.physics_prims(root)[0].local;
+        assert!(
+            physics
+                .set_scene_prim_angular(local, [0.0, 0.0, 2.0])
+                .expect("the spin setter answers"),
+            "the worker does not hold the part the spin was set on"
+        );
+        let carried = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the falling box");
+        assert!(
+            carried.velocity[2] < -1.0,
+            "the box was not falling into the re-cook: {:?}",
+            carried.velocity
+        );
+        assert_eq!(
+            carried.angular,
+            [0.0, 0.0, 2.0],
+            "the spin did not reach the body the fall is in"
+        );
+
+        // `ObjectChangeType.Scale`: the twelve bytes of `Vector3` a viewer sends,
+        // the box half as tall and untouched in X and Y.
+        let mut block = Vec::new();
+        for axis in [1.0f32, 1.0, 0.5] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        let decision = crate::object_change::EditDecision {
+            can_edit: true,
+            can_move: true,
+            can_entry: true,
+        };
+        let change = crate::object_change::decode(4, &block).expect("a scale block");
+        assert!(
+            scene.objects.apply_change(root, change, decision).changed,
+            "the scale block was not applied"
+        );
+
+        // The hand-off re-cooks: the body keeps its handle and its transform,
+        // and the shape swapped onto it is the smaller one.
+        sync_prim_bodies(&physics, &mut scene, false);
+        let after = cast("top");
+        assert_eq!(after.len(), 1, "the resized body is gone");
+        assert_eq!(
+            after[0].body, before[0].body,
+            "the re-cook replaced the body"
+        );
+        // The block scales the one-metre box `box_group` places by 0.5 in z
+        // and leaves x and y: the top face sits half a metre above the centre
+        // before the edit and a quarter of a metre above it after, and no
+        // heartbeat steps between the two casts, so the face drops the quarter
+        // metre the block asked for and does not merely drop. A re-cook that
+        // shrank the body by another amount, scaled an axis the block left at
+        // 1, or moved the body down without shrinking it passes nothing here.
+        let shrink = before[0].point[2] - after[0].point[2];
+        assert!(
+            (shrink - 0.25).abs() < 1e-4,
+            "the resize moved the top face down {shrink:.6} m, not the quarter metre the scale block asked for: {:?} then {:?}",
+            before[0].point,
+            after[0].point
+        );
+        assert!(
+            cast("restore").is_empty(),
+            "the body was placed again at its restore height"
+        );
+
+        // The re-cook's promise is that the body keeps its transform and its
+        // motion, and the actor readout answers it word for word: the pose,
+        // the velocity and the spin are the same words they were before the
+        // edit. `Rebuild` swaps the shape with `recomputeMass: false`
+        // (`JoltPrim.cs` 960–984), and Jolt's `SetShape` touches neither the
+        // translation, which only a shape's centre-of-mass shift would move,
+        // nor any of the motion state; the mass is the one thing the swap
+        // changes, and the lone test in `native.rs` witnesses that.
+        let recooked = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the resized box");
+        assert_eq!(
+            recooked.position, carried.position,
+            "the re-cook moved the body"
+        );
+        assert_eq!(
+            recooked.velocity, carried.velocity,
+            "the re-cook changed the velocity the fall gave the body"
+        );
+        assert_eq!(
+            recooked.angular, carried.angular,
+            "the re-cook changed the body's saved spin"
+        );
+
+        // One more heartbeat, and the body is still falling from the pose the
+        // resize left with the velocity it carried before. The drop is the
+        // carried speed times the step, bracketed wide of the gravity Jolt
+        // adds between the two reads — a few percent of a step about a metre
+        // long — and narrow of the zero a reset velocity leaves, the half a
+        // halved one leaves, and the stopped fall a body put into its hold
+        // would leave. The fixture's top ray sees the same fall.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let stepped = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the stepped box");
+        let drop = recooked.position[2] - stepped.position[2];
+        assert!(
+            stepped.velocity[2] < 0.0,
+            "the body was no longer falling after the step: {:?}",
+            stepped.velocity
+        );
+        // The step adds the gravity the fall carries — the velocity is strictly
+        // faster down than the one the re-cook preserved — so a body put into
+        // a hold that drifts at its old speed without accelerating fails here
+        // too, and not only the ones a zeroing leaves.
+        assert!(
+            stepped.velocity[2] < carried.velocity[2],
+            "the step did not add gravity to the preserved velocity: {:?} then {:?}",
+            carried.velocity,
+            stepped.velocity
+        );
+        let step_metres = carried.velocity[2].abs() / 11.0;
+        assert!(
+            drop > 0.75 * step_metres && drop < 1.5 * step_metres + 0.1,
+            "the body did not fall the distance its carried velocity covers in one step: {drop} m against {} m/s carried",
+            carried.velocity[2].abs()
+        );
+        let moved = cast("top");
+        assert_eq!(moved.len(), 1, "the resized body left the top ray");
+        assert_eq!(moved[0].body, after[0].body, "the step replaced the body");
+        assert!(
+            moved[0].point[2] < after[0].point[2],
+            "the top ray did not see the body fall past the resize: {:?} then {:?}",
+            after[0].point,
+            moved[0].point
+        );
+
+        // A position block is not shape-only, so the same hand-off removes the
+        // body and places a new one where the stored part now is — the restore
+        // height, a metre east of where it was placed — and the ray that missed
+        // above hits it. The block has to move the root: the scene still holds
+        // it at the position it was placed at, because the scene never learns
+        // the body fell, so a block naming that position again would leave the
+        // parts unchanged and the hand-off would do nothing at all.
+        let mut block = Vec::new();
+        for axis in [129.5f32, 64.5, 40.0] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        let change = crate::object_change::decode(1, &block).expect("a position block");
+        assert!(
+            scene.objects.apply_change(root, change, decision).changed,
+            "the position block was not applied"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert_eq!(
+            cast("restore").len(),
+            1,
+            "the remove-and-place path did not put the body back"
+        );
     }
 
     /// Q77 review: a successful crossing must release the crossed linkset's
