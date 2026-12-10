@@ -98,8 +98,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use futures_util::TryStreamExt;
-use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
+use sqlx::postgres::{PgPool, PgRow};
 use uuid::Uuid;
 
 use super::{
@@ -107,7 +107,7 @@ use super::{
     RegionStore, RegionStoreError, check, contains, overlaps,
 };
 use crate::agentprefs::model::parse_uuid;
-use ferroan_diag::{REGIONS_FIELD_TYPES, REGIONS_ROW_BYTES, REGIONS_RESULTS};
+use ferroan_diag::{REGIONS_FIELD_TYPES, REGIONS_RESULTS, REGIONS_ROW_BYTES};
 
 /// The `regions` table of the `GridStore` version 10 schema, in table order.
 /// The first five are read into the row; the rest fill its field map. The
@@ -170,7 +170,7 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
         if index > 0 {
             text.push_str(", ");
         }
-        text.push_str("\"");
+        text.push('"');
         text.push_str(name);
         text.push_str("\"::text as \"");
         text.push_str(name);
@@ -249,7 +249,11 @@ impl PgsqlRegionData {
     /// query carries `limit 1025`, every row is decoded as it arrives, and the
     /// lookup is refused past [`MAX_RESULTS`]. The pin's `RunCommand` reads
     /// every matching row with no cap (238–291); the bound is Ferroan's.
-    async fn read(&self, sql: &str, binds: Vec<Bind>) -> Result<Vec<Arc<RegionData>>, RegionStoreError> {
+    async fn read(
+        &self,
+        sql: &str,
+        binds: Vec<Bind>,
+    ) -> Result<Vec<Arc<RegionData>>, RegionStoreError> {
         let bounded = format!("{sql} limit ${}", binds.len() + 1);
         let mut query = apply(sqlx::query(&bounded), &binds);
         query = query.bind((MAX_RESULTS + 1) as i32);
@@ -280,8 +284,12 @@ async fn load_field_types(
     let mut types = BTreeMap::new();
     let mut stream = sqlx::query(sql).bind(realm).fetch(pool);
     while let Some(row) = stream.try_next().await? {
-        let name: String = row.try_get("column_name").map_err(|_| RegionStoreError::Row)?;
-        let data_type: String = row.try_get("data_type").map_err(|_| RegionStoreError::Row)?;
+        let name: String = row
+            .try_get("column_name")
+            .map_err(|_| RegionStoreError::Row)?;
+        let data_type: String = row
+            .try_get("data_type")
+            .map_err(|_| RegionStoreError::Row)?;
         check(REGIONS_FIELD_TYPES, MAX_FIELD_TYPES, types.len() + 1)?;
         types.insert(name, data_type);
     }
@@ -427,7 +435,7 @@ impl RegionStore for PgsqlRegionData {
             // in a `bigint` column too — the statement would fail and the
             // same swallow answer the same true, so the refusal is the
             // early exit that mirrors the pin.
-            for (name, _) in &fields {
+            for name in fields.keys() {
                 if self
                     .field_types
                     .get(name)
@@ -571,11 +579,7 @@ impl RegionStore for PgsqlRegionData {
         })
     }
 
-    fn get_by_id(
-        &self,
-        region_id: Uuid,
-        scope: Uuid,
-    ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+    fn get_by_id(&self, region_id: Uuid, scope: Uuid) -> RegionFuture<'_, Option<Arc<RegionData>>> {
         Box::pin(async move {
             // `where uuid = :regionID` (181): the uuid column compares as a
             // uuid, so no cell shape can be malformed here.
@@ -696,18 +700,18 @@ impl RegionStore for PgsqlRegionData {
         })
     }
 
-    fn get_flagged(
-        &self,
-        flag: RegionFlag,
-        scope: Uuid,
-    ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+    fn get_flagged(&self, flag: RegionFlag, scope: Uuid) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
         Box::pin(async move {
             // `WHERE ("flags" & <int>) <> 0` (429–441), the flag interpolated
             // as the pin interpolates it. The pin adds the scopeID parameter
             // even when the SQL does not name it; Npgsql ignores a parameter
             // the text does not reference, and a positional bind is only
             // added when the clause is.
-            let mut sql = format!("{} where (\"flags\" & {}) <> 0", self.from(), flag.as_bits());
+            let mut sql = format!(
+                "{} where (\"flags\" & {}) <> 0",
+                self.from(),
+                flag.as_bits()
+            );
             let mut binds = Vec::new();
             if !scope.is_nil() {
                 sql.push_str(" and \"ScopeID\" = $1");

@@ -7,14 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ferroan_db::Pool;
 use sqlx::postgres::PgPool;
 use uuid::Uuid;
 
 use super::RESERVED_FIELDS;
-use super::pgsql::{COLUMNS, STRUCTURAL, dotnet_parse_i32, field_bind, Bind};
+use super::pgsql::{Bind, COLUMNS, STRUCTURAL, dotnet_parse_i32, field_bind};
 use super::{
     MAX_RESULTS, MAX_ROW_BYTES, PgsqlRegionData, RegionData, RegionStore, RegionStoreError,
 };
@@ -80,7 +80,10 @@ async fn postgres_regions_plugins_cross_read() {
     // `regions` only when its GridStore version row is absent, so a table it
     // would not rebuild is cleared instead of dropped.
     if table_exists(&pool, "regions").await {
-        sqlx::query("DELETE FROM regions").execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM regions")
+            .execute(&pool)
+            .await
+            .unwrap();
     } else if table_exists(&pool, "migrations").await {
         sqlx::query("DELETE FROM migrations WHERE name = 'GridStore'")
             .execute(&pool)
@@ -115,10 +118,12 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query(&format!("CREATE TABLE {realm} (LIKE regions INCLUDING ALL)"))
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(&format!(
+            "CREATE TABLE {realm} (LIKE regions INCLUDING ALL)"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
     }
     let oracle = |phase: &str| {
         let output = Command::new("dotnet")
@@ -144,7 +149,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     println!("grid postgres {mode}: {printed}");
     db.require_stores(&["GridStore"]).await.unwrap();
     let store = PgsqlRegionData::new(pool.clone(), &realm).await.unwrap();
-    assert!(PgsqlRegionData::new(pool.clone(), "not a realm").await.is_err());
+    assert!(
+        PgsqlRegionData::new(pool.clone(), "not a realm")
+            .await
+            .is_err()
+    );
     assert!(
         PgsqlRegionData::new(pool.clone(), "regions; drop table x")
             .await
@@ -193,14 +202,14 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         Some(NIL_UUID),
         "a uuid column default reads as the nil id"
     );
-    assert_eq!(read.data().len(), 33, "the field map holds the other 33 columns");
+    assert_eq!(
+        read.data().len(),
+        33,
+        "the field map holds the other 33 columns"
+    );
 
     // The handle row the plugin wrote through the boxed-ulong shape.
-    let handle_row = store
-        .get_by_id(handle, Uuid::nil())
-        .await
-        .unwrap()
-        .unwrap();
+    let handle_row = store.get_by_id(handle, Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(
         handle_row.data()["regionHandle"].as_deref(),
         Some(HANDLE),
@@ -227,13 +236,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
             .unwrap()
             .is_some()
     );
-    assert!(
-        store
-            .get_by_id(epsilon, scope)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(store.get_by_id(epsilon, scope).await.unwrap().is_some());
     assert!(store.get_by_id(alpha, scope).await.unwrap().is_none());
     // zeta was deleted.
     assert!(store.get_by_id(zeta, Uuid::nil()).await.unwrap().is_none());
@@ -264,7 +267,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         names(&store, "Alpha_Region", Uuid::nil()).await,
         vec!["Alpha Region".to_owned(), "AlphaXRegion".to_owned()]
     );
-    assert!(names(&store, r"Alpha\_Region", Uuid::nil()).await.is_empty());
+    assert!(
+        names(&store, r"Alpha\_Region", Uuid::nil())
+            .await
+            .is_empty()
+    );
     assert_eq!(names(&store, r"50\%off", Uuid::nil()).await, ["50%off"]);
 
     assert_eq!(
@@ -314,7 +321,10 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         wide
     );
     assert_eq!(
-        ids(&store.get_range(5100, 6000, 5100, 6100, Uuid::nil()).await.unwrap()),
+        ids(&store
+            .get_range(5100, 6000, 5100, 6100, Uuid::nil())
+            .await
+            .unwrap()),
         [wide]
     );
 
@@ -365,12 +375,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         ))
         .await
         .unwrap();
-    assert!(again, "a re-store holding the read-back bigint cell answers true");
-    let unchanged = store
-        .get_by_id(alpha, Uuid::nil())
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(
+        again,
+        "a re-store holding the read-back bigint cell answers true"
+    );
+    let unchanged = store.get_by_id(alpha, Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(
         (unchanged.pos_x(), unchanged.pos_y()),
         (4200, 4200),
@@ -467,7 +476,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         "the over-long name still answers true"
     );
     assert!(
-        store.get_by_id(id(20), Uuid::nil()).await.unwrap().is_none(),
+        store
+            .get_by_id(id(20), Uuid::nil())
+            .await
+            .unwrap()
+            .is_none(),
         "and the over-long row was not written"
     );
 
@@ -514,11 +527,19 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     assert_eq!(scoped_row.region_name(), "Scoped Region");
     assert_eq!(scoped_row.scope_id(), scope);
     assert!(
-        store.get_by_id(scoped, other_scope).await.unwrap().is_none(),
+        store
+            .get_by_id(scoped, other_scope)
+            .await
+            .unwrap()
+            .is_none(),
         "another non-zero scope does not read the row"
     );
     assert!(
-        store.get_by_id(scoped, Uuid::nil()).await.unwrap().is_some(),
+        store
+            .get_by_id(scoped, Uuid::nil())
+            .await
+            .unwrap()
+            .is_some(),
         "a zero scope reads no ScopeID clause"
     );
 
@@ -549,10 +570,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     // Rust's coercion row: the same folds the pin's `CreateParameterValue`
     // performs on its own stores, so the plugin reads the same cells back.
     let mut coerce = fields("0");
-    coerce.insert(
-        "serverPort".to_owned(),
-        Some("not-a-number".to_owned()),
-    );
+    coerce.insert("serverPort".to_owned(), Some("not-a-number".to_owned()));
     coerce.insert("access".to_owned(), Some(" +7 ".to_owned()));
     coerce.insert("regionMapTexture".to_owned(), Some(COMPACT_UUID.to_owned()));
     coerce.insert("parcelMapTexture".to_owned(), Some("not-a-uuid".to_owned()));
@@ -579,32 +597,47 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     // A fresh row whose map holds the `bigint` handle column as text: the
     // pin's store throws while writing its parameters, and nothing is
     // written (TB273 — the plugin's first store checks the same shape from
-    // the other side). Ferroan refuses before it builds any statement.
-    // Without the refusal the statement would still write nothing —
+    // the other side). Ferroan refuses before it builds any statement;
+    // without the refusal the statement would still write nothing —
     // PostgreSQL refuses a text parameter in a `bigint` column, measured —
-    // and the store would swallow it, so the check pins the shape both
-    // roads share: true, and the row absent.
+    // so the shape alone cannot tell the two roads apart. The captured
+    // warning can: removing the early exit turns this check red.
     let mut with_handle = fields("0");
     with_handle.insert("regionHandle".to_owned(), Some(HANDLE.to_owned()));
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let capture = tracing::subscriber::set_default(WarnStore(Arc::clone(&warnings)));
+    let refused = store
+        .store(row(
+            id(25),
+            "Handle Rust Region",
+            9600,
+            4200,
+            256,
+            256,
+            Uuid::nil(),
+            with_handle,
+        ))
+        .await
+        .unwrap();
+    drop(capture);
+    assert!(refused, "the refused store still answers true");
     assert!(
         store
-            .store(row(
-                id(25),
-                "Handle Rust Region",
-                9600,
-                4200,
-                256,
-                256,
-                Uuid::nil(),
-                with_handle
-            ))
+            .get_by_id(id(25), Uuid::nil())
             .await
-            .unwrap(),
-        "the refused store still answers true"
-    );
-    assert!(
-        store.get_by_id(id(25), Uuid::nil()).await.unwrap().is_none(),
+            .unwrap()
+            .is_none(),
         "the refused store wrote nothing"
+    );
+    let bigint_refusals = warnings
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| message.contains("bigint"))
+        .count();
+    assert_eq!(
+        bigint_refusals, 1,
+        "exactly one bigint refusal warning fired"
     );
 
     // A field name that is not one identifier: the pin interpolates it into
@@ -630,7 +663,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         "a field name that is not an identifier still answers true"
     );
     assert!(
-        store.get_by_id(id(24), Uuid::nil()).await.unwrap().is_none(),
+        store
+            .get_by_id(id(24), Uuid::nil())
+            .await
+            .unwrap()
+            .is_none(),
         "and the evil-named row was not written"
     );
 
@@ -644,7 +681,12 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         "insert into {realm} (uuid, \"regionHandle\", \"regionName\", \"Token\", \"ScopeID\", flags) \
          values ($1, 1, 'Bare Region', 'token', $2, 0)"
     );
-    sqlx::query(&bare).bind(id(13)).bind(Uuid::nil()).execute(pool).await.unwrap();
+    sqlx::query(&bare)
+        .bind(id(13))
+        .bind(Uuid::nil())
+        .execute(pool)
+        .await
+        .unwrap();
     let null_scope_sql = format!(
         "insert into {realm} (uuid, \"regionName\", \"Token\", \"ScopeID\", \"locX\", \"locY\", \"sizeX\", \"sizeY\", flags) \
          values ($1, 'Null Scope Region', 'token', NULL, 20000, 20000, 256, 256, 0)"
@@ -659,7 +701,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
 
     let reserved = store.get_by_id(id(14), Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(reserved.region_name(), "Reserved");
-    assert_eq!(reserved.data().len(), 33, "the row holds the other 33 columns");
+    assert_eq!(
+        reserved.data().len(),
+        33,
+        "the row holds the other 33 columns"
+    );
     assert!(
         matches!(
             store.get_by_id(id(13), Uuid::nil()).await,
@@ -674,7 +720,13 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         .expect("the NULL-scope row reads");
     assert_eq!(null_scope.scope_id(), Uuid::nil());
     assert!(store.get_by_id(id(18), scope).await.unwrap().is_none());
-    assert!(store.get_by_id(id(18), other_scope).await.unwrap().is_none());
+    assert!(
+        store
+            .get_by_id(id(18), other_scope)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // The coercion row the plugin read above, from this side too.
     let coerce = store.get_by_id(id(22), Uuid::nil()).await.unwrap().unwrap();
@@ -684,10 +736,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         coerce.data()["regionMapTexture"].as_deref(),
         Some(HYPHENATED_UUID)
     );
-    assert_eq!(
-        coerce.data()["parcelMapTexture"].as_deref(),
-        Some(NIL_UUID)
-    );
+    assert_eq!(coerce.data()["parcelMapTexture"].as_deref(), Some(NIL_UUID));
     assert_eq!(
         coerce.data()["viewerLocalAddress"].as_deref(),
         Some("  padded rust  ")
@@ -817,10 +866,12 @@ async fn postgres_regions_lookup_bound_refuses_the_extra_row() {
     // trailing DROP is this run's cleanup; a name no other run can hold
     // needs no leading DROP.
     let realm = format!("regionsbound{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE TABLE {realm} (LIKE regions INCLUDING ALL)"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(&format!(
+        "CREATE TABLE {realm} (LIKE regions INCLUDING ALL)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let store = PgsqlRegionData::new(pool.clone(), &realm).await.unwrap();
 
     let scope = Uuid::new_v4();
@@ -1009,4 +1060,47 @@ async fn table_exists(pool: &PgPool, name: &str) -> bool {
     .await
     .unwrap()
     .is_some()
+}
+
+// The warning capture the ossl gate oracle uses: a `tracing::Subscriber`
+// that keeps every WARN-level message it sees, so a test can assert on the
+// refusal a swallowed failure only leaves behind.
+
+#[derive(Clone)]
+struct WarnStore(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for WarnStore {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = String::new();
+        event.record(&mut Message(&mut message));
+        if let Ok(mut guard) = self.0.lock() {
+            guard.push(message);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+struct Message<'a>(&'a mut String);
+
+impl tracing::field::Visit for Message<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.push_str(&format!("{value:?}"));
+        }
+    }
 }
