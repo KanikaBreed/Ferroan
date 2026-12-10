@@ -250,6 +250,7 @@ impl RegionScriptOutcome {
 /// (`SceneObjectPartInventory.cs` 551-553). A compile refusal on a script
 /// the region routes to YEngine is [`RegionScriptOutcome::YEngineOnly`];
 /// every other failure is [`RegionScriptOutcome::Refused`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,
     item: RegionScriptItem,
