@@ -89,15 +89,16 @@ use ferroan_diag::{
     UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect, ObjectExtraParams,
-    ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect,
-    ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentSetAppearance, AgentThrottle,
+    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
+    DeRezObject, DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest,
+    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName,
+    ObjectPermissions, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay,
+    ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -364,6 +365,11 @@ pub enum SceneCall {
     /// no answer. A refused post waits on the circuit, behind any animation
     /// post already waiting, and is posted again.
     AgentAnimation(Vec<(Uuid, bool)>),
+    /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
+    /// (`Client_OnSetAppearance`). One inbound slot, no answer. A refused post
+    /// waits on the circuit (the latest only) and is posted again, because a
+    /// viewer sends its bake once and does not resend.
+    SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
     /// The `u32` is `RegionInfo.Flags`.
@@ -896,6 +902,11 @@ struct State {
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
     /// a refused `SetAlwaysRun`, so it is never applied with the old value.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
+    /// sends it once per bake and does not resend, so a refused post would
+    /// lose the look until the next outfit change; only the newest is worth
+    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
+    pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
     pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
@@ -1021,6 +1032,7 @@ impl State {
             login_scene: None,
             always_run: None,
             pending_update: None,
+            pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
@@ -1489,6 +1501,41 @@ impl State {
                     .unwrap_or_else(crate::viewer_bakes::BakeSnapshot::constructor),
             );
         }
+    }
+
+    /// `HandlerAgentSetAppearance` (`LLClientView.cs` 9332): read the size, the
+    /// visual-parameter bytes and the texture entry, and post them to the frame
+    /// as `Client_OnSetAppearance`. `SerialNum` is not read (C# ignores it) and
+    /// `WearableData` is not read here (it feeds `UpdateBakedTextureCache`,
+    /// which is not ported — D171; see `docs/found/Q52.md`). The packet is bounded by
+    /// the datagram and zero-expansion limits, and the texture entry again by
+    /// `texture.bytes` when the frame applies it.
+    ///
+    /// A full inbound queue keeps the latest post instead of dropping it, as it
+    /// keeps [`Self::always_run`] and [`Self::pending_update`] (D39: a refused
+    /// no-answer post waits on its circuit, the latest only). C# never drops it:
+    /// `HandlerAgentSetAppearance` invokes `OnSetAppearance` from the packet
+    /// handler, and a viewer sends `AgentSetAppearance` once per bake and does
+    /// not resend, so a drop would leave the grey or Ruth avatar this row exists
+    /// to fix until the next outfit change.
+    fn forward_set_appearance(&mut self, expect: &CircuitExpect, appearance: &AgentSetAppearance) {
+        if self.login_scene.is_none() {
+            return;
+        }
+        let size = appearance.agent_data.size;
+        self.pending_set_appearance = Some((
+            expect.agent_id,
+            ferroan_scene::set_appearance::SetAppearanceInput {
+                size: [size.x, size.y, size.z],
+                visual_params: appearance
+                    .visual_param
+                    .iter()
+                    .map(|param| param.param_value)
+                    .collect(),
+                texture_entry: appearance.object_data.texture_entry.clone(),
+            },
+        ));
+        self.flush_motion();
     }
 
     /// `Client_OnRequestWearables` starts one delayed reply. Past eight waiting
@@ -2239,6 +2286,10 @@ impl State {
             }
         } else if packet.id == AgentCachedTexture::ID {
             self.answer_cached_texture(expect, packet)?;
+        } else if packet.id == AgentSetAppearance::ID {
+            if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
+                self.forward_set_appearance(expect, &appearance);
+            }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
                 && code.circuit_code.code == expect.circuit_code
@@ -2486,10 +2537,12 @@ impl State {
     }
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
-    /// `RegionHandshakeReply`, the waiting `SetAlwaysRun`, and the waiting
-    /// `AgentUpdate`. The update stays while the always-run is still refused,
-    /// so it never applies with the old speed. An animation post does not
-    /// wait behind that always-run: a stop has to land.
+    /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
+    /// `SetAlwaysRun`, and the waiting `AgentUpdate`. The update stays while
+    /// the always-run is still refused, so it never applies with the old speed.
+    /// An animation post does not wait behind that always-run: a stop has to
+    /// land. Neither does the appearance: it goes before the always-run, whose
+    /// refusal returns early here, and it has no ordering relation to it.
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -2499,6 +2552,15 @@ impl State {
             && !scene(agent, SceneCall::HandshakeReply(flags)).refused()
         {
             self.handshake_reply = None;
+        }
+        // `SetAppearanceInput` is not `Copy`, unlike the two posts above, and a
+        // refused post has to keep the latest, so the attempt posts a clone and
+        // the field is cleared only once the frame took it. The clone is bounded
+        // by the datagram the packet arrived in.
+        if let Some((agent, input)) = self.pending_set_appearance.clone()
+            && !scene(agent, SceneCall::SetAppearance(input)).refused()
+        {
+            self.pending_set_appearance = None;
         }
         if let Some((agent, always_run)) = self.always_run {
             if scene(agent, SceneCall::AlwaysRun(always_run)).refused() {
@@ -4273,7 +4335,7 @@ mod regression_tests;
 #[cfg(test)]
 mod derez_collect_tests {
     use super::collect_derez;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use uuid::Uuid;
 
     #[test]
@@ -4336,6 +4398,145 @@ mod derez_collect_tests {
         );
         assert!(!pending.contains_key(&Uuid::from_u128(200)));
         assert_eq!(pending.len(), super::MAX_DEREZ_TRANSACTIONS);
+    }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same packet sequence and a finding names its
+    /// iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    /// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276 at Pin10) as a model:
+    /// a count above 1 collects by transaction, ignores a repeated packet
+    /// number, and answers only when the count has all arrived; a count of 0
+    /// or 1 answers at once. The one deliberate difference is Ferroan's
+    /// documented bound: a new transaction past `MAX_DEREZ_TRANSACTIONS` is
+    /// refused and not stored (`udp.derez-transactions`), while the pin keeps
+    /// every unfinished transaction for the life of the circuit.
+    struct PinModel {
+        entries: HashMap<Uuid, (HashSet<u8>, Vec<u32>)>,
+    }
+
+    impl PinModel {
+        fn step(
+            &mut self,
+            transaction: Uuid,
+            count: u8,
+            number: u8,
+            ids: Vec<u32>,
+        ) -> Option<Vec<u32>> {
+            if count <= 1 {
+                return Some(ids);
+            }
+            if !self.entries.contains_key(&transaction)
+                && self.entries.len() >= super::MAX_DEREZ_TRANSACTIONS
+            {
+                return None;
+            }
+            let entry = self.entries.entry(transaction).or_default();
+            if !entry.0.insert(number) {
+                return None;
+            }
+            entry.1.extend_from_slice(&ids);
+            if entry.0.len() >= usize::from(count) {
+                self.entries.remove(&transaction).map(|(_, done)| done)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Seeded fuzz (Q579): adversarial `DeRezObject` sequences through the
+    /// collector. Every packet draws a transaction from a twelve-id pool (so
+    /// transactions collide, complete and reopen), a `PacketCount` of 0..=255
+    /// and a `PacketNumber` of 0..=255 as the packet's own bytes carry, and a
+    /// list of at most 1024 ids — over what a 4096-byte datagram can hold
+    /// ((4096 − the 6-byte header, the 2-byte message number, the 32-byte
+    /// `AgentData` and the 51-byte `AgentBlock`) / 4 = 1001 `ObjectDataBlock`s,
+    /// rounded up), because the collector never sees the datagram bound itself
+    /// and the bound it lives under is compositional. The pin model receives
+    /// the same sequence and must agree at every step — the completion
+    /// answer, and, entry by entry, what the collector stores: which
+    /// transactions are held, their distinct packet numbers, and their
+    /// accumulated ids in arrival order; after every step the collector's
+    /// own bounds are asserted: at most
+    /// `MAX_DEREZ_TRANSACTIONS` entries, and at most
+    /// `MAX_DEREZ_TRANSACTIONS × 256 × 1024` ids held across them.
+    #[test]
+    fn the_collector_matches_the_pin_and_stays_bounded_on_fuzzed_sequences() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0003);
+        let transactions: Vec<Uuid> = (0..12u128).map(|n| Uuid::from_u128(n + 1)).collect();
+        let mut pending = HashMap::new();
+        let mut model = PinModel {
+            entries: HashMap::new(),
+        };
+        let held_ceiling = super::MAX_DEREZ_TRANSACTIONS * 256 * 1024;
+        for iteration in 0..10_000usize {
+            let transaction = *rng.pick(&transactions);
+            let count = rng.below(256) as u8;
+            let number = rng.below(256) as u8;
+            let id_count = rng.below(1025);
+            let ids: Vec<u32> = (0..id_count).map(|_| rng.next() as u32).collect();
+            let got = collect_derez(&mut pending, transaction, count, number, ids.clone());
+            let want = model.step(transaction, count, number, ids);
+            assert_eq!(got, want, "iteration {iteration}");
+            // The stored state agrees with the model entry by entry, as the
+            // doc above promises: the answer alone would not catch a stored
+            // divergence — a repeated packet's ids appended, a refused
+            // transaction kept, a completion that left the entry behind —
+            // that no later answer would reveal.
+            assert_eq!(
+                pending.len(),
+                model.entries.len(),
+                "iteration {iteration}: held transaction count"
+            );
+            for (id, held) in &pending {
+                let expected = model.entries.get(id).unwrap_or_else(|| {
+                    panic!("iteration {iteration}: the collector holds {id}, the model dropped it")
+                });
+                assert_eq!(
+                    &held.seen, &expected.0,
+                    "iteration {iteration}: {id} packet numbers"
+                );
+                assert_eq!(
+                    &held.ids, &expected.1,
+                    "iteration {iteration}: {id} accumulated ids"
+                );
+            }
+            for id in model.entries.keys() {
+                assert!(
+                    pending.contains_key(id),
+                    "iteration {iteration}: the model holds {id}, the collector dropped it"
+                );
+            }
+            assert!(
+                pending.len() <= super::MAX_DEREZ_TRANSACTIONS,
+                "iteration {iteration}: {} transactions held",
+                pending.len()
+            );
+            let held: usize = pending.values().map(|entry| entry.ids.len()).sum();
+            assert!(
+                held <= held_ceiling,
+                "iteration {iteration}: {held} ids held across the transactions"
+            );
+        }
     }
 }
 
@@ -4724,6 +4925,7 @@ mod tests {
                 SceneCall::AgentUpdate(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
+                | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)
                 | SceneCall::InitialLand
                 | SceneCall::ParcelRequest(_)
