@@ -118,6 +118,7 @@ mod object;
 mod ossl_gate;
 mod permissions;
 mod routing;
+mod sensors;
 mod slots;
 mod snapshot;
 mod stats;
