@@ -74,7 +74,7 @@ const MAX_XML_ATTRS: usize = 256;
 // a prefixed qualified name walks the declarations in scope once per name,
 // so one tag's cost grows with the product of its attribute count and this
 // total: the `llsd.xml-attrs` and `llsd.xml-depth` bounds keep each factor
-// small but not the product. The unfixed reader took 3.8 s on a 1.2 MB
+// small but not the product. The unfixed reader took 3.4 s on a 1.15 MB
 // debug-build document — a 250-level chain of arrays declaring 128 xmlns
 // attributes per level, each level carrying 128 attributes prefixed with
 // that level's last declaration — with the attribute bound already in
@@ -2083,8 +2083,8 @@ mod tests {
 
     /// Resolving a prefixed qualified name walks the declarations in scope
     /// once per name, so one tag's cost grew with the product of its
-    /// attribute count and that total: the unfixed reader took 3.8 s on a
-    /// 1.2 MB debug-build document (a 250-level chain, 128 declarations
+    /// attribute count and that total: the unfixed reader took 3.4 s on a
+    /// 1.15 MB debug-build document (a 250-level chain, 128 declarations
     /// per level, 128 attributes per level prefixed with the level's last
     /// declaration) with the attribute bound in place. The pin's reader
     /// keeps declarations natively and has no cap. The open elements and
