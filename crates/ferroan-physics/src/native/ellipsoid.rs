@@ -124,9 +124,9 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
 /// other cook. It is the `double` `_massVolume` keeps (`JoltPrim.cs` 369),
 /// not its `float` cast: every use in Pin9 casts where it casts. The third
-/// value is `HullCount` (`JoltPrim.cs` 266): the winning candidate's cell
-/// count for a cells cook, else 1, as `CookPrimShape`'s one-shape paths leave
-/// it. The fourth is the kind the winning cook made, not the kind asked
+/// value is `HullCount` (`JoltPrim.cs` 266, 422): the winning candidate's
+/// cell count for a cells cook, else 1, as `CookPrimShape`'s one-shape paths
+/// leave it. The fourth is the kind the winning cook made, not the kind asked
 /// for: `CookMeshShapeCore`'s cells arm falls through to `hull(mesher)`
 /// when the split gives no usable candidate (`JoltScene.cs` 1691–1712),
 /// and that fallback's part is a hull.
@@ -168,6 +168,9 @@ pub(super) fn cook_profile(
             } else {
                 (rings.clone(), [1.0; 3])
             };
+            // `CookPrimCells` 1903-1904 and the one-hull fallback: a build that
+            // did not succeed or won one cell keeps one hull of the mesher's
+            // points, which weighs no mass volume.
             physical(&unit, volume(&unit), signed_volume(&unit), scale)
                 .map(|(shape, cost)| {
                     (
@@ -1175,8 +1178,9 @@ mod tests {
                 } else {
                     ProfileCook::Cells
                 };
-                let (shape, mass, _hulls, _kind) =
+                let (shape, mass, cell_count, _kind) =
                     cook_profile(&profile, cook).expect("the scene cook gives a shape");
+                assert_eq!(cell_count as usize, hulls, "{local}: hull count");
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),
                     volume_bits,

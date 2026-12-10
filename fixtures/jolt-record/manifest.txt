@@ -38,6 +38,7 @@ toggle-cells
 cut-ray
 convex
 materials
+resize-cells
 landing-ray
 rez-ray
 hull-fallback

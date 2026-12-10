@@ -326,6 +326,336 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&convex, "hulls "), "1");
     assert_eq!(value(&convex, "mass_nonzero "), "1");
     assert_eq!(value(&convex, "asleep_before_deadline "), "1");
+    assert!(manifest.lines().any(|line| line == "resize-cells"));
+    let resize_cells = std::fs::read_to_string(root.join("resize-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!resize_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&resize_cells, "format "), "1");
+    assert_eq!(value(&resize_cells, "channel "), "harness");
+    assert_eq!(value(&resize_cells, "scenario "), "resize-cells");
+    assert_eq!(value(&resize_cells, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&resize_cells, "terrain "), "41C80000");
+    // Static | Dynamic: the terrain stays out of the filter, so a ray down an
+    // open hole misses instead of answering on the ground.
+    assert_eq!(value(&resize_cells, "filter "), "6");
+    assert_eq!(value(&resize_cells, "ray_span "), "3");
+    assert_eq!(value(&resize_cells, "physics_rate_hz "), "0");
+    assert_eq!(value(&resize_cells, "reads "), "2");
+    let count = |prefix: &str| {
+        resize_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Five cases at four phases each. The lone case places one part and reads
+    // it at all four; the link case places a root and a child and reads both;
+    // the linkroot case places a hollow root and two plain children, reads all
+    // three, and writes its two changes to the root; the cyl case places a root
+    // and a 1 x 1 x 2 box child and writes its two changes to the child; the
+    // cylroot case reverses the cylinder case's roles — a 1 x 1 x 2 box root
+    // with a plain box child welded under it — and writes its two changes to
+    // the root. So five `part` lines for the linkroot case, four for each
+    // cylinder case's two changes plus its two placed parts, three or four for
+    // the others; forty `state` and `cook` lines, twenty `touch` lines, and
+    // four rays at every phase of all five.
+    assert_eq!(count("part "), 20);
+    assert_eq!(count("state "), 40);
+    assert_eq!(count("cook "), 40);
+    assert_eq!(count("touch "), 20);
+    assert_eq!(count("ray "), 80);
+    assert_eq!(count("span "), 80);
+    // Eighty-eight hits over the eighty rays — one hit per ray, the child's
+    // own body before the first weld and the compound's from then on — and the
+    // two watches' nine collision updates: the lone part's land starts at the
+    // first step and ends at the second, the link case's compound collides from
+    // the second, and the linkroot, cyl and cylroot cases' weightless linksets
+    // report nothing touching in the four beats, so their watch logs are empty
+    // and their removal is the handles.
+    assert_eq!(count("hit "), 88);
+    assert_eq!(count("watch "), 9);
+    // The watch lines per case as well as in total: a line that vanishes from
+    // one case or moves to another leaves the total standing, and the empty
+    // linkroot, cyl and cylroot logs are facts of their own — the weightless
+    // linksets report nothing touching in the four beats, and their removals
+    // are witnessed by the handles alone. A regeneration that starts giving
+    // them watch lines, or that trades one case's lines for another's, has to
+    // fail here.
+    assert_eq!(count("watch lone "), 4);
+    assert_eq!(count("watch link "), 5);
+    assert_eq!(count("watch linkroot "), 0);
+    assert_eq!(count("watch cyl "), 0);
+    assert_eq!(count("watch cylroot "), 0);
+    assert!(
+        resize_cells
+            .lines()
+            .filter(|line| line.starts_with("span "))
+            .all(|line| line.split_whitespace().nth(4) == Some("3")),
+        "every ray was cast over the recorded span"
+    );
+    // The holes, and the shape change that closes one: a hollow box's middle
+    // misses on the cells, a cut box's middle is solid and its notch misses.
+    assert!(resize_cells.contains("span lone placed middle 3 0\n"));
+    assert!(resize_cells.contains("span link resting middle 3 0\n"));
+    assert!(resize_cells.contains("span link notched middle 3 1\n"));
+    assert!(resize_cells.contains("span link notched notch 3 0\n"));
+    // The parent. Before the weld the two parts are two bodies and no hit names
+    // a struck child; once the compound exists every hit on it names the root as
+    // its body and the part it struck as its child.
+    let child_of = |prefix: &str| {
+        resize_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .map(|line| {
+                line.split_whitespace()
+                    .nth(6)
+                    .expect("a hit carries its struck child")
+                    .to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert!(
+        child_of("hit link placed ").iter().all(|id| id == "0"),
+        "an unwelded part is not a struck child"
+    );
+    assert!(
+        child_of("hit link resting ").iter().any(|id| id != "0"),
+        "the compound named no struck child"
+    );
+    // The removal. A lone part keeps the body `Rebuild` swaps the shape onto, so
+    // all four of its phases read one handle; a welded part marks its root and
+    // `RebuildCompoundNow` replaces the root's body, so the link case's three
+    // phases read three.
+    let handle = |prefix: &str| {
+        resize_cells
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .and_then(|line| line.split_whitespace().nth(5).map(str::to_owned))
+            .unwrap_or_else(|| panic!("no line for {prefix}"))
+    };
+    let lone: std::collections::BTreeSet<String> = ["placed", "resting", "shrunk", "notched"]
+        .iter()
+        .map(|phase| handle(&format!("state lone {phase} hollow ")))
+        .collect();
+    assert_eq!(lone.len(), 1, "the lone part's body was replaced: {lone:?}");
+    let roots: std::collections::BTreeSet<String> = ["resting", "shrunk", "notched"]
+        .iter()
+        .map(|phase| handle(&format!("state link {phase} root ")))
+        .collect();
+    assert_eq!(roots.len(), 3, "the compound was not rebuilt: {roots:?}");
+    // The third case changes the compound root itself, so its body is replaced at
+    // every phase — once by the weld and once by each of its two changes — and
+    // its own cells are what the rays read: the hollow middle stays open through
+    // the size change and closes when its shape becomes the cut box, and the wedge
+    // `ProfileBegin` 9375 removes is over its cells in the first three phases and
+    // gone in the last.
+    let three_roots: std::collections::BTreeSet<String> =
+        ["placed", "resting", "shrunk", "notched"]
+            .iter()
+            .map(|phase| handle(&format!("state linkroot {phase} root ")))
+            .collect();
+    assert_eq!(
+        three_roots.len(),
+        4,
+        "the compound root's body was kept across a re-cook: {three_roots:?}"
+    );
+    for (phase, middle, notch) in [
+        ("placed", "0", "1"),
+        ("resting", "0", "1"),
+        ("shrunk", "0", "1"),
+        ("notched", "1", "0"),
+    ] {
+        assert!(
+            resize_cells.contains(&format!("span linkroot {phase} middle 3 {middle}\n")),
+            "the root's own middle did not read {middle} at {phase}"
+        );
+        assert!(
+            resize_cells.contains(&format!("span linkroot {phase} notch 3 {notch}\n")),
+            "the root's own notch did not read {notch} at {phase}"
+        );
+    }
+    // The east child is never edited, and it moves from a body of its own into
+    // its root's compound at the first weld and stays there: the root as the
+    // struck body's user data and the child as its struck child from `resting` on.
+    for (phase, user, struck) in [
+        ("placed", "7606", "0"),
+        ("resting", "7604", "7606"),
+        ("shrunk", "7604", "7606"),
+        ("notched", "7604", "7606"),
+    ] {
+        let words: Vec<String> = resize_cells
+            .lines()
+            .find(|line| line.starts_with(&format!("hit linkroot {phase} sibling ")))
+            .unwrap_or_else(|| panic!("no sibling hit at {phase}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(words[5], user, "the sibling ray's body at {phase}");
+        assert_eq!(
+            words[6], struck,
+            "the sibling ray's struck child at {phase}"
+        );
+    }
+    // The fourth case is the cylinder re-cook the fix round added. The child's
+    // own cook is the cylinder fast path where the Shape change put it and the
+    // box at the two ends; its size never moves — the Shape setter does not
+    // touch it; the root's body is replaced at every phase, once by the weld
+    // and once by each of the two changes; and the rays tell the upright
+    // cylinder from one placed without its axis correction: the cap and the
+    // wall answer where the box's top answered, and the flank answers the
+    // cylinder's round shoulder a fifth of a metre inside the box's flat face
+    // and comes back to the face with the box.
+    let cyl_roots: std::collections::BTreeSet<String> = ["placed", "resting", "cyl", "boxed"]
+        .iter()
+        .map(|phase| handle(&format!("state cyl {phase} root ")))
+        .collect();
+    assert_eq!(
+        cyl_roots.len(),
+        4,
+        "the cylinder case's compound was not rebuilt at every phase: {cyl_roots:?}"
+    );
+    for (phase, kind) in [
+        ("placed", "box"),
+        ("resting", "box"),
+        ("cyl", "cylinder"),
+        ("boxed", "box"),
+    ] {
+        assert!(
+            resize_cells
+                .lines()
+                .any(|line| line.starts_with(&format!("cook cyl {phase} child "))
+                    && line.ends_with(&format!("kind {kind}"))),
+            "the child's cook was not {kind} at {phase}"
+        );
+    }
+    for phase in ["placed", "resting", "cyl", "boxed"] {
+        assert!(
+            resize_cells.contains(&format!("span cyl {phase} cap 3 1\n"))
+                && resize_cells.contains(&format!("span cyl {phase} flank 3 1\n")),
+            "the cylinder case's cap or flank ray stopped answering at {phase}"
+        );
+    }
+    let flank_distance = |phase: &str| {
+        resize_cells
+            .lines()
+            .find(|line| line.starts_with(&format!("hit cyl {phase} flank ")))
+            .and_then(|line| line.split_whitespace().nth(7))
+            .map(|word| f32::from_bits(u32::from_str_radix(word, 16).unwrap()))
+            .unwrap_or_else(|| panic!("no flank hit at {phase}"))
+    };
+    assert!(
+        (flank_distance("cyl") - flank_distance("resting")).abs() >= 0.05,
+        "the flank ray did not read the cylinder's round shoulder: {} then {}",
+        flank_distance("resting"),
+        flank_distance("cyl")
+    );
+    assert!(
+        (flank_distance("boxed") - flank_distance("resting")).abs() <= 1e-4,
+        "the change back did not restore the box's face"
+    );
+    // From `resting` on the compound answers for the child: the cap, wall and
+    // flank hits all name it as their struck child, and the root's own top
+    // names the root.
+    let mut cyl_struck: std::collections::BTreeSet<String> = Default::default();
+    for phase in ["resting", "cyl", "boxed"] {
+        for ray in ["cap", "wall", "flank"] {
+            for id in child_of(&format!("hit cyl {phase} {ray} ")) {
+                cyl_struck.insert(id);
+            }
+        }
+    }
+    assert!(
+        cyl_struck.iter().all(|id| id == "7608"),
+        "the child's rays did not all name it as the struck child: {cyl_struck:?}"
+    );
+    // The fifth case is the same re-cook with the compound root as the edited
+    // part. The readout answers the prim rotation whether the correction is
+    // new or stale — the rebuild bakes it into the body it creates and the
+    // drain undoes it either way — so the rebuild's geometry is the witness:
+    // the root's own cook is the cylinder fast path where the Shape change put
+    // it and the box at the two ends, the witness child's never is, the root's
+    // body is replaced at every phase, and the rays tell the upright cylinder
+    // from one placed without its correction exactly as the fourth case's do,
+    // with the sibling ray naming the untouched child the compound carries.
+    let cylroot_roots: std::collections::BTreeSet<String> = ["placed", "resting", "cyl", "boxed"]
+        .iter()
+        .map(|phase| handle(&format!("state cylroot {phase} root ")))
+        .collect();
+    assert_eq!(
+        cylroot_roots.len(),
+        4,
+        "the cylinder root case's compound was not rebuilt at every phase: {cylroot_roots:?}"
+    );
+    for (phase, kind) in [
+        ("placed", "box"),
+        ("resting", "box"),
+        ("cyl", "cylinder"),
+        ("boxed", "box"),
+    ] {
+        assert!(
+            resize_cells.lines().any(|line| line
+                .starts_with(&format!("cook cylroot {phase} root "))
+                && line.ends_with(&format!("kind {kind}"))),
+            "the cylinder root case's root cook was not {kind} at {phase}"
+        );
+        assert!(
+            resize_cells.lines().any(|line| line
+                .starts_with(&format!("cook cylroot {phase} child "))
+                && line.ends_with("kind box")),
+            "the cylinder root case's witness child cook was not the box at {phase}"
+        );
+    }
+    for phase in ["placed", "resting", "cyl", "boxed"] {
+        assert!(
+            resize_cells.contains(&format!("span cylroot {phase} cap 3 1\n"))
+                && resize_cells.contains(&format!("span cylroot {phase} flank 3 1\n"))
+                && resize_cells.contains(&format!("span cylroot {phase} sibling 3 1\n")),
+            "the cylinder root case's cap, flank or sibling ray stopped answering at {phase}"
+        );
+    }
+    let cylroot_flank = |phase: &str| {
+        resize_cells
+            .lines()
+            .find(|line| line.starts_with(&format!("hit cylroot {phase} flank ")))
+            .and_then(|line| line.split_whitespace().nth(7))
+            .map(|word| f32::from_bits(u32::from_str_radix(word, 16).unwrap()))
+            .unwrap_or_else(|| panic!("no cylroot flank hit at {phase}"))
+    };
+    assert!(
+        (cylroot_flank("cyl") - cylroot_flank("resting")).abs() >= 0.05,
+        "the cylinder root case's flank ray did not read the round shoulder: {} then {}",
+        cylroot_flank("resting"),
+        cylroot_flank("cyl")
+    );
+    assert!(
+        (cylroot_flank("boxed") - cylroot_flank("resting")).abs() <= 1e-4,
+        "the cylinder root case's change back did not restore the box's face"
+    );
+    // From `resting` on the compound answers for the root's geometry: the cap,
+    // wall and flank hits all name the root as their struck child, and the
+    // sibling ray names the untouched child instead.
+    let mut cylroot_struck: std::collections::BTreeSet<String> = Default::default();
+    for phase in ["resting", "cyl", "boxed"] {
+        for ray in ["cap", "wall", "flank"] {
+            for id in child_of(&format!("hit cylroot {phase} {ray} ")) {
+                cylroot_struck.insert(id);
+            }
+        }
+    }
+    assert!(
+        cylroot_struck.iter().all(|id| id == "7609"),
+        "the root's rays did not all name it as the struck child: {cylroot_struck:?}"
+    );
+    let mut cylroot_sibling: std::collections::BTreeSet<String> = Default::default();
+    for phase in ["resting", "cyl", "boxed"] {
+        for id in child_of(&format!("hit cylroot {phase} sibling ")) {
+            cylroot_sibling.insert(id);
+        }
+    }
+    assert!(
+        cylroot_sibling.iter().all(|id| id == "7610"),
+        "the sibling ray did not name the untouched child: {cylroot_sibling:?}"
+    );
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
