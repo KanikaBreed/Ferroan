@@ -536,6 +536,112 @@ async fn open_refuses_https_main() {
     );
 }
 
+/// `https_main` has no two-section rule to follow. The pin's only read of the
+/// key in the whole tree is `GridHttpServerFactory.cs` 51, over the
+/// `config.Configs["Network"]` it takes at 44 — there is no `[GridService]`
+/// read and no `Util.GetConfigVarFromSections` call for it — so a section value
+/// is not the pin's and the open must not read it. The refusal itself is this
+/// build's HTTP-only limit, the one the crate's other openers carry, not a
+/// claim that the pin refuses.
+#[tokio::test]
+async fn https_main_is_read_from_network_only() {
+    let mut config = null_open_config();
+    config.set("GridService", "https_main", "true");
+    assert!(
+        GridHttp::open(&config).await.is_ok(),
+        "a [GridService] https_main is not the pin's key and must not refuse the open"
+    );
+
+    let mut config = null_open_config();
+    config.set("Network", "https_main", "true");
+    assert!(
+        open_error(&config).await.contains("https_main"),
+        "the [Network] key still refuses"
+    );
+}
+
+/// The status a shard-headered registration gets through the opened handler,
+/// the only observable `ServiceAuth.Create` leaves: `DisallowLlHttpRequest`
+/// makes `post_grid` answer 403 before it reads the body (`http.rs` 125).
+async fn shard_status(config: &Config) -> u16 {
+    let http = GridHttp::open(config).await.unwrap();
+    let response = http
+        .into_router()
+        .oneshot(
+            Request::post("/grid")
+                .header("X-SecondLife-Shard", "fixture")
+                .body(Body::from(register_body(70, 4352, 8704)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    response.status().as_u16()
+}
+
+/// `Util.GetConfigVarFromSections` (`Util.cs` 2154–2175) walks the sections in
+/// order and lets each present key overwrite the value found so far, keeping
+/// the earlier one where a section is absent or carries no key;
+/// `ServiceAuth.Create` (`ServiceAuth.cs` 43–47) reads `AllowllHTTPRequestIn`
+/// that way. Every row below separates two readings the open alone cannot: a
+/// `[Network]`-only read answers the section rows as refused, and the reverse
+/// order answers both of the both-present rows the wrong way.
+#[tokio::test]
+async fn the_latter_section_overwrites_network_for_the_shard_key() {
+    for (network, section, expected) in [
+        (Some("true"), None, 200),
+        (Some("false"), None, 403),
+        (None, Some("true"), 200),
+        (None, Some("false"), 403),
+        (Some("true"), Some("false"), 403),
+        (Some("false"), Some("true"), 200),
+    ] {
+        let mut config = null_open_config();
+        if let Some(value) = network {
+            config.set("Network", "AllowllHTTPRequestIn", value);
+        }
+        if let Some(value) = section {
+            config.set("GridService", "AllowllHTTPRequestIn", value);
+        }
+        assert_eq!(
+            shard_status(&config).await,
+            expected,
+            "Network={network:?} GridService={section:?}"
+        );
+    }
+}
+
+/// The same order for the string key `refuse_transport` reads: the pin's
+/// `GetConfigVarFromSections<string>` overwrites with the latter section's
+/// value (`ServiceAuth.cs` 49), so a `[GridService]` `None` cancels a
+/// `[Network]` authenticator and the other way round refuses.
+#[tokio::test]
+async fn the_latter_section_overwrites_network_for_authtype() {
+    for (network, section, refused) in [
+        (Some("BasicHttpAuthentication"), None, true),
+        (None, Some("BasicHttpAuthentication"), true),
+        (Some("None"), None, false),
+        (None, Some("None"), false),
+        (Some("TrustedGridAuthentication"), None, false),
+        (None, Some("TrustedGridAuthentication"), false),
+        (Some("BasicHttpAuthentication"), Some("None"), false),
+        (Some("None"), Some("BasicHttpAuthentication"), true),
+    ] {
+        let mut config = null_open_config();
+        if let Some(value) = network {
+            config.set("Network", "AuthType", value);
+        }
+        if let Some(value) = section {
+            config.set("GridService", "AuthType", value);
+        }
+        let error = GridHttp::open(&config).await.err().map(|e| e.to_string());
+        assert_eq!(
+            error.is_some(),
+            refused,
+            "Network={network:?} GridService={section:?} answered {error:?}"
+        );
+    }
+}
+
 /// The opened handler answers a registration and reads it back through the
 /// full HTTP stack: the section's settings reach the service, and the Null
 /// provider serves the pin's documents.
