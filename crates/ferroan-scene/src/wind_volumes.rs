@@ -235,18 +235,22 @@ impl Default for WindVolumeLimits {
     }
 }
 
-/// The store's clock: milliseconds from a steady clock. The environment's tick
-/// count in production; a test passes its own.
+/// The store's clock: milliseconds on a monotonic clock, counted from the
+/// store's own construction. The environment's tick count in production; a test
+/// passes its own.
 pub type ClockMs = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-fn tick_count_ms() -> i64 {
-    // `Environment.TickCount64`: milliseconds on a steady clock, wrapping at
-    // 2^63 is not reachable here. The process start stands in for the system
-    // tick, which only the store's own comparisons read.
-    std::time::SystemTime::UNIX_EPOCH
-        .elapsed()
-        .map(|since| since.as_millis() as i64)
-        .unwrap_or(0)
+/// `Environment.TickCount64`'s role: milliseconds that only move forward.
+///
+/// `std::time::Instant` is the monotonic clock Rust offers, and only the store's
+/// own comparisons read the number, so its unobservable epoch is immaterial; the
+/// store's construction stands in for the system tick the way the pin's boot
+/// time does for it. `SystemTime::UNIX_EPOCH.elapsed()` is wall time, and a clock
+/// step would expire every volume at once or push them all out, which is why this
+/// is not that (`docs/found/Q570.md`).
+fn default_clock() -> ClockMs {
+    let start = std::time::Instant::now();
+    Arc::new(move || start.elapsed().as_millis() as i64)
 }
 
 struct StoreState {
@@ -264,12 +268,12 @@ pub struct WindVolumeStore {
 
 impl WindVolumeStore {
     /// `enabled` false makes a store that accepts nothing. `limits` None uses
-    /// the defaults. `clock` None uses the environment's tick count.
+    /// the defaults. `clock` None uses the store's own monotonic clock.
     pub fn new(enabled: bool, limits: Option<WindVolumeLimits>, clock: Option<ClockMs>) -> Self {
         Self {
             enabled,
             limits: limits.unwrap_or_default(),
-            clock: clock.unwrap_or_else(|| Arc::new(tick_count_ms)),
+            clock: clock.unwrap_or_else(default_clock),
             state: Mutex::new(StoreState {
                 volumes: Vec::new(),
                 last_id: 0,
@@ -943,6 +947,33 @@ mod tests {
     fn make_store(enabled: bool) -> (WindVolumeStore, Arc<std::sync::atomic::AtomicI64>) {
         let (clock, cell) = clock_pair(1_000);
         (WindVolumeStore::new(enabled, None, Some(clock)), cell)
+    }
+
+    /// The default clock is the store's own monotonic one, not wall time, and a
+    /// store built without a clock works on it. The assertion is on the epoch:
+    /// `SystemTime::UNIX_EPOCH.elapsed()` reads about 1.7e12 milliseconds here
+    /// and moves with a clock step, which would expire every volume at once or
+    /// push them all out (`docs/found/Q570.md`).
+    #[test]
+    fn the_default_clock_is_the_store_s_own_and_never_goes_back() {
+        let clock = default_clock();
+        let first = clock();
+        assert!(
+            first < 60_000,
+            "the clock's epoch is the store's construction, not the UNIX epoch: {first}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = clock();
+        assert!(
+            second >= first,
+            "the clock never goes back: {first} then {second}"
+        );
+
+        // The wiring: a store handed no clock accepts a volume and counts it.
+        let store = WindVolumeStore::new(true, None, None);
+        let handle = store.create(Uuid::nil(), Uuid::nil(), &spec());
+        assert!(handle >= 1, "the default clock's store stores: {handle}");
+        assert_eq!(store.count(), 1);
     }
 
     #[test]
