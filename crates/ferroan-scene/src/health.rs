@@ -714,10 +714,10 @@ pub fn apply_damage(
     }
 
     if dead {
-        // 5847–5851: tell the client, fire the kill once and return. The kill
-        // fires here and nowhere else, so a second door call cannot fire it for
-        // the same death: health is already 0, and a batch that leaves it there
-        // fires it again only on that presence's next death.
+        // 5847–5851: tell the client, fire the kill and return. The kill fires
+        // here and nowhere else, so one death fires it once; a second batch that
+        // leaves the presence at or below zero fires it again, because the pin
+        // fires it from the door and not from a one-shot.
         if let Some(listener) = door.listener {
             listener.avatar_kill(killer_local_id, door.agent);
         }
@@ -1468,11 +1468,12 @@ mod tests {
     }
 
     #[test]
-    fn the_kill_fires_once_and_the_second_door_call_does_not_fire_it_again() {
-        // 5847–5851: the death sends and kills once. A second batch on the dead
-        // presence lands its own death and fires the kill again, because the pin
-        // fires it from the door and not from a one-shot; what the row asks is
-        // that one death fires it once.
+    fn the_death_fires_the_kill_once_and_a_second_dead_batch_fires_it_again() {
+        // 5847–5851: the death sends, fires `TriggerAvatarKill` and returns. The
+        // kill fires from the door and not from a one-shot, so one death fires it
+        // once — and a second batch that leaves the presence at or below zero
+        // fires it again, because health is already 0 and `Health <= 0.0f` holds
+        // for any positive amount. The row's "exactly once" is per death.
         struct Counting {
             kills: AtomicUsize,
         }
@@ -1509,6 +1510,22 @@ mod tests {
         assert!(outcome.dead);
         assert_eq!(outcome.kill, Some(77));
         assert_eq!(counting.kills.load(Ordering::Relaxed), 1);
+        assert_eq!(health.health(), 0.0);
+
+        // The second call the name describes: the same batch on the presence the
+        // first one killed. Health is already 0, the amount is positive, so the
+        // death test holds again and the kill fires a second time. An
+        // implementation that made the kill a one-shot would answer 1 here.
+        let second = apply_damage(
+            &mut health,
+            door(Uuid::nil(), false, Some(&counting)),
+            &batch,
+            true,
+        )
+        .expect("the second batch lands");
+        assert!(second.dead);
+        assert_eq!(second.kill, Some(77));
+        assert_eq!(counting.kills.load(Ordering::Relaxed), 2);
         assert_eq!(health.health(), 0.0);
     }
 }
