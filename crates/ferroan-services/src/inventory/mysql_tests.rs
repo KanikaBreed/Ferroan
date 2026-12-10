@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::BOUNDS_SERIAL;
 use super::model::{Folder, Item};
 use super::store::{InventoryStore, StoreError};
 
@@ -90,12 +91,12 @@ const BOUND_ROWS_PER_BATCH: i64 = 900;
 /// charset, so the seed spells the bytes.
 const BOUND_FILLER: &str = "CONVERT(UNHEX('E4B8AD') USING utf8mb4)";
 
-/// The two tests that write rows on the MySQL server take this for their whole
-/// bodies. The cross-read compares both tables' counts around itself, so the
-/// bound test's 45,000 rows landing between those two reads would fail it for
-/// a reason that has nothing to do with what it tests; `tests.rs` serialises
-/// its two bound tests the same way, for the same reason.
-static MYSQL_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// The cross-read and the row bound below take this module's `BOUNDS_SERIAL`,
+// whose doc is in `mod.rs`: the cross-read compares both tables' counts around
+// itself, and the bound test's 45,000 rows landing between those two reads
+// would fail it for a reason that has nothing to do with what it tests. The
+// bound test also reports the counters the SQLite bound tests report, so the
+// one mutex covers all three.
 
 /// The refusals one limit id has reported, read from the diagnostics counters.
 /// `tests.rs` carries the same reader for the SQLite bound tests: the two are
@@ -455,7 +456,7 @@ async fn inventory_mysql_plugins_cross_read() {
 
     // The bound test below seeds 45,000 rows on the same server, and this run
     // compares both tables' counts around itself, so the two never run at once.
-    let _serial = MYSQL_SERIAL.lock().await;
+    let _serial = BOUNDS_SERIAL.lock().await;
     let raw = raw_pool().await;
     let (before_folders, before_items, before_owned_folders, before_owned_items) =
         counts(&raw).await;
@@ -1835,9 +1836,10 @@ async fn inventory_mysql_row_bound_refuses_a_running_total_of_measured_bytes() {
         eprintln!("FERROAN_MYSQL_URL is unset; the MySQL row bound was not run");
         return;
     }
-    // The cross-read compares both tables' counts around itself, so the two
-    // tests that write rows never run at once (see MYSQL_SERIAL).
-    let _serial = MYSQL_SERIAL.lock().await;
+    // The cross-read compares both tables' counts around itself and the SQLite
+    // bound tests report the same two counter ids, so all three take the one
+    // mutex (see BOUNDS_SERIAL in mod.rs).
+    let _serial = BOUNDS_SERIAL.lock().await;
     let raw = raw_pool().await;
     cleanup(&raw).await;
     let before = counts(&raw).await;

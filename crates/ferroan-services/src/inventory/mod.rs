@@ -23,5 +23,20 @@ mod mysql_tests;
 #[cfg(test)]
 mod tests;
 
+/// The mutex every inventory bound test and the MySQL cross-read take for
+/// their whole bodies. `ferroan_diag`'s counters are process-global and libtest
+/// runs `#[tokio::test]` bodies in parallel, so a refusal from one test landing
+/// between another's `before` snapshot and its re-read would satisfy that
+/// test's `> before` assertion without its own call having reported anything —
+/// and the ids are shared across this module: the SQLite bound tests in
+/// `tests.rs` and the MySQL one in `mysql_tests.rs` both report
+/// `inventory.rows` and `inventory.row-bytes`. The cross-read takes it for the
+/// same reason on the tables rather than the counters: it compares both
+/// inventory tables' counts around itself, which the MySQL bound test's
+/// 45,000 rows would move. Each test holds the guard for its whole body, so
+/// every counter delta and every count a test compares is its own.
+#[cfg(test)]
+pub(crate) static BOUNDS_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub use model::{Folder, Item};
 pub use store::{InventoryStore, StoreError};
