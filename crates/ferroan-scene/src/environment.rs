@@ -25,8 +25,10 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/ViewerEnvironment.cs (FromOSD, FromWLOSD)
-//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs (RegionLoaded)
+//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
+//     (RegionLoaded, StoreOnRegion)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   (StoreOnRegion recorded at 7dbaf74dd6d4c520d31875b7e37a31fade29323a)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -61,15 +63,18 @@
 //! inserts on two connections (TB205). Ferroan runs those two statements in
 //! one transaction (D140), and the terrain writer already does the same, so
 //! a failed insert does not leave the row missing. A cell longer than
-//! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`).
+//! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`), and a day
+//! cycle above [`MAX_ENVIRONMENT_FRAMES`] is refused before it is serialized
+//! (`region.environment-frames`).
 
 use ferroan_db::{Backend, Pool};
-use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES};
+use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
 use ferroan_llsd::Llsd;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::objects::ObjectStoreKind;
+use crate::viewer_environment::ViewerEnvironment;
 
 /// What `RegionLoaded` installs for one stored document.
 ///
@@ -158,7 +163,9 @@ pub async fn open_region_environment(
     result
 }
 
-enum Osd {
+/// One parsed LLSD document. [`Osd::Map`] keeps the document's key order,
+/// the order `OSDMap` enumerates.
+pub(crate) enum Osd {
     Undef,
     Bool(bool),
     Int(i32),
@@ -169,7 +176,7 @@ enum Osd {
     Map(Vec<(String, Osd)>),
 }
 
-fn deserialize_document(text: &str) -> Result<Osd, ()> {
+pub(crate) fn deserialize_document(text: &str) -> Result<Osd, ()> {
     let bytes = text.as_bytes();
     let starts = |prefix: &[u8]| {
         bytes
@@ -293,7 +300,7 @@ fn from_osd(environment: &mut AppliedRegionEnvironment, body: &Osd) {
 
 /// `OSD.AsInteger`. A real uses `Math.Round` (midpoint to even). A string
 /// uses `Math.Floor` of a parsed double.
-fn as_integer(value: &Osd) -> i32 {
+pub(crate) fn as_integer(value: &Osd) -> i32 {
     match value {
         Osd::Bool(bit) => i32::from(*bit),
         Osd::Int(number) => *number,
@@ -334,7 +341,9 @@ fn integer_from_text(text: &str) -> i32 {
     floored as i32
 }
 
-fn as_real(value: &Osd) -> f64 {
+/// `OSD.AsReal`. A string parses as a double; anything else that is not a
+/// number is 0.
+pub(crate) fn as_real(value: &Osd) -> f64 {
     match value {
         Osd::Bool(bit) => {
             if *bit {
@@ -367,6 +376,21 @@ fn sort_altitudes(altitudes: &mut [f32; 3]) {
 /// MySQL `MEDIUMTEXT` holds at most this many bytes. Pin8 has no matching cap.
 pub const ENVIRONMENT_BYTES: usize = 16_777_215;
 
+/// The largest day cycle Ferroan serializes: water and sky frames together.
+///
+/// A frame is the one part of an environment document whose serialized size
+/// does not follow its input. `DayCycle.ToOSD` writes every frame's full
+/// `SkyData` or `WaterData` map whatever the parsed entry held, so a minimal
+/// `{'type':'sky'}` entry — 24 bytes of document, measured 2,143 bytes of
+/// notation at the pin's defaults — expands about ninetyfold, and the
+/// notation budget (`llsd.parsed-bytes`, an allowance of 16 bytes per input
+/// byte) still lets a document inside the 4 MiB `oar.settings-bytes` member
+/// cap carry enough of them to serialize past [`ENVIRONMENT_BYTES`]. Pin10
+/// has no cap: it builds the whole tree and notation first and lets the
+/// column refuse. Ferroan counts before building, and 2,048 frames keep the
+/// notation inside the byte cap with room for the tracks and the scalars.
+pub const MAX_ENVIRONMENT_FRAMES: usize = 2_048;
+
 /// A region-environment read or write failed.
 #[derive(Debug, Error)]
 pub enum EnvironmentError {
@@ -377,6 +401,15 @@ pub enum EnvironmentError {
     /// `llsd_settings` is longer than [`ENVIRONMENT_BYTES`].
     #[error("region environment settings exceed {ENVIRONMENT_BYTES} bytes")]
     TooLarge,
+    /// The day cycle carries more than [`MAX_ENVIRONMENT_FRAMES`] frames.
+    ///
+    /// Its own variant because the byte-cap message would name a limit the
+    /// value did not reach: 2,049 minimal frames serialize to about 4.4 MB,
+    /// well under [`ENVIRONMENT_BYTES`], and the bound that refused was
+    /// `region.environment-frames`. Returning `TooLarge` here hid that bound
+    /// behind one the caller could not have hit.
+    #[error("region environment day cycle exceeds {MAX_ENVIRONMENT_FRAMES} frames")]
+    TooManyFrames,
 }
 
 fn refuse_settings(observed: u64) {
@@ -385,6 +418,20 @@ fn refuse_settings(observed: u64) {
         Kind::Hard,
         ENVIRONMENT_BYTES as u64,
         observed,
+        "region",
+    );
+}
+
+/// Report a day cycle above [`MAX_ENVIRONMENT_FRAMES`]. The refusal surfaces
+/// as [`EnvironmentError::TooManyFrames`], not the byte cap's `TooLarge`: the
+/// value is refused by the frame bound before it can be measured against the
+/// byte one, so naming the byte cap would state a limit it did not exceed.
+fn refuse_frames(observed: usize) {
+    ferroan_diag::refuse(
+        REGION_ENVIRONMENT_FRAMES,
+        Kind::Hard,
+        MAX_ENVIRONMENT_FRAMES as u64,
+        observed as u64,
         "region",
     );
 }
@@ -515,6 +562,95 @@ pub async fn store_region_environment(
     ))
 }
 
+/// What [`store_on_region`] did with one environment.
+///
+/// `version` is the `EnvironmentModule` counter after the call: incremented
+/// before a write is attempted and kept when serialization or the store
+/// throws, and -1 only when the row removal succeeded. `stored` is the
+/// notation text written, `removed` the row removal, and `error` the caught
+/// failure the C# logs and moves past.
+#[derive(Debug)]
+pub struct StoreOnRegionOutcome {
+    /// The module counter after the call.
+    pub version: i32,
+    /// The notation text that was written.
+    pub stored: Option<String>,
+    /// The row was removed.
+    pub removed: bool,
+    /// The caught store failure: [`EnvironmentError::Store`],
+    /// [`EnvironmentError::TooLarge`] or
+    /// [`EnvironmentError::TooManyFrames`].
+    pub error: Option<EnvironmentError>,
+}
+
+/// `EnvironmentModule.StoreOnRegion` (222): the whole body runs inside one
+/// `try`, and every failure is caught, logged and moved past — the counter
+/// keeps whatever it reached before the throw. A null environment removes
+/// the row and resets the counter to -1, but only once the removal
+/// succeeded. A stored environment increments the counter first, writes the
+/// environment's `version` into it, and serializes to notation. No parsed
+/// state fails that serialization — the null day-cycle name records as the
+/// empty string (Pin10 fixture). `error` carries a store failure, or the
+/// value being too large to store: [`MAX_ENVIRONMENT_FRAMES`] is checked
+/// before the tree and the notation exist, [`ENVIRONMENT_BYTES`] on the
+/// finished text. Pin10 checks only the second, after building both.
+pub async fn store_on_region(
+    pool: &Pool,
+    region: Uuid,
+    environment: Option<&mut ViewerEnvironment>,
+    version: i32,
+) -> StoreOnRegionOutcome {
+    let Some(environment) = environment else {
+        return match remove_region_environment(pool, region).await {
+            Ok(()) => StoreOnRegionOutcome {
+                version: -1,
+                stored: None,
+                removed: true,
+                error: None,
+            },
+            Err(error) => StoreOnRegionOutcome {
+                version,
+                stored: None,
+                removed: false,
+                error: Some(error),
+            },
+        };
+    };
+    // The counter increments before the write is attempted, and C# ints
+    // wrap rather than throw.
+    let version = version.wrapping_add(1);
+    environment.version = version;
+    // Refuse a day cycle Ferroan will not serialize before the tree and the
+    // notation exist. The counter keeps whatever it reached, as it does for a
+    // store that throws, and the refusal reports the frame bound rather than
+    // the byte one: the byte cap can only be reached after the build.
+    let frames = environment.frame_count();
+    if frames > MAX_ENVIRONMENT_FRAMES {
+        refuse_frames(frames);
+        return StoreOnRegionOutcome {
+            version,
+            stored: None,
+            removed: false,
+            error: Some(EnvironmentError::TooManyFrames),
+        };
+    }
+    let text = environment.to_osd_string();
+    match store_region_environment(pool, region, &text).await {
+        Ok(()) => StoreOnRegionOutcome {
+            version,
+            stored: Some(text),
+            removed: false,
+            error: None,
+        },
+        Err(error) => StoreOnRegionOutcome {
+            version,
+            stored: None,
+            removed: false,
+            error: Some(error),
+        },
+    }
+}
+
 /// `RemoveRegionEnvironmentSettings`. A missing row stays missing.
 pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), EnvironmentError> {
     let id = region.as_hyphenated().to_string();
@@ -551,17 +687,19 @@ pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::{
-        ENVIRONMENT_BYTES, EnvironmentError, apply_region_environment, load_region_environment,
-        open_region_environment, remove_region_environment, store_region_environment,
+        ENVIRONMENT_BYTES, EnvironmentError, MAX_ENVIRONMENT_FRAMES, apply_region_environment,
+        load_region_environment, open_region_environment, remove_region_environment,
+        store_on_region, store_region_environment,
     };
     use ferroan_db::{Backend, Pool};
-    use ferroan_diag::REGION_ENVIRONMENT_BYTES;
+    use ferroan_diag::{REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
     use uuid::Uuid;
 
     use crate::estate::open_estate_on;
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::settings::{SettingsSource, open_region_settings};
+    use crate::viewer_environment::ViewerEnvironment;
 
     const REGION: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0001);
 
@@ -701,6 +839,73 @@ mod tests {
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         round_trip(&pool).await;
         pool.close().await;
+    }
+
+    /// An environment whose day cycle carries `frames` sky frames, built from
+    /// the document a member's `<Environment><data>` holds, so the count comes
+    /// through the real parse and not from a field assignment.
+    ///
+    /// The `pad` key is what makes the document parseable at that count: a
+    /// frame costs the notation budget (`llsd.parsed-bytes`) several times its
+    /// own length in document bytes, so on its own the budget stops a document
+    /// near 143 frames. A long string costs the budget about three per input
+    /// byte and buys the rest. This is the shape the measurement used.
+    fn framed_environment(frames: usize) -> ViewerEnvironment {
+        let mut doc = String::from("<? llsd/notation ?>{'pad':'");
+        doc.extend(std::iter::repeat_n('a', 64 * 1024));
+        doc.push_str("','day_cycle':{'name':'n','frames':{");
+        for index in 0..frames {
+            if index > 0 {
+                doc.push(',');
+            }
+            doc.push_str(&format!("'k{index}':{{'type':'sky'}}"));
+        }
+        doc.push_str("},'tracks':[[],[],[],[],[]]}}");
+        ViewerEnvironment::from_osd_string(&doc).expect("the document parses")
+    }
+
+    #[tokio::test]
+    async fn a_day_cycle_past_the_frame_cap_is_refused_before_it_is_serialized() {
+        let (_dir, connection) = scratch_store("frames");
+        let pool = open(ObjectStoreKind::Sqlite, &connection).await;
+        let before = crate::parcels::limit_hits(REGION_ENVIRONMENT_FRAMES, "refuse");
+
+        // At the cap the store writes, and the counter starts where C# does.
+        let mut at_cap = framed_environment(MAX_ENVIRONMENT_FRAMES);
+        let outcome = store_on_region(&pool, REGION, Some(&mut at_cap), -1).await;
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.version, 0);
+        assert!(outcome.stored.is_some());
+        assert!(!outcome.removed);
+        assert_eq!(count(&pool, REGION).await, 1);
+
+        // One past the cap: refused with the frame id, the row untouched, and
+        // the counter kept at what it reached, as for a store that throws.
+        remove_region_environment(&pool, REGION).await.unwrap();
+        assert_eq!(count(&pool, REGION).await, 0);
+        let mut over = framed_environment(MAX_ENVIRONMENT_FRAMES + 1);
+        assert_eq!(over.frame_count(), MAX_ENVIRONMENT_FRAMES + 1);
+        let outcome = store_on_region(&pool, REGION, Some(&mut over), 7).await;
+        assert!(
+            matches!(outcome.error, Some(EnvironmentError::TooManyFrames)),
+            "{:?}",
+            outcome.error
+        );
+        // The message names the bound that fired. The byte cap is not it:
+        // 2,049 minimal frames serialize to about 4.4 MB, well under
+        // `ENVIRONMENT_BYTES`, so a message citing the byte cap would state a
+        // limit the value never reached and hide this one.
+        let message = outcome.error.unwrap().to_string();
+        assert!(message.contains("frames"), "{message}");
+        assert!(!message.contains("bytes"), "{message}");
+        assert!(outcome.stored.is_none());
+        assert!(!outcome.removed);
+        assert_eq!(outcome.version, 8);
+        assert_eq!(count(&pool, REGION).await, 0);
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_ENVIRONMENT_FRAMES, "refuse"),
+            before + 1
+        );
     }
 
     #[tokio::test]
