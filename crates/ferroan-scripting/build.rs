@@ -51,10 +51,11 @@ const SOURCES_FINGERPRINT: &str =
     "bc0f0eb932ea37ae6c5f37ef6b488fbcf6c5a1264386d6bdbc4533f2dd727f22";
 
 /// The patch files, under `slua-patch/` in this crate, in fingerprint order.
-const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ossl-routing.patch"];
+const PATCH_FILES: &[&str] =
+    &["ossl-builtins.txt", "ll-builtins.txt", "ossl-routing.patch"];
 
-/// SHA-256 of [`PATCH_FILES`]. Changing either file changes this.
-const PATCH_FINGERPRINT: &str = "5b77164b0bce20e210450e51d99703b1532b6186bc8e4f797f186f3ec751fd01";
+/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
+const PATCH_FINGERPRINT: &str = "6e90583aaef9b143ff42bd838b8122e9b9b8bf45976043bfd5599632f66e8e91";
 
 /// The most parameters one OSSL or `iw*` form may declare. Keep equal to
 /// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
@@ -433,6 +434,9 @@ fn prepare_patched(
     apply_patch(patched, &diff)?;
     let declarations = fs::read_to_string(manifest.join("slua-patch/ossl-builtins.txt"))
         .map_err(|error| Fail(format!("could not read ossl-builtins.txt: {error}")))?;
+    // Q481: the Phlox-only `ll*` names a row binds, appended the same way.
+    let ll_declarations = fs::read_to_string(manifest.join("slua-patch/ll-builtins.txt"))
+        .map_err(|error| Fail(format!("could not read ll-builtins.txt: {error}")))?;
     let builtins_path = patched.join("builtins.txt");
     let mut builtins = fs::read_to_string(&builtins_path)
         .map_err(|error| Fail(format!("could not read builtins.txt: {error}")))?;
@@ -440,6 +444,10 @@ fn prepare_patched(
         builtins.push('\n');
     }
     builtins.push_str(&declarations);
+    if !builtins.ends_with('\n') {
+        builtins.push('\n');
+    }
+    builtins.push_str(&ll_declarations);
     fs::write(&builtins_path, builtins)
         .map_err(|error| Fail(format!("could not write builtins.txt: {error}")))?;
     fs::write(&marker_path, marker)
