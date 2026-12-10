@@ -444,6 +444,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 let position = *poses.entry(agent).or_insert(pose.position);
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
+            SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()
@@ -471,6 +472,90 @@ async fn release_throttled(state: &mut State, io: &FakeIo) {
         state.maintain(io).await.unwrap();
     }
     panic!("queued land or task did not drain");
+}
+
+/// `AgentDataUpdateRequest` (386) answers on the task outbox with one
+/// reliable, zero-coded `AgentDataUpdate` (387) built from the scene's
+/// answer, the way `GroupsModule.SendDataUpdate` copies the membership.
+#[tokio::test(start_paused = true)]
+async fn an_agent_data_update_request_queues_the_scenes_active_group() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::new(|_agent, call| {
+        let SceneCall::AgentDataUpdateRequest = call else {
+            panic!("expected an agent data update request")
+        };
+        let result: crate::circuit::SceneResult = Ok(SceneReply::AgentDataUpdate(
+            crate::circuit::SceneAgentData {
+                first_name: "Chat".to_string(),
+                last_name: "Bot".to_string(),
+                group_title: "Member".to_string(),
+                group_name: "East".to_string(),
+                active_group_id: Uuid::from_u128(0x0a),
+                group_powers: 33554440,
+            },
+        ));
+        result.into()
+    }));
+    let io = FakeIo::default();
+    let mut request = AgentDataUpdateRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    handle_packet(&mut state, &io, &expect, &wire(&request, 2, &[])).await;
+    assert_eq!(state.pending_task.len(), 1);
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    let packets: Vec<_> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|bytes| parse_packet(bytes).unwrap())
+        .filter(|packet| packet.id == AgentDataUpdate::ID)
+        .collect();
+    assert_eq!(packets.len(), 1, "{:?}", packets.len());
+    let packet = &packets[0];
+    assert!(packet.reliable());
+    assert_ne!(packet.flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+    let data = &packet.decode::<AgentDataUpdate>().unwrap().agent_data;
+    assert_eq!(data.agent_id, expect.agent_id);
+    assert_eq!(data.first_name, b"Chat\0");
+    assert_eq!(data.last_name, b"Bot\0");
+    assert_eq!(data.group_title, b"Member\0");
+    assert_eq!(data.group_name, b"East\0");
+    assert_eq!(data.active_group_id, Uuid::from_u128(0x0a));
+    assert_eq!(data.group_powers, 33554440);
+}
+
+/// The same-agent guard of `GroupsModule.cs` 310–321: a request naming
+/// another agent is ignored even when it reaches the arm.
+#[tokio::test(start_paused = true)]
+async fn an_agent_data_update_request_for_another_agent_is_ignored() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::new(|_agent, _call| {
+        let result: crate::circuit::SceneResult = Ok(SceneReply::AgentDataUpdate(
+            crate::circuit::SceneAgentData {
+                first_name: "Chat".to_string(),
+                last_name: "Bot".to_string(),
+                group_title: "Member".to_string(),
+                group_name: "East".to_string(),
+                active_group_id: Uuid::from_u128(0x0a),
+                group_powers: 33554440,
+            },
+        ));
+        result.into()
+    }));
+    let mut request = AgentDataUpdateRequest::default();
+    request.agent_data.agent_id = Uuid::from_u128(3);
+    request.agent_data.session_id = Uuid::from_u128(4);
+    state
+        .answer_agent_data_update(&expect, &request)
+        .await
+        .unwrap();
+    assert!(state.pending_task.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

@@ -55,13 +55,14 @@ use std::time::Duration;
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
-    FlagUpdate, LandLayer, ObjectEdit, PermissionUpdate, SceneAnswer, SceneCall, SceneRefused,
-    SceneReply, ShapeUpdate,
+    FlagUpdate, LandLayer, NameSource, ObjectEdit, PermissionUpdate, SceneAgentData, SceneAnswer,
+    SceneCall, SceneRefused, SceneReply, ShapeUpdate, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
@@ -1361,6 +1362,42 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     )
 }
 
+/// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
+/// With the module off — the shipped config — no group is answered and no 387
+/// goes out. The membership and the account name are looked up per request, as
+/// C# does; a name miss reads as `Unknown`/`Unknown`, C#'s own account-null
+/// branch.
+fn agent_data_update(groups: GroupsClient, names: Arc<dyn NameSource>, agent: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let membership = match groups.active_membership(agent).await {
+            Ok(membership) => membership,
+            Err(error) => {
+                tracing::error!("ferroan-region: active group membership lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        let name = names
+            .account(agent)
+            .await
+            .unwrap_or_else(|| UserName::new("Unknown", "Unknown"));
+        let (active_group_id, group_name, group_title, group_powers) = membership
+            .map_or((Uuid::nil(), String::new(), String::new(), 0), |m| {
+                (m.group_id, m.group_name, m.group_title, m.group_powers)
+            });
+        Ok(SceneReply::AgentDataUpdate(SceneAgentData {
+            first_name: name.first,
+            last_name: name.last,
+            group_title,
+            group_name,
+            active_group_id,
+            group_powers,
+        }))
+    })
+}
+
 /// One circuit call onto the frame. Nothing here waits for the frame thread.
 fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer {
     match call {
@@ -1543,6 +1580,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        SceneCall::AgentDataUpdateRequest => {
+            // The login-scene closure routes this call to the groups bridge
+            // before it reaches the frame; the arm keeps the match exhaustive
+            // and answers with no group if it is reached directly.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
     }
 }
 
@@ -1662,17 +1705,27 @@ async fn dispatch_circuits(
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
     // Creator names are inserted into this same cache.
-    let names = ferroan_client::RegionNames::start(ferroan_region::names::GridNames::new(
+    let grid_names: Arc<dyn NameSource> = ferroan_region::names::GridNames::new(
         &config.user_account_server_uri,
         config.scope_id,
         &config.grid_user_server_uri,
         config.grid_home.clone(),
-    ));
+    );
+    let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
+    // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
+    // connector and the account service, not the frame. With the module off —
+    // the shipped config — the bridge answers no group and no 387 goes out.
+    let groups = config.groups.clone();
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
-        circuit.set_login_scene(Arc::new(move |agent, call| scene_call(&frame, agent, call)));
+        circuit.set_login_scene(Arc::new(move |agent, call| {
+            if let SceneCall::AgentDataUpdateRequest = call {
+                return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            scene_call(&frame, agent, call)
+        }));
     }
     let ctx = DispatchCtx {
         circuit,

@@ -41,9 +41,11 @@
 //! The Remote connector reads Robust. The Local connector reads the SQLite
 //! `os_groups` tables the way `GroupsService.GetAgentGroupMemberships` does.
 //! `group_exists` is `GetGroupRecord`: a row with that GroupID, or a `RESULT`
-//! map from `METHOD=GETGROUP`.
+//! map from `METHOD=GETGROUP`. `active_membership` is
+//! `GroupsService.GetAgentActiveMembership` plus `MembershipOf`, the read
+//! `GroupsModule.SendDataUpdate` makes for packet 387.
 use crate::{
-    config::{RegionConfigError, boolean, check_uri, value},
+    config::{RegionConfigError, boolean, boolean_or, check_uri, value},
     grid::GridError,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -69,7 +71,23 @@ const GROUP_BATCH: usize = 500;
 
 /// No Debug: the dedicated HTTP client can carry the configured service key.
 #[derive(Clone)]
-pub struct GroupsClient(Option<Source>);
+pub struct GroupsClient {
+    source: Option<Source>,
+    /// `GroupsModule.NoticesEnabled`, read only once a connector answered
+    /// every setup gate, as the C# module reads it after its gates.
+    notices_enabled: bool,
+}
+
+impl Default for GroupsClient {
+    /// The shipped default: no connector registered, and notices on
+    /// (`RegionServerDefaults.ini`).
+    fn default() -> Self {
+        Self {
+            source: None,
+            notices_enabled: true,
+        }
+    }
+}
 
 #[derive(Clone)]
 enum Source {
@@ -93,12 +111,23 @@ struct StoredGroup {
     roles: HashMap<Uuid, Option<u64>>,
 }
 
+/// The agent's active group as `GroupsModule.SendDataUpdate` copies it: the
+/// group name, the selected role's title, and the powers of every role the
+/// agent holds there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveMembership {
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub group_title: String,
+    pub group_powers: u64,
+}
+
 impl GroupsClient {
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         if config.get("Modules", "Setup_GroupsModule") == Some("disabled")
             || !boolean(config, "Groups", "Enabled")?
         {
-            return Ok(Self(None));
+            return Ok(Self::default());
         }
         let module = config.get("Groups", "Module");
         let connector = config.get("Groups", "ServicesConnectorModule");
@@ -116,13 +145,16 @@ impl GroupsClient {
             (Some("GroupsModule"), None | Some("XmlRpcGroupsServicesConnector")) => {
                 "Setup_XmlRpcGroupsServicesConnectorModule"
             }
-            _ => return Ok(Self(None)),
+            _ => return Ok(Self::default()),
         };
         if config.get("Modules", setup) == Some("disabled") {
-            return Ok(Self(None));
+            return Ok(Self::default());
         }
         if connector == Some("Groups Local Service Connector") {
-            return Ok(Self(Some(Source::Local(local_store(config)?))));
+            return Ok(Self {
+                source: Some(Source::Local(local_store(config)?)),
+                notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
+            });
         }
         if connector != Some("Groups Remote Service Connector") {
             return Err(value(
@@ -163,16 +195,19 @@ impl GroupsClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| value("Groups", "GroupsServerURI", "could not open HTTP client"))?;
-        Ok(Self(Some(Source::Remote(Remote {
-            endpoint: format!("{}/groups", uri.trim_end_matches('/')),
-            http,
-        }))))
+        Ok(Self {
+            source: Some(Source::Remote(Remote {
+                endpoint: format!("{}/groups", uri.trim_end_matches('/')),
+                http,
+            })),
+            notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
+        })
     }
 
     /// All group IDs, including inactive memberships with no powers. Pin8's
     /// viewer tests membership by key and uses the unsigned mask for rights.
     pub async fn memberships(&self, agent: Uuid) -> Result<BTreeMap<Uuid, u64>, GridError> {
-        match &self.0 {
+        match &self.source {
             None => Ok(BTreeMap::new()),
             Some(Source::Remote(remote)) => remote_memberships(remote, agent).await,
             Some(Source::Local(store)) => local_memberships(store, agent).await,
@@ -185,10 +220,35 @@ impl GroupsClient {
         if group.is_nil() {
             return false;
         }
-        match &self.0 {
+        match &self.source {
             None => false,
             Some(Source::Remote(remote)) => remote_group_exists(remote, group).await,
             Some(Source::Local(store)) => local_group_exists(store, group).await,
+        }
+    }
+
+    /// `GroupsModule` loaded: a connector answered every setup gate. The
+    /// module registers only on this, and every handler checks it first.
+    pub fn registered(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// `GroupsModule.NoticesEnabled`, true unless the configuration says false.
+    pub fn notices_enabled(&self) -> bool {
+        self.notices_enabled
+    }
+
+    /// The agent's active group, or `None` when no principal row, no active
+    /// group, no group row or no membership row answers — `SendDataUpdate`
+    /// then sends the zero defaults. A failed call is an error.
+    pub async fn active_membership(
+        &self,
+        agent: Uuid,
+    ) -> Result<Option<ActiveMembership>, GridError> {
+        match &self.source {
+            None => Ok(None),
+            Some(Source::Remote(remote)) => remote_active_membership(remote, agent).await,
+            Some(Source::Local(store)) => local_active_membership(store, agent).await,
         }
     }
 }
@@ -214,6 +274,30 @@ async fn remote_memberships(
     )
     .await?;
     memberships(&response)
+}
+
+/// `GroupsServiceRemoteConnectorModule` asks for the agent's membership with
+/// the same agent twice and `UUID.Zero` as the group, so the connector sends
+/// no `GroupID` key and Robust answers with one membership map, not the list
+/// `remote_memberships` reads.
+async fn remote_active_membership(
+    remote: &Remote,
+    agent: Uuid,
+) -> Result<Option<ActiveMembership>, GridError> {
+    let agent_id = agent.to_string();
+    let fields = FieldMap::from_iter([
+        ("AgentID".into(), Field::Str(agent_id.clone())),
+        ("RequestingAgentID".into(), Field::Str(agent_id)),
+        ("METHOD".into(), Field::Str("GETMEMBERSHIP".into())),
+    ]);
+    let response = post_form_with_client(
+        &remote.http,
+        &remote.endpoint,
+        &fields,
+        FormOptions::checked(Duration::from_secs(30), 1024 * 1024),
+    )
+    .await?;
+    active_membership(&response)
 }
 
 /// `GroupsServiceRemoteConnector.GetGroupRecord`. The zero id never reaches
@@ -385,6 +469,191 @@ async fn read_memberships(
     let roles = role_rows(sqlite, &group_ids).await?;
     let held = held_rows(sqlite, &agent_id).await?;
     assemble(&memberships, groups, roles, held, &agent_id)
+}
+
+async fn local_active_membership(
+    store: &LocalStore,
+    agent: Uuid,
+) -> Result<Option<ActiveMembership>, GridError> {
+    let pool = Pool::open(Backend::Sqlite, &store.connection, &["os_groups_Store"])
+        .await
+        .map_err(store_error)?;
+    let result = match pool.sqlite() {
+        Some(sqlite) => read_active_membership(sqlite, agent).await,
+        None => Err(GridError::Store(
+            "the groups connection is not SQLite".to_owned(),
+        )),
+    };
+    pool.close().await;
+    result
+}
+
+async fn read_active_membership(
+    sqlite: &sqlx::SqlitePool,
+    agent: Uuid,
+) -> Result<Option<ActiveMembership>, GridError> {
+    let agent_id = agent.to_string();
+    let Some(active) = active_group(sqlite, &agent_id).await? else {
+        return Ok(None);
+    };
+    let group = parse_uuid(&active);
+    // C# looks the group up by UUID.ToString(), which is lowercase.
+    let group_id = group.to_string();
+    let Some((group_name, owner)) = active_group_row(sqlite, &group_id).await? else {
+        return Ok(None);
+    };
+    let Some(selected) = selected_role(sqlite, &group_id, &agent_id).await? else {
+        return Ok(None);
+    };
+    let selected = parse_uuid(&selected);
+    let mut roles: HashMap<Uuid, Option<u64>> = HashMap::new();
+    let mut title: Option<String> = None;
+    for (role_id, role_title, powers) in active_role_rows(sqlite, &group_id).await? {
+        let id = parse_uuid(&role_id);
+        // `MembershipOf`: the selected role's title, and `roles.Find` answers
+        // the first row with that id.
+        if id == selected && title.is_none() {
+            title = Some(role_title);
+        }
+        roles.entry(id).or_insert(parse_powers(&powers));
+    }
+    let held: Vec<Uuid> = active_held_rows(sqlite, &group_id, &agent_id)
+        .await?
+        .iter()
+        .map(|role| parse_uuid(role))
+        .collect();
+    Ok(Some(ActiveMembership {
+        group_id: group,
+        group_name,
+        group_title: title.unwrap_or_default(),
+        // `MembershipOf`: the powers of every held role, zero when none is
+        // held, and the owners role's holders get every bit.
+        group_powers: powers_of(&held, &roles, parse_uuid(&owner)),
+    }))
+}
+
+/// `SQLiteGroupsData.RetrievePrincipal`: the principal row's active group, or
+/// none when no row carries that PrincipalID.
+async fn active_group(sqlite: &sqlx::SqlitePool, agent: &str) -> Result<Option<String>, GridError> {
+    within_column_bytes(
+        sqlite,
+        &["ActiveGroupID"],
+        "FROM os_groups_principals WHERE PrincipalID = ?",
+        &[agent],
+    )
+    .await?;
+    let rows = sqlx::query_as::<_, (String,)>(
+        "SELECT ActiveGroupID FROM os_groups_principals WHERE PrincipalID = ? LIMIT 2",
+    )
+    .bind(agent)
+    .fetch_all(sqlite)
+    .await
+    .map_err(store_error)?;
+    Ok(rows.into_iter().next().map(|(id,)| id))
+}
+
+/// `SQLiteGroupsData.RetrieveGroup`: the group's name and its owners role, or
+/// none when no row carries that GroupID.
+async fn active_group_row(
+    sqlite: &sqlx::SqlitePool,
+    group: &str,
+) -> Result<Option<(String, String)>, GridError> {
+    within_column_bytes(
+        sqlite,
+        &["Name", "CAST(OwnerRoleID AS TEXT)"],
+        "FROM os_groups_groups WHERE GroupID = ?",
+        &[group],
+    )
+    .await?;
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT Name, CAST(OwnerRoleID AS TEXT) FROM os_groups_groups WHERE GroupID = ? LIMIT 2",
+    )
+    .bind(group)
+    .fetch_all(sqlite)
+    .await
+    .map_err(store_error)?;
+    Ok(rows.into_iter().next())
+}
+
+/// `SQLiteGroupsData.RetrieveMember`: the agent's membership row, or none
+/// when the agent holds no membership in the group.
+async fn selected_role(
+    sqlite: &sqlx::SqlitePool,
+    group: &str,
+    agent: &str,
+) -> Result<Option<String>, GridError> {
+    within_column_bytes(
+        sqlite,
+        &["SelectedRoleID"],
+        "FROM os_groups_membership WHERE GroupID = ? AND PrincipalID = ?",
+        &[group, agent],
+    )
+    .await?;
+    let rows = sqlx::query_as::<_, (String,)>(
+        "SELECT SelectedRoleID FROM os_groups_membership WHERE GroupID = ? AND PrincipalID = ? LIMIT 2",
+    )
+    .bind(group)
+    .bind(agent)
+    .fetch_all(sqlite)
+    .await
+    .map_err(store_error)?;
+    Ok(rows.into_iter().next().map(|(role,)| role))
+}
+
+/// `SQLiteGroupsData.RetrieveRoles`: every role of the group, its title and
+/// its stored powers.
+async fn active_role_rows(
+    sqlite: &sqlx::SqlitePool,
+    group: &str,
+) -> Result<Vec<(String, String, String)>, GridError> {
+    within_column_bytes(
+        sqlite,
+        &["RoleID", "Title", "CAST(Powers AS TEXT)"],
+        "FROM os_groups_roles WHERE GroupID = ?",
+        &[group],
+    )
+    .await?;
+    let sql = format!(
+        "SELECT RoleID, Title, CAST(Powers AS TEXT) FROM os_groups_roles WHERE GroupID = ? LIMIT {ROW_FETCH}"
+    );
+    let rows: Vec<(String, String, String)> = sqlx::query_as(&sql)
+        .bind(group)
+        .fetch_all(sqlite)
+        .await
+        .map_err(store_error)?;
+    if rows.len() > MAX_MEMBERSHIP_ROWS {
+        return Err(too_many_rows());
+    }
+    Ok(rows)
+}
+
+/// `SQLiteGroupsData.RetrieveMemberRoles`: the roles this agent holds in the
+/// group, the `held` list `MembershipOf` powers from.
+async fn active_held_rows(
+    sqlite: &sqlx::SqlitePool,
+    group: &str,
+    agent: &str,
+) -> Result<Vec<String>, GridError> {
+    within_column_bytes(
+        sqlite,
+        &["RoleID"],
+        "FROM os_groups_rolemembership WHERE GroupID = ? AND PrincipalID = ?",
+        &[group, agent],
+    )
+    .await?;
+    let sql = format!(
+        "SELECT RoleID FROM os_groups_rolemembership WHERE GroupID = ? AND PrincipalID = ? LIMIT {ROW_FETCH}"
+    );
+    let rows: Vec<(String,)> = sqlx::query_as(&sql)
+        .bind(group)
+        .bind(agent)
+        .fetch_all(sqlite)
+        .await
+        .map_err(store_error)?;
+    if rows.len() > MAX_MEMBERSHIP_ROWS {
+        return Err(too_many_rows());
+    }
+    Ok(rows.into_iter().map(|(role,)| role).collect())
 }
 
 async fn membership_ids(sqlite: &sqlx::SqlitePool, agent: &str) -> Result<Vec<String>, GridError> {
@@ -691,6 +960,45 @@ fn memberships(response: &FieldMap) -> Result<BTreeMap<Uuid, u64>, GridError> {
         result.insert(group, powers);
     }
     Ok(result)
+}
+
+/// Robust's `HandleGetMembership` answers with one membership map, or
+/// `NullResult`'s `RESULT=NULL` plus a REASON sibling this reader ignores.
+/// Every key is present from `GroupMembershipData`; a missing or null key
+/// reads as the zero default, as in `SendDataUpdate`.
+fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, GridError> {
+    let row = match response.get("RESULT") {
+        None => return Ok(None),
+        Some(Field::Str(s)) if s == "NULL" => return Ok(None),
+        Some(Field::Map(map)) => map,
+        _ => return Err(GridError::InvalidReply),
+    };
+    let group_id = match row.get("GroupID") {
+        None | Some(Field::Null) => Uuid::nil(),
+        Some(Field::Str(s)) => s.parse().map_err(|_| GridError::InvalidReply)?,
+        _ => return Err(GridError::InvalidReply),
+    };
+    let text = |key: &str| match row.get(key) {
+        None | Some(Field::Null) => Ok(String::new()),
+        Some(Field::Str(s)) => Ok(s.clone()),
+        _ => Err(GridError::InvalidReply),
+    };
+    let group_name = text("GroupName")?;
+    let group_title = text("GroupTitle")?;
+    let group_powers = match row.get("GroupPowers") {
+        None | Some(Field::Null) => 0,
+        Some(Field::Str(s)) => s
+            .trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
+            .parse()
+            .map_err(|_| GridError::InvalidReply)?,
+        _ => return Err(GridError::InvalidReply),
+    };
+    Ok(Some(ActiveMembership {
+        group_id,
+        group_name,
+        group_title,
+        group_powers,
+    }))
 }
 
 #[cfg(test)]
@@ -1014,7 +1322,145 @@ mod tests {
         assert!(client.group_exists(west).await);
         assert!(!client.group_exists(Uuid::from_u128(99)).await);
         assert!(!client.group_exists(Uuid::nil()).await);
-        assert!(!GroupsClient(None).group_exists(east).await);
+        assert!(!GroupsClient::default().group_exists(east).await);
+    }
+
+    #[tokio::test]
+    async fn the_active_membership_reads_the_seeded_store() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        apply_sql(
+            &db,
+            include_str!("../../../fixtures/group-memberships/seed.sql"),
+        )
+        .await;
+        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let east = Uuid::from_u128(10);
+        assert!(client.registered());
+        assert!(client.notices_enabled());
+        let agent1 = Uuid::from_u128(1);
+        assert_eq!(
+            client.active_membership(agent1).await.unwrap(),
+            Some(ActiveMembership {
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_title: "Member".to_owned(),
+                group_powers: 33554440,
+            })
+        );
+        // Agent two holds East's owners role but has no principal row, and
+        // agent three is in neither group: both read as no active group.
+        let agent2 = Uuid::from_u128(2);
+        assert_eq!(client.active_membership(agent2).await.unwrap(), None);
+        assert_eq!(
+            client.active_membership(Uuid::from_u128(3)).await.unwrap(),
+            None
+        );
+        // With a principal row agent two reads East as an owner. The owners
+        // role's stored mask is zero and its holders get every bit, the
+        // `owner.xml` capture's 18,446,744,073,709,551,615.
+        apply_sql(
+            &db,
+            "INSERT INTO os_groups_principals(PrincipalID,ActiveGroupID)
+             VALUES ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-00000000000a')",
+        )
+        .await;
+        assert_eq!(
+            client.active_membership(agent2).await.unwrap(),
+            Some(ActiveMembership {
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_title: "Owner".to_owned(),
+                group_powers: u64::MAX,
+            })
+        );
+        // The shipped default registers nothing and answers no membership.
+        let shipped = GroupsClient::default();
+        assert!(!shipped.registered());
+        assert!(shipped.notices_enabled());
+        assert_eq!(shipped.active_membership(agent1).await.unwrap(), None);
+    }
+
+    #[test]
+    fn notices_enabled_follows_the_config() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let mut config = local_ini(&connection(&db));
+        config.set("Groups", "NoticesEnabled", "false");
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert!(client.registered());
+        assert!(!client.notices_enabled());
+        config.set("Groups", "NoticesEnabled", "true");
+        assert!(
+            GroupsClient::from_config(&config)
+                .unwrap()
+                .notices_enabled()
+        );
+        // The gates short-circuit before the key is read: a disabled module
+        // with junk notices text neither registers nor errors.
+        config.set("Groups", "Enabled", "false");
+        config.set("Groups", "NoticesEnabled", "not-a-bool");
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert!(!client.registered());
+        assert!(client.notices_enabled());
+        // Past the gates, junk notices text refuses the region's startup.
+        let mut config = local_ini(&connection(&db));
+        config.set("Groups", "NoticesEnabled", "not-a-bool");
+        assert!(GroupsClient::from_config(&config).is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_active_membership_posts_the_same_agent_twice() {
+        use axum::{Router, http::StatusCode, routing::post};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "Groups",
+            "GroupsServerURI",
+            &format!("http://{}/", socket.local_addr().unwrap()),
+        );
+        let east = Uuid::from_u128(10);
+        let app = Router::new().route(
+            "/groups",
+            post(move |body: String| async move {
+                let agent = Uuid::from_u128(1);
+                let expected = format!("AgentID={agent}&RequestingAgentID={agent}&METHOD=GETMEMBERSHIP");
+                if body == expected {
+                    (
+                        StatusCode::OK,
+                        format!(
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>{east}</GroupID><GroupName>East</GroupName><GroupPowers>33554440</GroupPowers><GroupTitle>Member</GroupTitle></RESULT></ServerResponse>"
+                        ),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>NULL</RESULT></ServerResponse>"
+                            .to_owned(),
+                    )
+                }
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert_eq!(
+            client.active_membership(Uuid::from_u128(1)).await.unwrap(),
+            Some(ActiveMembership {
+                group_id: east,
+                group_name: "East".to_owned(),
+                group_title: "Member".to_owned(),
+                group_powers: 33554440,
+            })
+        );
+        // Any other body answers NULL, which reads as no active group.
+        assert_eq!(
+            client.active_membership(Uuid::from_u128(2)).await.unwrap(),
+            None
+        );
+        task.abort();
     }
 
     #[tokio::test]
