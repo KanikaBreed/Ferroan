@@ -1856,6 +1856,133 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_rotation(L, "llcompat");
 }
 
+// ── Game control, floaters and point-at (P4.G9.7, Q481) ───────────────────
+
+// The pin's game-control getters read what a viewer sends about its game
+// controller. No viewer sends it to this region, so every call is the case
+// the SL wiki (LlGetGameControlMode) documents as -1: the script has no
+// game-control data for the avatar (LSLSystemAPI.cs 10534-10543; the pin's
+// own MissingLlFunctionTests.cs answers -1, an empty list and 0 for an
+// avatar key, a random key and "not a key" alike). The three bodies ignore
+// their argument, so these bindings read none either: a key and a string
+// answer the same, as at the pin, and the engine's `key id` declaration
+// (builtins.txt 124-126) needs no marshalling.
+
+// The pin's NotImplemented (LSLSystemAPI.cs 278) shouts
+// "Command not implemented: <name>" through ScriptShoutError (275-279), and
+// ShoutError (658-662) prefixes "Script error: " and sends it on
+// DEBUG_CHANNEL. The shout goes through this environment's own `ll.Say`, so
+// it lands where a script's say lands; an environment without one (the
+// quanta print record) drops it, the way the OSSL placeholder's shout does.
+// The 15 ms chat pause ScriptShoutError adds is not modelled, as the say
+// throttle is not (the strings recording's note).
+void shout_not_implemented(lua_State *L, const char *name) {
+    std::string text = std::string("Script error: Command not implemented: ") + name;
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            lua_pushlstring(L, text.data(), text.size());
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// llGetGameControlMode (LSLSystemAPI.cs 10537): -1, the wiki's no-data read.
+int ll_get_game_control_mode(lua_State *L) {
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+// llGetGameControlModeAxes (LSLSystemAPI.cs 10539): a new empty LSLList, the
+// same "no data" read. An empty LSL list is an empty table, the way the
+// engine's own list functions read one (lll.cpp's lua_objlen) and the way
+// push_lsl_default answers a list-typed form.
+int ll_get_game_control_mode_axes(lua_State *L) {
+    lua_createtable(L, 0, 0);
+    return 1;
+}
+
+// llGetGameControlModeButtons (LSLSystemAPI.cs 10541): 0, the same read.
+int ll_get_game_control_mode_buttons(lua_State *L) {
+    luaSL_pushnativeinteger(L, 0);
+    return 1;
+}
+
+// llPointAt (LSLSystemAPI.cs 11328): `NotImplemented("llPointAt")`. The
+// vector argument is not read, as at the pin. YEngine's copy is an empty
+// body (LSL_Api.cs 4696-4698); Phlox is the reference (D124), so the shout
+// is the recorded behaviour and the YEngine difference is not the pass rule.
+int ll_point_at(lua_State *L) {
+    shout_not_implemented(L, "llPointAt");
+    return 0;
+}
+
+// llStopPointAt (LSLSystemAPI.cs 11329): `NotImplemented("llStopPointAt")`,
+// as above. YEngine's copy is an empty body (LSL_Api.cs 4700-4702).
+int ll_stop_point_at(lua_State *L) {
+    shout_not_implemented(L, "llStopPointAt");
+    return 0;
+}
+
+// llOpenFloater (LSLSystemAPI.cs 21169-21188): the pin sends the granter's
+// viewer a LoadURL when the URL is not empty and the granter is present and
+// not a child agent. The harness has no granter, so the recorded behaviour
+// is the silent case, and Ferroan's scripting layer has no LoadURL packet
+// path at all, so the call is the silent no-op the recording shows;
+// docs/found/Q481.md records the unported branch. The engine declares this
+// one `integer` (builtins.txt 324) where Phlox declares it void
+// (ISystemAPI.cs 1066); a statement call discards the value either way, and
+// the binding answers nothing, as the pin's void body does.
+int ll_open_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// llCloseFloater (LSLSystemAPI.cs 21190-21194): the pin's stub — a viewer-
+// dependent close with no reliable protocol message, so it does nothing. The
+// pinned engine's builtins.txt does not declare this name (it is one of the
+// Phlox-only `ll` names), so slua-patch/ll-builtins.txt declares it for the
+// build; without that declaration an LSL script calling it does not compile
+// here while the pin compiles it.
+int ll_close_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// The seven install into both builtin tables, at the same three sites the
+// F1.2, F1.3 and F1.5 families install (Q336, Q337, Q339), so a scheduled
+// script and a default script resolve them the same way.
+void register_game_control(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_get_game_control_mode, "GetGameControlMode");
+        lua_rawsetfield(L, -2, "GetGameControlMode");
+        lua_pushcfunction(L, ll_get_game_control_mode_axes, "GetGameControlModeAxes");
+        lua_rawsetfield(L, -2, "GetGameControlModeAxes");
+        lua_pushcfunction(L, ll_get_game_control_mode_buttons, "GetGameControlModeButtons");
+        lua_rawsetfield(L, -2, "GetGameControlModeButtons");
+        lua_pushcfunction(L, ll_point_at, "PointAt");
+        lua_rawsetfield(L, -2, "PointAt");
+        lua_pushcfunction(L, ll_stop_point_at, "StopPointAt");
+        lua_rawsetfield(L, -2, "StopPointAt");
+        lua_pushcfunction(L, ll_open_floater, "OpenFloater");
+        lua_rawsetfield(L, -2, "OpenFloater");
+        lua_pushcfunction(L, ll_close_floater, "CloseFloater");
+        lua_rawsetfield(L, -2, "CloseFloater");
+    }
+    lua_pop(L, 1);
+}
+
+void populate_game_control(IEnvironment &, lua_State *L) {
+    register_game_control(L, "ll");
+    register_game_control(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
 // P4.F1.7, the F1.2, F1.3 and F1.5 families and the five JSON functions of
 // P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
@@ -1871,6 +1998,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     register_ossl(L);
 }
@@ -2604,6 +2732,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     register_ossl(L);
 }
@@ -4088,6 +4217,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
