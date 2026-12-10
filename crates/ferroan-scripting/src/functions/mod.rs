@@ -51,7 +51,7 @@
 // search, the .NET number rules and the OpenMetaverse parsers live in net.rs
 // and omv.rs beside this file. Ferroan changes: Copyright (c) 2026 Ferroan
 // contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Phlox's `iwParseString2List` (P4.F2.8, Q362) and the LSL value it moves.
 //!
@@ -753,7 +753,12 @@ fn display(value: &LslValue) -> String {
 /// under the invariant culture, whose column the grid probe carries and the
 /// recording comparison no longer reads (the float delimiter, 16528, is
 /// en-US). A negative zero is "-0".
-fn single_text(value: f32, en_us: bool) -> String {
+///
+/// `crate::json`'s setter reads the same text for a float specifier and for
+/// the components of a vector and rotation specifier, because the pin keys
+/// those members with `spec.ToString()` under the same culture
+/// (`LSLSystemAPI.cs` 18066–18069, 18108, 18120).
+pub(crate) fn single_text(value: f32, en_us: bool) -> String {
     if value.is_nan() {
         return "NaN".to_string();
     }

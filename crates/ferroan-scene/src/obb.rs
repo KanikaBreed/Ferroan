@@ -51,9 +51,11 @@
 // and SceneGraph.GetClosestIntersectingPrim at Tranquillity
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b, and OpenMetaverse.Types/Vector3.cs
 // and Quaternion.cs at libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
-// The filtered physics ray stays with P3.16b.
+// The filtered physics ray is P3.16b: `ferroan_physics::rez_ray` casts it,
+// and this file's geometric trace is what a miss of that ray falls through
+// to (`Scene.cs` 2535-2594 and 2595-2666).
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Oriented-box ray test used while placing a new prim.
 

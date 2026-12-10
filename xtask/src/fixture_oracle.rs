@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build and run a pinned C# fixture oracle against the Tranquillity checkout.
 //! The caller names the fixture path and the action.

@@ -96,10 +96,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // The file's history in Tranquillity starts in 2023, so which of the two
-// applies is not certain. This port keeps both. Both are compatible with
-// GPL-3.0-or-later.
+// applies is not certain. This port keeps both. Both allow the port to
+// form part of Ferroan's MIT-licensed work.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Structured prim payloads from a region-store load.
 //!

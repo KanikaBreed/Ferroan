@@ -46,7 +46,7 @@
 // c2itable tables and the .NET Convert and Uri semantics the pin's runtime
 // applies. The C# source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The pure string functions of P4.F1.7 and the base64 and URL functions of
 //! P4.F1.8.

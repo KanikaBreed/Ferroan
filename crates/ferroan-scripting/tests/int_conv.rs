@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.2 integer conversion and modular power cases (Q336) against
 //! the Phlox recordings. The recordings are `fixtures/script-oracle/int.txt`
@@ -26,10 +26,18 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScheduleError,
-    ScriptThread,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
+    ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -213,31 +221,17 @@ fn kill_recording() -> KillRecording {
 }
 
 /// Every case, replayed on the Ferroan engine: the default-script run says
-/// the recorded text byte for byte. The recording is the pin's, and the
-/// digest covers the whole recording set, so the comparison is against
-/// Phlox's own answers, not a Ferroan round trip.
+/// the recorded text byte for byte. The recording is the pin's, and its own
+/// digest (`int.sha256`, written by the oracle beside it) covers it, so the
+/// comparison is against Phlox's own answers, not a Ferroan round trip.
 #[test]
 fn the_int_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/int.sha256");
     assert_eq!(
-        sha256_hex(
-            format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{base64}"
-            )
-            .as_bytes(),
-        ),
+        sha256_hex(text.as_bytes()),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let recording = int_recording();
@@ -399,6 +393,7 @@ fn a_region_start_sees_the_phlox_int_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -449,7 +444,15 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink);
+    let result = worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+    );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
             message, recording.terminated,
@@ -527,7 +530,15 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
+    let start = match worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+    ) {
         Ok(start) => start,
         Err(other) => panic!("the start that parks on its sleep refused: {other}"),
     };

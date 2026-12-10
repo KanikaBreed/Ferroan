@@ -1,21 +1,25 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `parcel-hide`: the owner stands on the west half and the second account
 //! on the east half. The east parcel has `SeeAVs` off, so the west viewer
 //! is sent the east avatar and then a kill, and no appearance or animation.
-//! The east viewer is sent the west avatar in full. Pin9
-//! `SendInitialAvatarDataToAllAgents` (`ScenePresence.cs` 4465) and
-//! `SendAnimPack` (4642). The numbers in the capture are compared by the
-//! harness.
+//! The east viewer is sent the west avatar in full. Pin10
+//! `SendInitialAvatarDataToAllAgents` (`ScenePresence.cs` 4475) and
+//! `SendAnimPack` (4652). Then the west avatar walks the border at x = 128
+//! and back: `ParcelCrossCheck` (7415) shows the east avatar to the walker
+//! on the way in (`p.SendViewTo(this)`, 7581) and kills it for the walker
+//! on the way out (`p.SendKillTo(this)`, 7562). The numbers in the capture
+//! are compared by the harness.
 
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use super::Harness;
 use super::animations::STAND;
 use super::observer::ObserverSession;
+use crate::world::{self, CONTROL_AT_NEG, CONTROL_AT_POS};
 
 /// The harness home region. `LLLoginService` reads `uri:region&x&y&z`.
 const WEST: &str = "uri:Ferroan Test&64&128&30";
@@ -25,10 +29,21 @@ const EAST: &str = "uri:Ferroan Test&192&128&30";
 /// viewer is sent the hidden avatar again after the kill.
 const SETTLED: Duration = Duration::from_secs(2);
 const WAIT: Duration = Duration::from_secs(20);
+/// The walker holds a direction this long between `AgentUpdate`s. Both
+/// regions keep the held flags and the velocity between updates.
+const HOLD: Duration = Duration::from_millis(250);
+/// The west half is 64 m wide and the walk runs at 2.4576 m/s
+/// (`AgentControlMidVel`, no fast flags): about 26 s, double for load.
+const EAST_LEG: Duration = Duration::from_secs(60);
+/// The return leg crosses the border back within a few metres.
+const WEST_LEG: Duration = Duration::from_secs(30);
+/// Let the walker come to rest and its STAND pack land before the logout.
+const STOPPED: Duration = Duration::from_secs(2);
 
 pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (session, _) = super::enter(http, harness, &harness.owner, WEST).await?;
-    let mut west = ObserverSession::new(session, harness.chat.principal_id);
+    // The border walk's show re-adds the east avatar after its login kill.
+    let mut west = ObserverSession::reshowing(session, harness.chat.principal_id);
     let until = Instant::now() + SETTLED;
     while Instant::now() < until {
         west.step().await?;
@@ -44,14 +59,18 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
         }
     };
     if let Err(error) = observation {
-        return finish(harness, &mut west, &mut east, Err(error)).await;
+        return finish(harness, &mut west, &mut east, Err(error), Ok(())).await;
     }
     let seen = observe(&mut west, &mut east).await;
-    finish(harness, &mut west, &mut east, seen).await
+    let walked = if seen.is_ok() {
+        walk(&mut west, &mut east).await
+    } else {
+        Ok(())
+    };
+    finish(harness, &mut west, &mut east, seen, walked).await
 }
 
-/// Step both circuits until the hide is visible, then log the east account
-/// out and require the second kill on the west circuit.
+/// Step both circuits until the login hide is visible on both sides.
 async fn observe(west: &mut ObserverSession, east: &mut ObserverSession) -> Result<(), String> {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -76,33 +95,102 @@ async fn observe(west: &mut ObserverSession, east: &mut ObserverSession) -> Resu
     Ok(())
 }
 
+/// The border walk. The west avatar holds forward across x = 128 until the
+/// walk-in shows the east avatar to its viewer, holds back until the
+/// walk-out kill arrives, then releases and rests on the public half.
+async fn walk(west: &mut ObserverSession, east: &mut ObserverSession) -> Result<(), String> {
+    let mut last = Instant::now() - HOLD;
+    let deadline = Instant::now() + EAST_LEG;
+    loop {
+        if last.elapsed() >= HOLD {
+            send_move(west, CONTROL_AT_POS).await?;
+            last = Instant::now();
+        }
+        west.step().await?;
+        east.step().await?;
+        if west.seen.saw_appearance() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = send_move(west, 0).await;
+            return Err(format!(
+                "the west viewer walked east for {EAST_LEG:?} and never saw the east avatar"
+            ));
+        }
+    }
+    last = Instant::now() - HOLD;
+    let deadline = Instant::now() + WEST_LEG;
+    loop {
+        if last.elapsed() >= HOLD {
+            send_move(west, CONTROL_AT_NEG).await?;
+            last = Instant::now();
+        }
+        west.step().await?;
+        east.step().await?;
+        if west.seen.peer_kills() >= 2 {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = send_move(west, 0).await;
+            return Err(format!(
+                "the west viewer walked back for {WEST_LEG:?} with {} kills of the east avatar",
+                west.seen.peer_kills()
+            ));
+        }
+    }
+    send_move(west, 0).await?;
+    let settle = Instant::now() + STOPPED;
+    while Instant::now() < settle {
+        west.step().await?;
+        east.step().await?;
+    }
+    Ok(())
+}
+
+/// A held `AgentUpdate`: the camera follows the region's own terse position
+/// of the walker, and the identity rotation faces +X, so forward is east
+/// and back is west (`Dir_Vectors`, `ScenePresence.cs` 395).
+async fn send_move(west: &mut ObserverSession, controls: u32) -> Result<(), String> {
+    let camera = west
+        .seen
+        .own_position
+        .unwrap_or(Vec3::new(64.0, 128.0, 30.0));
+    let update = world::agent_update(west.session.agent(), camera, Quat::IDENTITY, controls);
+    west.session
+        .send(&update, false)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn finish(
     harness: &Harness,
     west: &mut ObserverSession,
     east: &mut ObserverSession,
     seen: Result<(), String>,
+    walked: Result<(), String>,
 ) -> Result<String, String> {
     let (left, watched) = west
         .during(super::leave(harness, &mut east.session, &harness.chat))
         .await;
-    let second = wait_for_logout(west).await;
+    let third = wait_for_logout(west).await;
     let west_left = super::leave(harness, &mut west.session, &harness.owner).await;
     seen?;
+    walked?;
     watched?;
     left?;
-    second?;
+    third?;
     west_left?;
-    Ok("parcel-hide: pass (the west viewer got the east avatar's full update and one kill and no appearance or animation, the east viewer got the west avatar's full update, appearance and STAND 1, and the east logout added the second kill)".to_string())
+    Ok("parcel-hide: pass (the login hide held, the west viewer's walk across the border showed the east avatar on the way in and got its kill on the way out, and the east logout added the third kill)".to_string())
 }
 
 async fn wait_for_logout(west: &mut ObserverSession) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while west.seen.peer_kills() < 2 && Instant::now() < deadline {
+    while west.seen.peer_kills() < 3 && Instant::now() < deadline {
         west.step().await?;
     }
-    if west.seen.peer_kills() != 2 {
+    if west.seen.peer_kills() != 3 {
         return Err(format!(
-            "the west viewer has {} kills of the east avatar after logout",
+            "the west viewer has {} kills of the east avatar after the walk and logout",
             west.seen.peer_kills()
         ));
     }

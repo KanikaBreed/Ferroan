@@ -61,7 +61,7 @@
 // LLClientView.SendLocalTeleport at that Pin8 revision.
 // Socket-error behavior compared with OpenSimUDPBase.cs (no code copied).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Initial UseCircuitCode ACKs bypass the ordinary sequence counter.
 //! Established ACKs are queued. Reliable packets remain until acknowledgment or
@@ -124,6 +124,10 @@ const MAX_PENDING_ACKS: usize = 4096;
 /// `LLUDPClient.DequeueOutgoing` sends only resends while more than this many
 /// reliable packets wait for an ack.
 const ACK_STALL: usize = 50;
+/// `DeRezAction.TakeCopy`.
+const DEREZ_TAKE_COPY: u8 = 1;
+/// `DeRezAction.Take`.
+const DEREZ_TAKE: u8 = 4;
 /// `DeRezAction.Delete`.
 const DEREZ_DELETE: u8 = 6;
 
@@ -371,8 +375,23 @@ pub enum SceneCall {
     PropertiesFamily { object_id: Uuid, request_flags: u32 },
     /// `ObjectSelect`. One post, no answer. A full inbound queue drops it.
     ObjectSelect(Vec<u32>),
-    /// `DeRezObject` with destination Delete. One post, no answer.
-    DeRezDelete(Vec<u32>),
+    /// `DeRezObject` with destination Delete. `destination_id` is the packet's
+    /// `DestinationID`: `CreateItemForObject` reads it for a delete twice
+    /// (794–877), once as the guard on the second Trash lookup at 813–818 and
+    /// once as the folder itself at 869–871 when the type lookup finds nothing.
+    /// One post, no answer.
+    DeRezDelete {
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    },
+    /// `DeRezObject` with destination Take or TakeCopy. `take_copy` selects
+    /// the action and `destination_id` is the packet's `DestinationID`, the
+    /// folder a take uses when it is not zero. One post, no answer.
+    DeRezTake {
+        take_copy: bool,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    },
     /// `ObjectAdd`. One post, no answer. A mismatched agent or session is dropped.
     ObjectAdd(AddedPrim),
     /// `ObjectName`. One post, no answer.
@@ -1173,6 +1192,9 @@ impl State {
                     reliable: false,
                     ..encode_payload(stats.as_ref())?
                 },
+                // `UpdateCreateInventoryItemPacket`'s constructor sets both
+                // the reliable flag and zero coding, as the template says.
+                AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
             };
             self.pending_task.push_back(payload);
         }
@@ -1898,22 +1920,39 @@ impl State {
                 self.post_scene(expect.agent_id, SceneCall::ObjectSelect(ids));
             }
         } else if packet.id == DeRezObject::ID {
-            if let Ok(request) = packet.decode::<DeRezObject>()
-                && request.agent_block.destination == DEREZ_DELETE
-            {
-                let ids = request
-                    .object_data
-                    .iter()
-                    .map(|block| block.object_local_id)
-                    .collect();
-                if let Some(ids) = collect_derez(
-                    &mut self.derez,
-                    request.agent_block.transaction_id,
-                    request.agent_block.packet_count,
-                    request.agent_block.packet_number,
-                    ids,
-                ) {
-                    self.post_scene(expect.agent_id, SceneCall::DeRezDelete(ids));
+            if let Ok(request) = packet.decode::<DeRezObject>() {
+                // The other destinations (SaveToExisting 0, GodTakeCopy 5 and
+                // Return 9) have no Ferroan path yet and stay unhandled.
+                let action = request.agent_block.destination;
+                if action == DEREZ_DELETE || action == DEREZ_TAKE || action == DEREZ_TAKE_COPY {
+                    let ids = request
+                        .object_data
+                        .iter()
+                        .map(|block| block.object_local_id)
+                        .collect();
+                    // The completing packet carries the action and the folder,
+                    // as `HandlerDeRezObject` invokes with its own fields.
+                    if let Some(ids) = collect_derez(
+                        &mut self.derez,
+                        request.agent_block.transaction_id,
+                        request.agent_block.packet_count,
+                        request.agent_block.packet_number,
+                        ids,
+                    ) {
+                        let call = if action == DEREZ_DELETE {
+                            SceneCall::DeRezDelete {
+                                destination_id: request.agent_block.destination_id,
+                                local_ids: ids,
+                            }
+                        } else {
+                            SceneCall::DeRezTake {
+                                take_copy: action == DEREZ_TAKE_COPY,
+                                destination_id: request.agent_block.destination_id,
+                                local_ids: ids,
+                            }
+                        };
+                        self.post_scene(expect.agent_id, call);
+                    }
                 }
             }
         } else if packet.id == ObjectAdd::ID {
@@ -4603,7 +4642,8 @@ mod tests {
                 | SceneCall::ParcelRequest(_)
                 | SceneCall::PropertiesFamily { .. }
                 | SceneCall::ObjectSelect(_)
-                | SceneCall::DeRezDelete(_)
+                | SceneCall::DeRezDelete { .. }
+                | SceneCall::DeRezTake { .. }
                 | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)
                 | SceneCall::ObjectName(_)
