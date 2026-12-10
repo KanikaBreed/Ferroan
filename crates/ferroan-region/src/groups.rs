@@ -2084,8 +2084,7 @@ mod tests {
     /// sweep counts only real comparisons.
     fn assert_decimal_text(text: &str) -> bool {
         let trimmed = text.trim();
-        if trimmed.starts_with('-') {
-            let rest = &trimmed[1..];
+        if let Some(rest) = trimmed.strip_prefix('-') {
             let expected = if !rest.is_empty() && rest.bytes().all(|byte| byte == b'0') {
                 Some(0)
             } else {
