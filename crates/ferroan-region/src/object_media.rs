@@ -361,6 +361,65 @@ mod tests {
         }
     }
 
+    /// The bound this row adds, driven past it. C# caps nothing here, so the
+    /// refusal is Ferroan's and so is its report: a stored list whose reply
+    /// cannot fit `region.object-media-llsd` answers the pin's bad request and
+    /// raises the limit, and a bound that stopped being checked, or a refusal
+    /// that stopped being counted, is red. The reply is the only thing the
+    /// read carries that this test does not compare — `response` is built and
+    /// serialised in full, and the length that crosses the cap is the one
+    /// recorded in the diagnostics.
+    #[tokio::test]
+    async fn a_stored_list_past_the_bound_is_refused_and_reported() {
+        // 4000 default entries cannot answer inside 2 MiB: the six faces below
+        // the side count are `<undef />` at nine bytes each and the rest are
+        // maps of the fifteen keys `media_face_osd` writes, 642 bytes at the
+        // smallest, which is what the recording's `default-entry` reply holds.
+        let mut part = blank_part();
+        let uuid = part.uuid;
+        part.media_url = "https://stored.example/v".to_owned();
+        part.shape.media_entries = Some(vec![face_from(&serde_json::json!({})); 4000]);
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let request = format!(
+            "<llsd><map><key>verb</key><string>GET</string><key>object_id</key>\
+             <uuid>{uuid}</uuid></map></llsd>"
+        );
+        let before = ferroan_diag::metrics();
+        let answer = media
+            .handle(CapExchange {
+                name: MEDIA_CAP.to_owned(),
+                path: "/object-media".to_owned(),
+                method: "POST".to_owned(),
+                query: String::new(),
+                range: None,
+                body: request.as_bytes().to_vec(),
+                agent_id: Uuid::nil(),
+                peer: None,
+            })
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.body.is_empty());
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_LLSD),
+            refuse_count(&before, OBJECT_MEDIA_LLSD) + 1,
+            "the refusal crossed the bound and was not reported"
+        );
+    }
+
     /// The wiring: the region's seed is built by `caps_policy::cap_grants`,
     /// which calls `grant` before its `[ClientStack.LindenCaps]` section check
     /// returns, as `MoapModule.RegionLoaded` wires the two names on the
@@ -686,5 +745,17 @@ mod tests {
 
     fn text(value: &Value, key: &str) -> Option<String> {
         value.get(key).and_then(Value::as_str).map(str::to_owned)
+    }
+
+    /// The `refuse` counter `ferroan_diag` keeps for one limit id, read from
+    /// the same metrics text the region's status serves. The id is this
+    /// module's alone, so a delta over it is sound while the crate's other
+    /// tests raise ids of their own.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
     }
 }
