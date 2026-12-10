@@ -464,9 +464,13 @@ fn the_directory_total_is_bounded() {
     // this one, so an `||` over the two ids would be satisfied by the other
     // test's counter and stay green if this bound's own report were deleted.
     // Nothing else in the binary can raise `db.migration-total-bytes`: both
-    // fuzz tests write one resource per directory and clear it between
-    // iterations, with the generated text bounded by `MAX_TEXT` plus one more
-    // line, so only nine 1 MiB files reach the 8 MiB total.
+    // fuzz tests clear the directory between iterations and write few enough
+    // small resources that a directory cannot approach 8 MiB — the seeded one
+    // writes 1 to 4 generated texts, each bounded by `MAX_TEXT` 512 plus one
+    // more line, a possible byte-order mark and at most 200 bytes of padding,
+    // so under 3 KiB, and the edge-case one writes a single resource of at most
+    // 32 bytes from its literal table, or 11 in its name loop. Only nine 1 MiB
+    // files reach the total.
     assert!(
         ferroan_diag::metrics().contains(
             "ferroan_limit_hits_total{limit=\"db.migration-total-bytes\",action=\"refuse\"}"
