@@ -205,6 +205,17 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&landing, "baseline "), "det-886e0886-linux-x64");
     assert!(landing.contains("case box ground "));
     assert!(landing.contains("cast box origin "));
+    assert!(manifest.lines().any(|line| line == "rez-ray"));
+    let rez = std::fs::read_to_string(root.join("rez-ray.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!rez.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&rez, "format "), "1");
+    assert_eq!(value(&rez, "scenario "), "rez-ray");
+    assert_eq!(value(&rez, "baseline "), "det-886e0886-linux-x64");
+    assert!(rez.contains("case terrain start "));
+    assert!(rez.contains("cast terrain origin "));
+    assert!(rez.contains("hit terrain id 0 "));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");
