@@ -30,6 +30,11 @@
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
 //!
+//! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
+//! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
+//! the outbound request bodies it sends to a loopback listener. Neither starts
+//! a region or a Robust server.
+//!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
@@ -351,6 +356,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
+       cargo xtask skywater generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -446,6 +452,8 @@ fn main() -> ExitCode {
         ["creator-name", "verify"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", false)
         }
+        ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
+        ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -501,6 +509,18 @@ fn main() -> ExitCode {
             "login",
             "LoginOracle.csproj",
             &repo_root().join("fixtures/login"),
+            "verify",
+        ),
+        ["xmlrpc", "generate"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
+            "generate",
+        ),
+        ["xmlrpc", "verify"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
             "verify",
         ),
         ["throttle", "generate"] => fixture_oracle::run(
