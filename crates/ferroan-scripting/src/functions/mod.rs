@@ -98,13 +98,16 @@ mod omv;
 // branch's `src/functions/` directory, and rustc refuses both files for one
 // module (E0761). The directory is the module root; Q341's file moved in
 // unchanged as `strings.rs`, and its names are re-exported here so the
-// `crate::functions::` paths keep resolving for the shim's C entry.
+// `crate::functions::` paths keep resolving for the shim's C entry. Since
+// Q432b that entry is generated from the markers in `src/bindings/`, and the
+// list below is what the generated dispatch names: a binding row adds its
+// body here and re-exports it, and nothing else.
 mod strings;
 
 pub(crate) use strings::{
-    PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
-    get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
-    string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+    char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
+    int_to_char, ordinal_at, replace_sub_string_entry, reverse_string, string_length, string_trim,
+    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper,
 };
 
 use std::collections::HashSet;
