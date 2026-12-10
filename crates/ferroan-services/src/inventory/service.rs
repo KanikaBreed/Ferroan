@@ -827,8 +827,9 @@ impl InventoryService {
             let created_folder = self
                 .ensure_system_folder(principal, root.id, &sys, *kind, name)
                 .await?;
-            if *kind == FOLDER_TYPE_CALLING_CARD && created_folder.is_some() {
-                let calling = created_folder.expect("just created above");
+            if *kind == FOLDER_TYPE_CALLING_CARD
+                && let Some(calling) = created_folder
+            {
                 let friends = self
                     .create_folder(principal, calling.folder_id, *kind, "Friends")
                     .await?;
@@ -893,7 +894,9 @@ impl InventoryService {
         if sys.len() < 2 {
             return;
         }
-        let mut order: Vec<i32> = Vec::new();
+        // The groups are in first-appearance order, the order the pin's
+        // Dictionary enumerates its keys in; iterating the groups directly
+        // needs no per-kind lookup.
         let mut groups: Vec<(i32, Vec<&Folder>)> = Vec::new();
         for folder in sys {
             if folder.kind == FOLDER_TYPE_OUTFIT {
@@ -901,18 +904,10 @@ impl InventoryService {
             }
             match groups.iter_mut().find(|(kind, _)| *kind == folder.kind) {
                 Some((_, group)) => group.push(folder),
-                None => {
-                    order.push(folder.kind);
-                    groups.push((folder.kind, vec![folder]));
-                }
+                None => groups.push((folder.kind, vec![folder])),
             }
         }
-        for kind in order {
-            let group = &groups
-                .iter()
-                .find(|(entry, _)| *entry == kind)
-                .expect("a type just grouped")
-                .1;
+        for (kind, group) in &groups {
             if group.len() < 2 {
                 continue;
             }
@@ -928,7 +923,7 @@ impl InventoryService {
                  Folders of the same type inside My Suitcase are expected and are not counted \
                  here.",
                 count = group.len(),
-                kind = folder_type_name(kind),
+                kind = folder_type_name(*kind),
             );
         }
     }

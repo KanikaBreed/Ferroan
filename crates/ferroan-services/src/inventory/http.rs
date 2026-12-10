@@ -761,9 +761,7 @@ async fn move_items(service: &InventoryService, request: &FieldMap) -> Option<Ve
         let Some(id) = parse_uuid(id_text) else {
             continue;
         };
-        let Some(dest_text) = destlist.get(slot) else {
-            return None;
-        };
+        let dest_text = destlist.get(slot)?;
         slot += 1;
         if let Some(folder) = parse_uuid(dest_text) {
             items.push((id, folder));

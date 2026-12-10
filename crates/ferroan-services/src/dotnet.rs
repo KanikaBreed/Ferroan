@@ -509,8 +509,8 @@ mod tests {
         assert!(parse_uuid_ctor("11111111-1111-4111-8111-111111111111 garbage").is_some());
         assert!(parse_uuid_ctor("11111111111141118111111111111111!!!!").is_some());
         assert!(parse_uuid_ctor("11111111111141118111111111111111").is_some());
-        assert!(parse_uuid_ctor("\011111111-1111-4111-8111-111111111111").is_none());
-        assert!(parse_uuid_ctor("11111111\01111-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("\u{0}11111111-1111-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("11111111\u{0}1111-4111-8111-111111111111").is_none());
         assert!(parse_uuid_ctor("11111111-1111-4111-8111-11111111111").is_none());
         assert!(parse_uuid_ctor("not-a-uuid").is_none());
         assert!(parse_uuid_ctor("").is_none());
