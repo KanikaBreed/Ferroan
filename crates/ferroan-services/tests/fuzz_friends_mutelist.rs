@@ -20,7 +20,12 @@
 //! answer, recorded by `tools/friends-oracle` and replayed by
 //! `friends_service.rs`; this file adds no expectation of its own about what a
 //! body means, only that the answer is one of the documents and stays inside
-//! the reply bound.
+//! the reply bound. The one exception, and it is a refusal rather than a
+//! meaning: the two oversized-cell corpus bodies carry a pinned Failure
+//! document each (`FRIENDS_REFUSALS`, `MUTELIST_REFUSALS`), because the
+//! generic invariants cannot tell a refusal from a served list and a Success
+//! document of the 1.5 MB cell stays under the reply ceiling — without the
+//! pins, dropping the row-byte bound would keep this file green.
 //!
 //! Findings this file was written for are recorded in
 //! [docs/found/Q579.md](../../../docs/found/Q579.md).
@@ -48,6 +53,25 @@ const MUTELIST_ITERATIONS: usize = 600;
 /// it: 1 MiB of row text, base64 at four thirds, XML escaping at worst
 /// 6×, plus the document. Nothing in the paths answers more.
 const REPLY_CEILING: usize = 16 * 1024 * 1024;
+
+/// The pinned end-to-end refusals: the exact corpus body that reads an
+/// oversized seeded cell, and the fragment of the handler's Failure document
+/// that read must answer — friends' `Result` spelling
+/// (`crates/ferroan-services/src/friends/http.rs` 62–64) and mutelist's
+/// lowercase `result` spelling (`crates/ferroan-services/src/griduser/wire.rs`
+/// 50–51). The bound's mechanism — firing on the SQL-measured total before
+/// any cell copies — is asserted at the store level in `friends_service.rs`
+/// and `mutelist_service.rs` and observed by the `fuzz_store_cells.rs` probe
+/// through `VmHWM`; these pins are what the route itself must answer.
+const FRIENDS_REFUSALS: &[(&[u8], &str)] = &[(
+    b"METHOD=getfriends&PRINCIPALID=77777777-7777-4777-8777-777777777777",
+    "<Result>Failure</Result>",
+)];
+
+const MUTELIST_REFUSALS: &[(&[u8], &str)] = &[(
+    b"METHOD=get&agentid=cccccccc-cccc-4ccc-8ccc-cccccccccccc&mutecrc=0",
+    "<result>Failure</result>",
+)];
 
 /// One request may not take longer than this. A fuzzed body that hangs the
 /// handler is a finding, and this turns the hang into a located failure
@@ -158,9 +182,10 @@ fn edge_corpus() -> Vec<Vec<u8>> {
         b"METHOD=getfriends&PRINCIPALID=%7b00000000-0000-0000-0000-000000000000%7d".to_vec(),
         b"METHOD=getfriends&PRINCIPALID=00000000000000000000000000000000".to_vec(),
         // The oversized principal `seed_friends` stores its 1.5 MB cell
-        // under: this read reaches it, and the row-byte bound fires on the
-        // SQL-measured total before any cell copies. The handler answers
-        // its Failure document, as for every refused read.
+        // under. `FRIENDS_REFUSALS` pins the Failure document this read must
+        // answer; the bound beneath that answer — firing on the SQL-measured
+        // total before any cell copies — is the store-level and probe
+        // evidence, not something the route's generic invariants observe.
         b"METHOD=getfriends&PRINCIPALID=77777777-7777-4777-8777-777777777777".to_vec(),
         b"METHOD=getfriends&PRINCIPALID[]=x&PRINCIPALID[]=y".to_vec(),
         b"METHOD=getfriends&PRINCIPALID=&PRINCIPALID=x".to_vec(),
@@ -175,10 +200,11 @@ fn edge_corpus() -> Vec<Vec<u8>> {
         b"METHOD=deletefriend&PRINCIPALID=&FRIEND=".to_vec(),
         b"METHOD=deletefriend_string&PRINCIPALID=&FRIEND=".to_vec(),
         b"METHOD=get&agentid=00000000-0000-0000-0000-000000000000&mutecrc=0".to_vec(),
-        // The oversized agent `seed_mutelist` stores its 1.5 MB name under:
-        // this read reaches it, and the row-byte bound fires on the
-        // SQL-measured total before any cell copies. The handler answers
-        // its Failure document, as for every refused read.
+        // The oversized agent `seed_mutelist` stores its 1.5 MB name under.
+        // `MUTELIST_REFUSALS` pins the Failure document this read must
+        // answer; the bound beneath that answer is the store-level and
+        // probe evidence, not something the route's generic invariants
+        // observe.
         b"METHOD=get&agentid=cccccccc-cccc-4ccc-8ccc-cccccccccccc&mutecrc=0".to_vec(),
         b"METHOD=get&agentid=00000000-0000-0000-0000-000000000000&mutecrc=4294967295".to_vec(),
         b"METHOD=get&agentid=%20%20&mutecrc=%201%20".to_vec(),
@@ -325,15 +351,21 @@ fn fuzz_body(rng: &mut Rng, shapes: &Shapes, iteration: usize) -> Vec<u8> {
 }
 
 /// Drive one router with the seeded bodies and the fixed edge corpus.
+/// `refusals` pins, per exact body, the Failure-document fragment the seeded
+/// oversized cells must answer; every pinned body must be sent during the
+/// run, and the route must answer the pin — a served list instead of a
+/// refusal fails here.
 async fn fuzz_route(
     router: axum::Router,
     path: &'static str,
     shapes: Shapes<'static>,
     seed: u64,
     iterations: usize,
+    refusals: &[(&[u8], &str)],
 ) {
     let mut rng = Rng::new(seed);
     let edges = edge_corpus();
+    let mut fired = vec![false; refusals.len()];
     let start = Instant::now();
     for iteration in 0..iterations {
         let body = if iteration < edges.len() {
@@ -389,6 +421,24 @@ async fn fuzz_route(
             reply.starts_with(b"<?xml"),
             "iteration {iteration}: {path} answered a non-XML body: {:?}",
             &reply[..reply.len().min(64)]
+        );
+        for (index, (pinned, fragment)) in refusals.iter().enumerate() {
+            if body.as_slice() == *pinned {
+                fired[index] = true;
+                let text = String::from_utf8_lossy(&reply);
+                assert!(
+                    text.contains(fragment),
+                    "iteration {iteration}: the oversized-cell body answered without its pinned refusal {fragment:?}: {}",
+                    text.chars().take(200).collect::<String>()
+                );
+            }
+        }
+    }
+    for (index, (pinned, _)) in refusals.iter().enumerate() {
+        assert!(
+            fired[index],
+            "the pinned refusal body at index {index} was never sent: {}",
+            String::from_utf8_lossy(pinned)
         );
     }
     assert!(
@@ -572,6 +622,7 @@ async fn the_friends_route_answers_every_fuzzed_body() {
         FRIENDS_SHAPES,
         0x0579_0000_0000_0001,
         FRIENDS_ITERATIONS,
+        FRIENDS_REFUSALS,
     )
     .await;
     http.closer().close().await;
@@ -600,6 +651,7 @@ async fn the_mutelist_route_answers_every_fuzzed_body() {
         MUTELIST_SHAPES,
         0x0579_0000_0000_0002,
         MUTELIST_ITERATIONS,
+        MUTELIST_REFUSALS,
     )
     .await;
     http.closer().close().await;
