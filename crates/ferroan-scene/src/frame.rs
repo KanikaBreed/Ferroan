@@ -7995,6 +7995,47 @@ mod tests {
         );
     }
 
+    /// The engine's two anti-abuse switches read in the same throw-on-a-bad-
+    /// boolean shape (Q348): a `ChatThrottle` or `FormatStringThrottle` that
+    /// is neither `true` nor `false` fails the frame's start with the
+    /// throttle's structured error — the section, key and value the pin's
+    /// `PhloxEngine.Initialise` threw on (`PhloxEngine.cs` 305, 310) — so
+    /// the region does not start, the same refusal the gate's gets above.
+    #[test]
+    fn unreadable_engine_throttle_switches_fail_the_frame_start() {
+        for (key, value) in [("ChatThrottle", "yes"), ("FormatStringThrottle", "maybe")] {
+            let config = ferroan_config::Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\n{key} = {value}\n"
+            ))
+            .unwrap();
+            let started = TerrainFrame::with_object_settings(
+                None,
+                None,
+                Arc::default(),
+                None,
+                crate::PhysicsScaleLimits::default(),
+                true,
+                true,
+                config,
+            );
+            match started {
+                Err(TerrainError::EngineThrottle(
+                    ferroan_scripting::EngineThrottleError::Boolean {
+                        section,
+                        key: refused_key,
+                        value: refused_value,
+                    },
+                )) => {
+                    assert_eq!(section, "InWorldz.Phlox");
+                    assert_eq!(refused_key, key);
+                    assert_eq!(refused_value, value);
+                }
+                Ok(_) => panic!("the frame started with an unreadable {key}"),
+                Err(other) => panic!("the frame refused with the wrong error: {other:?}"),
+            }
+        }
+    }
+
     /// The live continuation: a start that sleeps is answered at once, and
     /// the script thread's own scheduler loop resumes it with no further
     /// frame request, handing each drive's says to the sink once, the start
