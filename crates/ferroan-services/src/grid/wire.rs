@@ -412,18 +412,29 @@ pub fn failure_xml(message: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// The text-node escaping `XmlTextWriter` applies, measured rather than
+/// assumed. A probe that builds the pin's `FailureResult(msg)` document
+/// (`GridServerPostHandler.cs` 714–740) and serializes it the way
+/// `Util.DocToBytes` does (`Util.cs` 791–800: an `XmlTextWriter` with
+/// `Formatting.Indented`) on the .NET 10 the pin ships answers
+/// `a & b < c > d` as `a &amp; b &lt; c &gt; d`, and writes a tab, a line feed
+/// and a carriage return through **raw** — `09`, `0a` and `0d` in the bytes —
+/// where this function had been writing `&#9;`, `&#10;` and `&#13;`. All three
+/// are permitted XML 1.0 character content, so the writer keeps them; the
+/// comment that claimed otherwise was wrong and the probe corrected it. The
+/// divergence was unreachable in production — every refusal is a fixed ASCII
+/// string and the one `format!` interpolates a constant (`GridService.cs` 243)
+/// — and no fixture records an escape, so neither the documents nor the
+/// fixtures move.
 fn push_escaped_text(out: &mut String, text: &str) {
     for character in text.chars() {
         match character {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            // XmlTextWriter keeps a tab, a line feed and a carriage return in
-            // a text node as character references; the other controls cannot
-            // appear in an XML 1.0 document at all.
-            '\t' => out.push_str("&#9;"),
-            '\n' => out.push_str("&#10;"),
-            '\r' => out.push_str("&#13;"),
+            // A tab, a line feed and a carriage return are XML 1.0 character
+            // content, so the writer passes them through as themselves; no
+            // other control character can appear in a document at all.
             other => out.push(other),
         }
     }
@@ -1014,9 +1025,28 @@ mod tests {
     #[test]
     fn the_failure_documents_carry_the_message_element() {
         assert_eq!(failure_xml("Duplicate region name"), b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n  <Message>Duplicate region name</Message>\n</ServerResponse>".to_vec());
-        // The escaping XmlTextWriter applies to a text node; the pin's fixed
-        // messages carry none of these characters.
-        assert!(failure_xml("a & b < c > d").starts_with(b"<?xml"));
+        // The escaping XmlTextWriter applies to a text node, and the whole
+        // document is compared rather than its constant prefix: a
+        // `push_escaped_text` that emitted nothing at all still starts with
+        // `<?xml`, so a prefix test cannot fail for the reason it claims. The
+        // expected bytes are the ones the probe wrote from the pin's own
+        // document and writer (docs/found/Q29c.md), and the three control
+        // characters go through raw, which is what the probe measured and what
+        // this function now does.
+        const HEAD: &[u8] =
+            b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n  <Message>";
+        const TAIL: &[u8] = b"</Message>\n</ServerResponse>";
+        for (message, middle) in [
+            ("a & b < c > d", b"a &amp; b &lt; c &gt; d".as_slice()),
+            ("tab\there", b"tab\there".as_slice()),
+            ("nl\nhere", b"nl\nhere".as_slice()),
+            ("cr\rhere", b"cr\rhere".as_slice()),
+        ] {
+            let mut want = HEAD.to_vec();
+            want.extend_from_slice(middle);
+            want.extend_from_slice(TAIL);
+            assert_eq!(failure_xml(message), want, "{message:?}");
+        }
     }
 
     #[test]
