@@ -8938,19 +8938,23 @@ mod tests {
         assert!(feed.take_wind().is_none());
     }
 
-    /// A deleted root ends the wind volumes of its UUID, as
-    /// `DeleteSceneObject`'s removal event ends them.
-    #[test]
-    fn a_deleted_object_ends_its_wind_volumes() {
+    /// One owned cube with a wind volume created for its UUID, in a scene
+    /// whose `[Weather]` store is on. Every path that drops a group from the
+    /// scene ends the volume with it, as `DeleteSceneObject`'s removal event
+    /// does at the pin.
+    fn wind_volume_scene(die_at_edge: bool) -> (Scene, Uuid, Uuid) {
         let owner = Uuid::from_u128(1);
         let root_uuid = Uuid::from_u128(0x41);
         let mut group = cube(0x41, [128.0, 128.0, 25.0]);
         group.parts[0].owner_id = owner;
         group.parts[0].last_owner_id = owner;
+        group.parts[0].die_at_edge = die_at_edge;
         let mut scene =
             object_scene(vec![group], crate::culling::settings(false, true, 5000.0, 32.0));
-        let config = ferroan_config::Config::parse("[Wind]\nenabled = true\n[Weather]\nenabled = true\n")
-            .unwrap();
+        let config = ferroan_config::Config::parse(
+            "[Wind]\nenabled = true\n[Weather]\nenabled = true\n",
+        )
+        .unwrap();
         scene.wind = crate::wind::WindModule::new(&config, "Test Region", None);
         let spec = crate::wind_volumes::WindVolumeSpec {
             shape: crate::wind_volumes::WindVolumeShape::Sphere,
@@ -8962,7 +8966,13 @@ mod tests {
             velocity: [1.0, 0.0, 0.0],
         };
         assert_eq!(scene.wind.wind_volumes().create(root_uuid, owner, &spec), 1);
-        let _feed = open_stored_viewer(&mut scene, owner);
+        (scene, root_uuid, owner)
+    }
+
+    /// The viewer and presence the take and delete paths check rights
+    /// against: an attached viewer for `agent`, posed at the cube.
+    fn wind_owner_present(scene: &mut Scene, owner: Uuid) -> Arc<ViewerFeed> {
+        let feed = open_stored_viewer(scene, owner);
         let (reply, pose) = pending();
         assert!(answer(
             Request::Pose {
@@ -8971,13 +8981,22 @@ mod tests {
                 owner: Uuid::nil(),
                 reply,
             },
-            &mut scene,
+            scene,
             None,
             &[],
             0,
             no_physics(),
         ));
         let _ = pose.blocking_wait();
+        feed
+    }
+
+    /// A deleted root ends the wind volumes of its UUID, as
+    /// `DeleteSceneObject`'s removal event ends them.
+    #[test]
+    fn a_deleted_object_ends_its_wind_volumes() {
+        let (mut scene, root_uuid, owner) = wind_volume_scene(false);
+        let _feed = wind_owner_present(&mut scene, owner);
         let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
         apply(
             Inbound::DeRezDelete {
@@ -8986,6 +9005,50 @@ mod tests {
             },
             &mut scene,
         );
+        assert_eq!(scene.wind.wind_volumes().count(), 0);
+    }
+
+    /// A group that crosses out is deleted by the crossing, and its wind
+    /// volumes end with that delete.
+    #[test]
+    fn a_crossed_out_group_ends_its_wind_volumes() {
+        let (mut scene, root_uuid, _owner) = wind_volume_scene(false);
+        let root = scene.objects.root_of_uuid(root_uuid).unwrap();
+        scene.start_crossing(root, [264.0, 128.0, 40.0]);
+        assert!(scene.crossings.contains_key(&root));
+        scene.finish_crossing(root, true);
+        assert!(scene.objects.view(root).is_none());
+        assert_eq!(scene.wind.wind_volumes().count(), 0);
+    }
+
+    /// A die-at-edge root is deleted where it stands, with a kill, and its
+    /// wind volumes end with the delete.
+    #[test]
+    fn a_die_at_edge_group_ends_its_wind_volumes() {
+        let (mut scene, root_uuid, _owner) = wind_volume_scene(true);
+        let root = scene.objects.root_of_uuid(root_uuid).unwrap();
+        scene.start_crossing(root, [264.0, 128.0, 40.0]);
+        assert!(scene.objects.view(root).is_none());
+        assert_eq!(scene.wind.wind_volumes().count(), 0);
+    }
+
+    /// A Take without a copy deletes the group in the frame, and its wind
+    /// volumes end with the delete.
+    #[test]
+    fn a_taken_group_ends_its_wind_volumes() {
+        let (mut scene, root_uuid, owner) = wind_volume_scene(false);
+        let _feed = wind_owner_present(&mut scene, owner);
+        let root = scene.objects.root_of_uuid(root_uuid).unwrap();
+        apply(
+            Inbound::DeRezTake {
+                agent: owner,
+                take_copy: false,
+                destination_id: Uuid::nil(),
+                local_ids: vec![root],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(root).is_none());
         assert_eq!(scene.wind.wind_volumes().count(), 0);
     }
 
