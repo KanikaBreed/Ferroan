@@ -9,8 +9,7 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! seventeen the tool records. So neither a digest lost from those seventeen
-//! nor a
+//! twenty the tool records. So neither a digest lost from those twenty nor a
 //! digest never written at all passes unseen, and no row has to keep a list
 //! here. `verify` adds the other half, failing on any file in the directory no
 //! set writes.
@@ -52,13 +51,15 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The seventeen sets the oracle records. The digests split at eleven
+    // The twenty sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
-    // Q361's `json-set` joined with that merge and Q339's `rot` with this one,
-    // so the floor is seventeen. A set is only ever added, so fewer means a
-    // digest went missing.
-    assert!(sets >= 17, "found {sets} recording sets");
+    // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
+    // Q418's `ossl` was already in the merge-base, and this merge joins Q260's
+    // `sensors` from main with Q348's `formatstrings` from this branch, so the
+    // floor is twenty. A set is only ever added, so fewer means a digest went
+    // missing.
+    assert!(sets >= 20, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -66,9 +67,10 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The two files that are inputs and not recordings end in
-    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`), the convention the tool's
-    // own `Inputs` lists follow, so the rule needs no list a row has to keep.
+    // to write. The four files that are inputs and not recordings end in
+    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt` and
+    // `ossl-cases.txt`), the convention the tool's own `Inputs` lists follow, so
+    // the rule needs no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
