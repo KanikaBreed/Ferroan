@@ -30,12 +30,15 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The Groups V2 store on SQLite: the port of `SQLiteGroupsData`, the
-//! `IGroupsData` plugin a SQLite standalone runs with the local connector.
-//! No service rules and no HTTP live here yet; the store, the pinned oracle
-//! and the two-way cross-read are this row (P1.10a, Q33a).
+//! The Groups V2 stores: the port of `SQLiteGroupsData` (`store.rs`, Q33a)
+//! and of `PGSQLGroupsData` (`postgres.rs`, Q33c), the `IGroupsData` plugins
+//! a standalone runs with the local connector on each engine. No service
+//! rules and no HTTP live here yet; the stores, the pinned oracle and the
+//! two-way cross-reads are these rows (P1.10a, P1.10c). The MySQL store is
+//! P1.10b.
 
 mod model;
+mod postgres;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -45,4 +48,5 @@ pub use model::{
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
     omv_uuid, search_pattern,
 };
+pub use postgres::PgGroupsStore;
 pub use store::{GroupsStore, StoreError};
