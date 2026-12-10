@@ -1972,11 +1972,19 @@ impl TerrainFrame {
 
     /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
     /// (Q616a): build the `RegionInfo` packet for every open client and queue
-    /// it. `Scene.ForEachClient` reaches every connected client, root and
-    /// child, so the only gate is the circuit `LLClientView` needs before
-    /// `m_clientManager` holds it; there is no hide check, because the pin
-    /// sends the same word to everyone. The answer is how many clients were
-    /// queued, which is zero when no viewer has opened its circuit.
+    /// it. `Scene.ForEachClient` (`Scene.cs` 5952–5960, documented "all
+    /// clients connected to the region (root and child)") reaches every
+    /// connected client, so the only gate is the circuit `LLClientView` needs
+    /// before `m_clientManager` holds it; there is no hide check, because the
+    /// pin sends the same word to everyone.
+    ///
+    /// The answer counts the open clients the packet was **offered** to, and
+    /// is zero when no viewer has opened its circuit. It is not a delivery
+    /// count: `send_avatar_packet` drops a packet when the viewer's feed is
+    /// full, and that refusal reports `region.avatar-packets` itself, as it
+    /// does for every other queued packet. The pin's own fan-out counts
+    /// nothing, so this number exists for the test and the log, not for a
+    /// comparison.
     pub fn send_region_info_to_all(&self) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::SendRegionInfo { reply })?;
@@ -5294,7 +5302,9 @@ impl Scene {
     /// child check: the pin sends the same word to everyone, and
     /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
     /// comments out the `ForEachRootClient` variant that would have dropped
-    /// children. The answer is the number of clients queued.
+    /// children. The answer is the number of open clients the packet was
+    /// offered to; a viewer whose feed is full can refuse one, and that
+    /// refusal reports `region.avatar-packets` itself.
     ///
     /// `AgentData.SessionID` is left nil here. `LLClientView.SessionId` is the
     /// circuit's own session, which the scene never holds; the circuit stamps

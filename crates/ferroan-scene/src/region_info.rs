@@ -379,7 +379,8 @@ impl RegionInfoModel {
 
     /// `EstateManagementModule.GetRegionFlags` (134-191).
     ///
-    /// Eighteen conditions in the source's order. `BlockLandResell` is set
+    /// Nineteen conditions in the source's order, the commented-out
+    /// `FixedSun` at 165-166 excluded. `BlockLandResell` is set
     /// when `AllowLandResell` is false (144-145), the only inverted test.
     /// `FixedSun` is commented out at 165-166 and is not set here, so
     /// `RegionSettings.FixedSun` stays out of this module. Bits 10 and 11
@@ -775,7 +776,7 @@ mod tests {
         assert_eq!(word & (1 << 5), 0, "TaxFree/AllowParcelAccessOverride");
         assert_eq!(word & (1 << 15), 0, "ExternallyVisible");
         assert_eq!(word & (1 << 20), 0, "AllowDirectTeleport");
-        // And the eighteen the estate module does set, all together.
+        // And the nineteen the estate module does set, all together.
         let all = bit::ALLOW_DAMAGE
             | bit::BLOCK_TERRAFORM
             | bit::BLOCK_LAND_RESELL
