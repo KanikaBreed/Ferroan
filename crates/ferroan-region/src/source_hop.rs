@@ -33,8 +33,16 @@
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (CloseAgent with force false)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (CopyTo GetThrottlesPacked)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs (GetThrottlesPacked)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (RequestClientInfo)
+//   Source/OpenSim.Region.CoreModules/Framework/Caps/CapabilitiesModule.cs (GetChildSeed)
 //   OpenSim-NGC/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 //   GetThrottlesPacked rechecked at 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   The hop's seed dictionary and its far-hop removal rechecked at
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a (EntityTransferModule.cs
+//   1321–1331, unchanged at 41f18f983bb2bfc82e033fed410d361ba57d5aa4)
+//   The in-range seed read rechecked at 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   (EntityTransferModule.cs 1060, CapabilitiesModule.cs 249–261, unchanged
+//   at 41f18f983bb2bfc82e033fed410d361ba57d5aa4)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -71,7 +79,8 @@ use crate::config::RegionConfig;
 use crate::grid::{GridClient, GridError, LocatedRegion};
 use crate::simulation::SimulationState;
 use crate::simulation_client::{
-    AccessQuery, AgentData, Appearance, Circuit, RegionEnd, SimulationClient, TransferContext,
+    AccessQuery, AgentData, Appearance, ChildSeed, Circuit, RegionEnd, SimulationClient,
+    TransferContext, wire_handle,
 };
 
 /// One accepted root, plus the region it is leaving.
@@ -81,6 +90,10 @@ struct HopSession {
     session_id: Uuid,
     secure_session_id: Uuid,
     circuit_code: u32,
+    /// The caps path this circuit arrived on. `EnableChildAgents` stores it
+    /// under this region's own handle in the agent's seed store
+    /// (`EntityTransferModule.cs` 2207–2208).
+    caps_path: String,
     first_name: String,
     last_name: String,
     source: RegionEnd,
@@ -129,9 +142,12 @@ pub enum HopPresence {
     Idle,
     /// The region's sessions, caps and release table.
     Live(Box<SimulationState>),
-    /// A child book with no region session. The hop reads its seeds.
+    /// A child book with no region session, plus the seeds this region
+    /// received for the agent (`ActiveSession.known_seeds` holds them). The
+    /// hop reads both: a claim of this region's wins, a received seed stands
+    /// when no claim was made here (`CapabilitiesModule.cs` 249–261).
     #[cfg(test)]
-    Seeded(Arc<crate::children::ChildBook>),
+    Seeded(Arc<crate::children::ChildBook>, Vec<(u64, String)>),
     #[cfg(test)]
     Watch(Arc<PresenceWatch>),
 }
@@ -232,7 +248,7 @@ impl HopPresence {
         match self {
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(_) => {}
+            Self::Seeded(_, _) => {}
             Self::Live(state) => state.restore_root(agent),
             #[cfg(test)]
             Self::Watch(watch) => watch.restored.store(true, Ordering::Release),
@@ -245,7 +261,7 @@ impl HopPresence {
         match self {
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(_) => {}
+            Self::Seeded(_, _) => {}
             Self::Live(state) => state.moved_away(agent, near, end).await,
             #[cfg(test)]
             Self::Watch(watch) => {
@@ -257,14 +273,45 @@ impl HopPresence {
         }
     }
 
-    fn child_seed(&self, agent: Uuid, region: Uuid) -> Option<String> {
+    /// `GetChildSeed` for an in-range hop (`EntityTransferModule.cs` 1060):
+    /// the seed stored for the destination's wire handle. A claim this region
+    /// made wins, as the enable pass merges it into the store
+    /// (`EntityTransferModule.cs` 2222–2228); a seed received from upstream
+    /// stands when no claim was made here (`Scene.cs` 4543–4563).
+    fn in_range_seed(&self, agent: Uuid, region: Uuid, handle: u64) -> Option<String> {
         match self {
             Self::Idle => None,
-            Self::Live(state) => state.child_seed(agent, region),
+            Self::Live(state) => state
+                .child_seed(agent, region)
+                .or_else(|| crate::simulation::stored_seed(&state.known_seeds(agent), handle)),
             #[cfg(test)]
-            Self::Seeded(book) => book.seed(agent, region),
+            Self::Seeded(book, store) => book
+                .seed(agent, region)
+                .or_else(|| crate::simulation::stored_seed(store, handle)),
             #[cfg(test)]
             Self::Watch(_) => None,
+        }
+    }
+
+    /// `RequestClientInfo`'s `ChildrenCapSeeds` (`LLClientView.cs` 1985–1992):
+    /// the agent's seed store for the hop's `CreateAgent`.
+    fn seed_dictionary(&self, agent: Uuid, circuit_path: &str, own_handle: u64) -> Vec<ChildSeed> {
+        match self {
+            Self::Idle => Vec::new(),
+            Self::Live(state) => state.seed_dictionary(agent, circuit_path, own_handle),
+            #[cfg(test)]
+            Self::Seeded(book, store) => crate::simulation::merge_seed_dictionary(
+                store,
+                book.enabled(agent),
+                &book.claimed_seeds(agent),
+                circuit_path,
+                own_handle,
+            )
+            .into_iter()
+            .map(|(handle, seed)| ChildSeed { handle, seed })
+            .collect(),
+            #[cfg(test)]
+            Self::Watch(_) => Vec::new(),
         }
     }
 
@@ -273,7 +320,7 @@ impl HopPresence {
             Self::Idle => {}
             Self::Live(state) => state.promote_child_sized(agent, end, seed, size),
             #[cfg(test)]
-            Self::Seeded(book) => book.promote_sized(agent, end, seed, size),
+            Self::Seeded(book, _) => book.promote_sized(agent, end, seed, size),
             #[cfg(test)]
             Self::Watch(_) => {}
         }
@@ -284,7 +331,7 @@ impl HopPresence {
             Self::Idle => Vec::new(),
             Self::Live(state) => state.take_staged_closes(agent),
             #[cfg(test)]
-            Self::Seeded(book) => book.take_staged_closes(agent),
+            Self::Seeded(book, _) => book.take_staged_closes(agent),
             #[cfg(test)]
             Self::Watch(_) => Vec::new(),
         }
@@ -295,7 +342,7 @@ impl HopPresence {
             Self::Live(state) => state.abort_admissions(agent).await,
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(_) | Self::Watch(_) => {}
+            Self::Seeded(_, _) | Self::Watch(_) => {}
         }
     }
 
@@ -304,7 +351,7 @@ impl HopPresence {
             Self::Idle => Vec::new(),
             Self::Live(state) => state.take_open_children(agent),
             #[cfg(test)]
-            Self::Seeded(book) => book.begin_logout(agent),
+            Self::Seeded(book, _) => book.begin_logout(agent),
             #[cfg(test)]
             Self::Watch(_) => Vec::new(),
         }
@@ -314,7 +361,7 @@ impl HopPresence {
         match self {
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(_) => {}
+            Self::Seeded(_, _) => {}
             Self::Live(state) => state.arm_release(agent),
             #[cfg(test)]
             Self::Watch(watch) => watch.armed.store(true, Ordering::Release),
@@ -325,7 +372,7 @@ impl HopPresence {
         match self {
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(_) => {}
+            Self::Seeded(_, _) => {}
             Self::Live(state) => state.disarm_release(agent),
             #[cfg(test)]
             Self::Watch(watch) => watch.armed.store(false, Ordering::Release),
@@ -336,7 +383,7 @@ impl HopPresence {
         match self {
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(_) => {}
+            Self::Seeded(_, _) => {}
             Self::Live(state) => state.wait_release(agent).await,
             #[cfg(test)]
             Self::Watch(watch) => {
@@ -358,7 +405,7 @@ impl HopPresence {
         match self {
             Self::Idle => {}
             #[cfg(test)]
-            Self::Seeded(book) => book.close_far(agent, &far),
+            Self::Seeded(book, _) => book.close_far(agent, &far),
             Self::Live(state) => state.close_departed(agent, &far),
             #[cfg(test)]
             Self::Watch(watch) => watch.closed.store(true, Ordering::Release),
@@ -379,6 +426,8 @@ pub struct HopLogin {
     pub session_id: Uuid,
     pub secure_session_id: Uuid,
     pub circuit_code: u32,
+    /// The caps path the accepted `CreateAgent` named.
+    pub caps_path: String,
     pub first_name: String,
     pub last_name: String,
     pub viewer: String,
@@ -479,6 +528,7 @@ impl HopEnv {
             session_id: login.session_id,
             secure_session_id: login.secure_session_id,
             circuit_code: login.circuit_code,
+            caps_path: login.caps_path,
             first_name: login.first_name,
             last_name: login.last_name,
             source: self.source.clone(),
@@ -606,18 +656,33 @@ async fn perform(work: HopWork<'_>) {
         outbound: outcome.outbound_version,
         wearables_count: outcome.wearables_count,
     };
-    // An in-view destination reuses the seed stored before its admission POST.
-    // Outside the view, the destination circuit gets a new path. The viewer
-    // seed uses that same path.
+    // An in-view destination reuses the stored seed for its handle: this
+    // region's claim when it made one, a seed received from upstream when it
+    // did not (`EntityTransferModule.cs` 1045–1061). Outside the view, the
+    // destination circuit gets a new path. The viewer seed uses that same
+    // path.
     let outside = needs_closing(session, &destination);
+    let dest_handle = wire_handle(destination.end.loc_x >> 8, destination.end.loc_y >> 8);
     let caps_path = if outside {
         Uuid::new_v4().to_string()
     } else {
         presence
-            .child_seed(session.agent_id, destination.end.region_id)
+            .in_range_seed(session.agent_id, destination.end.region_id, dest_handle)
             .unwrap_or_else(|| Uuid::new_v4().to_string())
     };
     let mut circuit = child_circuit(session, request, &caps_path, position);
+    // `RequestClientInfo` packs the agent's seed store into the create
+    // (`LLClientView.cs` 1985–1992), so the destination can hand the same
+    // seed back on a hop home. A far hop drops this region's own entry from
+    // what it sends (`EntityTransferModule.cs` 1330–1331).
+    let own_handle = wire_handle(session.source.loc_x >> 8, session.source.loc_y >> 8);
+    circuit.children_seeds =
+        presence.seed_dictionary(session.agent_id, &session.caps_path, own_handle);
+    if outside {
+        circuit
+            .children_seeds
+            .retain(|seed| seed.handle != own_handle);
+    }
     tracing::debug!("source hop: create");
     let created = match client
         .create_agent(
@@ -1083,7 +1148,12 @@ mod tests {
 
         let book = Arc::new(crate::children::ChildBook::new());
         book.attach(agent, generation, session);
-        HopPresence::Seeded(Arc::clone(&book)).note_child(agent, &end, "seed", [768, 512]);
+        HopPresence::Seeded(Arc::clone(&book), Vec::new()).note_child(
+            agent,
+            &end,
+            "seed",
+            [768, 512],
+        );
         assert_eq!(
             book.destination_size(agent, end.region_id),
             Some([768, 512])
@@ -1153,6 +1223,7 @@ mod tests {
             session_id: Uuid::from_u128(2),
             secure_session_id: Uuid::from_u128(3),
             circuit_code: 42,
+            caps_path: "a1a1a1a1-1111-1111-1111-111111111111".to_string(),
             first_name: "Hop".to_string(),
             last_name: "Test".to_string(),
             source: RegionEnd {
@@ -1853,7 +1924,7 @@ mod tests {
             false,
             enqueue_caps(&caps),
             HopChoice {
-                presence: HopPresence::Seeded(Arc::clone(&book)),
+                presence: HopPresence::Seeded(Arc::clone(&book), Vec::new()),
                 handle: HANDLE,
                 grid: None,
             },
@@ -1867,6 +1938,18 @@ mod tests {
         assert_eq!(create["child"], true);
         assert_eq!(create["teleport_flags"], "16");
         assert_eq!(create["caps_path"], seed);
+        // `RequestClientInfo` packs the merged store (`LLClientView.cs`
+        // 1985–1992): this region's own circuit path first — the enable pass
+        // stored it under the home handle (`EntityTransferModule.cs`
+        // 2207–2208) — then the claim's seed under the destination's wire
+        // handle, cell (1, 1) here.
+        assert_eq!(
+            create["children_seeds"],
+            serde_json::json!([
+                {"handle": "0", "seed": "a1a1a1a1-1111-1111-1111-111111111111"},
+                {"handle": "1099511628032", "seed": seed},
+            ])
+        );
         let event = poll_finish(&opened).await;
         let info = event.get("events").at(0);
         assert_eq!(info.get("message").as_str(), "TeleportFinish");
@@ -1877,6 +1960,133 @@ mod tests {
                 .get("SeedCapability")
                 .as_str(),
             ferroan_client::caps_seed(&format!("http://{addr}/"), &seed)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_in_range_hop_reuses_a_seed_received_from_upstream() {
+        let (listener, addr) = listen().await;
+        let caps = Arc::new(Mutex::new(CapsServer::bind().await.unwrap()));
+        let events = caps.lock().unwrap().event_queue_url().to_owned();
+        let book = Arc::new(crate::children::ChildBook::new());
+        let agent = Uuid::from_u128(1);
+        let generation = Uuid::from_u128(11);
+        book.attach(agent, generation, Uuid::from_u128(2));
+        // The store holds the seed upstream sent for the destination at cell
+        // (1, 1). No enable pass ran here, so no claim and no own entry join.
+        let dest_handle = crate::simulation_client::wire_handle(1, 1);
+        let received = "b2b2b2b2-2222-2222-2222-222222222222";
+        let mut opened = open_at(
+            listed(addr),
+            client(),
+            Some(listener),
+            vec![
+                (200, QUERY_OK.to_string()),
+                (200, CREATE_OK.to_string()),
+                (200, "true".to_string()),
+            ],
+            false,
+            enqueue_caps(&caps),
+            HopChoice {
+                presence: HopPresence::Seeded(book, vec![(dest_handle, received.to_string())]),
+                handle: HANDLE,
+                grid: None,
+            },
+        )
+        .await;
+        opened.events = events;
+        opened.caps = caps;
+        let hits = finish_script(&mut opened).await;
+        assert_eq!(hits.len(), 3);
+        let create: Value = serde_json::from_slice(&plain(&hits[1])).unwrap();
+        // `GetChildSeed` reads the stored seed for the destination's handle
+        // (`EntityTransferModule.cs` 1060): the received one carries the
+        // traveller onward, as on a hop home from a neighbour.
+        assert_eq!(create["caps_path"], received);
+        // The dictionary is the store itself: no enable pass ran here, so no
+        // own entry and no claim join it. The handle is the literal
+        // (1 << 40) | (1 << 8) = 1099511628032, not wire_handle(1, 1), so a
+        // wrong shift or mask in wire_handle turns this red instead of moving
+        // the expectation together with the output.
+        assert_eq!(
+            create["children_seeds"],
+            serde_json::json!([
+                {"handle": "1099511628032", "seed": received},
+            ])
+        );
+        let event = poll_finish(&opened).await;
+        let info = event.get("events").at(0);
+        assert_eq!(info.get("message").as_str(), "TeleportFinish");
+        assert_eq!(
+            info.get("body")
+                .get("Info")
+                .at(0)
+                .get("SeedCapability")
+                .as_str(),
+            ferroan_client::caps_seed(&format!("http://{addr}/"), received)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_claim_beats_a_stale_received_seed() {
+        let (listener, addr) = listen().await;
+        let caps = Arc::new(Mutex::new(CapsServer::bind().await.unwrap()));
+        let book = Arc::new(crate::children::ChildBook::new());
+        let agent = Uuid::from_u128(1);
+        let generation = Uuid::from_u128(11);
+        book.attach(agent, generation, Uuid::from_u128(2));
+        let claimed = book.claim(
+            agent,
+            generation,
+            RegionEnd {
+                server_uri: format!("http://{addr}/"),
+                region_id: Uuid::from_u128(7),
+                name: "Neighbour".to_string(),
+                loc_x: 256,
+                loc_y: 256,
+            },
+        );
+        let crate::children::Claim::New { seed } = claimed else {
+            panic!("admission did not own the destination");
+        };
+        // The store still carries a stale seed for the claim's handle. The
+        // enable pass removes the destination from the store copy before it
+        // stores the claim (`EntityTransferModule.cs` 2204–2224), so the
+        // claim's seed stands and the stale entry drops out.
+        let dest_handle = crate::simulation_client::wire_handle(1, 1);
+        let mut opened = open_at(
+            listed(addr),
+            client(),
+            Some(listener),
+            vec![
+                (200, QUERY_OK.to_string()),
+                (200, CREATE_OK.to_string()),
+                (200, "true".to_string()),
+            ],
+            false,
+            enqueue_caps(&caps),
+            HopChoice {
+                presence: HopPresence::Seeded(
+                    Arc::clone(&book),
+                    vec![(dest_handle, "stale-seed".to_string())],
+                ),
+                handle: HANDLE,
+                grid: None,
+            },
+        )
+        .await;
+        let hits = finish_script(&mut opened).await;
+        assert_eq!(hits.len(), 3);
+        let create: Value = serde_json::from_slice(&plain(&hits[1])).unwrap();
+        assert_eq!(create["caps_path"], seed);
+        // The destination handle is the literal (1 << 40) | (1 << 8), not
+        // wire_handle(1, 1), so the expectation stands on its own.
+        assert_eq!(
+            create["children_seeds"],
+            serde_json::json!([
+                {"handle": "0", "seed": "a1a1a1a1-1111-1111-1111-111111111111"},
+                {"handle": "1099511628032", "seed": seed},
+            ])
         );
     }
 
@@ -1898,7 +2108,7 @@ mod tests {
             loc_x: 0,
             loc_y: 256,
         };
-        let crate::children::Claim::New { .. } = book.claim(agent, generation, child.clone())
+        let crate::children::Claim::New { seed } = book.claim(agent, generation, child.clone())
         else {
             panic!("claim");
         };
@@ -1919,7 +2129,7 @@ mod tests {
             false,
             enqueue_caps(&caps),
             HopChoice {
-                presence: HopPresence::Seeded(book),
+                presence: HopPresence::Seeded(book, Vec::new()),
                 handle: FAR_HANDLE,
                 grid: None,
             },
@@ -1927,6 +2137,15 @@ mod tests {
         .await;
         let hits = finish_script(&mut opened).await;
         assert_eq!(hits.len(), 4);
+        let create: Value = serde_json::from_slice(&plain(&hits[1])).unwrap();
+        // A far hop drops this region's own entry from the dictionary
+        // (`EntityTransferModule.cs` 1330–1331). The far claim stays: the
+        // negotiated outbound is 0.8 and the destination's grid row is not
+        // 0, so no local-close removal runs (1321–1328).
+        assert_eq!(
+            create["children_seeds"],
+            serde_json::json!([{"handle": "256", "seed": seed}])
+        );
         let (method, target) = request_parts(&hits[3].header);
         assert_eq!(method, "DELETE");
         assert!(target.contains(&child.region_id.to_string()));
@@ -1978,7 +2197,7 @@ mod tests {
                     client: crate::grid::GridClient::from_base("http://127.0.0.1:9"),
                     scope: Uuid::nil(),
                 },
-                presence: HopPresence::Seeded(book),
+                presence: HopPresence::Seeded(book, Vec::new()),
             };
             let started = Instant::now();
             hop.close_staged(agent).await;
