@@ -3181,12 +3181,14 @@ impl RegionScene {
         // part's entry does not.
         let compound_root = entry.is_some_and(|compound| !compound.is_null());
         let _guard = system_lock();
-        // The entry's stored cook facts keep the placement's cook: this
-        // re-cook's winning kind is not written back, and a readout answers
-        // the old kind, hulls and factor until the next place or toggle.
-        // The resize path that reaches here is Q137's, and the write-back is
-        // left to it as a follow-up rather than added untested in this merge.
-        let (shape, mass_volume, hulls, _cook_kind) = self.cook_shape(prim)?;
+        // The four facts the pin's actor keeps from the cook (`CookOwnShape`,
+        // `JoltPrim.cs` 421–424): `_shapeKind`'s side, `HullCount`,
+        // `_massVolume` and `_massFactor`. Every branch below writes them onto
+        // whatever holds the part, because the pin's cook rewrites them on the
+        // actor on every route that reaches one — `Rebuild` (974),
+        // `RecookLinkedShape` (502) and `RecreateBody` (1210) all run
+        // `CookOwnShape` — and a part's entry is that actor.
+        let (shape, mass_volume, hulls, cook_kind) = self.cook_shape(prim)?;
         // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
         // (`MakeShapePrivate`, `JoltPrim.cs` 389–397), after this resize: the
         // pin's `Size` setter leaves the new `_size` on the actor before
@@ -3214,6 +3216,22 @@ impl RegionScene {
         let scaled_base = unsafe {
             oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated
         };
+        // `_massFactor` (`CookOwnShape`, `JoltPrim.cs` 424): the cook's own
+        // reading of the shape it left — the weight over the cells' volume, and
+        // one when the cook weighed nothing. It joins the kind, the hulls and
+        // the volume below, as the pin's actor keeps all four together on every
+        // cook. The read takes no reference, and the shape is the one this call
+        // cooked, still owned here until the branch below hands it on.
+        // SAFETY:
+        // Ownership: `shape` is the one `cook_shape` returned and this method
+        // owns; `mass_factor` reads its volume and retains nothing, and the
+        // shape is not destroyed until after this call.
+        // Lifetime: `bodies` and `system` live until `Drop`, and `_guard` is
+        // held across every call below.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the shape is one this system cooked in this call; the read
+        // indexes nothing.
+        let factor = unsafe { mass_factor(shape, mass_volume.unwrap_or(0.0)) };
         // SAFETY:
         // Ownership: the cooked shape carries one reference this method owns.
         // `SetShape` retains the body's own before the old handle is destroyed,
@@ -3251,6 +3269,27 @@ impl RegionScene {
                 // The wake box a delink carries onto the part's new entry
                 // follows the new size too.
                 child.place.half = half;
+                // The descriptor and the cook facts a `delink` gives the part's
+                // own entry back follow the swap, as the pin's actor fields do.
+                // The `Size` and `Shape` setters write `_size` and `_pbs` before
+                // `Rebuild` (`JoltPrim.cs` 1141–1153, 1155–1163), and
+                // `RecreateBody` re-cooks from those live fields (1210), so a
+                // child re-cooked at a new size that left `child.prim` at the
+                // placement would have a `delink` hand its entry back the old
+                // descriptor and the next toggle recreate the body at the old
+                // size and shape. The toggle's own `physical` and `dynamics`
+                // stay: which flag the part carries and which material its body
+                // was built from are not what a `Size` or `Shape` setter writes,
+                // and `set_prim_physical` mirrors both onto the descriptor when
+                // it recreates the body.
+                child.prim.shape = prim.shape;
+                child.prim.convex = prim.convex;
+                child.cook = CookFacts {
+                    kind: cook_kind,
+                    hulls,
+                    mass_volume,
+                    mass_factor: factor,
+                };
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
                 }
@@ -3283,6 +3322,24 @@ impl RegionScene {
                     part.profile = profile;
                     part.scaled_base = scaled_base;
                 }
+                // As the welded child's: the entry's own descriptor and cook
+                // facts follow the swap. The pin's `RecookLinkedShape` (494–509)
+                // runs `CookOwnShape` on the root's actor, which rewrites
+                // `_shapeKind`, `HullCount`, `_massVolume` and `_massFactor`
+                // (421–424) and leaves `_pbs` and `_size` as the `Shape` and
+                // `Size` setters wrote them (1141–1163), so the entry — the
+                // actor's store here — takes the new shape's fields and the new
+                // cook's four facts. A later `RecreateBody` on this root, or a
+                // `rebuild` carrying `held.prim` and `held.cook` onto a child,
+                // reads what the part holds now and not what it was placed with.
+                held.prim.shape = prim.shape;
+                held.prim.convex = prim.convex;
+                held.cook = CookFacts {
+                    kind: cook_kind,
+                    hulls,
+                    mass_volume,
+                    mass_factor: factor,
+                };
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
                 }
@@ -3337,6 +3394,25 @@ impl RegionScene {
                 part.profile = profile;
                 part.scaled_base = scaled_base;
             }
+            // The entry's descriptor and cook facts follow the swap, as in the
+            // other two branches: the pin's `Rebuild` runs `CookOwnShape` on the
+            // actor (972–974), which rewrites its four cook facts (421–424), and
+            // the `Size` and `Shape` setters leave `_size` and `_pbs` before it
+            // (1141–1163). `set_prim_physical` takes `stored_prim` from this
+            // descriptor (`JoltPrim.cs` 1196–1221's `RecreateBody` re-cooks from
+            // the live `_pbs` and `_size`), so leaving it at the placement would
+            // recreate the body at the old size and shape after a resize, and
+            // `prim_body_state` would answer the placement's kind, hulls, volume
+            // and factor. The toggle's own `physical` and `dynamics` stay, as in
+            // the other branches.
+            held.prim.shape = prim.shape;
+            held.prim.convex = prim.convex;
+            held.cook = CookFacts {
+                kind: cook_kind,
+                hulls,
+                mass_volume,
+                mass_factor: factor,
+            };
             let previous = std::mem::replace(&mut held.shape, shape);
             if !previous.is_null() {
                 JPH_Shape_Destroy(previous);
@@ -15251,6 +15327,230 @@ mod tests {
         assert_eq!(
             stored_friction, 0.8,
             "the stored friction did not follow the set"
+        );
+    }
+
+    /// A 50 % hollow box, the square hole 0.5 m across along Z: the same
+    /// profile `camera_ray.rs`'s test module builds, written out here so this
+    /// module's test needs no fixture parser.
+    fn hollow_box(size: [f32; 3]) -> ProfilePrim {
+        ProfilePrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: 1,
+            path_curve: 16,
+            profile_hollow: 25000,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size,
+        }
+    }
+
+    /// Q136: a part the frame re-cooks keeps the descriptor the toggle
+    /// re-cooks from. `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168)
+    /// leave the new `_size` and `_pbs` on the actor before `Rebuild`
+    /// (1141–1153, 1155–1163), and `RecreateBody` — the toggle to physical —
+    /// cooks from those live fields (1196–1221), so a resize that reached only
+    /// the body would leave the next toggle rebuilding the part at the size it
+    /// was placed with. The entry's `prim` is that actor's store.
+    ///
+    /// The expectation is the geometry and the documented density scale and not
+    /// this code: a cube of side `s` weighs `s³ × density × 0.01`, `PhysicalDensity`
+    /// scaling the stored density by 0.01 (`JoltPrim.cs` 1291–1311) and
+    /// `LoneMass` weighing the cooked shape's own volume for a part the cook
+    /// gave no mass volume (1320–1332). So the 1 m cube the resize replaces
+    /// weighs 10 kg and the 2 m cube it becomes weighs 80. The control is placed
+    /// at the resized size and never re-cooked, so the two must agree and no
+    /// answer here is read back from the path under test.
+    #[test]
+    fn a_resized_static_part_toggles_physical_at_its_new_size() {
+        let _hold = hold_jolt();
+        let (resized, control) = run_scene(|scene| {
+            let cube = |local: u32, side: f32, at: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [side * 0.5, side * 0.5, side * 0.5],
+                }),
+                position: at,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let dynamics = || crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            };
+            // Six metres apart, each a metre to a metre and a half from its own
+            // centre, so neither body reaches the other.
+            assert_eq!(
+                scene.sync_prims(&[], &[cube(7701, 1.0, [64.5, 64.5, 26.0]),
+                    cube(7702, 2.0, [70.5, 64.5, 26.0])]),
+                2
+            );
+            // The resize the frame routes: `shape_only`'s batch, this part's
+            // shape and nothing else of its descriptor.
+            assert_eq!(scene.recook_prims(&[cube(7701, 2.0, [64.5, 64.5, 26.0])]), 1);
+            // The toggle, which `RecreateBody` runs on the actor's live fields.
+            assert!(
+                scene
+                    .set_prim_physical(7701, true, Some(dynamics()))
+                    .expect("the resized part's toggle")
+                    .applied,
+                "the toggle on the resized part did not apply"
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7702, true, Some(dynamics()))
+                    .expect("the control's toggle")
+                    .applied,
+                "the toggle on the control did not apply"
+            );
+            Ok((
+                scene.prim_mass(7701).expect("the resized part's mass"),
+                scene.prim_mass(7702).expect("the control's mass"),
+            ))
+        });
+        assert!(
+            (resized - 80.0).abs() < 0.01,
+            "the resized part weighs {resized} kg, not the 80 kg a 2 m cube gives"
+        );
+        assert!(
+            (control - 80.0).abs() < 0.01,
+            "the control weighs {control} kg, so the expectation itself is wrong"
+        );
+        assert!(
+            (resized - 10.0).abs() > 1.0,
+            "the resized part still weighs {} kg, what its 1 m placement gave",
+            resized
+        );
+        assert!(
+            (resized - control).abs() < 0.001,
+            "the resized part weighs {resized} kg and the part placed at the same size {control} kg"
+        );
+    }
+
+    /// Q136: the four cook facts a re-cook leaves on the actor follow it into
+    /// the entry the readout answers. `CookOwnShape` rewrites `_shapeKind`'s
+    /// side, `HullCount`, `_massVolume` and `_massFactor` on every cook
+    /// (`JoltPrim.cs` 405–427) and `Rebuild` runs it (972–974), so a re-cook
+    /// that kept the placement's facts answers the old shape's kind and weight
+    /// for the new one — through `prim_body_state` (409–424's readout), through
+    /// the `weld`'s carry onto a rebuilt child, and through the `delink` that
+    /// gives a welded part its entry back.
+    ///
+    /// The expected facts are the control part's. 7703 is placed with the very
+    /// profile 7701 is re-cooked to and never re-cooked, so a part that carries
+    /// its new cook answers exactly what that part answers, and one that keeps
+    /// the placement's answers the analytic box's instead. The first assertion
+    /// is what makes the comparison mean anything: the control is not an
+    /// analytic part, so the four cannot agree by both sides being the box.
+    #[test]
+    fn a_recooking_to_a_cut_shape_answers_the_new_cook_facts() {
+        let _hold = hold_jolt();
+        let (facts_agree, mass_gap, control_kind) = run_scene(|scene| {
+            let static_prim = |local: u32, shape: crate::ScenePrimShape, at: [f32; 3]| ScenePrim {
+                local,
+                shape,
+                position: at,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let dynamics = || crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            };
+            let cut = hollow_box([1.0, 1.0, 1.0]);
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        static_prim(
+                            7701,
+                            crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                                half: [0.5, 0.5, 0.5]
+                            }),
+                            [64.5, 64.5, 26.0]
+                        ),
+                        static_prim(7703, crate::ScenePrimShape::Profile(cut), [70.5, 64.5, 26.0]),
+                    ]
+                ),
+                2
+            );
+            // What a part placed as this cut shape answers, before any re-cook.
+            let control = scene.prim_body_state(7703).expect("the control's readout");
+            assert_ne!(
+                control.kind,
+                PrimCookKind::Analytic,
+                "the control is not the shape under test, so its facts prove nothing"
+            );
+            // The resize the frame routes: the box becomes the control's profile
+            // at the control's size, and nothing else of the descriptor changes.
+            assert_eq!(
+                scene.recook_prims(&[static_prim(
+                    7701,
+                    crate::ScenePrimShape::Profile(cut),
+                    [64.5, 64.5, 26.0]
+                )]),
+                1
+            );
+            let recooked = scene.prim_body_state(7701).expect("the recooked part's readout");
+            let facts_agree = recooked.kind == control.kind
+                && recooked.hulls == control.hulls
+                && recooked.mass_volume_bits == control.mass_volume_bits
+                && recooked.mass_factor_bits == control.mass_factor_bits;
+            // The toggle re-cooks from the descriptor, so the two parts must now
+            // weigh the same: the cut shape's cells volume times the density.
+            assert!(
+                scene
+                    .set_prim_physical(7701, true, Some(dynamics()))
+                    .expect("the recooked part's toggle")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7703, true, Some(dynamics()))
+                    .expect("the control's toggle")
+                    .applied
+            );
+            let recooked_mass = scene.prim_mass(7701).expect("the recooked part's mass");
+            let control_mass = scene.prim_mass(7703).expect("the control's mass");
+            Ok((facts_agree, recooked_mass - control_mass, control.kind))
+        });
+        assert!(
+            facts_agree,
+            "the re-cooked part's cook facts are not the cut shape's: the control cooked {:?}",
+            control_kind
+        );
+        assert!(
+            mass_gap.abs() < 0.001,
+            "the re-cooked part weighs {} kg off the part placed as the same cut shape",
+            mass_gap
         );
     }
 
