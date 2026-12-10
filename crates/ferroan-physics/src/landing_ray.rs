@@ -1047,4 +1047,87 @@ mod tests {
         );
         assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
     }
+
+    /// The pin runs `BeginRayCastBudget` as the first thing every `Simulate`
+    /// does (`JoltScene.cs` 2794, "per heartbeat, at every PhysicsStepRate"),
+    /// and says a cast charged to a spent budget "is refused until the next
+    /// heartbeat" (`JoltPhysicsBackend.RayCasts.cs` 22). Its own test for the
+    /// reset drives many heartbeats: the flood test asserts the budget was
+    /// spent in at least 30 of 33 (`RayCastAndPushLimitTests.cs` 561,
+    /// 611–613), which only holds if each heartbeat starts the spent time
+    /// again. This is the wiring's end of that behaviour on a driven clock:
+    /// the two casts of `a_refused_arrival_cast_answers_no_hits` spend and
+    /// exhaust the floor budget, a second heartbeat runs the reset, and the
+    /// third cast is admitted like the first — cut short and charged its own
+    /// 500 ticks. The answers alone cannot tell the two worlds apart, because
+    /// the five-argument entry cannot be told a refusal (`JoltScene.cs`
+    /// 2262–2264) and both answer nothing; the counters are the readout, as
+    /// the pin's own test reads them. With the worker's `begin_heartbeat` call
+    /// removed this test is red on three assertions: the refusal count reads 2
+    /// where 1 was refused, the cut-short count reads 1 where 2 were cut
+    /// short, and the cumulative total reads 500 where both heartbeats'
+    /// charges sum to 1000. `casts` (3) and `used_ticks` (500) hold in both
+    /// worlds — a refused cast still counts as made (277–284), and the reset's
+    /// zero plus the third cast's charge is the same 500 the exhausted budget
+    /// already held — so they pin the counting semantics, not this wiring.
+    #[test]
+    fn the_next_heartbeat_admits_what_the_last_refused() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 0.1\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+            .expect("terrain");
+        physics
+            .add_scene_static(
+                crate::AnalyticKind::Box,
+                [4.0, 4.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7342,
+            )
+            .expect("shape");
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let first = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(first.is_empty(), "the cast cut short answers nothing");
+        let second = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(second.is_empty(), "the refused cast answers nothing");
+        // The second heartbeat runs `BeginRayCastBudget` before its own casts
+        // (`JoltScene.cs` 2794), so the spent time starts again and the third
+        // cast is admitted like the first.
+        physics.heartbeat(1.0 / 11.0).expect("second heartbeat");
+        let third = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(
+            third.is_empty(),
+            "the admitted cast is cut short like the first"
+        );
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(stats.simulator.casts, 3, "all three casts were counted");
+        assert_eq!(
+            stats.simulator.refused, 1,
+            "only the middle cast was refused: the reset admitted the third"
+        );
+        assert_eq!(
+            stats.simulator.cut_short, 2,
+            "the first and the third were both cut short"
+        );
+        assert_eq!(
+            stats.simulator.used_ticks, 500,
+            "the spent time started again at the second heartbeat and the \
+             third cast charged its own 500"
+        );
+        assert_eq!(
+            stats.simulator.ticks_total, 1000,
+            "the cumulative total keeps both heartbeats' charges"
+        );
+        assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
+    }
 }
