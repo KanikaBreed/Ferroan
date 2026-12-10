@@ -1,4 +1,14 @@
 // Copyright (c) 2026 Ferroan contributors
+//
+// Quotes the StepClock test clock of
+//   Tests/OpenSim.Region.PhysicsModules.Jolt.Scenarios.Prim.Tests/RayCastAndPushLimitTests.cs
+//   459-469, Copyright (c) 2026 Legion Builds, whose notice is:
+//   "This Source Code Form is subject to the terms of the Mozilla Public
+//    License, v. 2.0. If a copy of the MPL was not distributed with this
+//    file, You can obtain one at https://mozilla.org/MPL/2.0/."
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The quoted clock remains available under MPL-2.0; the rest of this file is
+// Ferroan's own work, under the MIT licence below.
 // SPDX-License-Identifier: MIT
 
 // The two per-heartbeat ray cast budgets and the three entry points that spend
