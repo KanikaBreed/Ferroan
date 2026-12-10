@@ -277,7 +277,7 @@ impl std::error::Error for TranscodeError {}
 /// range strict UTF-8 refuses for a well-formed sequence, and the only invalid
 /// UTF-8 the engine's own string conversions produce — comes back as its unit
 /// instead of its bytes.
-fn sequence_at(text: &[u8], index: usize) -> Result<(usize, Option<u16>), TranscodeError> {
+pub(crate) fn sequence_at(text: &[u8], index: usize) -> Result<(usize, Option<u16>), TranscodeError> {
     let rest = text.get(index..).ok_or(TranscodeError)?;
     let byte = rest[0];
     // The width and the second byte's allowed range per lead-byte class.
@@ -1195,7 +1195,11 @@ fn shape_mismatch(child: &JNode, next: &SetSpecifier<'_>) -> bool {
 /// loses its minus ("-0.000000" reads "0.000000", the pin's `NonZeroDigits`
 /// scan, 133–136); an infinity keeps its sign; NaN and the infinities are the
 /// invariant names.
-fn fixed_six(value: f32) -> String {
+///
+/// `pub(crate)`: the Q348 format strings read the same text for the six-digit
+/// member reads of `iwFormatString` (`GetLSLStringItem`, `LSLList.cs`
+/// 437-464), one port of the pin's `Fixed` serving both rows.
+pub(crate) fn fixed_six(value: f32) -> String {
     let wide = f64::from(value);
     let text = if wide.is_nan() {
         "NaN".to_owned()

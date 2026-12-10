@@ -289,6 +289,7 @@ pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 pub const SCRIPT_JSON_DEPTH: &str = "script.json-depth";
 pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
+pub const SCRIPT_FORMAT_BYTES: &str = "script.format-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";

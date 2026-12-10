@@ -632,6 +632,7 @@ version = "0.1.0"
 dependencies = [
  "ferroan-config",
  "ferroan-diag",
+ "ferroan-format",
  "ferroan-physics",
  "ferroan-protocol",
  "ferroan-testkit",

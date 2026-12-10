@@ -91,6 +91,7 @@
 //! case against it.
 
 mod dotnet_tables;
+mod formatstrings;
 mod net;
 mod omv;
 // The merge of origin/main into this branch met the two `functions` modules:
@@ -101,6 +102,10 @@ mod omv;
 // `crate::functions::` paths keep resolving for the shim's C entry.
 mod strings;
 
+pub use formatstrings::{
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
+};
+pub(crate) use formatstrings::{engine_now_ms, transcode_text};
 pub(crate) use strings::{
     PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
     get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,

@@ -122,6 +122,7 @@ mod slots;
 mod snapshot;
 mod stats;
 mod thread;
+mod throttles;
 mod timers;
 mod tokenize;
 mod write;
@@ -149,7 +150,10 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
-pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use functions::{
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwParseError, LslValue, iw_format_string_with,
+    iw_parse_string2_list, os_format_string,
+};
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
@@ -180,6 +184,7 @@ pub use thread::{
     RezError, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError,
     THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
+pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
