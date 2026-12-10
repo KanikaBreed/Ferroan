@@ -66,22 +66,29 @@
 //! `rsa` crate runs is superlinear in the modulus, so an argument inside that
 //! 1 MiB cap can name a multi-megabit key whose signature takes longer than the
 //! script thread has — and one script thread serves every script in the region,
-//! so the engine's quanta cannot interrupt it either. `RSA_KEY_MAX_BYTES`
-//! refuses a key argument past 8,192 bytes before anything parses it, on
-//! `script.rsa-key-bytes`, and answers the type's zero, which is what the pin's
-//! own catch answers for a PEM it refuses: the pin caps nothing, and a refusal
-//! that stopped the script would answer differently from the one it replaces.
-//! The number is measured, not recalled — a 2,048-bit PKCS#8 PEM is 1,707 bytes
-//! and a 4,096-bit one 3,271, both on .NET 10.0.15 — so the cap admits every
-//! key size in use with room for a wider encoder's line breaks. The row is in
-//! `docs/LIMITS.md` and the measurement in `docs/found/Q344.md`.
+//! so the engine's quanta cannot interrupt it either. Two bounds close it, and
+//! they bound different quantities: `RSA_KEY_MAX_BYTES` refuses a key argument
+//! past 8,192 bytes before anything parses it, on `script.rsa-key-bytes`, which
+//! bounds the parse, and `RSA_KEY_MAX_BITS` refuses a parsed key whose modulus
+//! is past 4,096 bits, on `script.rsa-key-bits`, which bounds the exponentiation
+//! after it. A byte bound alone does not bound the work, because a PEM is
+//! compact relative to the key it names. Measured on .NET 10.0.15, a PKCS#8 PEM
+//! is 1,703, 3,271, 4,831 and 6,391 bytes at 2,048, 4,096, 6,144 and 8,192 bits
+//! and a SubjectPublicKeyInfo PEM is 450, 799, 1,144 and 1,490 for the same four
+//! sizes, so the 8,192-byte cap admits every private key to roughly 10,300 bits
+//! and every public key to roughly 44,000. Both refusals answer the type's zero,
+//! which is what the pin's own catch answers for a PEM it refuses: the pin caps
+//! nothing, and a refusal that stopped the script would answer differently from
+//! the one it replaces. The measurements are in `docs/found/Q344.md` and the two
+//! rows in `docs/LIMITS.md`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ferroan_diag::{Kind, SCRIPT_RSA_KEY_BYTES, refuse};
+use ferroan_diag::{Kind, SCRIPT_RSA_KEY_BITS, SCRIPT_RSA_KEY_BYTES, refuse};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -101,11 +108,61 @@ enum Algorithm {
 /// The names either switch accepts, in the order the two switches list them.
 ///
 /// The pin upper-cases the argument with the culture-sensitive `String.ToUpper`
-/// (20754, 20780) and this compares ASCII case-insensitively. The two agree on
-/// every input: no name either switch accepts contains a letter whose simple
-/// upper-case form is not itself, and no other input matches either way, which
-/// `docs/found/Q344.md` records as a measurement rather than an assumption.
+/// (20754, 20780) and compares the result ordinally to each case label, so an
+/// argument the pin accepts is one whose upper-case form is exactly one of the
+/// five names. This compares ASCII case-insensitively instead, and the two are
+/// not the same test: U+017F LATIN SMALL LETTER LONG S upper-cases to `S`, so
+/// the pin accepts `ſha256` and signs with SHA256 while an ASCII comparison
+/// refuses it.
+///
+/// `docs/found/Q344.md` records the scan that settles the difference. It walks
+/// all 1,112,064 code points under the invariant, en-US and tr-TR cultures —
+/// en-US being the one the oracle and the server set — and finds that no code
+/// point's upper-case form changes length, so nothing expands, and that exactly
+/// fourteen code points upper-case to one character of a name: the thirteen
+/// ASCII ones plus **U+017F**. Taking the preimage of each name character by
+/// character then gives sixty inputs the pin accepts, forty of which ASCII case
+/// folding also accepts and **twenty it does not** — each of the five names with
+/// `ſ` standing for its `S`, in each of the four case variants of the rest.
+///
+/// [`long_s_to_s`] closes that gap, and the scan makes it the whole of it:
+/// mapping U+017F is the only difference between the two tests. The mapping is
+/// done on bytes, which is exact because UTF-8 is self-synchronising — `0xC5`
+/// can only begin a two-byte sequence whose second byte is in `0x80..=0xBF`, so
+/// a `C5 BF` pair in the argument is U+017F and cannot be part of any other
+/// character's encoding.
 fn lookup_algorithm(name: &[u8]) -> Option<Algorithm> {
+    // Only an argument holding a U+017F needs the mapping, so the common path
+    // does not allocate. `windows` on a slice shorter than the window yields an
+    // empty iterator rather than panicking.
+    if name.windows(2).any(|pair| pair == [0xC5, 0xBF]) {
+        let mapped = long_s_to_s(name);
+        return lookup_algorithm_ascii(&mapped);
+    }
+    lookup_algorithm_ascii(name)
+}
+
+/// `name` with every U+017F replaced by `S`, which is what the pin's
+/// `String.ToUpper` does to it and the only non-ASCII upper-casing that reaches
+/// a name. Called by [`lookup_algorithm`] only once it has found a `C5 BF` pair,
+/// so the result is never built for an argument without one.
+fn long_s_to_s(name: &[u8]) -> Vec<u8> {
+    let mut mapped = Vec::with_capacity(name.len());
+    let mut i = 0;
+    while i < name.len() {
+        if name[i..].starts_with(&[0xC5, 0xBF]) {
+            mapped.push(b'S');
+            i += 2;
+        } else {
+            mapped.push(name[i]);
+            i += 1;
+        }
+    }
+    mapped
+}
+
+/// The five comparisons, over an argument already known to hold no U+017F.
+fn lookup_algorithm_ascii(name: &[u8]) -> Option<Algorithm> {
     if name.eq_ignore_ascii_case(b"SHA1") {
         return Some(Algorithm::Sha1);
     }
@@ -249,6 +306,43 @@ fn key_within_bound(pem: &[u8]) -> bool {
     true
 }
 
+/// The largest modulus this port exponentiates, in bits.
+///
+/// The byte bound above bounds the argument's text; this bounds the parsed key,
+/// and the two are not the same quantity because a PEM is compact relative to
+/// the key it names. Measured on .NET 10.0.15: a PKCS#8 PEM is 1,703, 3,271,
+/// 4,831 and 6,391 bytes at 2,048, 4,096, 6,144 and 8,192 bits, and a
+/// SubjectPublicKeyInfo PEM is 450, 799, 1,144 and 1,490 for the same four, so
+/// the 8,192-byte cap admits a private key to roughly 10,300 modulus bits and a
+/// public one to roughly 44,000. The exponentiation is superlinear in the
+/// modulus, one script thread serves every script in the region and the engine's
+/// quanta cannot interrupt a native call, so the byte cap alone does not bound
+/// the work a key argument can buy. 4,096 bits admits both key sizes .NET
+/// documents and the one the pin's own framework creates at an explicit size
+/// (`OpenSim.Framework/Util.cs` 1507, `RSA.Create(2048)`), and it is trippable
+/// from inside the byte cap, which is what makes it testable at all. The rows
+/// are in `docs/LIMITS.md` and the measurements in `docs/found/Q344.md`.
+const RSA_KEY_MAX_BITS: usize = 4096;
+
+/// False when `key`'s modulus is past [`RSA_KEY_MAX_BITS`], reporting the bound
+/// hit with the modulus's own bit length as the observed value. Checked after
+/// the parse and before the exponentiation: the parse is linear in the argument,
+/// which [`key_within_bound`] already bounded, and what follows it is not.
+fn key_bits_within_bound(key: &impl PublicKeyParts) -> bool {
+    let bits = key.n().bits();
+    if bits > RSA_KEY_MAX_BITS {
+        refuse(
+            SCRIPT_RSA_KEY_BITS,
+            Kind::Hard,
+            RSA_KEY_MAX_BITS as u64,
+            bits as u64,
+            "script.rsa",
+        );
+        return false;
+    }
+    true
+}
+
 /// `llSignRSA` (LSLSystemAPI.cs 20749-20773): the base64 of the PKCS#1 v1.5
 /// signature over `data` with the key the PEM names, or the empty string for
 /// every answer the pin's catch gives. `data` is the argument's UTF-8 bytes,
@@ -264,6 +358,9 @@ pub fn sign_rsa(data: &[u8], private_key_pem: &[u8], algorithm: &[u8]) -> Vec<u8
     let Some(key) = import_private(private_key_pem) else {
         return Vec::new();
     };
+    if !key_bits_within_bound(&key) {
+        return Vec::new();
+    }
     let Some(hashed) = digest_of(data, alg) else {
         return Vec::new();
     };
@@ -300,6 +397,9 @@ pub fn verify_rsa(data: &[u8], signature: &[u8], public_key_pem: &[u8], algorith
     let Some(key) = import_public(public_key_pem) else {
         return 0;
     };
+    if !key_bits_within_bound(&key) {
+        return 0;
+    }
     match key.verify(padding, &hashed, &decoded) {
         Ok(()) => 1,
         Err(_) => 0,
@@ -309,6 +409,89 @@ pub fn verify_rsa(data: &[u8], signature: &[u8], public_key_pem: &[u8], algorith
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The throwaway 6,144-bit key `a_key_past_the_bit_bound_is_refused_and_reported`
+    /// trips, verbatim as .NET 10.0.15 exported it. Generated for this row with
+    /// `RSA.Create(6144)` and `ExportPkcs8PrivateKeyPem`, measured there at 4,831
+    /// bytes over a 768-byte modulus, and disclosed in `docs/found/Q344.md` beside
+    /// the recording's own 2,048-bit pair.
+    const WIDE_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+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
+EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
+-----END PRIVATE KEY-----
+"#;
 
     /// The bound refuses a key past `RSA_KEY_MAX_BYTES`, and the refusal is
     /// visible: `ferroan_diag::metrics` counts every hit by id, so the test
@@ -352,11 +535,61 @@ mod tests {
         assert_eq!(hits(&after), hits(&ferroan_diag::metrics()));
     }
 
+    /// A key past [`RSA_KEY_MAX_BITS`] and inside [`RSA_KEY_MAX_BYTES`], so the
+    /// bit bound and not the byte bound is what refuses it, and the refusal is
+    /// reported: the counter for `script.rsa-key-bits` appears and both answers
+    /// are the type's zero.
+    ///
+    /// The byte-cap assertion is what makes this non-vacuous about *which* bound
+    /// fired. Without it a key past both caps would let the byte bound answer for
+    /// the bit bound, and the answers would be the zero either way; with it the
+    /// fixture is known to be 4,831 bytes against an 8,192-byte cap, so the only
+    /// bound that can have refused is the bit one, and the counter is the only
+    /// evidence that it did.
+    ///
+    /// The control - that a key inside both caps is not refused - is not here but
+    /// in the replay: `tests/rsa_colour.rs` signs and verifies with the
+    /// recording's own 2,048-bit key and compares every said line, so a bound
+    /// that refused every key would empty the thirty-one RSA cases and fail.
+    #[test]
+    fn a_key_past_the_bit_bound_is_refused_and_reported() {
+        let pem = WIDE_KEY_PEM.as_bytes();
+        assert!(
+            pem.len() <= RSA_KEY_MAX_BYTES,
+            "the byte cap would fire first, so this would not test the bit bound"
+        );
+        let before = ferroan_diag::metrics();
+        assert!(
+            !before.contains("script.rsa-key-bits"),
+            "the counter is process-global and another test raised it"
+        );
+        assert!(sign_rsa(b"data", pem, b"SHA256").is_empty());
+        assert_eq!(verify_rsa(b"data", b"", pem, b"SHA256"), 0);
+        let after = ferroan_diag::metrics();
+        assert!(
+            after.contains("limit=\"script.rsa-key-bits\""),
+            "the bit bound reported nothing: {after}"
+        );
+        // The parse happened and the modulus is the width it is measured to be.
+        // A PEM that failed to import would answer the zero without ever reaching
+        // the bound, so this pair pins the fixture rather than the comparison.
+        let imported = import_private(pem);
+        assert!(imported.is_some(), "the fixture PEM does not import");
+        if let Some(key) = imported {
+            assert_eq!(
+                key.n().bits(),
+                6144,
+                "the fixture is not the 6,144-bit key the measurement says"
+            );
+        }
+    }
+
     // The byte-exact comparison against the pin is the recording replay in
     // `crates/ferroan-scripting/tests/rsa_colour.rs`, which needs the engine
-    // and the fixture PEM the recording names. These are the unit facts that
-    // need neither: every one of them is a path the pin answers without a key,
-    // and each would go red on a wrong implementation.
+    // and the fixture PEM the recording names. The one unit fact above needs a
+    // key, and the bit bound cannot be tested without one; every one of the
+    // tests below is a path the pin answers without a key, and each would go
+    // red on a wrong implementation.
 
     /// A PEM the runtime cannot read imports nowhere, whatever its bytes: the
     /// four labels are tried and all four refuse.
@@ -387,7 +620,9 @@ mod tests {
     }
 
     /// The switch is case-insensitive on the ASCII name and nothing else
-    /// matches, which is what the pin's `ToUpper` plus `default` arm does.
+    /// matches, which is what the pin's `ToUpper` plus `default` arm does. The
+    /// one non-ASCII input the pin does take is U+017F, and
+    /// [`the_long_s_form_of_every_name_is_accepted`] below covers it.
     #[test]
     fn the_switch_takes_case_and_nothing_else() {
         for spelling in [b"SHA256".as_slice(), b"sha256", b"Sha256", b"sHa256"] {
@@ -413,6 +648,115 @@ mod tests {
         // An algorithm the sign switch does not name answers `""` before the
         // key is read, so a valid key changes nothing here.
         assert!(sign_rsa(b"data", b"not a pem", b"MD5").is_empty());
+    }
+
+    /// U+017F LATIN SMALL LETTER LONG S in UTF-8. Written as bytes rather than
+    /// as a character so nothing depends on a non-ASCII literal surviving a
+    /// copy, and the probe that measured the mapping keeps its source pure
+    /// ASCII for the same reason.
+    const LONG_S: &[u8] = &[0xC5, 0xBF];
+
+    /// The five names as the two switches spell them. Each begins with the one
+    /// letter the scan found U+017F can stand for, and each has exactly two
+    /// letters after it, which is why there are four case variants per name.
+    const NAMES: [&[u8]; 5] = [b"SHA1", b"SHA224", b"SHA256", b"SHA384", b"SHA512"];
+
+    /// The algorithm each name in [`NAMES`] is, in the same order.
+    const NAMES_ALGORITHMS: [Algorithm; 5] = [
+        Algorithm::Sha1,
+        Algorithm::Sha224,
+        Algorithm::Sha256,
+        Algorithm::Sha384,
+        Algorithm::Sha512,
+    ];
+
+    /// The twenty inputs the pin accepts and an ASCII comparison refuses, which
+    /// is the whole of the difference between the two tests: each name with
+    /// U+017F standing for its `S`, in each of the four case variants of the two
+    /// letters after it. The scan is in `docs/found/Q344.md`, and it measured
+    /// that no other code point reaches a name, so there is no twenty-first.
+    ///
+    /// Every assertion here goes red if the mapping in [`lookup_algorithm`] is
+    /// removed, because all twenty then answer `None`. It also goes red if the
+    /// mapping over-reaches, which [`the_long_s_mapping_takes_nothing_else`]
+    /// covers from the other side.
+    #[test]
+    fn the_long_s_form_of_every_name_is_accepted() {
+        let mut accepted = 0;
+        for (name, expected) in NAMES.iter().zip(NAMES_ALGORITHMS.iter()) {
+            for first in *b"Hh" {
+                for second in *b"Aa" {
+                    let mut input = Vec::with_capacity(name.len());
+                    input.extend_from_slice(LONG_S);
+                    input.push(first);
+                    input.push(second);
+                    input.extend_from_slice(&name[3..]);
+                    let context = format!("{input:?} should upper-case to {name:?}");
+                    assert_eq!(lookup_algorithm(&input), Some(*expected), "{context}");
+                    // Both switches go through the one comparison, so both must
+                    // take it. The sign switch does not name SHA224, which makes
+                    // that the only one of the twenty it refuses.
+                    assert_eq!(verify_algorithm(&input), Some(*expected), "{context}");
+                    assert_eq!(
+                        sign_algorithm(&input),
+                        if *expected == Algorithm::Sha224 {
+                            None
+                        } else {
+                            Some(*expected)
+                        },
+                        "{context}"
+                    );
+                    accepted += 1;
+                }
+            }
+        }
+        assert_eq!(accepted, 20, "the scan measured twenty divergent inputs");
+    }
+
+    /// The mapping takes U+017F and nothing else. Every input here is one the
+    /// scan's whole-string stage measured as refused by both tests: U+017F where
+    /// the name has no `S`, a stray lead byte that is not U+017F, the
+    /// look-alikes (sharp s, the st ligature, both fullwidth letters, the kelvin
+    /// sign), and the plain refusals. A byte-level mapping is only safe because
+    /// no other code point's UTF-8 encoding contains a `C5 BF` pair, which the
+    /// scan's stage 1 establishes over all 1,112,064 code points; the stray-byte
+    /// cases below are what that would look like if it did not hold.
+    #[test]
+    fn the_long_s_mapping_takes_nothing_else() {
+        let refused: &[&[u8]] = &[
+            // U+017F alone, after a name, and at both ends of one.
+            b"\xC5\xBF",
+            b"SHA1\xC5\xBF",
+            b"\xC5\xBFsha256\xC5\xBF",
+            // A stray lead byte with no continuation is not U+017F, and a
+            // truncated tail must not be mapped either.
+            b"\xC5HA256",
+            b"SHA256\xC5",
+            b"SHA256\xC5\xBF\xBF",
+            // The look-alikes: none upper-cases into a name.
+            "\u{00DF}ha256".as_bytes(),
+            "\u{FB06}ha256".as_bytes(),
+            "\u{FF33}HA256".as_bytes(),
+            "\u{FF53}ha256".as_bytes(),
+            "\u{212A}SHA256".as_bytes(),
+            "\u{00DF}".as_bytes(),
+            // The plain refusals, restated so this test stands on its own.
+            b"SHA255",
+            b"SHA-256",
+            b"SHA 256",
+            b"SHA256 ",
+            b" SHA256",
+            b"SHA2562",
+            b"SHA25",
+            b"",
+            b"z",
+            b"MD5",
+        ];
+        for input in refused {
+            assert_eq!(lookup_algorithm(input), None, "{input:?}");
+            assert_eq!(sign_algorithm(input), None, "{input:?}");
+            assert_eq!(verify_algorithm(input), None, "{input:?}");
+        }
     }
 
     /// The base64 decoder skips the four characters the pin's skips and refuses

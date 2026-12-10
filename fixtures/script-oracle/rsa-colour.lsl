@@ -114,6 +114,8 @@ default
         llSay(0, "colorconvert_1_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 1, 2))));
         llSay(0, "colorconvert_2_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 2, 1))));
         llSay(0, "colorconvert_0_0 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 0, 0))));
+        llSay(0, "colorconvert_1_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 1, 1))));
+        llSay(0, "colorconvert_2_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 2, 2))));
         llSay(0, "colorconvert_3_3 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 3, 3))));
         llSay(0, "colorconvert_5_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 5, 1))));
         llSay(0, "colorconvert_neg1_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, -1, 2))));
