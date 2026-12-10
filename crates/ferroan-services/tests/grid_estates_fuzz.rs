@@ -1264,6 +1264,54 @@ async fn the_estate_http_survives_fuzzed_requests() {
         "the stored estate is not listed: {text}"
     );
 
+    // A body carrying bytes that are not UTF-8. The pin reads one through a
+    // `StreamReader` (`EstateDataRobustConnector.cs` 281-282), whose default
+    // decoder replaces the bytes it cannot decode, and this handler lossy
+    // decodes the same way, so the estate stores the replacement text and a
+    // read-back shows it. A refusal, a drop at the bad byte or a different
+    // replacement character would not. The expected text is measured against
+    // the runtime the pin runs on, not derived from this crate: a lone `0xFF`
+    // reads back as one U+FFFD, and `C3 28 FF 80` reads back as U+FFFD, `(`,
+    // U+FFFD, U+FFFD (docs/found/Q578.md records both).
+    let broken: &[u8] = b"Fuzz\xc3(\xff\x80Estate";
+    // The guard on the fixture itself. A `str::from_utf8` call here would warn
+    // `invalid_from_utf8` — rustc already proves the literal is not valid UTF-8
+    // — and `-D warnings` turns that into a failure, so the bytes are checked
+    // directly: 0xC3 0x28 is a truncated two-byte sequence, and neither 0xFF
+    // nor a bare 0x80 can appear in one.
+    assert!(
+        broken.contains(&0xc3) && broken.contains(&0xff) && broken.contains(&0x80),
+        "the fixture lost the bytes that are not UTF-8"
+    );
+    let replaced = "Fuzz\u{FFFD}(\u{FFFD}\u{FFFD}Estate";
+    let mut body = format!("OP=STORE&EstateID={}&EstateName=", es.estate_id).into_bytes();
+    body.extend_from_slice(broken);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/estates/estate")
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(
+        check_estate_response(&router, request).await,
+        StatusCode::OK,
+        "a body carrying bytes that are not UTF-8 was refused"
+    );
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/estates/estate?eid={}", es.estate_id))
+        .body(Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let read_back = to_bytes(response.into_body(), MAX_REPLY_BYTES)
+        .await
+        .unwrap();
+    let read_text = String::from_utf8_lossy(&read_back);
+    assert!(
+        read_text.contains(replaced),
+        "the stored name is not the replacement text: {read_text}"
+    );
+
     // The settings-text bound on the read side, directed: every write the fuzz
     // makes is bounded, so a cell past the cap can only come from behind the
     // service's back, which is what the read's measure query is for.
