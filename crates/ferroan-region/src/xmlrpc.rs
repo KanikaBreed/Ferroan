@@ -143,14 +143,14 @@ pub const REMOVE_COMPLETED_WARNING: &str = "[XML RPC MODULE]: UNABLE TO REMOVE C
 ///
 /// This cap has no reclaim, and unlike [`PENDING_CAP`] that is deliberate. A
 /// deleted script's channel stays open, because `DeleteChannels` (249-270) is
-/// the pin's own defect and `delete_channels` matches it (TB276), so 4,096 of
+/// the pin's own defect and `delete_channels` matches it (TB291), so 4,096 of
 /// them make the refusal permanent. What separates the two is that nothing
 /// here identifies the dead entry: a pending one is a request this module's
 /// own handler has already answered, an outbound one is a reply the pin
 /// reclaims through `CancelSRDRequests` (439-452) on a call the engine makes,
 /// and a channel is a registration an outside post still reaches. Dropping one
 /// would answer a peer posting to it `-1 Invalid channel` where the pin queues
-/// a request that waits the full timeout, which is a TB276 behaviour change
+/// a request that waits the full timeout, which is a TB291 behaviour change
 /// and needs a decision of its own. Nothing calls `open_channel` until
 /// P4.G5.1 lands, so the state is unreachable today. Recorded in
 /// [docs/found/Q568.md](../../../docs/found/Q568.md).
@@ -162,7 +162,7 @@ pub const CHANNEL_CAP: usize = 4_096;
 /// script side takes leaves `m_rpcPending` and only a reply matched by message
 /// id removes it, so a request whose script never answers — the row's own
 /// `Script timeout` outcome — stays in `m_rpcPendingResponses`, as does one a
-/// channel-matched reply leaves behind (TB277). Each retained entry holds up to
+/// channel-matched reply leaves behind (TB292). Each retained entry holds up to
 /// [`VALUE_BYTE_CAP`] bytes of text an outside post supplied, so this is a bound
 /// on externally driven memory rather than a tuning knob, and bounding the queue
 /// alone would leave the leak unbounded.
@@ -175,7 +175,7 @@ pub const CHANNEL_CAP: usize = 4_096;
 /// pass the cap would be permanent, because a post arriving while no script
 /// engine pumps is itself a retained entry and every one of the 4,096 would
 /// eventually be a timeout. The entries a channel-matched reply leaves behind
-/// are not reclaimed: TB277's second path is bounded rather than closed, and a
+/// are not reclaimed: TB292's second path is bounded rather than closed, and a
 /// reply already given to a script is not dead weight in the way a faulted
 /// request is.
 pub const PENDING_CAP: usize = 4_096;
@@ -1045,7 +1045,7 @@ struct State {
 /// `-1 Script timeout` fault and the pin nulls its own reference there (505), so
 /// nothing is owed on the entry. Every other retained entry stays — a request a
 /// pump has taken and a script may still answer, and one a channel-matched reply
-/// left behind (TB277) — so this reclaims the dead half of the leak and leaves
+/// left behind (TB292) — so this reclaims the dead half of the leak and leaves
 /// the bound to refuse the rest.
 ///
 /// `retain` keeps the relative order of everything it does not drop, which is
@@ -1341,7 +1341,7 @@ impl XmlRpcModule {
             let mut state = self.state();
             // Both dictionaries are counted, because a request the script side
             // has taken is retained until a reply matched by message id removes
-            // it and nothing else does (TB277). `has_requests` answers for
+            // it and nothing else does (TB292). `has_requests` answers for
             // `m_rpcPending` alone, as the pin's does, so it can be false while
             // this refuses; the refusal is what reports it.
             let retained = state.pending.len() + state.responses.len();
@@ -1406,7 +1406,7 @@ impl XmlRpcModule {
             }));
         }
         // 502-507: the pin answers the fault, nulls its own reference and leaves
-        // the entry in `m_rpcPending`, which is the first of TB277's two paths.
+        // the entry in `m_rpcPending`, which is the first of TB292's two paths.
         // Ferroan
         // does the same and marks the entry, because the caller now has its fault
         // and no handler is waiting on it; [`evict_given_up`] is what reclaims a

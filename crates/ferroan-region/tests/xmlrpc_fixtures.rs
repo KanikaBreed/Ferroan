@@ -1123,7 +1123,7 @@ fn a_request_the_script_already_took_is_awaiting_rather_than_moved() {
         RemoveOutcome::Unknown,
         "an id the module never saw is the one branch that logs"
     );
-    // The entry is still retained, which is the leak TB277 records: nothing
+    // The entry is still retained, which is the leak TB292 records: nothing
     // removed it here, and only a reply matched by message id would have.
     assert!(
         !module.has_requests(),
@@ -1251,7 +1251,7 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
 /// Nothing drains `m_rpcPendingResponses` except a reply matched by message id,
 /// so a reply whose message id is zero retains the entry it answered: the removal
 /// at 302 is `Remove(message_key)` and in that branch `message_key` is
-/// `UUID.Zero` (TB277's second path). The pin retains it without a cap; Ferroan
+/// `UUID.Zero` (TB292's second path). The pin retains it without a cap; Ferroan
 /// counts both dictionaries and refuses a new post past `PENDING_CAP`.
 ///
 /// These are the entries the cap must keep refusing on. Each is answered before
@@ -1340,7 +1340,7 @@ fn the_retained_requests_are_bounded() {
 /// are reclaimed instead, each reported as a `drop` on the same limit id, and the
 /// post that found the cap full is accepted. Both dictionaries are covered, in two
 /// phases: the queue, which is the state until P4.G5.1 lands, and
-/// `m_rpcPendingResponses`, which nothing drains at all (TB277).
+/// `m_rpcPendingResponses`, which nothing drains at all (TB292).
 #[test]
 fn the_cap_reclaims_the_entries_whose_handler_has_given_up() {
     let _pending = pending_tests();
@@ -1411,7 +1411,7 @@ fn the_cap_reclaims_the_entries_whose_handler_has_given_up() {
     assert_eq!(refuse_hits(id), refused, "and refuses nothing");
 
     // Phase two reaches the same cap through `m_rpcPendingResponses` alone, the
-    // half nothing drains at all (TB277): a pump takes each request out of the
+    // half nothing drains at all (TB292): a pump takes each request out of the
     // queue and its handler faults, so the entry is retained in the second
     // dictionary. A fresh module, so the accounting is the phase one one.
     let module = module_at(9107);
@@ -1869,7 +1869,7 @@ fn the_channel_map_is_bounded() {
 
     // Closing a channel frees its slot, so the next open is not refused.
     // `CloseXMLRPCChannel` (201-210) removes by channel id; the pin's
-    // `DeleteChannels` does not, which is TB276.
+    // `DeleteChannels` does not, which is TB291.
     module.close_channel(first);
     let opened = module
         .open_channel(11, item_of(CHANNEL_CAP as u32 + 1), Uuid::nil())
