@@ -181,6 +181,7 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod http_oracle;
+mod inventory_pg;
 mod inventory_probe;
 mod jolt;
 mod licence;
@@ -573,6 +574,7 @@ fn main() -> ExitCode {
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
