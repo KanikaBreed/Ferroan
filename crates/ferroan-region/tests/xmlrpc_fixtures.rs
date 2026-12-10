@@ -755,6 +755,57 @@ fn a_padded_i4_is_trimmed_with_the_pins_whitespace_set_and_no_wider() {
 }
 
 #[test]
+fn an_unknown_channel_faults_before_the_module_reads_the_two_members() {
+    // `XMLRPCModule.cs` 468 is `if (m_openChannels.TryGetValue(channel, out
+    // rpcChanInfo))` and both member reads are inside it: 470
+    // `Convert.ToInt32(requestData["IntValue"])` and 471
+    // `(string) requestData["StringValue"]`. The `-1 Invalid channel` fault is the
+    // `else` at 510. A post that is therefore both unknown-channel and malformed
+    // faults rather than throwing. No recorded case posts the combination:
+    // `outcome-unknown-channel` carries a readable `IntValue` (`fault=-1 Invalid
+    // channel threw=none bytes=288`) and `outcome-malformed-int-value-not-a-number`
+    // carries a known channel (`threw=FormatException bytes=0`), so this order is
+    // this row's reading of the pin's source rather than a recording, and
+    // `docs/found/Q568.md` says so.
+    let unlisted = "00000000-0000-4000-8000-0000000000ee";
+    let numeric_string_value = format!(
+        "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
+         <params><param><value><struct>\
+         <member><name>Channel</name><value><string>{unlisted}</string></value></member>\
+         <member><name>IntValue</name><value><string>5</string></value></member>\
+         <member><name>StringValue</name><value><i4>5</i4></value></member>\
+         </struct></value></param></params></methodCall>"
+    );
+    for (label, body) in [
+        ("an unreadable IntValue", call_body(unlisted, "string", "abc", "ping")),
+        ("a numeric StringValue", numeric_string_value),
+    ] {
+        let module = module_at(9100);
+        module
+            .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+            .unwrap();
+        let call = parse_call(body.as_bytes()).unwrap();
+        let mut polls = Polls::default();
+        assert_eq!(
+            module.handle_request(&call, &mut polls.run()).unwrap(),
+            XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+                code: FAULT_CODE,
+                text: FAULT_INVALID_CHANNEL,
+            }),
+            "{label} on an unlisted channel faults Invalid channel, because 468 gates 470 and 471"
+        );
+        assert!(
+            !module.has_requests(),
+            "{label}: an unknown channel queues nothing"
+        );
+        assert!(
+            polls.0.is_empty(),
+            "{label}: the fault is answered before the wait loop, so it never polls"
+        );
+    }
+}
+
+#[test]
 fn a_reply_that_matches_nothing_warns_and_changes_nothing() {
     let module = module_at(9100);
     module

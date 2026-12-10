@@ -1151,6 +1151,12 @@ impl XmlRpcModule {
             .iter()
             .find(|info| info.channel == channel)
             .copied();
+        // `m_openChannels.TryGetValue` (468) gates both member reads, so the
+        // `-1 Invalid channel` fault at 510 is the `else` branch and neither 470's
+        // `Convert.ToInt32(requestData["IntValue"])` nor 471's
+        // `(string) requestData["StringValue"]` is reached on an unknown channel: a
+        // post that is both unknown-channel and malformed answers the fault and
+        // never throws. The wait loop at 485 is after both.
         let Some(info) = info else {
             return Ok(XmlRpcOutcome::Reply(XmlRpcReply::Fault {
                 code: FAULT_CODE,
