@@ -5074,7 +5074,17 @@ impl Scene {
                     "appearance-saves",
                 );
             }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                // No save worker holds the receiver: the region has no avatar
+                // service URI. That is not the queue bound and no queue depth
+                // was measured, so the job is dropped with its own line
+                // instead of borrowing `region.appearance-saves` and an
+                // invented observed value, as `region.take-jobs` does for the
+                // copy queue.
+                tracing::error!(
+                    "ferroan-scene: the appearance-save queue is closed; the pending row write was dropped without a save worker"
+                );
+            }
         }
     }
 
@@ -16682,13 +16692,14 @@ mod tests {
         assert!(save_rx.try_recv().is_err(), "a child queues no save");
     }
 
-    /// A closed queue drops the job silently: the region with no avatar service
-    /// URI takes the save receiver at startup, so `queue_save` meets the
-    /// `Closed` arm and reports nothing — as `region.take-jobs` does, and as
-    /// the `region.appearance-saves` LIMITS row names. A regression to the
+    /// A closed queue drops the job with its own log line and no limit refusal:
+    /// the region with no avatar service URI takes the save receiver at
+    /// startup, so `queue_save` meets the `Closed` arm, which logs the drop the
+    /// way `region.take-jobs`'s closed arm logs its own and borrows no limit id
+    /// — as the `region.appearance-saves` LIMITS row names. A regression to the
     /// full-queue refusal would report refusals for writes nothing performs.
     #[test]
-    fn a_closed_queue_drops_the_job_silently() {
+    fn a_closed_queue_drops_the_job_with_its_own_line() {
         let _limits = crate::parcels::limits_lock();
         let mut scene = bare_scene();
         let (save_tx, save_rx) = appearance_channel();
@@ -16706,7 +16717,7 @@ mod tests {
         assert_eq!(
             crate::parcels::limit_hits("region.appearance-saves", "refuse"),
             before,
-            "a closed queue reports nothing"
+            "a closed queue drops the job without borrowing the limit row"
         );
     }
     /// The seeded two-part linksets of the riderless crossing capture
