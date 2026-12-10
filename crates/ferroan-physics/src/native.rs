@@ -4855,7 +4855,12 @@ impl RegionScene {
     /// listener fires synchronously from `BodyManager::ActivateBodies` and
     /// `DeactivateBodies`, and `StepCore` folds the queue only after the
     /// update), so the two counts agree.
-    #[cfg(test)]
+    ///
+    /// Gated with D150's platform, as its only caller is: the readback feeds
+    /// the `fast-body` recording's per-beat active-count compare, which exists
+    /// on linux-x64 alone, so the readout is gated with it rather than left
+    /// unused — and unbound — on the hosts that cannot compare the count.
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn active_body_count(&self) -> u32 {
         let _guard = system_lock();
         // SAFETY:
@@ -10698,29 +10703,47 @@ mod tests {
         }
     }
 
-    /// One recorded beat of the `fast-body` fixture: the beat's own counters
-    /// (`n` the reports kept, `q` the ball's motion quality as Jolt holds it
-    /// after the step, `a` the backend's active body count, `c` the sensor
-    /// crossings the sweep has raised so far), the ball's post-step state,
-    /// and the reports the beat pushed, in ring order.
+    /// One recorded beat of the `fast-body` fixture: the beat's motion quality
+    /// `q` as Jolt holds it after the step and the flags byte, which every host
+    /// compares, plus the bits D150 pins to linux-x64 — `a` the backend's
+    /// active body count, `c` the sensor crossings the sweep has raised so far,
+    /// the ball's post-step state, and the reports the beat pushed in ring
+    /// order.
+    ///
+    /// The solver's contact law carries the platform logarithm past the first
+    /// touch, so the pinned bits are not evidence on any other host. They are
+    /// gated with the linux-x64 block of `fast_body_matches_the_recording`
+    /// that reads them, rather than parsed everywhere and left dead on the
+    /// hosts that cannot compare them; [`parse_fast_body_beats`] still checks
+    /// the whole beat line's grammar and every value's radix on every host.
     #[derive(Debug)]
     struct FastBodyBeat {
         quality: i32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         active: u32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         crossings: u64,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         pos: [u32; 3],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         rot: [u32; 4],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         vel: [u32; 3],
         flags: u8,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         reports: Vec<RecordedReport>,
     }
 
     /// The beat [`parse_fast_body_beats`] is reading: the state lines arrive
-    /// between the beat header and its reports.
+    /// between the beat header and its reports. The two counters D150 pins to
+    /// linux-x64 are gated with [`FastBodyBeat`]'s, for the same reason; the
+    /// header's own words are consumed and parsed on every host.
     struct FastBodyCur {
         kept: usize,
         quality: i32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         active: u32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         crossings: u64,
         pos: Option<[u32; 3]>,
         rot: Option<[u32; 4]>,
@@ -10772,10 +10795,18 @@ mod tests {
                     .parse()
                     .unwrap_or_else(|_| panic!("{case}: c value"));
                 assert!(words.next().is_none(), "{case}: beat line trailing");
+                // Off-host the two D150-pinned counters are parsed and
+                // dropped: the header's grammar and the values' radix stay
+                // checked on every host, and binding them into the beat would
+                // leave a field no compare there reads.
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                let _ = (active, crossings);
                 curs.push(FastBodyCur {
                     kept,
                     quality,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     active,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     crossings,
                     pos: None,
                     rot: None,
@@ -10866,12 +10897,18 @@ mod tests {
                 );
                 FastBodyBeat {
                     quality: cur.quality,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     active: cur.active,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     crossings: cur.crossings,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     pos: cur.pos.unwrap(),
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     rot: cur.rot.unwrap(),
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     vel: cur.vel.unwrap(),
                     flags: cur.flags.unwrap(),
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     reports: cur.reports,
                 }
             })
@@ -10898,10 +10935,13 @@ mod tests {
 
     /// One beat the Rust scene gathered: the counters the recording reads
     /// after the step, whether the beat set the ball's speed, the ball's
-    /// post-step state and the reports the drain held.
+    /// post-step state and the reports the drain held. The active body count
+    /// is D150-pinned like [`FastBodyBeat`]'s, and gated with it for the same
+    /// reason: the linux-x64 block is its only reader.
     #[derive(Debug)]
     struct FastBodyGather {
         quality: Option<i32>,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         active: u32,
         crossings: u64,
         shot: bool,
@@ -11178,6 +11218,7 @@ mod tests {
                     };
                     out.push(FastBodyGather {
                         quality: scene.more_quality(ball),
+                        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                         active: scene.active_body_count(),
                         crossings: scene.sensor_crossings(),
                         shot,
