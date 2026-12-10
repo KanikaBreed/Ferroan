@@ -91,11 +91,7 @@ fn scene_marker(
         line: 1,
         id,
         name: name.to_string(),
-        kind: MarkerKind::Scene {
-            mark,
-            args,
-            result,
-        },
+        kind: MarkerKind::Scene { mark, args, result },
         lsl: lsl.to_string(),
         cfn: cfn.to_string(),
         tables: vec!["ll".to_string()],
@@ -295,18 +291,18 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",          // no arguments
-        "s",         // one text
-        "k",         // one key
-        "sk",        // text and key share the text budget
-        "ssss",      // four texts
-        "skks",      // four text and key between them
-        "iiii",      // four integers
-        "ff",        // two floats
-        "vv",        // two vectors
-        "rr",        // two rotations
-        "ll",        // two lists
-        "ffvvrrll",  // two of each of the rest
+        "",         // no arguments
+        "s",        // one text
+        "k",        // one key
+        "sk",       // text and key share the text budget
+        "ssss",     // four texts
+        "skks",     // four text and key between them
+        "iiii",     // four integers
+        "ff",       // two floats
+        "vv",       // two vectors
+        "rr",       // two rotations
+        "ll",       // two lists
+        "ffvvrrll", // two of each of the rest
     ];
     for args in at_bounds {
         let line = format!(

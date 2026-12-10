@@ -33,6 +33,10 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::scene::{
+    EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
+    SceneExpect, SceneOwner, SceneValue,
+};
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
@@ -42,10 +46,6 @@ use ferroan_diag::{
     SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
     SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
     drop_bound, hit, refuse,
-};
-use crate::scene::{
-    EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
-    SceneExpect, SceneOwner, SceneValue,
 };
 
 /// Bytes one chunk may contain.
@@ -3348,6 +3348,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
 /// the decode, the bridge call and the kind admission. `counts` is the
 /// marker's (text, integer, float, vector, rotation, list) argument counts,
 /// and `expect` the kind its `result` names.
+#[allow(clippy::too_many_arguments)]
 fn scene_arm(
     args: &FerroanSceneArgs,
     owner: SceneOwner,
@@ -3416,11 +3417,7 @@ fn decode_scene_args(args: &FerroanSceneArgs) -> Result<SceneArgs, String> {
         let len = *args.text_len.get(i).ok_or_else(malformed)?;
         texts.push(scene_text_bytes(ptr, len)?);
     }
-    let ints = args
-        .ints
-        .get(..int_count)
-        .ok_or_else(malformed)?
-        .to_vec();
+    let ints = args.ints.get(..int_count).ok_or_else(malformed)?.to_vec();
     let floats = args
         .floats
         .get(..float_count)
@@ -3742,7 +3739,11 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
     unsafe {
         let slot = &mut *result;
         if !slot.text_ptr.is_null() {
-            drop(Vec::from_raw_parts(slot.text_ptr, slot.text_len, slot.text_cap));
+            drop(Vec::from_raw_parts(
+                slot.text_ptr,
+                slot.text_len,
+                slot.text_cap,
+            ));
             slot.text_ptr = ptr::null_mut();
             slot.text_len = 0;
             slot.text_cap = 0;
@@ -6798,10 +6799,7 @@ seen = 1
                     let nested = &*list.elements.add(2);
                     assert_eq!(nested.kind, SCENE_KIND_LIST);
                     assert_eq!(nested.child_count, 2);
-                    assert_eq!(
-                        (*list.elements.add(3)).kind,
-                        SCENE_KIND_FLOATINGPOINT
-                    );
+                    assert_eq!((*list.elements.add(3)).kind, SCENE_KIND_FLOATINGPOINT);
                     assert_eq!((*list.elements.add(4)).kind, SCENE_KIND_NULL);
                 }
                 ferroan_scene_free_result(&mut result);
@@ -6847,6 +6845,11 @@ seen = 1
         );
         assert_eq!(got, SCENE_INTERNAL);
         assert_eq!(scene_blocks_in_flight(), baseline);
+        // SAFETY: `err` is this test's own 512-byte buffer, and
+        // `encode_scene_result` wrote the refusal's NUL-terminated text
+        // within its capacity above, so the pointer names valid bytes of
+        // the buffer for the whole read; the test thread owns the buffer
+        // and nothing else reaches it.
         let text = unsafe {
             std::ffi::CStr::from_ptr(err.as_ptr())
                 .to_str()

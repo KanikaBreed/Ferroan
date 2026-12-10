@@ -1453,7 +1453,15 @@ fn region_work(
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
     for held_id in runnable {
-        drive_held(started, host, account, bridge, held_id, epoch, clock_override);
+        drive_held(
+            started,
+            host,
+            account,
+            bridge,
+            held_id,
+            epoch,
+            clock_override,
+        );
     }
     drives
 }
@@ -2443,9 +2451,12 @@ impl ScriptThread {
     /// Stop counting `id`. False when it was not counted.
     pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
         let (reply, rx) = mpsc::channel();
-        self.derez_async(id, Box::new(move |removed| {
-            let _ = reply.send(removed);
-        }))?;
+        self.derez_async(
+            id,
+            Box::new(move |removed| {
+                let _ = reply.send(removed);
+            }),
+        )?;
         rx.recv().map_err(|_| StatsError::Closed)
     }
 
@@ -2455,7 +2466,11 @@ impl ScriptThread {
     /// end, so a drive that makes a scene call is answered instead of the
     /// frame waiting here. A refusal of the admission itself comes back as
     /// the `Err` of this call and `done` does not run.
-    pub fn derez_async(&self, id: u64, done: Box<dyn FnOnce(bool) + Send>) -> Result<(), StatsError> {
+    pub fn derez_async(
+        &self,
+        id: u64,
+        done: Box<dyn FnOnce(bool) + Send>,
+    ) -> Result<(), StatsError> {
         self.submit_stats(Command::Derez { id, done })
     }
 

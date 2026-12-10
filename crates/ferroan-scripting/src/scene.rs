@@ -27,9 +27,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use ferroan_diag::{
-    Kind, SCRIPT_SCENE_LIST_BYTES, SCRIPT_SCENE_LIST_DEPTH, refuse,
-};
+use ferroan_diag::{Kind, SCRIPT_SCENE_LIST_BYTES, SCRIPT_SCENE_LIST_DEPTH, refuse};
 use uuid::Uuid;
 
 /// The bytes one scene-call list carries (docs/LIMITS.md,

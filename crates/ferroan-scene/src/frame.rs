@@ -85,11 +85,11 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
 use ferroan_scripting::{
     EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
     SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
-use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -1489,9 +1489,9 @@ impl FrameBridge {
         }
         match reply_rx.recv() {
             Ok(answer) => answer,
-            Err(_) => SceneAnswer::Failed(
-                "the frame dropped the scene call without an answer".into(),
-            ),
+            Err(_) => {
+                SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
+            }
         }
     }
 }
@@ -2911,7 +2911,10 @@ impl TerrainFrame {
     /// state back through the frame, on the frame thread, after the write
     /// the script made landed in frame order.
     #[cfg(test)]
-    pub(crate) fn part_scale(&self, local_id: u32) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
+    pub(crate) fn part_scale(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::PartScale { local_id, reply })?;
         Ok(answer)
@@ -3762,8 +3765,8 @@ fn answer(
                             if let Err(error) = sent {
                                 log::warn!("ferroan-scene: region start {item_id}: {error}");
                                 if let Some(reply) = take_reply(&held) {
-                                    let _ = reply
-                                        .send(RegionScriptOutcome::Refused(error.to_string()));
+                                    let _ =
+                                        reply.send(RegionScriptOutcome::Refused(error.to_string()));
                                 }
                             }
                         }

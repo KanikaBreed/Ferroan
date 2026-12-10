@@ -169,7 +169,9 @@ fn scale_recording() -> ScaleRecording {
                 current_section(&mut sections).says.push(bytes);
             }
             Some("root-scale") => {
-                let when = words.next().expect("a root-scale line has no before or after");
+                let when = words
+                    .next()
+                    .expect("a root-scale line has no before or after");
                 let value = scale_triple(&mut words, "root-scale");
                 let section = current_section(&mut sections);
                 match when {
@@ -199,7 +201,12 @@ fn scale_recording() -> ScaleRecording {
         }
     }
 
-    assert_eq!(sections.len(), 3, "the recording holds {} sections", sections.len());
+    assert_eq!(
+        sections.len(),
+        3,
+        "the recording holds {} sections",
+        sections.len()
+    );
     let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
@@ -224,7 +231,9 @@ fn scale_recording() -> ScaleRecording {
     }
     let linkset = &sections[2];
     assert!(
-        linkset.root_before.is_some() && linkset.root_after.is_some() && linkset.child_after.is_some(),
+        linkset.root_before.is_some()
+            && linkset.root_after.is_some()
+            && linkset.child_after.is_some(),
         "the linkset section does not record the parts' scales around its run"
     );
     assert!(
@@ -353,7 +362,8 @@ fn assert_says(what: &str, cases: &[(String, String)], got: &[HostSay], recorded
     for (((name, _expr), say), want) in cases.iter().zip(got).zip(recorded) {
         assert_eq!(say.channel, 0, "the case {name} did not say on channel 0");
         assert_eq!(
-            &say.message, want,
+            &say.message,
+            want,
             "case {name}: Ferroan says {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(&say.message),
             String::from_utf8_lossy(want)
@@ -370,7 +380,12 @@ fn the_root_section_matches_the_phlox_recording() {
     let recording = scale_recording();
     let section = recording.section("root");
     let uuid = Uuid::from_u128(SCALE_ROOT_UUID);
-    let frame = scale_frame(vec![scale_part(uuid, SCALE_ROOT_SCALE, 0, Some(SCALE_ITEM_ROOT))]);
+    let frame = scale_frame(vec![scale_part(
+        uuid,
+        SCALE_ROOT_SCALE,
+        0,
+        Some(SCALE_ITEM_ROOT),
+    )]);
     let (says, notes) = start_scale_script(&frame, uuid, SCALE_ITEM_ROOT, recording.script);
     assert_says("root", &recording.cases, &says, &section.says);
     assert_says("root sink", &recording.cases, &notes, &section.says);
@@ -391,8 +406,7 @@ fn the_physical_section_matches_the_phlox_recording() {
         SCALE_PHYSICS,
         Some(SCALE_ITEM_PHYSICAL),
     )]);
-    let (says, notes) =
-        start_scale_script(&frame, uuid, SCALE_ITEM_PHYSICAL, recording.script);
+    let (says, notes) = start_scale_script(&frame, uuid, SCALE_ITEM_PHYSICAL, recording.script);
     assert_says("physical", &recording.cases, &says, &section.says);
     assert_says("physical sink", &recording.cases, &notes, &section.says);
 }
