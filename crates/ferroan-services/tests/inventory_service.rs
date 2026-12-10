@@ -215,15 +215,20 @@ async fn rows(pool: &Pool, sql: &str, columns: &[&str]) -> Value {
 /// `UUID[]` allocation or its zero tail is fetched, and the `ITEMS` list of
 /// `GETMULTIPLEITEMS` past the same bound is refused too. The pin caps neither:
 /// it allocates `COUNT` uuids and runs `COUNT` reads, or one read per id. The
-/// refusal is the Failure document and the readout names the bound.
+/// refusal is the Failure document, and each request's own refusal is what the
+/// readout delta below measures — the two share one limit id, so a single
+/// presence check after both would be satisfied by either one.
 #[tokio::test]
 async fn a_multi_id_read_past_the_bound_is_refused() {
+    // Serialised against the other bound tests; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
     let principal = "11111111-1111-4111-8111-111111111111";
     let root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     seed_folder(&pool, root, "My Inventory", 8, 1, principal).await;
     let router = http.clone().into_router();
     // COUNT one past the bound, with a folder that would otherwise answer.
+    let before = limit_hits(ferroan_diag::INVENTORY_MULTI_IDS);
     let response = router
         .clone()
         .oneshot(
@@ -243,7 +248,13 @@ async fn a_multi_id_read_past_the_bound_is_refused() {
         ferroan_services::inventory::FAILURE_XML,
         "the COUNT bound answers the Failure document"
     );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_MULTI_IDS),
+        before + 1,
+        "the COUNT bound reported this request once"
+    );
     // The same bound on the `ITEMS` list, which has no COUNT: one id past it.
+    let before = limit_hits(ferroan_diag::INVENTORY_MULTI_IDS);
     let ids = (0..=ferroan_services::inventory::MAX_MULTI_IDS)
         .map(|index| format!("11111111-2222-4222-8222-22222222{index:04x}"))
         .collect::<Vec<_>>()
@@ -265,9 +276,10 @@ async fn a_multi_id_read_past_the_bound_is_refused() {
         ferroan_services::inventory::FAILURE_XML,
         "the ITEMS bound answers the Failure document"
     );
-    assert!(
-        refused(ferroan_diag::INVENTORY_MULTI_IDS),
-        "inventory.multi-ids reported the refusal"
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_MULTI_IDS),
+        before + 1,
+        "the ITEMS bound reported this request once, and not the COUNT request's"
     );
     pool.close().await;
     http.closer().close().await;
@@ -361,8 +373,17 @@ async fn a_multi_id_read_at_the_bound_is_served() {
 /// removing the reply bound leaves this test red on the document and the
 /// readout. The rows are seeded with one statement, as the bound is about the
 /// reply and not about the seed.
+///
+/// The readout is measured as a delta around this one request, and the
+/// `inventory.rows` counter is asserted to have stayed where it was: the reply
+/// bound and the store's row bound answer the same Failure document, so without
+/// that a refusal of the read would be indistinguishable from a refusal of the
+/// reply, and a presence check would not tell either from the sibling
+/// `GETFOLDERCONTENT` test's refusal of the same id in this process.
 #[tokio::test]
 async fn a_reply_past_the_row_bound_is_refused() {
+    // Serialised against the other bound tests; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
     let principal = "11111111-1111-4111-8111-111111111111";
     let first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -396,6 +417,8 @@ async fn a_reply_past_the_row_bound_is_refused() {
     .await
     .unwrap();
     let router = http.clone().into_router();
+    let reply_before = limit_hits(ferroan_diag::INVENTORY_REPLY_ROWS);
+    let rows_before = limit_hits(ferroan_diag::INVENTORY_ROWS);
     let response = router
         .oneshot(
             Request::post("/xinventory")
@@ -413,9 +436,15 @@ async fn a_reply_past_the_row_bound_is_refused() {
         ferroan_services::inventory::FAILURE_XML,
         "the reply-row bound answers the Failure document"
     );
-    assert!(
-        refused(ferroan_diag::INVENTORY_REPLY_ROWS),
-        "inventory.reply-rows reported the refusal, and not inventory.rows"
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_REPLY_ROWS),
+        reply_before + 1,
+        "inventory.reply-rows reported this request once"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_ROWS),
+        rows_before,
+        "both folder reads stayed under inventory.rows, which did not report"
     );
     pool.close().await;
     http.closer().close().await;
@@ -432,8 +461,17 @@ async fn a_reply_past_the_row_bound_is_refused() {
 /// handler, so removing this handler's `reply_rows` leaves the suite green. The
 /// child folder is written by raw SQL because `seed_folder` writes root-level
 /// folders, and the items by one statement, as the bound is about the reply.
+///
+/// The seed sits exactly at the store's cap, so the document alone cannot say
+/// which bound refused: a `StoreError` from `inventory.rows` answers the same
+/// Failure. The `inventory.rows` delta below is what proves the item read
+/// succeeded and this handler's guard is the refusal, and the
+/// `inventory.reply-rows` delta is this request's own rather than the sibling
+/// test's, the two sharing one limit id in this process.
 #[tokio::test]
 async fn a_folder_content_reply_past_the_row_bound_is_refused() {
+    // Serialised against the other bound tests; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
     let principal = "11111111-1111-4111-8111-111111111111";
     let parent = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -471,6 +509,8 @@ async fn a_folder_content_reply_past_the_row_bound_is_refused() {
     .await
     .unwrap();
     let router = http.clone().into_router();
+    let reply_before = limit_hits(ferroan_diag::INVENTORY_REPLY_ROWS);
+    let rows_before = limit_hits(ferroan_diag::INVENTORY_ROWS);
     let response = router
         .oneshot(
             Request::post("/xinventory")
@@ -488,9 +528,15 @@ async fn a_folder_content_reply_past_the_row_bound_is_refused() {
         ferroan_services::inventory::FAILURE_XML,
         "the GETFOLDERCONTENT reply-row bound answers the Failure document"
     );
-    assert!(
-        refused(ferroan_diag::INVENTORY_REPLY_ROWS),
-        "inventory.reply-rows reported the refusal, and not inventory.rows"
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_ROWS),
+        rows_before,
+        "the item read at the store cap succeeded, so inventory.rows did not report"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_REPLY_ROWS),
+        reply_before + 1,
+        "inventory.reply-rows reported this request once, and not the sibling test's"
     );
     pool.close().await;
     http.closer().close().await;
@@ -503,18 +549,22 @@ async fn a_folder_content_reply_past_the_row_bound_is_refused() {
 /// `docs/LIMITS.md` lists it.
 #[tokio::test]
 async fn a_body_past_the_query_limit_is_refused() {
+    // Serialised against the other bound tests; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let (http, pool, dir) = open().await;
     let closer = http.closer();
     let body = "x".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
+    let before = limit_hits(ferroan_diag::HTTP_QUERY_BYTES);
     let response = http
         .into_router()
         .oneshot(Request::post("/xinventory").body(Body::from(body)).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), 413);
-    assert!(
-        refused(ferroan_diag::HTTP_QUERY_BYTES),
-        "http.query-bytes reported the refusal, and the handler did not read the body"
+    assert_eq!(
+        limit_hits(ferroan_diag::HTTP_QUERY_BYTES),
+        before + 1,
+        "http.query-bytes reported this request once, and the handler did not read the body"
     );
     closer.close().await;
     pool.close().await;
@@ -695,12 +745,34 @@ async fn seed_folder(pool: &Pool, id: &str, name: &str, kind: i32, version: i32,
     .unwrap();
 }
 
-/// Whether a limit id reported a refusal through ferroan-diag, the readout
-/// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
-/// each of the ids these tests cross is crossed by exactly one of them, so the
-/// id's presence is that test's own.
-fn refused(id: &str) -> bool {
-    ferroan_diag::metrics().contains(&format!(
-        "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
-    ))
+/// The diag counters are process-global and libtest runs `#[tokio::test]`
+/// bodies in parallel, and two of the tests below cross `inventory.reply-rows`
+/// in this one process, so every test that reads a counter holds this mutex for
+/// its whole body: a refusal from one landing between another's `before`
+/// snapshot and its re-read would pass the delta even when that test's own
+/// request never reported. No test outside the guard moves an `inventory.` or
+/// `http.` counter either — the replay's 111 steps are all served (statuses 200
+/// and one 403 shard refusal, which reports nothing, and no Failure document),
+/// its largest `COUNT` is 4 and its largest `ITEMS` list 2, and the shard and
+/// open tests cross no bound.
+static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// How many refusals a limit id has reported through ferroan-diag, the readout
+/// `docs/LIMITS.md` promises for every bound.
+///
+/// Presence is not attribution. The counter is process-wide, so asking whether
+/// an id appears cannot tell one test's refusal from a sibling's in the same
+/// process, and cannot see a bound that refuses without calling
+/// `ferroan_diag::refuse` at all. Each bound test snapshots this around the one
+/// request it pins, under `BOUNDS_SERIAL`, and asserts the delta — so a refusal
+/// the request did not produce, and a refusal that reported nothing, are both
+/// red.
+fn limit_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
 }
