@@ -1783,17 +1783,116 @@ void register_vector(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The F1.3 family installs where the F1.2 family does (Q337): both builtin
-// tables, at the default-script run, the region start and the quanta
-// sessions.
+// The F1.5 rotation family, the `ll` half (Q339). Phlox at Pin10
+// 7dbaf74dd6 has its own bodies for the three at LSLSystemAPI.cs 1480-1516:
+// YEngine's double-precision formulas, not OpenMetaverse's
+// `GetAxisAngle`, so the input's scale does not matter and there is no
+// small-angle cut-off. Every product widens a float component to double
+// before it multiplies (`(double)rot.X * rot.X`), the sums run left to
+// right, and only the answer rounds back to float. The engine has no
+// builtin of its own for any of the three. Contraction is off for this
+// file (build.rs), as RyuJIT does not contract either.
+
+// `sqrt(x*x + y*y + z*z)` in double, the `s` both `llRot2Axis` (1489) and
+// `llRot2Angle` (1500) start from.
+double rot_xyz_length(const float *q) {
+    double xx = (double)q[0] * q[0];
+    double yy = (double)q[1] * q[1];
+    double zz = (double)q[2] * q[2];
+    double sum = xx + yy;
+    sum = sum + zz;
+    return std::sqrt(sum);
+}
+
+int ll_rot2axis(lua_State *L) {
+    // Phlox (1489-1494): ZERO_VECTOR under 1e-12; otherwise each of x, y
+    // and z times 1/s, negated when W is negative so the axis goes with the
+    // turn of PI or less. `rot.W < 0` is false for -0 and for NaN.
+    const float *q = luaSL_checkquaternion(L, 1);
+    double s = rot_xyz_length(q);
+    if (s < 1e-12) {
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+        return 1;
+    }
+    double inv = q[3] < 0 ? -1.0 / s : 1.0 / s;
+    lua_pushvector(L, (float)(q[0] * inv), (float)(q[1] * inv), (float)(q[2] * inv));
+    return 1;
+}
+
+int ll_rot2angle(lua_State *L) {
+    // Phlox (1498-1502): `(float)(2 * Math.Atan2(s, Math.Abs((double)W)))`.
+    const float *q = luaSL_checkquaternion(L, 1);
+    double s = rot_xyz_length(q);
+    luaSL_pushfloat(L, (float)(2 * std::atan2(s, std::fabs((double)q[3]))));
+    return 1;
+}
+
+// `x*x + y*y + z*z + w*w` (or the four-term dot product of two
+// quaternions) in double, left to right, as `llAngleBetween` (1508-1511)
+// writes it.
+double rot_dot4(const float *a, const float *b) {
+    double sum = (double)a[0] * b[0];
+    sum = sum + (double)a[1] * b[1];
+    sum = sum + (double)a[2] * b[2];
+    return sum + (double)a[3] * b[3];
+}
+
+int ll_anglebetween(lua_State *L) {
+    // Phlox (1506-1515): 0 when the product of the two squared lengths is 0
+    // or the squared-cosine quotient is at least 1, otherwise
+    // `acos(2 * quotient - 1)`. The pin tests the product, not each length:
+    // a zero quaternion against one with an infinite component makes the
+    // product `0 * inf`, NaN, which fails both tests and reaches `acos`
+    // (the `angle_inf_zero` and `angle_zero_inf` cases). The components are
+    // copied out of the first argument before the second is checked.
+    const float *first = luaSL_checkquaternion(L, 1);
+    float a[4] = {first[0], first[1], first[2], first[3]};
+    const float *second = luaSL_checkquaternion(L, 2);
+    float b[4] = {second[0], second[1], second[2], second[3]};
+    double aa = rot_dot4(a, a);
+    double bb = rot_dot4(b, b);
+    double aa_bb = aa * bb;
+    if (aa_bb == 0) {
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    double ab = rot_dot4(a, b);
+    double quotient = (ab * ab) / aa_bb;
+    if (quotient >= 1.0) {
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    double twice = 2 * quotient;
+    luaSL_pushfloat(L, (float)std::acos(twice - 1));
+    return 1;
+}
+
+void register_rotation(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_rot2axis, "Rot2Axis");
+        lua_rawsetfield(L, -2, "Rot2Axis");
+        lua_pushcfunction(L, ll_rot2angle, "Rot2Angle");
+        lua_rawsetfield(L, -2, "Rot2Angle");
+        lua_pushcfunction(L, ll_anglebetween, "AngleBetween");
+        lua_rawsetfield(L, -2, "AngleBetween");
+    }
+    lua_pop(L, 1);
+}
+
+// The F1.3 family (Q337) and the F1.5 rotation family (Q339) install where
+// the F1.2 family does: both builtin tables, at the default-script run, the
+// region start and the quanta sessions.
 void populate_vector(IEnvironment &, lua_State *L) {
     register_vector(L, "ll");
     register_vector(L, "llcompat");
+    register_rotation(L, "ll");
+    register_rotation(L, "llcompat");
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2 and F1.3 families and the five JSON functions of
-// P4.F2.6 and P4.F2.7 too, so LSL `llGetMemoryLimit` and SLua
+// P4.F1.7, the F1.2, F1.3 and F1.5 families and the five JSON functions of
+// P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function works beside them all.
 // The pure string functions join on `ll` for the LSL scripts and on `iw`
@@ -2624,8 +2723,8 @@ void register_start_timer(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions, the region clock pair, the P4.F1.7 string bindings, the
-// F1.2 and F1.3 families and the five JSON functions of P4.F2.6 and
+// functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
+// F1.3 and F1.5 families and the five JSON functions of P4.F2.6 and
 // P4.F2.7 — the same bindings the default-script run installs beside the
 // sleep — plus the timer row's two bindings the region-start environment
 // adds. The region start is the production path for a loaded prim's
@@ -4005,17 +4104,17 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2 and F1.3 families, the
-// P4.F1.7 pure string bindings and the five JSON functions of P4.F2.6 and
-// P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same fifteen
-// functions on `ll` and the four `iw` names the default script's
-// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag` and
-// the rest the same way (Q336, Q337), and resolve every JSON getter and
-// setter the same way. Both quanta entries (`ferroan_executor_run_quanta` and
-// `ferroan_executor_quanta_open`, which the scheduled `begin_script`/
-// `resume_script` sessions build on) cover the scheduled entry from this
-// one install. The say functions stay out: the quanta host context is the
-// print record, not the say record `ll.Say` reads.
+// A quanta script sees the memory functions, the F1.2, F1.3 and F1.5
+// families, the P4.F1.7 pure string bindings and the five JSON functions of
+// P4.F2.6 and P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
+// fifteen functions on `ll` and the four `iw` names the default script's
+// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag`,
+// `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
+// every JSON getter and setter the same way. Both quanta entries
+// (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
+// the scheduled `begin_script`/`resume_script` sessions build on) cover the
+// scheduled entry from this one install. The say functions stay out: the
+// quanta host context is the print record, not the say record `ll.Say` reads.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
