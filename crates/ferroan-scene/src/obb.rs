@@ -263,8 +263,10 @@ pub(crate) fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 
 /// `Vector3 * Quaternion` (`Vector3.cs` 1557–1583, OpenMetaverse source at
 /// the v1.2 tag; the pin ships the 1.2.9 package, whose operator this
-/// transcription matches bit-for-bit on the recorded `GetInertiaData` centre
-/// bits and 5000 random rotations): the matrix form. A plain
+/// transcription matches bit-for-bit on every recorded `GetInertiaData`
+/// centre bit — the five seeded `random-root` cases the regionstore fixture
+/// carries are the first draws of the 5000-rotation design-time cross-check,
+/// seed 20261209): the matrix form. A plain
 /// `v + w*t + q.xyz×t` rewrite of the same rotation rounds differently and
 /// misses those bits.
 pub(crate) fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {

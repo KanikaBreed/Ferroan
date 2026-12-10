@@ -4219,7 +4219,7 @@ mod physics_cost_tests {
 /// Q573: `SceneObjectGroup.SetInertiaData` / `GetInertiaData` at the stored
 /// scene. The recorded reference is `fixtures/regionstore/inertia.json`: the
 /// pin's probe set the seven cases, read the cell text and the stored value
-/// back, and read `GetInertiaData` for the five non-physical cases. Float
+/// back, and read `GetInertiaData` for the ten non-physical cases. Float
 /// fields are little-endian hex, as the fixture's `conventions` states.
 #[cfg(test)]
 mod inertia_tests {
@@ -4303,7 +4303,8 @@ mod inertia_tests {
         part
     }
 
-    /// The five recorded `GetInertiaData` reads: every part without an actor,
+    /// The ten recorded `GetInertiaData` reads — five hand-picked and five
+    /// seeded-random: every part without an actor,
     /// so the computed branch. The centre bits are the ones the pin's
     /// `Ptot -= group position`, weighted by `1/totmass` when it is not zero,
     /// turned by the conjugate of the root rotation — the exact matrix-form
@@ -4312,7 +4313,7 @@ mod inertia_tests {
     fn the_computed_branch_matches_the_recorded_gets() {
         let fixture = fixture();
         let cases = fixture["gets"].as_array().unwrap();
-        assert_eq!(cases.len(), 5, "the probe recorded five gets");
+        assert_eq!(cases.len(), 10, "the probe recorded ten gets");
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let root_facts = &case["root"];

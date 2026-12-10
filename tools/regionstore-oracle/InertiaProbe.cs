@@ -19,7 +19,12 @@
 //         centre (zero when the total is zero, never a division), subtracts
 //         the group position and rotates by the conjugate of the root
 //         rotation. The physics-flags case proves the branch guard is the
-//         conjunction: a physical root with no actor still computes.
+//         conjunction: a physical root with no actor still computes. The five
+//         seeded-random rotations are the first five draws of the 5000-trial
+//         cross-check (seed 20261209, components uniform in [-2, 2], the
+//         position in [-100, 100]) that the design-time probe ran against the
+//         pin's DLL operator, so the committed fixture carries that evidence
+//         instead of a scratch one.
 //
 // Float fields are little-endian IEEE-754 hex, eight characters, lowercase,
 // the convention of fixtures/prim-scale/pin8-scales.txt. The XML text is
@@ -173,6 +178,29 @@ static class InertiaProbe
             // actor still computes.
             GetCase("physics-flag-no-actor", new Vector3(4f, 5f, 6f), Quaternion.Identity, Physics, Array.Empty<(Vector3, uint)>()),
         };
+        // The seeded random rotations: the first five draws of the 5000-trial
+        // cross-check the design-time probe ran against the pin's operator
+        // (seed 20261209; components uniform in [-2, 2], the position in
+        // [-100, 100]). The part's setter normalizes the quaternion as it
+        // stores it, exactly as the design-time probe's Normalize did.
+        Random rng = new(20261209);
+        for (int i = 0; i < 5; i++)
+        {
+            float a = (float)(rng.NextDouble() * 4.0 - 2.0);
+            float b = (float)(rng.NextDouble() * 4.0 - 2.0);
+            float c = (float)(rng.NextDouble() * 4.0 - 2.0);
+            float e = (float)(rng.NextDouble() * 4.0 - 2.0);
+            float px = (float)(rng.NextDouble() * 200.0 - 100.0);
+            float py = (float)(rng.NextDouble() * 200.0 - 100.0);
+            float pz = (float)(rng.NextDouble() * 200.0 - 100.0);
+            cases.Add(
+                GetCase(
+                    $"random-root-{i + 1}",
+                    new Vector3(px, py, pz),
+                    new Quaternion(a, b, c, e),
+                    0,
+                    Array.Empty<(Vector3, uint)>()));
+        }
         return cases;
     }
 
