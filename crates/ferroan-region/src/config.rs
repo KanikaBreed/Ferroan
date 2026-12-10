@@ -247,9 +247,9 @@ pub struct RegionConfig {
     /// `MAX_LINKSET_PRIMS` stands as the only bound (Q71). A positive value
     /// above the cap stays as configured here, but the bound clamps it to the
     /// cap where a link runs (`ferroan-scene`'s `effective_capacity`): the
-    /// store refuses to reload and the backup refuses to write a linkset past
-    /// the cap, so an unclamped runtime merge would persist a store the next
-    /// start cannot load.
+    /// backup refuses to write such a linkset, the store refuses to load it
+    /// and the physics cook refuses it, so an unclamped merge would leave the
+    /// region running a linkset none of the layers can persist or cook.
     pub linkset_prims: u32,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.

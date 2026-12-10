@@ -407,12 +407,13 @@ fn link_merge(
 /// by the region's own `LinksetPrims` from its Regions.ini section when that
 /// reads positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051); the region
 /// config resolves that override into `capacity` (Q71). A configured value
-/// above the hard cap is clamped to it, because the store refuses to load
-/// (`objects.rs`'s `enforce`) and the backup refuses to write
-/// (`persist.rs`'s `check_counts`) a linkset past `MAX_LINKSET_PRIMS`: an
-/// unclamped runtime merge past the cap would persist a store the next start
-/// cannot load. The refusal reports the capped bound through
-/// `region.linkset-prims`.
+/// above the hard cap is clamped to it: the backup refuses to write such a
+/// linkset (`persist.rs`'s `check_counts` — the whole batch carrying it
+/// fails), the store refuses to load it (`objects.rs`'s `enforce`) and the
+/// physics compound cook refuses it (`ferroan-physics`'s `shapes.rs`), so an
+/// unclamped merge past the cap would leave the region running a linkset
+/// every one of those layers refuses. The refusal reports the capped bound
+/// through `region.linkset-prims`.
 fn effective_capacity(capacity: u32) -> u64 {
     if capacity > 0 {
         u64::from(capacity).min(MAX_LINKSET_PRIMS)

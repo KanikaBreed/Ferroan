@@ -1865,8 +1865,9 @@ impl TerrainFrame {
     /// `RegionConfig` read it. The region calls this once at startup, before
     /// logins; zero leaves the D42 hard cap as the only bound a link runs
     /// into, and a value above the cap is clamped to it where the bound is
-    /// applied (`link.rs`'s `effective_capacity`), because the store refuses
-    /// to reload a linkset past the cap (Q71).
+    /// applied (`link.rs`'s `effective_capacity`), because every store-side
+    /// bound refuses a linkset past the cap: the backup's `check_counts`,
+    /// the load's `enforce` and the physics compound cook (Q71).
     pub fn set_linkset_capacity(&self, capacity: u32) {
         self.objects.set_linkset_capacity(capacity);
     }
