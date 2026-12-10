@@ -83,7 +83,9 @@ table.
 provider against one disposable PostgreSQL 16 database, in the default
 `regions` realm and in a second realm the Rust side names and copies from the
 first with `LIKE regions INCLUDING ALL`, in lower case because PostgreSQL folds
-an unquoted identifier. Set `FERROAN_REGIONS_ADO_POSTGRES` and
+an unquoted identifier. After the cross-read the same command runs the two
+database-bound tests that read the migrated table and nothing the plugin wrote,
+so they start after it has migrated it. Set `FERROAN_REGIONS_ADO_POSTGRES` and
 `FERROAN_POSTGRES_URL` to that database; both default to the containers
 `cargo xtask schema servers` uses, and a value already in the environment wins,
 so a machine whose canonical port belongs to another run can point this one

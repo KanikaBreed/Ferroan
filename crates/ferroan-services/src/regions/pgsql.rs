@@ -433,14 +433,16 @@ fn decode(row: &PgRow) -> Result<Arc<RegionData>, RegionStoreError> {
 
 /// .NET's `int.TryParse` under `NumberStyles.Integer`, which
 /// `CreateParameterValue` uses for an `integer` column: leading and trailing
-/// whitespace and a leading sign are allowed, and any failure answers zero
-/// (measured on .NET 10: `" 8002 "` and `"+5"` parse, `"1,000"` and
-/// `"99999999999"` do not). Rust's `trim` covers the same characters except
-/// the four information separators U+001C to U+001F, which no stored value
-/// carries, and Rust's parser refuses the Unicode digits .NET accepts, which
-/// the version 10 schema's integer columns never hold.
+/// U+0009 to U+000D and U+0020, a trailing NUL only after that whitespace, a
+/// leading sign, and any failure answers zero (measured on .NET 10:
+/// `" 8002 "` and `"+5"` parse, `"1,000"` and `"99999999999"` do not). The
+/// edges come from the probed helper the friends and groups stores already use
+/// rather than from `str::trim`, which is wider than the pin's — it also
+/// trims U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029,
+/// U+202F, U+205F and U+3000, each of which the pin refuses — and which does
+/// not strip the trailing NUL the pin accepts.
 pub(super) fn dotnet_parse_i32(value: &str) -> i32 {
-    value.trim().parse::<i32>().unwrap_or(0)
+    crate::dotnet::parse_i32(value).unwrap_or(0)
 }
 
 /// `CreateParameterValue(value, PGFieldType)` (PGSQLManager.cs) for the four

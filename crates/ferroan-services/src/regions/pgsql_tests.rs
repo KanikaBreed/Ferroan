@@ -1281,6 +1281,22 @@ fn the_pg_field_binds_fold_where_the_pins_create_parameter_folds() {
     assert_eq!(dotnet_parse_i32(""), 0);
     assert_eq!(dotnet_parse_i32("1,000"), 0);
     assert_eq!(dotnet_parse_i32("99999999999"), 0);
+    // The edges are the pin's, not `str::trim`'s. Probed on .NET 10: the
+    // Unicode spaces `char::is_whitespace` counts beyond U+0009 to U+000D and
+    // U+0020 are refused leading and trailing, the four information separators
+    // are refused too, and a trailing NUL parses only when nothing follows it.
+    assert_eq!(dotnet_parse_i32("\u{a0}8002"), 0);
+    assert_eq!(dotnet_parse_i32("8002\u{a0}"), 0);
+    assert_eq!(dotnet_parse_i32("\u{85}8002"), 0);
+    assert_eq!(dotnet_parse_i32("8002\u{2007}"), 0);
+    assert_eq!(dotnet_parse_i32("\u{1c}8002"), 0);
+    assert_eq!(dotnet_parse_i32("8002\u{1f}"), 0);
+    assert_eq!(dotnet_parse_i32("8002\u{0}"), 8002);
+    assert_eq!(dotnet_parse_i32("8002\u{0}\u{0}"), 8002);
+    assert_eq!(dotnet_parse_i32("8002 \u{0}"), 8002);
+    assert_eq!(dotnet_parse_i32("8002\u{0} "), 0);
+    assert_eq!(dotnet_parse_i32("8002\u{0}\t"), 0);
+    assert_eq!(dotnet_parse_i32("\u{0}8002"), 0);
 
     assert!(matches!(
         field_bind(Some("integer"), Some(" 8002 ")),
