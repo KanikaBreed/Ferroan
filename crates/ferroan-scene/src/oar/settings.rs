@@ -2673,6 +2673,216 @@ mod tests {
         );
     }
 
+    /// A settings save the database refuses aborts the walk the same way, at the
+    /// member whose write failed, and the outcome keeps the environment write
+    /// that already ran. C# lets the throw out of `RegionSettings.Save()` escape
+    /// the member loop and logs the same `[ARCHIVER]: Aborting load...` line, so
+    /// the observable is the abort and the stop, not a caught failure.
+    ///
+    /// The walk reads no settings row before it writes one, so dropping the table
+    /// fails the save and nothing else; the scene is read from the first walk's
+    /// own report rather than hardcoded, which keeps the test honest if the
+    /// control's resolved scene ever changes.
+    #[tokio::test]
+    async fn a_settings_save_the_database_refuses_aborts_the_walk() {
+        let control = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<archive major_version=\"0\" minor_version=\"3\">\n",
+            "<datetime>1700000000</datetime>\n",
+            "<id>11111111-2222-4333-8444-555555555555</id>\n",
+            "</archive>\n",
+        );
+        let body = member(&format!("{}{}{}", general(""), ground(""), terrain("")));
+        let mut bytes = tar_member("archive.xml", control.as_bytes());
+        bytes.extend(tar_member("settings/first.xml", &body));
+        bytes.extend(tar_member("settings/second.xml", &body));
+        bytes.extend(vec![0u8; 1024]);
+
+        let (_dir, pool) = settings_store().await;
+        sqlx::query("DROP TABLE regionsettings")
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        let root = SimulatorRegion {
+            id: Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap(),
+            loc_x: 0,
+            loc_y: 0,
+        };
+
+        // The probe walk stops at the unseeded scene before it writes anything,
+        // and its report carries the scene the control resolved to.
+        let mut probe = OarSettings::default();
+        let looked = load_oar_settings(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut probe,
+        )
+        .await;
+        let scene = looked
+            .report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "settings/first.xml")
+            .and_then(|entry| entry.scene_id)
+            .expect("the control resolved a scene");
+
+        let mut state = OarSettings::default();
+        state.scenes.insert(
+            scene,
+            OarSceneSettings {
+                settings: fresh_settings(),
+                estate: None,
+                environment_version: 0,
+            },
+        );
+        let abort = load_oar_settings(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut state,
+        )
+        .await;
+        let paths: Vec<&str> = abort
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.path.as_str())
+            .collect();
+        assert_eq!(paths, ["settings/first.xml"], "the walk stopped late");
+        let outcome = &abort.outcomes[0];
+        assert!(
+            outcome.parse_error.is_none(),
+            "the member parsed; the save failed: {:?}",
+            outcome.parse_error
+        );
+        assert!(
+            outcome.environment.is_some(),
+            "the environment write ran before the settings save"
+        );
+        assert!(!outcome.applied);
+        assert!(outcome.estate.is_none());
+        assert!(!outcome.handshake);
+        let error = abort
+            .report
+            .error
+            .as_deref()
+            .expect("the walk aborted, so the report carries the abort");
+        assert!(
+            error.starts_with(
+                "[ARCHIVER]: Aborting load with error in archive file settings/first.xml"
+            ),
+            "{error}"
+        );
+    }
+
+    /// The third abort: an estate write the database refuses. It is the same
+    /// shape as the settings save's -- C# lets the throw out of
+    /// `EstateDataServiceSafe.StoreEstateSettings` escape the member loop -- and
+    /// it is worth its own test because the two branches differ in what the
+    /// outcome records: the estate variant keeps `OarEstateWrite::Failed`, which
+    /// the settings variant never reaches.
+    ///
+    /// Only `estate_settings` is dropped, so the settings save succeeds and the
+    /// walk gets as far as the estate; `write_sqlite` reads that table first
+    /// (`estate_store.rs` 278-282), so its absence surfaces as
+    /// `EstateError::Database` rather than as a missing row.
+    #[tokio::test]
+    async fn an_estate_write_the_database_refuses_aborts_the_walk() {
+        let control = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<archive major_version=\"0\" minor_version=\"3\">\n",
+            "<datetime>1700000000</datetime>\n",
+            "<id>11111111-2222-4333-8444-555555555555</id>\n",
+            "</archive>\n",
+        );
+        let body = member(&format!("{}{}{}", general(""), ground(""), terrain("")));
+        let mut bytes = tar_member("archive.xml", control.as_bytes());
+        bytes.extend(tar_member("settings/first.xml", &body));
+        bytes.extend(tar_member("settings/second.xml", &body));
+        bytes.extend(vec![0u8; 1024]);
+
+        let (_dir, pool) = settings_store().await;
+        sqlx::query("DROP TABLE estate_settings")
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        let root = SimulatorRegion {
+            id: Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap(),
+            loc_x: 0,
+            loc_y: 0,
+        };
+
+        let mut probe = OarSettings::default();
+        let looked = load_oar_settings(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut probe,
+        )
+        .await;
+        let scene = looked
+            .report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "settings/first.xml")
+            .and_then(|entry| entry.scene_id)
+            .expect("the control resolved a scene");
+
+        let mut state = OarSettings::default();
+        state.scenes.insert(
+            scene,
+            OarSceneSettings {
+                settings: fresh_settings(),
+                estate: Some(seed_estate(scene)),
+                environment_version: 0,
+            },
+        );
+        let abort = load_oar_settings(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut state,
+        )
+        .await;
+        let paths: Vec<&str> = abort
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.path.as_str())
+            .collect();
+        assert_eq!(paths, ["settings/first.xml"], "the walk stopped late");
+        let outcome = &abort.outcomes[0];
+        assert!(
+            outcome.parse_error.is_none(),
+            "the member parsed; the estate write failed: {:?}",
+            outcome.parse_error
+        );
+        assert!(
+            matches!(outcome.estate, Some(OarEstateWrite::Failed(_))),
+            "the estate write ran and failed: {:?}",
+            outcome.estate
+        );
+        assert!(!outcome.applied);
+        let error = abort
+            .report
+            .error
+            .as_deref()
+            .expect("the walk aborted, so the report carries the abort");
+        assert!(
+            error.starts_with(
+                "[ARCHIVER]: Aborting load with error in archive file settings/first.xml"
+            ),
+            "{error}"
+        );
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn pin10_settings_loads_match_the_recorded_observations() {
