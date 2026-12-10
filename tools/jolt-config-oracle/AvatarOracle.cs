@@ -51,6 +51,16 @@
 // and NaN — the last two taking the early return `!(cap > 0f)`, 4034). The
 // Rust unit test compares every recorded bit.
 // Two reads must match. The pinned checkout is not modified.
+//
+// Q145 (P3.13b) adds five more channels, all harness scenarios and all with
+// the same two-read rule: `avatar-run` (the run's intent and its distinct
+// reported speed), `avatar-buoyancy-1` and `avatar-buoyancy-half` (the ledge,
+// at the gravity scale's two non-zero points) and `avatar-fly-buoyancy` with
+// `avatar-fly-buoyancy-0` (one flight with an attachment's buoyancy on the
+// actor and one with none, which the flying branch must ignore either way).
+// Each harness-channel recording also carries the pin's own steady-speed
+// measurement (`steady`, `steady_horizontal`, from Harness.Summarise
+// 2149-2154) and the record's buoyancy (`desc_buoyancy`).
 
 using System.Globalization;
 using System.Reflection;
@@ -101,6 +111,73 @@ static partial class RecordOracle
         string second = CaptureAvatarPushes();
         if (!string.Equals(first, second, StringComparison.Ordinal))
             throw new InvalidOperationException("avatar-pushes recording differed between two reads");
+        return first;
+    }
+
+    // Q145 (P3.13b), the four recordings the walk-and-run row closes on.
+    //
+    // avatar-run is the harness's own run scenario (Harness.cs 1196-1206): the
+    // avatar walks east on level ground with always-run on and the walk request
+    // (4.096 m/s), as ScenePresence sends both. Its intent is therefore the run
+    // factor's speed against the walk recording's, and the two report distinct
+    // steady speeds (AvatarSpeedTests.cs 25-53's 3.20 and 5.13, inside the 2
+    // percent band).
+    //
+    // avatar-buoyancy-1 and avatar-buoyancy-half are the harness's ledge
+    // scenarios (AvatarForceScenarios.cs 47-71): an avatar on the 4 x 4 m
+    // platform whose top is 3 m above level ground at (170, 60), walking east
+    // off it from 0.5 s, with an attachment's buoyancy on its actor. They are
+    // the gravity scale's two non-zero points — `gz = Gravity.Z * (1 -
+    // rec.Buoyancy)` (4118) is 0 at buoyancy 1, so the avatar holds its height
+    // across the air, and -Gravity.Z / 2 at buoyancy 0.5, so it falls at half
+    // gravity (AvatarBuoyancyHoverVelocityTests.cs 121-139 measures both).
+    //
+    // avatar-fly-buoyancy and avatar-fly-buoyancy-0 are the harness's
+    // avatar-fly scenario, the first with an attachment's buoyancy set on the
+    // actor and the second with none. The flying branch (4148-4164) reads no
+    // gz, the late gravity (4266-4273) needs a falling flag that branch never
+    // sets, and stick (4249) short-circuits on Flying, so the two runs must
+    // agree in every line but the recorded buoyancy. Recording both is what
+    // measures that: one run at buoyancy 1 cannot tell "reads no gz" from
+    // "reads a gz that happens to be zero", and the Rust replay closes each of
+    // the two against the port, so the scale's inertness in flight is evidence
+    // from the pin and not a reading of its source.
+    static string AvatarRunText()
+    {
+        string first = CaptureAvatar("avatar-run");
+        string second = CaptureAvatar("avatar-run");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-run recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarBuoyancyText(string scenarioName)
+    {
+        string first = CaptureAvatar(scenarioName);
+        string second = CaptureAvatar(scenarioName);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException(scenarioName + " recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarFlyBuoyancyText()
+    {
+        string first = CaptureAvatar("avatar-fly", 1f);
+        string second = CaptureAvatar("avatar-fly", 1f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-fly-buoyancy recording differed between two reads");
+        return first;
+    }
+
+    // The same scenario with no buoyancy ever set on the actor, which leaves the
+    // record's own field at zero (5567) and asks the full gz. The two recordings
+    // must differ in that one field and nowhere else.
+    static string AvatarFlyNoBuoyancyText()
+    {
+        string first = CaptureAvatar("avatar-fly");
+        string second = CaptureAvatar("avatar-fly");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-fly-buoyancy-0 recording differed between two reads");
         return first;
     }
 
@@ -272,7 +349,16 @@ static partial class RecordOracle
         field.SetValue(record, value);
     }
 
-    static string CaptureAvatar(string scenarioName)
+    // `buoyancy` sets an attachment's buoyancy on the actor after the scenario's
+    // own Setup, for a scenario that does not set one. Core hands a worn
+    // attachment's llSetBuoyancy to the wearer's scene as
+    // `SetAttachmentBuoyancy` (ScenePresence.cs 6345-6357), which sets the
+    // actor's `Buoyancy` (6355); `JoltCharacter.Buoyancy` (510-520) stores it
+    // and forwards it to `SetCharacterBuoyancy` (JoltPhysicsBackend.cs
+    // 4428-4434), which refuses a non-finite value and otherwise writes the
+    // record's `Buoyancy` (5567). The recording writes that field as
+    // `desc_buoyancy`, read from the record while the run is alive.
+    static string CaptureAvatar(string scenarioName, float? buoyancy = null)
     {
         NativeIdentity native = RequireAnchor();
         var capture = new AvatarCapture();
@@ -289,6 +375,8 @@ static partial class RecordOracle
             Setup = run =>
             {
                 source.Setup(run);
+                if (buoyancy is float value)
+                    run.Actor.Buoyancy = value;
                 capture.Attach(scenarioName, run);
             },
             Input = run =>
@@ -475,6 +563,16 @@ static partial class RecordOracle
             if (Arrival > 0)
                 text.Append("arrival ").Append(Arrival.ToString(CultureInfo.InvariantCulture)).Append('\n');
             text.Append("reads 2\n");
+            // The pin's own steady-speed measurement (Harness.Summarise
+            // 2149-2154): a scenario that sets SteadyFromPath takes the path
+            // measure (walk, run and fly: Harness.WalkSpeed 863-879, the
+            // horizontal distance from the first sample at or after 1 s to the
+            // last over the time between them), and any other takes the mean of
+            // the samples its Steady predicate accepts. NaN when neither
+            // matched. Q145 measures the same samples the same way on the Rust
+            // side and compares both numbers.
+            text.Append("steady ").Append(F(result.Summary.SteadySpeed)).Append('\n');
+            text.Append("steady_horizontal ").Append(F(result.Summary.SteadyHorizontalSpeed)).Append('\n');
             text.Append("baseline ").Append(Baseline).Append('\n');
             text.Append("heartbeat 1/11\n");
             text.Append("native_file ").Append(native.File).Append('\n');
@@ -518,6 +616,11 @@ static partial class RecordOracle
             text.Append("desc_jump_speed ").Append(F((float)Member(record, "JumpSpeed"))).Append('\n');
             text.Append("desc_user_data ").Append(((uint)Member(record, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
             text.Append("desc_wants_contact_events ").Append(Bit((bool)Member(record, "WantsContactEvents"))).Append('\n');
+            // The attachment's buoyancy the record holds (5567). The gravity
+            // scale `Gravity.Z * (1f - rec.Buoyancy)` (4118) reads it, and
+            // `SetCharacterBuoyancy` (4428-4434) is its writer; the scenarios
+            // that set none hold zero.
+            text.Append("desc_buoyancy ").Append(F((float)Member(record, "Buoyancy"))).Append('\n');
             Num.Vector3 desired = (Num.Vector3)Member(record, "DesiredVelocity");
             text.Append("intent_desired ")
                 .Append(F(desired.X)).Append(' ').Append(F(desired.Y)).Append(' ').Append(F(desired.Z)).Append('\n');
@@ -552,15 +655,27 @@ static partial class RecordOracle
             // The ExtendedUpdateSettings have no live source either — the
             // pin builds them inside StepCharacter each step and keeps none
             // (4246-4253) — so their two overwritten fields mirror those
-            // lines (step-up and stick-to-floor both on here: nothing loose
-            // is in the way and gravity pulls down) and the rest are the
-            // library's constructor defaults.
+            // lines and the rest are the library's constructor defaults. The
+            // step-up is on: nothing loose is in the way, `LooseAtSide` has no
+            // writer and `LooseObjectInStep` finds no dynamic body in a scene
+            // with none. The stick-to-floor sweep takes the pin's own condition
+            // at 4249, `!hovering && (rec.Flying || gz < 0f)`, with `gz` the
+            // pin's buoyancy scale at 4118 and no hover set in any scenario
+            // here. Buoyancy 1 scales gravity to zero, `gz < 0f` is false, and
+            // the pin hands the controller no sweep at all — which is what
+            // holds the avatar level as it walks off the ledge, where sticking
+            // would draw it down round the corner (4247-4248).
             object backendSettings = Member(Backend!, "_settings");
             float stepHeight = (float)Member(record, "StepHeight");
+            float buoyancy = (float)Member(record, "Buoyancy");
+            Num.Vector3 gravity = (Num.Vector3)Member(backendSettings, "Gravity");
+            bool stick = (bool)Member(record, "Flying") || gravity.Z * (1f - buoyancy) < 0f;
             var ext = new JoltPhysicsSharp.ExtendedUpdateSettings
             {
                 WalkStairsStepUp = new Num.Vector3(0f, 0f, MathF.Max(0f, stepHeight)),
-                StickToFloorStepDown = new Num.Vector3(0f, 0f, -MathF.Max(0.05f, stepHeight)),
+                StickToFloorStepDown = stick
+                    ? new Num.Vector3(0f, 0f, -MathF.Max(0.05f, stepHeight))
+                    : Num.Vector3.Zero,
             };
             const BindingFlags pinned = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
             Type backendType = typeof(JoltPhysicsBackend);
