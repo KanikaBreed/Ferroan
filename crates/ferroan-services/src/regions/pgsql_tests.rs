@@ -14,7 +14,7 @@ use sqlx::postgres::PgPool;
 use uuid::Uuid;
 
 use super::RESERVED_FIELDS;
-use super::pgsql::{Bind, COLUMNS, STRUCTURAL, dotnet_parse_i32, field_bind};
+use super::pgsql::{Bind, COLUMNS, STRUCTURAL, dotnet_parse_i32, dotnet_parse_i64, field_bind};
 use super::{
     MAX_RESULTS, MAX_ROW_BYTES, PgsqlRegionData, RegionData, RegionStore, RegionStoreError,
 };
@@ -24,12 +24,13 @@ const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const COMPACT_UUID: &str = "6BA7B8109DAD11D180B400C04FD430C8";
 const HYPHENATED_UUID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 
-/// The `regions` table's five `bigint` columns. A field map holding any of
-/// them is refused before a statement is built, because the pin's parameter
-/// for such a column carries an `Int64` under a `Varchar` type and Npgsql
-/// refuses it (TB281), so a re-store that means to reach the update has to
-/// leave all five out. `the_pg_column_list_is_the_pinned_schema` holds this
-/// list to the shipped schema.
+/// The `regions` table's five `bigint` columns. The re-store used to have to
+/// leave all five out, because a text cell for such a column met the pin's
+/// `Varchar`-plus-`Int64` refusal (TB281); the store now binds the cell as
+/// the `Int64` `CreateParameterValue` answers and writes it (D175), so no
+/// column needs avoiding any more. The constant stays:
+/// `the_pg_column_list_is_the_pinned_schema` holds this list to the shipped
+/// schema, so a fixture that grows a sixth `bigint` column fails there.
 const BIGINT_FIELDS: [&str; 5] = [
     "regionHandle",
     "eastOverrideHandle",
@@ -61,9 +62,12 @@ fn row(
     ))
 }
 
-/// The field list the cross-read stores. No `regionHandle`: a text cell for
-/// the `bigint` column refuses the store (TB281), and the handle checks run
-/// through the plugin, whose boxed-ulong shape is the one that writes.
+/// The field list the cross-read stores. No `regionHandle`: the handle gets
+/// its own row further down — Rust writes it as text and the pinned plugin
+/// reads the cell back — and the rows whose unwritten handle cell must read
+/// as the empty string stay free of it. The pin itself refuses a store whose
+/// string cell reaches a `bigint` column (TB281); Ferroan binds the cell as
+/// the parsed `Int64` and writes it (D175).
 fn fields(flags: &str) -> BTreeMap<String, Option<String>> {
     BTreeMap::from([
         ("Token".to_owned(), Some("token".to_owned())),
@@ -385,8 +389,14 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     );
 
     // A re-store of the row as read: the map now holds every cell as text,
-    // including the `bigint` handle cell, and the store is refused (TB281) —
-    // true, and the row unchanged.
+    // including the five `bigint` ones. The pin refuses this store — the
+    // cells read back as strings and their parameters pair `Int64` with
+    // `Varchar` (TB281) — and answers true with the row unchanged. Ferroan
+    // binds each `bigint` cell as the `Int64` `CreateParameterValue` answers
+    // and writes it (D175): the empty handle cell binds as the zero the
+    // parse answers, so the row comes back holding it. That is the
+    // read-modify-write departure the D entry records — a
+    // `DeregisterRegion`-shaped store clears the online flag here.
     let again = store
         .store(row(
             alpha,
@@ -402,26 +412,24 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         .unwrap();
     assert!(
         again,
-        "a re-store holding the read-back bigint cell answers true"
+        "a re-store holding the read-back bigint cells answers true"
     );
-    let unchanged = store.get_by_id(alpha, Uuid::nil()).await.unwrap().unwrap();
+    let rebound = store.get_by_id(alpha, Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(
-        (unchanged.pos_x(), unchanged.pos_y()),
+        rebound.data()["regionHandle"].as_deref(),
+        Some("0"),
+        "the empty handle cell re-stored through Rust bound as the zero the parse answers (D175)"
+    );
+    assert_eq!(
+        (rebound.pos_x(), rebound.pos_y()),
         (4200, 4200),
-        "the refused re-store changed nothing"
+        "the re-store kept the position"
     );
 
-    // The update path: a row that holds no `bigint` column re-stores through
-    // the update, which matches the row and answers true. All five go, not
-    // only the handle: the row as read holds every one of them, and any one
-    // of them refuses the store before a statement is built (TB281), so
-    // leaving four behind would meet that refusal a second time instead of
-    // the update. The update never sets `regionName`, so the row keeps the
-    // name it was inserted with (TB270's shape here).
-    let mut no_handle = read.data();
-    for key in BIGINT_FIELDS {
-        no_handle.remove(key);
-    }
+    // The update path: the row as read re-stores through the update, which
+    // matches the row and answers true. The `bigint` cells ride along and
+    // re-bind to the same zero. The update never sets `regionName`, so the
+    // row keeps the name it was inserted with (TB270's shape here).
     assert!(
         store
             .store(row(
@@ -432,11 +440,11 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
                 256,
                 256,
                 Uuid::nil(),
-                no_handle
+                read.data()
             ))
             .await
             .unwrap(),
-        "a re-store without the bigint cell answers true"
+        "the re-store answers true"
     );
     assert_eq!(
         store
@@ -457,9 +465,6 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     // `uuid` refuses, which the same catch swallows. So the cells read back
     // new, and the row is put back for the checks that follow.
     let mut moved = read.data();
-    for key in BIGINT_FIELDS {
-        moved.remove(key);
-    }
     moved.insert("serverPort".to_owned(), Some("8005".to_owned()));
     assert!(
         store
@@ -493,10 +498,12 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         Some("8005"),
         "the update rewrote the decoy cell"
     );
-    let mut put_back = read.data();
-    for key in BIGINT_FIELDS {
-        put_back.remove(key);
-    }
+    assert_eq!(
+        rewritten.data()["regionHandle"].as_deref(),
+        Some("0"),
+        "the update re-bound the handle cell to the zero it already held (D175)"
+    );
+    let put_back = read.data();
     assert!(
         store
             .store(row(
@@ -705,50 +712,40 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
             .unwrap()
     );
 
-    // A fresh row whose map holds the `bigint` handle column as text: the
-    // pin's store throws while writing its parameters, and nothing is
-    // written (TB281 — the plugin's first store checks the same shape from
-    // the other side). Ferroan refuses before it builds any statement;
-    // without the refusal the statement would still write nothing —
-    // PostgreSQL refuses a text parameter in a `bigint` column, measured —
-    // so the shape alone cannot tell the two roads apart. The captured
-    // warning can: removing the early exit turns this check red.
+    // The Rust-writes, C#-reads handle row: a fresh row whose map holds the
+    // `bigint` handle column as text. The pin's own store refuses this
+    // shape — the plugin's seed check holds the same string cell and answers
+    // true with nothing written (TB281) — while Ferroan binds the cell as
+    // the `Int64` `CreateParameterValue` answers, `long.TryParse` of the
+    // text, and writes the row (D175). This is what registration does
+    // through the store: `RegionInfo2RegionData` (755) sets `regionHandle`
+    // from `Utils.UIntsToLong`, a boxed `ulong` on the pin and text here, so
+    // the pinned plugin reads the written handle back in the `read-rust`
+    // phase, where it equals the one the plugin wrote through the
+    // boxed-`ulong` shape — the two writes are the same bytes in the column.
     let mut with_handle = fields("0");
     with_handle.insert("regionHandle".to_owned(), Some(HANDLE.to_owned()));
-    let warnings = Arc::new(Mutex::new(Vec::new()));
-    let capture = tracing::subscriber::set_default(WarnStore(Arc::clone(&warnings)));
-    let refused = store
-        .store(row(
-            id(25),
-            "Handle Rust Region",
-            9600,
-            4200,
-            256,
-            256,
-            Uuid::nil(),
-            with_handle,
-        ))
-        .await
-        .unwrap();
-    drop(capture);
-    assert!(refused, "the refused store still answers true");
     assert!(
         store
-            .get_by_id(id(25), Uuid::nil())
+            .store(row(
+                id(25),
+                "Handle Rust Region",
+                9600,
+                4200,
+                256,
+                256,
+                Uuid::nil(),
+                with_handle,
+            ))
             .await
-            .unwrap()
-            .is_none(),
-        "the refused store wrote nothing"
+            .unwrap(),
+        "the store of a row holding the handle as text answers true"
     );
-    let bigint_refusals = warnings
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|message| message.contains("bigint"))
-        .count();
+    let handle_rust = store.get_by_id(id(25), Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(
-        bigint_refusals, 1,
-        "exactly one bigint refusal warning fired"
+        handle_rust.data()["regionHandle"].as_deref(),
+        Some(HANDLE),
+        "the handle Rust wrote reads back as the text it was stored as"
     );
 
     // A field name that is not one identifier: the pin interpolates it into
@@ -961,7 +958,7 @@ fn the_pg_column_list_is_the_pinned_schema() {
     expected_bigints.sort_unstable();
     assert_eq!(
         bigints, expected_bigints,
-        "the bigint columns the re-store leaves out are the schema's"
+        "the five bigint columns the bind covers are the schema's"
     );
     assert_eq!(declared.len() - STRUCTURAL.len(), 33);
 }
@@ -1276,12 +1273,13 @@ async fn postgres_regions_store_of_an_empty_field_list_writes_nothing() {
 
 /// The bind coercions the pin's `CreateParameterValue` performs, measured on
 /// .NET 10.0.114 with Npgsql 10.0.4: an integer cell is `int.TryParse` of its
-/// text — whitespace and a leading sign allowed, zero on any failure — and a
-/// uuid cell is `UUID.TryParse` — hyphenated or 32 hex characters, ASCII
-/// spaces padded, the nil UUID on any failure. A text cell is the value
-/// itself, a cell the map holds nothing for is the empty string, and a type
-/// outside the version 10 schema binds as text, as both of the pin's ladders
-/// fall back to `Varchar`.
+/// text — whitespace and a leading sign allowed, zero on any failure — a
+/// `bigint` cell is `long.TryParse` of its text over the probed range, zero
+/// on any failure (TB281's fix, D175), and a uuid cell is `UUID.TryParse` —
+/// hyphenated or 32 hex characters, ASCII spaces padded, the nil UUID on any
+/// failure. A text cell is the value itself, a cell the map holds nothing for
+/// is the empty string, and a type outside the version 10 schema binds as
+/// text, as both of the pin's ladders fall back to `Varchar`.
 #[test]
 fn the_pg_field_binds_fold_where_the_pins_create_parameter_folds() {
     assert_eq!(dotnet_parse_i32("8002"), 8002);
@@ -1348,6 +1346,46 @@ fn the_pg_field_binds_fold_where_the_pins_create_parameter_folds() {
         field_bind(Some("timestamp with time zone"), Some("now")),
         Bind::Text(value) if value == "now"
     ));
+    // The bigint fold (TB281's fix, D175): long.TryParse of the text over
+    // the probed range, zero on any failure. Every expected value here is one
+    // the .NET 10 probe answered under both cultures, and the table is
+    // recorded in docs/found/Q29b.md.
+    assert_eq!(dotnet_parse_i64("4398046513152"), 4398046513152);
+    assert_eq!(dotnet_parse_i64(" 4398046513152 "), 4398046513152);
+    assert_eq!(dotnet_parse_i64("\t+4398046513152\n"), 4398046513152);
+    assert_eq!(dotnet_parse_i64("-4398046513152"), -4398046513152);
+    assert_eq!(dotnet_parse_i64("-0"), 0);
+    assert_eq!(dotnet_parse_i64("9223372036854775807"), i64::MAX);
+    assert_eq!(dotnet_parse_i64("-9223372036854775808"), i64::MIN);
+    assert_eq!(dotnet_parse_i64("9223372036854775808"), 0);
+    assert_eq!(dotnet_parse_i64("-9223372036854775809"), 0);
+    assert_eq!(dotnet_parse_i64(""), 0);
+    assert_eq!(dotnet_parse_i64("not-a-number"), 0);
+    assert_eq!(dotnet_parse_i64("1,000"), 0);
+    assert_eq!(dotnet_parse_i64("1_000"), 0);
+    assert_eq!(dotnet_parse_i64("4398046513152.0"), 0);
+    assert_eq!(dotnet_parse_i64("4398046513152\u{0}"), 4398046513152);
+    assert_eq!(dotnet_parse_i64("4398046513152 \u{0}"), 4398046513152);
+    assert_eq!(dotnet_parse_i64("\u{0}4398046513152"), 0);
+    assert_eq!(dotnet_parse_i64("4398046513152\u{0} "), 0);
+    assert_eq!(dotnet_parse_i64("\u{a0}4398046513152"), 0);
+    assert_eq!(dotnet_parse_i64("4398046513152\u{a0}"), 0);
+    assert_eq!(dotnet_parse_i64("4398046513152\u{85}"), 0);
+    assert!(matches!(
+        field_bind(Some("bigint"), Some("4398046513152")),
+        Bind::Big(4398046513152)
+    ));
+    assert!(matches!(
+        field_bind(Some("bigint"), Some("  +7 ")),
+        Bind::Big(7)
+    ));
+    assert!(matches!(field_bind(Some("bigint"), Some("")), Bind::Big(0)));
+    assert!(matches!(field_bind(Some("bigint"), None), Bind::Big(0)));
+    assert!(matches!(
+        field_bind(Some("bigint"), Some("9223372036854775808")),
+        Bind::Big(0)
+    ));
+
     assert!(matches!(
         field_bind(None, Some("x")),
         Bind::Text(value) if value == "x"

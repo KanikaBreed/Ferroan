@@ -27,11 +27,12 @@
 //   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier)
 //   Source/OpenSim.Data/SqlLike.cs (PrefixPattern)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The `UUID.TryParse`, `Int32.TryParse`, `UInt32.TryParse` and
-// `Convert.ToInt32` rules below are the pinned runtime's, not a copied file:
-// UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are what the pin ships, and
+// The `UUID.TryParse`, `Int32.TryParse`, `Int64.TryParse`, `UInt32.TryParse`
+// and `Convert.ToInt32` rules below are the pinned runtime's, not a copied
+// file: UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are what the pin ships,
 // `tools/friends-oracle` records their answers for the cases the friends and
-// mute-list handlers reach.
+// mute-list handlers reach, and the PostgreSQL regions store binds its
+// `bigint` cells through `Int64.TryParse` (TB281's fix, D175).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -166,6 +167,21 @@ fn looks_like_integer(text: &str) -> bool {
 /// anything carrying a whitespace character .NET refuses, a NUL that is not
 /// trailing, or a separator does not.
 pub fn parse_i32(raw: &str) -> Option<i32> {
+    strip_dotnet_integer_edges(raw).parse().ok()
+}
+
+/// `Int64.TryParse`. The same edges as [`parse_i32`] — the runtime's integer
+/// parsers share the one strip — and the same sign and digit rules over a
+/// wider range. Probed on .NET 10 under the invariant and the en-US cultures,
+/// with identical answers, and the table recorded in
+/// [docs/found/Q29b.md](../../../docs/found/Q29b.md): `"4398046513152"`,
+/// `"+4398046513152"`, `"-0"` and `"-9223372036854775808"` parse, while
+/// `"9223372036854775808"` (2^63), `"-9223372036854775809"`, `"1,000"`,
+/// `"1_000"`, `"4398046513152.0"`, a leading NUL, a NUL followed by
+/// whitespace, and the leading or trailing U+00A0 and U+0085 answer false
+/// and leave the out parameter at zero. The PostgreSQL regions store binds
+/// its `bigint` cells through it (TB281's fix, D175).
+pub fn parse_i64(raw: &str) -> Option<i64> {
     strip_dotnet_integer_edges(raw).parse().ok()
 }
 
@@ -358,6 +374,47 @@ mod tests {
         assert_eq!(parse_u32("-0 \0"), Some(0));
         assert_eq!(parse_u32("-0\0 "), None);
         assert_eq!(parse_u32("-0\x0B"), Some(0));
+    }
+
+    /// `Int64.TryParse` over the ranges the `bigint` binds reach, probed on
+    /// .NET 10 under both cultures with identical answers (the table is in
+    /// docs/found/Q29b.md). Every spelling here is one the probe answered;
+    /// none is a guess about `i64`'s parse.
+    #[test]
+    fn int64_parse_takes_the_range_and_the_same_edges() {
+        // The parses, at and past the i32 range.
+        assert_eq!(parse_i64("4398046513152"), Some(4398046513152));
+        assert_eq!(parse_i64(" 4398046513152 "), Some(4398046513152));
+        assert_eq!(parse_i64("\t4398046513152\n"), Some(4398046513152));
+        assert_eq!(parse_i64("+4398046513152"), Some(4398046513152));
+        assert_eq!(parse_i64("  +4398046513152"), Some(4398046513152));
+        assert_eq!(parse_i64("-4398046513152"), Some(-4398046513152));
+        assert_eq!(parse_i64("-0"), Some(0));
+        assert_eq!(parse_i64("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(parse_i64("-9223372036854775808"), Some(i64::MIN));
+        // The failures: past the range, and the shapes the i32 table already
+        // records — separators, a decimal point, hex, an exponent, and the
+        // whitespace and NUL orders.
+        assert_eq!(parse_i64("9223372036854775808"), None);
+        assert_eq!(parse_i64("-9223372036854775809"), None);
+        assert_eq!(parse_i64(""), None);
+        assert_eq!(parse_i64("not-a-number"), None);
+        assert_eq!(parse_i64("1,000"), None);
+        assert_eq!(parse_i64("1_000"), None);
+        assert_eq!(parse_i64("4398046513152.0"), None);
+        assert_eq!(parse_i64("0x10"), None);
+        assert_eq!(parse_i64("1E3"), None);
+        assert_eq!(parse_i64("4398046513152\u{0}"), Some(4398046513152));
+        assert_eq!(parse_i64("4398046513152 \u{0}"), Some(4398046513152));
+        assert_eq!(parse_i64("4398046513152\u{0}\u{0}"), Some(4398046513152));
+        assert_eq!(parse_i64("5\u{0}\u{0}\u{0}\u{0}\u{0}"), Some(5));
+        assert_eq!(parse_i64("\u{0}4398046513152"), None);
+        assert_eq!(parse_i64("4398046513152\u{0} "), None);
+        assert_eq!(parse_i64("4398046513152\u{0}\u{0b}"), None);
+        assert_eq!(parse_i64("4398046513152\u{0b}\u{0}"), Some(4398046513152));
+        assert_eq!(parse_i64("\u{a0}4398046513152"), None);
+        assert_eq!(parse_i64("4398046513152\u{a0}"), None);
+        assert_eq!(parse_i64("4398046513152\u{85}"), None);
     }
 
     #[test]

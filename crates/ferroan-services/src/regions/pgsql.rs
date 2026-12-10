@@ -44,9 +44,10 @@
 //! - **Typed parameters from `INFORMATION_SCHEMA`.** The constructor reads the
 //!   realm's `column_name, data_type` pairs once (`LoadFieldTypes`, 72–94),
 //!   and `Store` binds each field as the column's type: an `integer` cell is
-//!   `int.TryParse` of its text and zero when it does not parse, a `uuid` cell
-//!   is `UUID.TryParse` and the nil UUID when it does not, a text cell is the
-//!   value itself, and a `bigint` cell is refused — see below (TB281).
+//!   `int.TryParse` of its text and zero when it does not parse, a `bigint`
+//!   cell is `long.TryParse` and zero when it does not, a `uuid` cell is
+//!   `UUID.TryParse` and the nil UUID when it does not, and a text cell is
+//!   the value itself (TB281, D175).
 //! - **`lower()` on both sides of a name comparison, and no `ESCAPE` clause**
 //!   (98, 116): PostgreSQL folds with the server's `lower()` and applies its
 //!   own default escape, which the cross-read measures to be the backslash, so
@@ -77,7 +78,7 @@
 //! among the four numeric cells still throws (`Convert.ToInt32` of `DBNull`,
 //! TB271), and this provider refuses it the same way.
 //!
-//! ## The `bigint` refusal (TB281)
+//! ## The `bigint` bind (TB281, D175)
 //!
 //! `DbtypeFromString` has no `bigint` branch, so a `bigint` column's parameter
 //! takes its type from the value's CLR type, while `CreateParameterValue`
@@ -85,14 +86,25 @@
 //! builds a `Varchar`-typed parameter carrying `Int64`, which Npgsql 10.0.4
 //! refuses inside `ExecuteNonQuery` ("Writing values of 'System.Int64' is not
 //! supported for parameters having NpgsqlDbType 'Varchar'", measured); the
-//! outer catch swallows it and `Store` answers `true` without writing —
-//! neither the update nor the insert runs. Only a boxed `ulong` value, which
-//! `DbtypeFromType` maps to `Bigint`, gets through, and that is the shape
-//! `GridService.RegionInfo2RegionData` (755) produces; every value a read
-//! hands back is text, so the read-modify-write paths (`DeregisterRegion`,
-//! 414–440) meet the refusal. Ferroan's field map holds text only, so this
-//! provider refuses a store whose map holds a `bigint` column before it builds
-//! any statement: `true`, nothing written, and a warning, as the pin's does.
+//! outer catch swallows it and the pin's `Store` answers `true` without
+//! writing — neither the update nor the insert runs. Only a boxed `ulong`
+//! value, which `DbtypeFromType` maps to `Bigint`, gets through, and that is
+//! the shape `GridService.RegionInfo2RegionData` (755) produces; every value
+//! a read hands back is text, so the read-modify-write paths
+//! (`DeregisterRegion`, 414–440) meet the refusal on the pin.
+//!
+//! Ferroan's field map holds text only and cannot carry the type, so it takes
+//! the value `CreateParameterValue` computes — `long.TryParse` of the cell's
+//! text, zero when it does not parse — and binds it as the `Int64` the column
+//! holds (D175). Registration then writes what the pin's registration writes:
+//! the cross-read has the plugin store a row through the boxed-`ulong` shape
+//! and Rust store one holding the same handle as text, and the pinned plugin
+//! reads both cells back equal. The departure is the read-modify-write path:
+//! where the pin swallows the refusal and writes nothing, Ferroan binds the
+//! parsed value and writes, so a `DeregisterRegion`-shaped store clears the
+//! online flag here, and an empty cell binds as the zero the parse answers.
+//! The departure is a behaviour fix recorded in D175: nobody depends on
+//! `DeregisterRegion` silently failing to clear the online flag.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -234,11 +246,14 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
 pub const DEFAULT_REALM: &str = "regions";
 
 /// One bound value, typed the way `PGSQLManager.CreateParameter` types it from
-/// the value it carries.
+/// the value it carries. A `bigint` cell binds as the `Int64`
+/// `CreateParameterValue` answers for it — `long.TryParse` of its text, zero
+/// when it does not parse (TB281's fix, D175).
 #[derive(Clone)]
 pub(super) enum Bind {
     Text(String),
     Int(i32),
+    Big(i64),
     Id(Uuid),
 }
 
@@ -250,6 +265,7 @@ fn apply<'q>(
         query = match bind {
             Bind::Text(value) => query.bind(value.as_str()),
             Bind::Int(value) => query.bind(*value),
+            Bind::Big(value) => query.bind(*value),
             Bind::Id(value) => query.bind(*value),
         };
     }
@@ -445,21 +461,33 @@ pub(super) fn dotnet_parse_i32(value: &str) -> i32 {
     crate::dotnet::parse_i32(value).unwrap_or(0)
 }
 
+/// .NET's `long.TryParse` under `NumberStyles.Integer`, which
+/// `CreateParameterValue` uses for a `bigint` column: the same edges as
+/// [`dotnet_parse_i32`] and any failure answers zero. Probed on .NET 10 under
+/// the invariant and the en-US cultures, with identical answers —
+/// `"4398046513152"` and `"-9223372036854775808"` parse, `"9223372036854775808"`
+/// (2^63), `"1,000"` and a leading NUL do not; the probed table is recorded in
+/// docs/found/Q29b.md.
+pub(super) fn dotnet_parse_i64(value: &str) -> i64 {
+    crate::dotnet::parse_i64(value).unwrap_or(0)
+}
+
 /// `CreateParameterValue(value, PGFieldType)` (PGSQLManager.cs) for the four
 /// types the version 10 schema holds: an `integer` cell is
-/// [`dotnet_parse_i32`] of its text, a `uuid` cell is `UUID.TryParse` — the
-/// nil UUID when it does not parse, and [`parse_uuid`] is that parser — and a
-/// text cell is the value itself. A cell the map holds nothing for is the
+/// [`dotnet_parse_i32`] of its text, a `bigint` cell is [`dotnet_parse_i64`]
+/// of it — the `Int64` the pin answers for the type registration reaches, and
+/// the fold TB281's fix binds (D175) — a `uuid` cell is `UUID.TryParse`, the
+/// nil UUID when it does not parse and [`parse_uuid`] being that parser, and
+/// a text cell is the value itself. A cell the map holds nothing for is the
 /// empty string, as `CreateParameter`'s null hack turns it. `"character"`,
 /// `"character varying"` and `"text"` all bind as text, and so does any type
 /// the catalog reports that `DbtypeFromString` does not name, because both of
-/// its ladders fall back to `Varchar` and the value unchanged. A `bigint`
-/// cell never reaches here: [`PgsqlRegionData::store`] refuses the store
-/// first (TB281).
+/// its ladders fall back to `Varchar` and the value unchanged.
 pub(super) fn field_bind(data_type: Option<&str>, value: Option<&str>) -> Bind {
     let value = value.unwrap_or("");
     match data_type {
         Some("integer") => Bind::Int(dotnet_parse_i32(value)),
+        Some("bigint") => Bind::Big(dotnet_parse_i64(value)),
         Some("uuid") => Bind::Id(parse_uuid(value).unwrap_or_default()),
         _ => Bind::Text(value.to_owned()),
     }
@@ -468,40 +496,18 @@ pub(super) fn field_bind(data_type: Option<&str>, value: Option<&str>) -> Bind {
 impl RegionStore for PgsqlRegionData {
     /// `PGSQLRegionData.Store` (293–370). The caller's row loses its reserved
     /// keys; nothing is truncated and `regionName` is never updated. Both
-    /// statements bind the position as `int` and the ids as `uuid`. An update
-    /// that matches a row ends the store; one that matches nothing falls
-    /// through to the insert. Every failure is swallowed and answered `true`
-    /// (340–369), so this answers `false` only for an insert reporting no
-    /// rows, which a successful insert never does.
+    /// statements bind the position as `int`, the ids as `uuid` and a `bigint`
+    /// cell as the `Int64` `CreateParameterValue` answers for it (D175). An
+    /// update that matches a row ends the store; one that matches nothing
+    /// falls through to the insert. Every failure is swallowed and answered
+    /// `true` (340–369), so this answers `false` only for an insert reporting
+    /// no rows, which a successful insert never does.
     fn store(&self, data: Arc<RegionData>) -> RegionFuture<'_, bool> {
         Box::pin(async move {
             data.validate()?;
             data.remove_reserved_fields();
 
             let fields = data.data();
-
-            // The `bigint` refusal (TB281): the pin's parameter for such a
-            // column carries `Int64` under a `Varchar` type, Npgsql refuses
-            // it inside `ExecuteNonQuery`, and the outer catch swallows it,
-            // so the store answers true without writing. Rust's map holds
-            // text only, and measured, PostgreSQL refuses a text parameter
-            // in a `bigint` column too — the statement would fail and the
-            // same swallow answer the same true, so the refusal is the
-            // early exit that mirrors the pin.
-            for name in fields.keys() {
-                if self
-                    .field_types
-                    .get(name)
-                    .is_some_and(|data_type| data_type == "bigint")
-                {
-                    tracing::warn!(
-                        field = %name,
-                        "PG regions store refused a row holding a bigint column; \
-                         the pin's statement fails and Store answers true"
-                    );
-                    return Ok(true);
-                }
-            }
 
             let mut names: Vec<&str> = Vec::with_capacity(fields.len());
             let mut field_binds: Vec<Bind> = Vec::with_capacity(fields.len());

@@ -52,9 +52,12 @@ static class PgsqlCross
             Data = data,
         };
 
-        // No `regionHandle` in the default field list: a text cell for the
-        // `bigint` column is the shape that refuses the store (TB281), and
-        // the handle checks below use the two shapes that do not.
+        // No `regionHandle` in the default field list: the pin refuses a
+        // store whose string cell reaches the `bigint` column (TB281), so
+        // the plugin's own rows leave it out. The handle is exercised by the
+        // two dedicated seed checks — the refused string shape and the
+        // boxed-`ulong` shape that writes — and by the row Rust writes with
+        // the handle as text, which the `read-rust` phase reads back (D175).
         static Dictionary<string, object> Fields(int flags) => new()
         {
             ["Token"] = "token",
@@ -399,6 +402,33 @@ static class PgsqlCross
                     "Rust's unparseable uuid bound as the nil UUID");
                 Check((string)rustCoerce.Data["viewerLocalAddress"] == "  padded rust  ",
                     "Rust's text cell kept its spaces");
+
+                // The Rust-writes, C#-reads handle row (TB281's fix, D175):
+                // Ferroan binds the bigint cell as the Int64 long.TryParse of
+                // its text and writes the row the pin's own store of the same
+                // string shape refuses (checked in the seed above). The pinned
+                // plugin reads the cell back, and it equals the one the plugin
+                // wrote through the boxed-ulong registration shape: the two
+                // writes are the same bytes in the column, which is what
+                // registration through either store produces.
+                var rustHandle = store.Get(Id(25), UUID.Zero);
+                Check(rustHandle != null, "Rust wrote the handle row");
+                Check(rustHandle!.RegionName == "Handle Rust Region",
+                    "the handle row reads its name");
+                var pluginHandle = store.Get(handle, UUID.Zero);
+                Check(pluginHandle != null, "the plugin's boxed-ulong handle row reads");
+                Check((string)rustHandle.Data["regionHandle"] == "4398046513152",
+                    "the pinned plugin reads the handle Rust wrote back");
+                Check((string)rustHandle.Data["regionHandle"]
+                        == (string)pluginHandle!.Data["regionHandle"],
+                    "the handle Rust wrote equals the handle the plugin's registration shape wrote");
+
+                // The empty-cell fold, from this side: alpha's handle cell
+                // read as "" through Rust and re-stored, binds as the zero
+                // the parse answers (D175's departure — the pin refuses that
+                // store and leaves the cell NULL).
+                Check((string)store.Get(alpha, UUID.Zero)!.Data["regionHandle"] == "0",
+                    "the re-store of the empty handle cell bound as zero");
 
                 Check(store.Delete(Id(11)), "C# deletes the row Rust wrote");
                 break;
