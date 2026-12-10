@@ -1765,7 +1765,7 @@ static class InventoryServiceCases
     {
         return "METHOD=" + method
             + "&ParentID=" + parent
-            + "&Type=" + (listType ? "Type%5B%5D=" + type : type)
+            + "&" + (listType ? "Type%5B%5D" : "Type") + "=" + type
             + "&Version=" + version
             + (omitName ? "" : "&Name=" + Enc(name))
             + "&Owner=" + owner

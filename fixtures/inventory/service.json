@@ -4754,7 +4754,7 @@
       "label": "add folder with a list-valued type",
       "kind": "post",
       "route": "/xinventory",
-      "body": "METHOD=ADDFOLDER\u0026ParentID=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901\u0026Type=Type%5B%5D=-1\u0026Version=0\u0026Name=List%20Type\u0026Owner=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9\u0026ID=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c922",
+      "body": "METHOD=ADDFOLDER\u0026ParentID=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901\u0026Type%5B%5D=-1\u0026Version=0\u0026Name=List%20Type\u0026Owner=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9\u0026ID=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c922",
       "shard": false,
       "status": 200,
       "contentType": "application/xml",
