@@ -1626,6 +1626,11 @@ async fn pg_clear_probe_leftovers(url: &str) {
         .execute(&pool)
         .await
         .expect("clear the bound probes' leftover group rows");
+    // Every helper in this file that owns a pool closes it, `pg_unseed` and the
+    // bound probe's own seeding pool among them. This one is called before the
+    // rounds test's first assertion, so an unclosed pool would outlive the call
+    // and, on a failure inside the test, the test.
+    ferroan_db::close_sqlx_pool(&pool).await;
 }
 
 /// The PostgreSQL bound probes, when `FERROAN_POSTGRES_URL` names a database
