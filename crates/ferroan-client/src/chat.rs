@@ -937,25 +937,10 @@ mod tests {
     #[tokio::test]
     async fn the_default_script_matches_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
-        assert_eq!(
-            sha256_hex(
-                format!(
-                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        // The digest is this set's own (`default.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/default.sha256");
+        assert_eq!(sha256_hex(text.as_bytes()), digest.trim());
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let recording = parse_default_recording(text);
         assert_eq!(recording.script, sha256_hex(lsl));

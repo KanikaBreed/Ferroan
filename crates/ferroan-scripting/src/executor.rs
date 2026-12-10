@@ -8,7 +8,10 @@
 //! script thread opens that value and is the only thread that calls `eval`.
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
 //! That open installs the memory functions, so `ll.GetMemoryLimit` is 131072.
-//! The default-script run installs them beside `ll.Say`.
+//! The default-script run installs them beside `ll.Say`, and the three JSON
+//! getters of P4.F2.6 beside those. The shim calls the `ferroan_json_*`
+//! entries below for the getters: they marshal the Lua values, run the `json`
+//! module's functions, and free the blocks the entries write.
 //! [`region_open`] opens one fresh region start of a loaded prim's LSL item
 //! and keeps the instance: `state_entry`, then `changed(CHANGED_REGION_START)`
 //! only when the state has `changed()`, with each drive's says. A
@@ -31,9 +34,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE, SCRIPT_MEMORY_GROW, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE,
+    SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY,
+    SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS,
+    SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
+    SCRIPT_START_SAYS, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -42,6 +47,12 @@ use ferroan_diag::{
 /// on that buffer. `FERROAN_EXECUTOR_CHUNK_BYTES` in `ferroan_executor.h` is
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
+
+/// The shim's `err` buffer: the capacity every shim call writes its
+/// diagnostic into, the trailing NUL included.
+/// `crate::routing::REFUSAL_REASON_BYTES` ties to this number, so the
+/// refusal bound and the buffer it restates cannot drift.
+pub(crate) const ERR_BYTES: usize = 512;
 
 /// Bytes one snapshot parse may charge its element and entry counts against.
 ///
@@ -242,6 +253,12 @@ pub struct HostSay {
 /// say it recorded. The script thread is the caller. This call does not keep
 /// the environment. `clock` is what `llGetRegionFPS` and
 /// `llGetRegionTimeDilation` return inside the run.
+///
+/// A source the compiler refuses comes back as [`ExecError::Compile`] with
+/// the compiler's diagnostic; a run that opened and failed comes back as
+/// [`ExecError::Engine`]. The script-start path turns a YEngine-routed
+/// compile refusal into the refusal ([`crate::routing`], D125); every other
+/// failure is an ordinary error.
 pub(crate) fn run_script(
     source: &[u8],
     lsl: bool,
@@ -279,7 +296,7 @@ pub(crate) fn run_script(
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
     let mut message_len = 0usize;
-    let mut err = [0u8; 512];
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is
@@ -307,6 +324,12 @@ pub(crate) fn run_script(
             err.len(),
         )
     };
+    if code == 3 {
+        // The compile phase refused the source; the run phase is every other
+        // non-zero code. The script-start path turns a YEngine-routed compile
+        // refusal into the refusal (thread.rs); any other failure is ordinary.
+        return Err(ExecError::Compile(message_from(&err)));
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -618,7 +641,8 @@ pub(crate) fn region_open(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
-    let mut err = [0u8; 512];
+    let mut compile_refused = 0i32;
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
@@ -658,14 +682,23 @@ pub(crate) fn region_open(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut compile_refused,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
     };
     if raw.is_null() {
+        // The compile phase refused the source: nothing ran, so there are no
+        // says. The script thread turns a YEngine-routed compile refusal
+        // into the refusal (thread.rs); any other failure is ordinary.
+        let error = if compile_refused != 0 {
+            ExecError::Compile(message_from(&err))
+        } else {
+            ExecError::Engine(message_from(&err))
+        };
         return Err(RegionFault {
             says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
-            error: ExecError::Engine(message_from(&err)),
+            error,
             killed: killed != 0,
         });
     }
@@ -992,6 +1025,11 @@ pub enum ExecError {
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
+    /// The compiler refused the source. The text is the shim's compiler
+    /// diagnostic, bounded by its 512-byte `err` buffer. This is the compile
+    /// phase, told from the run phase: [`Self::Engine`] carries a run that
+    /// opened and failed, or a message the shim wrote outside both.
+    Compile(String),
     /// `clock_step` or `quanta` is not a finite value this call can run.
     Clock,
     /// The slice was still preempted at [`QUANTA_RESUMES`].
@@ -1023,6 +1061,7 @@ impl fmt::Display for ExecError {
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
+            Self::Compile(message) => formatter.write_str(message),
             Self::Clock => formatter.write_str("script clock is not finite"),
             Self::Resume => formatter.write_str("quanta resume did not finish"),
             Self::Backlog => write!(
@@ -1611,6 +1650,31 @@ impl ConformanceRun {
     }
 }
 
+/// Set the process-wide `FFlag::LuauCoroutineFinally` for the conformance
+/// host (P4.28a3). The pinned suite runs `dangerouslyexecuterequiredmodule.lua`
+/// under both values of the flag (`tests/SLConformance.test.cpp` 1038-1045):
+/// the flag selects the finish path the yield rejection takes
+/// (`VM/src/lcorolib.cpp` 666-669) and the coroutine table's shape at VM
+/// open. The flag is a process-wide VM global that the engine never sets
+/// itself, so the second configuration runs in its own test process, which
+/// sets the flag before the script thread starts and runs that one
+/// configuration alone.
+#[cfg(feature = "conformance")]
+pub fn set_conformance_coroutine_finally(set: bool) {
+    // SAFETY:
+    // Ownership: the entry takes nothing; it assigns the engine library's
+    // own flag variable.
+    // Lifetime: nothing is retained past the call.
+    // Threading: the flag is process-wide. The dedicated test process calls
+    // this before it starts its script thread, so the thread's creation
+    // orders the write before the VM reads the flag at open, and no other
+    // thread in that process reads it.
+    // Bounds: the input is one bool; there is no size to bound.
+    unsafe {
+        ferroan_executor_conformance_coroutine_finally(i32::from(set));
+    }
+}
+
 /// Run one conformance script on the Executor host through the shim.
 ///
 /// The script thread is the caller. The shim compiles the source with
@@ -1738,6 +1802,7 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        compile_refused: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -1839,6 +1904,37 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_perms_open(
+        source: *const u8,
+        len: usize,
+        task_id: *const c_char,
+        task_len: usize,
+        owner_id: *const c_char,
+        owner_len: usize,
+        sim_fps: f32,
+        time_dilation: f32,
+        err: *mut c_char,
+        err_cap: usize,
+        slices_hit: *mut u8,
+    ) -> *mut FerroanPerms;
+    fn ferroan_executor_perms_answer(
+        session: *mut FerroanPerms,
+        granter: *const c_char,
+        granter_len: usize,
+        answer: i32,
+        err: *mut c_char,
+        err_cap: usize,
+        slices_hit: *mut u8,
+    ) -> c_int;
+    fn ferroan_executor_perms_readout(
+        session: *mut FerroanPerms,
+        out: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_perms_close(session: *mut FerroanPerms);
     fn ferroan_executor_memory_grow(
         source: *const u8,
         len: usize,
@@ -1886,10 +1982,11 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-// SAFETY: this function is the C API in `ferroan_executor.h`. It exists only
-// under the crate's `conformance` feature; the default build declares neither
-// it nor the native implementation. Ownership, lifetime, threading and bounds
-// are stated at the call in `run_conformance`.
+// SAFETY: these functions are the C API in `ferroan_executor.h`. They exist
+// only under the crate's `conformance` feature; the default build declares
+// neither them nor the native implementations. Ownership, lifetime, threading
+// and bounds are stated at the calls in `run_conformance` and
+// `set_conformance_coroutine_finally`.
 #[cfg(feature = "conformance")]
 unsafe extern "C" {
     fn ferroan_executor_conformance(
@@ -1901,6 +1998,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn ferroan_executor_conformance_coroutine_finally(set: c_int);
 }
 
 // ---------------------------------------------------------------------------
@@ -2203,6 +2301,859 @@ struct FerroanRegion {
     _private: [u8; 0],
 }
 
+// ---------------------------------------------------------------------------
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361). The logic is Rust,
+// in the `json` module; the shim in executor.cpp marshals the Lua values and
+// calls the entries below. The ids, the kind and tag codes and the status
+// codes match the `FERROAN_JSON_*` constants in that file, and the structs
+// mirror the C structs there field for field.
+//
+// The getters stop a script on text the runtime cannot transcode; the setters
+// never throw — the pin's bare catch (LSLSystemAPI.cs 17904, 18166) answers
+// the same text with `JSON_INVALID` — and they bound every text argument at
+// [`crate::json::JSON_BUDGET`] before the boundary copies it, the same budget
+// the document parse uses (docs/LIMITS.md, `script.json-bytes`).
+//
+// The entries below also charge the specifier and value lists themselves:
+// every element is charged its block and the text it carries against the same
+// budget ([`crate::json::JSON_ENTRY_BYTES`], [`json_entries_charge`]), and a
+// list past it is refused before the boundary copies it — a getter stops the
+// script, the setters answer `JSON_INVALID`. The shim's marshalling runs the
+// same arithmetic through [`ferroan_json_entries_ok`] before it resizes, so
+// the refusal leaves its readout at the layer that would allocate too.
+// ---------------------------------------------------------------------------
+
+/// The function ids, matching `FERROAN_JSON_GET_*` in executor.cpp.
+const JSON_GET_VALUE: c_int = 0;
+const JSON_GET_VALUE_TYPE: c_int = 1;
+
+/// The specifier kinds the shim reports, matching `FERROAN_JSON_SPEC_*`.
+/// Kind 2 (`FERROAN_JSON_SPEC_OTHER`, every element the shim cannot name — a
+/// list, a null, an error) is the `_` arm of both mappings, so no Rust
+/// constant names it.
+const JSON_SPEC_INT: c_int = 0;
+const JSON_SPEC_STR: c_int = 1;
+const JSON_SPEC_FLOAT: c_int = 3;
+const JSON_SPEC_VECTOR: c_int = 4;
+const JSON_SPEC_QUATERNION: c_int = 5;
+
+/// The statuses the entries below return, matching `FERROAN_JSON_OK_*`.
+const JSON_OK_STR: c_int = 0;
+const JSON_OK_LIST: c_int = 1;
+const JSON_THROW: c_int = 2;
+const JSON_INTERNAL: c_int = 3;
+
+/// The element tags, matching `FERROAN_JSON_ELEMENT_*`.
+const JSON_ELEMENT_INT: c_int = 0;
+const JSON_ELEMENT_FLOAT: c_int = 1;
+const JSON_ELEMENT_STR: c_int = 2;
+
+/// One specifier element, mirroring `FerroanJsonSpecifier` in executor.cpp.
+/// `int_value` carries a `JSON_SPEC_INT` element, `float_bits` the f32 bits
+/// of a `JSON_SPEC_FLOAT` element, `components` a `JSON_SPEC_VECTOR`
+/// element's three components or a `JSON_SPEC_QUATERNION` element's four, and
+/// a `JSON_SPEC_STR` element's `str_ptr` and `str_len` name the bytes the shim
+/// read off the Lua stack or the engine's cast rendered for a key; they are
+/// valid for the call.
+#[repr(C)]
+pub struct FerroanJsonSpecifier {
+    pub kind: c_int,
+    pub int_value: c_int,
+    pub float_bits: u32,
+    pub components: [f32; 4],
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+/// One element of the list [`ferroan_json_2_list`] returns, mirroring
+/// `FerroanJsonElement` in executor.cpp. A string element's bytes live in the
+/// block [`FerroanJsonList`] carries.
+#[repr(C)]
+pub struct FerroanJsonElement {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_bits: u32,
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+/// The list block [`ferroan_json_2_list`] returns, mirroring `FerroanJsonList`
+/// in executor.cpp. The shim reads the elements, pushes them, and frees the
+/// whole block with [`ferroan_json_list_free`].
+#[repr(C)]
+pub struct FerroanJsonList {
+    pub elements: *const FerroanJsonElement,
+    pub element_count: usize,
+    pub element_cap: usize,
+    pub strings: *const u8,
+    pub strings_len: usize,
+    pub strings_cap: usize,
+}
+
+/// The value kinds an `llList2Json` element carries, matching
+/// `FERROAN_JSON_LIST_*` in executor.cpp.
+const JSON_LIST_INT: c_int = 0;
+const JSON_LIST_FLOAT: c_int = 1;
+const JSON_LIST_STR: c_int = 2;
+const JSON_LIST_RENDERED: c_int = 3;
+const JSON_LIST_VECTOR: c_int = 4;
+const JSON_LIST_QUATERNION: c_int = 5;
+const JSON_LIST_NULL: c_int = 6;
+
+/// One `llList2Json` value element, mirroring `FerroanJsonListValue` in
+/// executor.cpp. `int_value` carries a `JSON_LIST_INT` element,
+/// `float_value` a `JSON_LIST_FLOAT` element, `components` a
+/// `JSON_LIST_VECTOR` element (its first three) or a
+/// `JSON_LIST_QUATERNION` element (all four), and a `JSON_LIST_STR` or
+/// `JSON_LIST_RENDERED` element's `str_ptr` and `str_len` name the bytes the
+/// shim read off the Lua stack or the engine's cast rendered for a key, a
+/// list or an error; they are valid for the call.
+#[repr(C)]
+pub struct FerroanJsonListValue {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
+    if err.is_null() || err_cap == 0 {
+        return;
+    }
+    // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as the
+    // declaration in executor.cpp states.
+    unsafe {
+        let n = msg.len().min(err_cap - 1);
+        std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
+        *err.add(n) = 0;
+    }
+}
+
+/// The bytes a call was handed as one slice. A null pointer with a zero
+/// length is the empty text; any other null is refused by the caller's check.
+fn json_bytes<'a>(json: *const u8, json_len: usize) -> &'a [u8] {
+    if json.is_null() {
+        &[]
+    } else {
+        // SAFETY: the caller guarantees the pointer names `json_len` bytes
+        // the shim read off the Lua stack, valid for the call.
+        unsafe { std::slice::from_raw_parts(json, json_len) }
+    }
+}
+
+/// One getter call: [`JSON_GET_VALUE`] or [`JSON_GET_VALUE_TYPE`], running
+/// [`crate::json::json_get_value`] or [`crate::json::json_value_type`]. The
+/// result string is a heap block the shim frees with [`ferroan_json_free_string`]
+/// after its push copied the bytes. A throw carries the runtime's message in
+/// `err`; the shim raises it and the script stops.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `specs` names `spec_count`
+/// specifier blocks the shim built for the call, each filled per the struct's
+/// contract; a `JSON_SPEC_STR` block's bytes are valid for the call. `out`,
+/// `out_len` and `out_cap` are writable, and `err` names `err_cap` writable
+/// bytes. None of the pointers are kept past the call except the block
+/// written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_get(
+    func: c_int,
+    json: *const u8,
+    json_len: usize,
+    specs: *const FerroanJsonSpecifier,
+    spec_count: c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if func != JSON_GET_VALUE && func != JSON_GET_VALUE_TYPE {
+        write_json_err(err, err_cap, "json call without a function id");
+        return JSON_INTERNAL;
+    }
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if spec_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative specifier count");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
+    if specs.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without specifier blocks");
+        return JSON_INTERNAL;
+    }
+    // The entries charge bounds the list before the boundary copies it
+    // (docs/LIMITS.md, `script.json-bytes`): every element is charged its
+    // block and the text it carries, and a list past the budget stops the
+    // script with the refusal's text, as a document past the budget fails
+    // its parse.
+    let entries = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut text_charge: u64 = 0;
+    if json_entries_charge(entries, text_charge).is_none() {
+        write_json_err(err, err_cap, "the specifier list is past the budget");
+        return JSON_THROW;
+    }
+    let json = json_bytes(json, json_len);
+    // The document is bounded before the transcode copies it, as the
+    // setter's is: the copy repairs the engine's surrogate bytes and
+    // allocates the whole document, and a refusal here answers the same
+    // JSON_INVALID the parse-level bound answers, with the readout ahead
+    // of the copy (docs/LIMITS.md, `script.json-bytes`).
+    if json_bound_len(json).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    // FIX 4: the boundary decodes the raw UTF-16 the engine's string
+    // conversions can hold before the getters see the text. An unpaired unit
+    // stops the script with the runtime's exact message.
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            return JSON_THROW;
+        }
+    };
+    // The specifier keys are transcoded the same way. A key that will not
+    // transcode matches nothing — the pin compares a raw key's units and a
+    // malformed member name never equals it — so it becomes `Other`. (The one
+    // corner this refuses is a raw key equal to a raw member name, which
+    // Phlox reaches only through `llChar`, which this host does not have.)
+    let mut keys: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `specs` names `spec_count` blocks and `index` is below it.
+        let spec = unsafe { &*specs.add(index) };
+        if spec.kind == JSON_SPEC_STR {
+            let bytes = json_bytes(spec.str_ptr, spec.str_len);
+            text_charge =
+                text_charge.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            if json_entries_charge(entries, text_charge).is_none() {
+                write_json_err(err, err_cap, "the specifier list is past the budget");
+                return JSON_THROW;
+            }
+            keys.push(
+                crate::json::transcode(bytes)
+                    .ok()
+                    .map(|text| text.into_owned()),
+            );
+        } else {
+            keys.push(None);
+        }
+    }
+    let mut specifiers: Vec<crate::json::Specifier<'_>> = Vec::with_capacity(count);
+    for (index, key) in keys.iter().enumerate() {
+        // SAFETY: the same `spec_count` blocks, read again.
+        let spec = unsafe { &*specs.add(index) };
+        match spec.kind {
+            JSON_SPEC_INT => specifiers.push(crate::json::Specifier::Index(spec.int_value)),
+            JSON_SPEC_STR => match key {
+                Some(key) => specifiers.push(crate::json::Specifier::Key(key)),
+                None => specifiers.push(crate::json::Specifier::Other),
+            },
+            // A float, a vector, a rotation, and every element the shim
+            // cannot name — a list, a null, an error: the pin's `seg is int`
+            // and `seg is string` arms both miss, and the find fails
+            // (17808-17818). A key never lands here: the pin's lists hold
+            // keys as strings (16127-16129), so the shim renders the key's
+            // cast text as `JSON_SPEC_STR` above, and the pin's string arm
+            // reads it as that text. The setter reads a float's, a vector's
+            // and a rotation's own kind; the getter keeps Q360's `Other`.
+            _ => specifiers.push(crate::json::Specifier::Other),
+        }
+    }
+    let outcome = if func == JSON_GET_VALUE {
+        crate::json::json_get_value(&text, &specifiers)
+    } else {
+        crate::json::json_value_type(&text, &specifiers)
+    };
+    match outcome {
+        Ok(value) => {
+            let mut block = std::mem::ManuallyDrop::new(value.into_bytes());
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block with
+            // `ferroan_json_free_string` using the length and capacity this
+            // writes.
+            unsafe {
+                *out = block.as_mut_ptr();
+                *out_len = block.len();
+                *out_cap = block.capacity();
+            }
+            JSON_OK_STR
+        }
+        Err(throw) => {
+            write_json_err(err, err_cap, &throw.to_string());
+            JSON_THROW
+        }
+    }
+}
+
+/// `llJson2List`: running [`crate::json::json_2_list`]. The elements are a
+/// heap block the shim reads, pushes and frees with [`ferroan_json_list_free`].
+/// A throw carries the runtime's message in `err`.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `out` is writable, and `err`
+/// names `err_cap` writable bytes. The block written to `out` is kept until
+/// the shim frees it exactly once with [`ferroan_json_list_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_2_list(
+    json: *const u8,
+    json_len: usize,
+    out: *mut *mut FerroanJsonList,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    let json = json_bytes(json, json_len);
+    // The document is bounded at the parse, not before this copy, and
+    // deliberately: `llJson2List`'s answer for a document past the budget
+    // is a one-item list of the source (docs/LIMITS.md,
+    // `script.json-bytes`), so the source crosses the boundary as the
+    // contract's answer whatever bound fires, and a refusal here would
+    // answer differently. A bound ahead of this copy would not bound the
+    // allocation either, because the answer *is* the document: this entry
+    // copies it into the element's string and into the strings block below
+    // and the shim copies it into the Lua string, while `transcode`
+    // allocates nothing for a valid-UTF-8 document, which passes through
+    // borrowed. The parse bound reports the crossing before any element is
+    // built.
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            return JSON_THROW;
+        }
+    };
+    let elements = match crate::json::json_2_list(&text) {
+        Ok(elements) => elements,
+        Err(throw) => {
+            write_json_err(err, err_cap, &throw.to_string());
+            return JSON_THROW;
+        }
+    };
+    // The strings one concatenation, then the elements pointing into it.
+    let mut strings: Vec<u8> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(elements.len());
+    for element in &elements {
+        match element {
+            crate::json::Element::Str(text) => {
+                spans.push((strings.len(), text.len()));
+                strings.extend_from_slice(text.as_bytes());
+            }
+            _ => spans.push((0, 0)),
+        }
+    }
+    let base = strings.as_ptr();
+    let mut block: Vec<FerroanJsonElement> = Vec::with_capacity(elements.len());
+    for (element, (offset, len)) in elements.iter().zip(spans) {
+        block.push(match element {
+            crate::json::Element::Int(value) => FerroanJsonElement {
+                tag: JSON_ELEMENT_INT,
+                int_value: *value,
+                float_bits: 0,
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            crate::json::Element::Float(value) => FerroanJsonElement {
+                tag: JSON_ELEMENT_FLOAT,
+                int_value: 0,
+                float_bits: value.to_bits(),
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            crate::json::Element::Str(_) => FerroanJsonElement {
+                tag: JSON_ELEMENT_STR,
+                int_value: 0,
+                float_bits: 0,
+                // The pointer names `offset` bytes of the strings block
+                // below, which outlives the element block's life. The shim
+                // reads the bytes before it frees the block, and an empty
+                // element never dereferences the pointer (its length is
+                // zero, and the shim pushes `""` for it).
+                str_ptr: base.wrapping_add(offset),
+                str_len: len,
+            },
+        });
+    }
+    let strings = std::mem::ManuallyDrop::new(strings);
+    let block = std::mem::ManuallyDrop::new(block);
+    let list = FerroanJsonList {
+        elements: block.as_ptr(),
+        element_count: block.len(),
+        element_cap: block.capacity(),
+        strings: strings.as_ptr(),
+        strings_len: strings.len(),
+        strings_cap: strings.capacity(),
+    };
+    // SAFETY: the caller receives the one block and frees it with
+    // `ferroan_json_list_free` using the counts and capacities this writes.
+    unsafe { *out = Box::into_raw(Box::new(list)) };
+    JSON_OK_LIST
+}
+
+/// Frees a string block [`ferroan_json_get`] wrote. The shim calls it with
+/// the pointer, length and capacity the call returned.
+///
+/// # Safety
+///
+/// `ptr`, `len` and `cap` are exactly the values the last [`ferroan_json_get`]
+/// wrote for a string-status return, and `ptr` is freed at most once. A null
+/// pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_free_string(ptr: *mut u8, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, length and capacity came
+    // from one `Vec<u8>` this module pushed, and that no other call frees it.
+    unsafe {
+        drop(Vec::from_raw_parts(ptr, len, cap));
+    }
+}
+
+/// Frees the block [`ferroan_json_2_list`] wrote.
+///
+/// # Safety
+///
+/// `list` is exactly the pointer the last call wrote, and it is freed at most
+/// once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the capacities
+    // came from one `ferroan_json_2_list` return, that the shim finished
+    // reading the elements, and that no other call frees the block. The
+    // element and string vectors are the ones this module pushed; their
+    // pointers are plain data with no drop glue.
+    unsafe {
+        let list = *Box::from_raw(list);
+        drop(Vec::from_raw_parts(
+            list.elements as *mut FerroanJsonElement,
+            list.element_count,
+            list.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            list.strings as *mut u8,
+            list.strings_len,
+            list.strings_cap,
+        ));
+    }
+}
+
+/// Write a string result as the heap block the shim frees with
+/// [`ferroan_json_free_string`] after its push copied the bytes.
+fn write_json_out(
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    value: String,
+) -> c_int {
+    let mut block = std::mem::ManuallyDrop::new(value.into_bytes());
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return, and frees the block with `ferroan_json_free_string`
+    // using the length and capacity this writes.
+    unsafe {
+        *out = block.as_mut_ptr();
+        *out_len = block.len();
+        *out_cap = block.capacity();
+    }
+    JSON_OK_STR
+}
+
+/// The [`crate::json::JSON_INVALID`] result. The setters answer the texts the
+/// boundary refuses with it, never with a throw.
+fn write_json_invalid(out: *mut *mut u8, out_len: *mut usize, out_cap: *mut usize) -> c_int {
+    write_json_out(out, out_len, out_cap, crate::json::JSON_INVALID.to_owned())
+}
+
+/// The entries charge check the shim's marshalling runs before it allocates
+/// (docs/LIMITS.md, `script.json-bytes`): `1` when `entries` elements carrying
+/// `text` bytes of texts between them stay inside [`crate::json::JSON_BUDGET`],
+/// `0` when they do not — the `script.json-bytes` refusal is reported before
+/// the `0` comes back, so the readout exists at the marshalling site as well
+/// as at the entries below.
+///
+/// # Safety
+///
+/// Pure arithmetic and a diagnostic report: no pointer is named, nothing is
+/// kept. The shim calls it on the script thread; the diag counters are locked
+/// inside.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_entries_ok(entries: u64, text: u64) -> c_int {
+    i32::from(json_entries_charge(entries, text).is_some())
+}
+
+/// Writes the [`crate::json::JSON_INVALID`] result block the setters answer a
+/// list the shim's marshalling refused before the entry ran with (docs/LIMITS.md,
+/// `script.json-bytes`). The block is a heap block the caller frees with
+/// [`ferroan_json_free_string`] after its push copied the bytes, as always.
+///
+/// # Safety
+///
+/// `out`, `out_len` and `out_cap` are writable, and the caller frees the
+/// written block exactly once with [`ferroan_json_free_string`] using the
+/// length and capacity written here. A null slot writes nothing and answers
+/// [`JSON_INTERNAL`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_invalid(
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        return JSON_INTERNAL;
+    }
+    write_json_invalid(out, out_len, out_cap)
+}
+
+/// Refuse a script-supplied text longer than [`crate::json::JSON_BUDGET`]
+/// before the boundary copies it — the same budget the document parse uses,
+/// and the same `script.json-bytes` readout (docs/LIMITS.md). `Some` when the
+/// length is inside the budget.
+fn json_bound_len(bytes: &[u8]) -> Option<u64> {
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if len > crate::json::JSON_BUDGET {
+        refuse(
+            SCRIPT_JSON_BYTES,
+            Kind::Hard,
+            crate::json::JSON_BUDGET,
+            len,
+            "script.json",
+        );
+        None
+    } else {
+        Some(len)
+    }
+}
+
+/// The charge `entries` boundary elements carry with `text` bytes of their
+/// texts between them — [`crate::json::JSON_ENTRY_BYTES`] per element plus the
+/// text — and whether it stays inside [`crate::json::JSON_BUDGET`]. Past the
+/// budget the `script.json-bytes` refusal is reported here and the result is
+/// `None`, so every caller refuses before it copies the list (docs/LIMITS.md).
+/// The shim's marshalling runs the same arithmetic through
+/// [`ferroan_json_entries_ok`].
+fn json_entries_charge(entries: u64, text: u64) -> Option<u64> {
+    let charge = entries
+        .saturating_mul(crate::json::JSON_ENTRY_BYTES)
+        .saturating_add(text);
+    if charge > crate::json::JSON_BUDGET {
+        refuse(
+            SCRIPT_JSON_BYTES,
+            Kind::Hard,
+            crate::json::JSON_BUDGET,
+            charge,
+            "script.json",
+        );
+        None
+    } else {
+        Some(charge)
+    }
+}
+
+/// `llJsonSetValue`: running [`crate::json::json_set_value`]. The result is a
+/// string block the shim frees with [`ferroan_json_free_string`] after its
+/// push copied the bytes. The setter never throws: a document the boundary
+/// cannot transcode, a value past the budget or one the boundary cannot
+/// transcode, and a specifier key that will not carry are all
+/// [`crate::json::JSON_INVALID`], the answers the pin's bare catch (17904)
+/// gives. A status other than [`JSON_OK_STR`] is an internal error carrying
+/// its text in `err`.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `specs` names `spec_count`
+/// specifier blocks the shim built for the call, each filled per the struct's
+/// contract; a `JSON_SPEC_STR` block's bytes are valid for the call.
+/// `has_value` is 0 or 1; when it is 1, `value` names `value_len` bytes with
+/// the same null rule. `out`, `out_len` and `out_cap` are writable, and `err`
+/// names `err_cap` writable bytes. None of the pointers are kept past the
+/// call except the block written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_set(
+    json: *const u8,
+    json_len: usize,
+    specs: *const FerroanJsonSpecifier,
+    spec_count: c_int,
+    has_value: c_int,
+    value: *const u8,
+    value_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if spec_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative specifier count");
+        return JSON_INTERNAL;
+    }
+    if has_value != 0 && has_value != 1 {
+        write_json_err(err, err_cap, "json call with a malformed value flag");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
+    if specs.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without specifier blocks");
+        return JSON_INTERNAL;
+    }
+    // The entries charge bounds the list before the boundary copies it
+    // (docs/LIMITS.md, `script.json-bytes`): every element is charged its
+    // block and the text it carries, and a list past the budget answers
+    // JSON_INVALID with the refusal reported, as a value past the budget does.
+    let entries = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut text_charge: u64 = 0;
+    if json_entries_charge(entries, text_charge).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    let json = json_bytes(json, json_len);
+    let value = json_bytes(value, value_len);
+    // The document is bounded before the transcode copies it, as the value
+    // below is: the copy repairs the engine's surrogate bytes and allocates
+    // the whole document, so a refusal here answers the same JSON_INVALID
+    // the parse-level bound answers, with the readout ahead of the copy
+    // (docs/LIMITS.md, `script.json-bytes`).
+    if json_bound_len(json).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    // A document the runtime cannot transcode is JSON_INVALID here, where a
+    // getter stops the script: the pin's Parse throws the runtime's
+    // ArgumentException on a raw document and the bare catch (17904) answers
+    // JSON_INVALID (probe F).
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(_) => return write_json_invalid(out, out_len, out_cap),
+    };
+    // The specifier keys are bounded and transcoded before they are copied.
+    // A key past the budget or one the runtime cannot transcode becomes
+    // `Other`, which fails the set where the pin would have keyed the member
+    // with its rendering (a documented divergence, docs/found/Q361.md). A
+    // vector's and a rotation's member name is not script text: the Rust side
+    // writes it from the four components the shim copied, so its length is
+    // the component formatter's and needs no bound of its own.
+    let mut keys: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `specs` names `spec_count` blocks and `index` is below it.
+        let spec = unsafe { &*specs.add(index) };
+        if spec.kind == JSON_SPEC_STR {
+            let bytes = json_bytes(spec.str_ptr, spec.str_len);
+            match json_bound_len(bytes) {
+                None => keys.push(None),
+                Some(len) => {
+                    text_charge = text_charge.saturating_add(len);
+                    if json_entries_charge(entries, text_charge).is_none() {
+                        return write_json_invalid(out, out_len, out_cap);
+                    }
+                    keys.push(
+                        crate::json::transcode(bytes)
+                            .ok()
+                            .map(|text| text.into_owned()),
+                    );
+                }
+            }
+        } else {
+            keys.push(None);
+        }
+    }
+    let mut specifiers: Vec<crate::json::SetSpecifier<'_>> = Vec::with_capacity(count);
+    for (index, key) in keys.iter().enumerate() {
+        // SAFETY: the same `spec_count` blocks, read again.
+        let spec = unsafe { &*specs.add(index) };
+        match spec.kind {
+            JSON_SPEC_INT => specifiers.push(crate::json::SetSpecifier::Index(spec.int_value)),
+            JSON_SPEC_FLOAT => specifiers.push(crate::json::SetSpecifier::Float(f32::from_bits(
+                spec.float_bits,
+            ))),
+            JSON_SPEC_VECTOR => specifiers.push(crate::json::SetSpecifier::Vector([
+                spec.components[0],
+                spec.components[1],
+                spec.components[2],
+            ])),
+            JSON_SPEC_QUATERNION => {
+                specifiers.push(crate::json::SetSpecifier::Quaternion(spec.components))
+            }
+            JSON_SPEC_STR => match key {
+                Some(key) => specifiers.push(crate::json::SetSpecifier::Key(key)),
+                None => specifiers.push(crate::json::SetSpecifier::Other),
+            },
+            // A key, a list or an error: the pin would render it as text
+            // (17924, 17962); this port has no rendering for it and the set
+            // fails. A vector and a rotation are not here — the shim hands
+            // their components across and [`crate::json`] writes the text the
+            // pin's `Vector3.ToString()` and `Quaternion.ToString()` do.
+            _ => specifiers.push(crate::json::SetSpecifier::Other),
+        }
+    }
+    // The value is bounded and transcoded before the setter copies it. The
+    // pin embeds a lone unit in the value and returns it; this port refuses
+    // (a documented divergence, docs/found/Q361.md), and a value past the
+    // budget reports the refusal.
+    let value_text = if has_value == 0 {
+        None
+    } else if json_bound_len(value).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    } else {
+        match crate::json::transcode(value) {
+            Ok(text) => Some(text),
+            Err(_) => return write_json_invalid(out, out_len, out_cap),
+        }
+    };
+    let result = crate::json::json_set_value(&text, &specifiers, value_text.as_deref());
+    write_json_out(out, out_len, out_cap, result)
+}
+
+/// `llList2Json`: running [`crate::json::list_2_json`]. The result is a
+/// string block the shim frees with [`ferroan_json_free_string`] after its
+/// push copied the bytes. This entry never throws: a nil list, a type the
+/// boundary cannot carry, and a text element that will not carry are all
+/// [`crate::json::JSON_INVALID`], the answers the pin's bare catch (18166)
+/// gives. A status other than [`JSON_OK_STR`] is an internal error carrying
+/// its text in `err`.
+///
+/// # Safety
+///
+/// `kind` names `kind_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `has_list` is 0 or 1; when it
+/// is 1, `values` names `value_count` value blocks the shim built for the
+/// call, each filled per the struct's contract; a `JSON_LIST_STR` or
+/// `JSON_LIST_RENDERED` block's bytes are valid for the call. `out`,
+/// `out_len` and `out_cap` are writable, and `err` names `err_cap` writable
+/// bytes. None of the pointers are kept past the call except the block
+/// written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_list2json(
+    kind: *const u8,
+    kind_len: usize,
+    values: *const FerroanJsonListValue,
+    value_count: c_int,
+    has_list: c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if value_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative value count");
+        return JSON_INTERNAL;
+    }
+    if has_list != 0 && has_list != 1 {
+        write_json_err(err, err_cap, "json call with a malformed list flag");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(value_count).unwrap_or(usize::MAX);
+    if values.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without value blocks");
+        return JSON_INTERNAL;
+    }
+    if has_list == 0 {
+        // The pin's null list (18135).
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    // The entries charge bounds the list before the boundary copies it
+    // (docs/LIMITS.md, `script.json-bytes`): every element is charged its
+    // block and the text it carries, and a list past the budget answers
+    // JSON_INVALID with the refusal reported, as an element text past the
+    // budget does.
+    let entries = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut text_charge: u64 = 0;
+    if json_entries_charge(entries, text_charge).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    let kind = json_bytes(kind, kind_len);
+    // A type argument past the budget or one the runtime cannot transcode
+    // matches neither constant and is JSON_INVALID, as the pin's comparison
+    // answers (18137, 18148, 18165).
+    let Some(kind_text) = (match json_bound_len(kind) {
+        Some(_) => crate::json::transcode(kind)
+            .ok()
+            .map(|text| text.into_owned()),
+        None => None,
+    }) else {
+        return write_json_invalid(out, out_len, out_cap);
+    };
+    // The text elements are bounded and transcoded before the builder copies
+    // them. One past the budget or one the runtime cannot transcode answers
+    // JSON_INVALID for the whole call; the pin embeds a lone unit and returns
+    // it (a documented divergence, docs/found/Q361.md).
+    let mut texts: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `values` names `value_count` blocks and `index` is below it.
+        let value = unsafe { &*values.add(index) };
+        if value.tag == JSON_LIST_STR || value.tag == JSON_LIST_RENDERED {
+            let bytes = json_bytes(value.str_ptr, value.str_len);
+            match json_bound_len(bytes) {
+                None => texts.push(None),
+                Some(len) => {
+                    text_charge = text_charge.saturating_add(len);
+                    if json_entries_charge(entries, text_charge).is_none() {
+                        return write_json_invalid(out, out_len, out_cap);
+                    }
+                    texts.push(
+                        crate::json::transcode(bytes)
+                            .ok()
+                            .map(|text| text.into_owned()),
+                    );
+                }
+            }
+        } else {
+            texts.push(None);
+        }
+    }
+    let mut built: Vec<crate::json::ListValue<'_>> = Vec::with_capacity(count);
+    for (index, text) in texts.iter().enumerate() {
+        // SAFETY: the same `value_count` blocks, read again.
+        let value = unsafe { &*values.add(index) };
+        match value.tag {
+            JSON_LIST_INT => built.push(crate::json::ListValue::Int(value.int_value)),
+            JSON_LIST_FLOAT => built.push(crate::json::ListValue::Float(value.float_value)),
+            JSON_LIST_VECTOR => built.push(crate::json::ListValue::Vector([
+                value.components[0],
+                value.components[1],
+                value.components[2],
+            ])),
+            JSON_LIST_QUATERNION => {
+                built.push(crate::json::ListValue::Quaternion(value.components))
+            }
+            JSON_LIST_NULL => built.push(crate::json::ListValue::Null),
+            _ => match text {
+                Some(text) if value.tag == JSON_LIST_STR => {
+                    built.push(crate::json::ListValue::Str(text.as_str()))
+                }
+                Some(text) => built.push(crate::json::ListValue::Rendered(text.as_str())),
+                None => return write_json_invalid(out, out_len, out_cap),
+            },
+        }
+    }
+    let result = crate::json::list_2_json(&kind_text, Some(&built));
+    write_json_out(out, out_len, out_cap, result)
+}
+
+#[repr(C)]
+struct FerroanPerms {
+    _private: [u8; 0],
+}
+
 fn read_slice(
     status: i32,
     yield_due: i32,
@@ -2366,6 +3317,514 @@ impl Drop for QuantaSession {
     }
 }
 
+/// Bytes one host-supplied key string may hold. `FERROAN_PERMS_KEY_BYTES` in
+/// `ferroan_executor.h` is the same number. The pin's keys are UUID text; a
+/// key holds no space or control byte, so the readout's lines keep one token
+/// per field.
+pub const PERMS_KEY_BYTES: usize = 64;
+
+/// Bytes one kept say's text may hold in a permission session's log: the
+/// pin's `MaxChatBytes` (`LSLSystemAPI.cs` 1563), the bound `CapChatBytes`
+/// applies when it cuts chat (`LSLSystemAPI.cs` 1570). `kPermsChatBytes` in
+/// `executor.cpp` is the same number. A say past it is cut, a character the
+/// cut would split dropped whole, and the cut reports on `script.chat-bytes`
+/// with the say's original length.
+pub const PERMS_CHAT_BYTES: u64 = 1024;
+
+/// Says one session's log keeps. `FERROAN_PERMS_SAYS` in
+/// `ferroan_executor.h` is the same number; the bound reports as
+/// `script.perms-says`.
+pub const PERMS_SAYS: u64 = 64;
+
+/// Events one session's log keeps. `FERROAN_PERMS_EVENTS` in
+/// `ferroan_executor.h` is the same number; the bound reports as
+/// `script.perms-events`.
+pub const PERMS_EVENTS: u64 = 64;
+
+/// Slices one `state_entry` or one `run_time_permissions` dispatch takes.
+/// `FERROAN_PERMS_SLICES` in `ferroan_executor.h` is the same number; the
+/// bound reports as `script.perms-slices` when the budget runs out, as
+/// `script.quanta-resumes` does for the quanta resumes. A handler that never
+/// returns cannot hold the script thread past one second per slice.
+pub const PERMS_SLICES: u64 = 8;
+
+/// The readout buffer one readout writes into. The session bounds the log:
+/// [`PERMS_SAYS`] says of at most the pin's 1024 chat bytes each (2048 hex
+/// digits and the line's other fields), at most [`PERMS_SAYS`] cut lines,
+/// [`PERMS_EVENTS`] event lines and the state lines, so the log stays inside
+/// this buffer and the overflow path is a defence, not a mode.
+const PERMS_READOUT_BYTES: usize = 192 * 1024;
+
+/// One permission-grant session's observations, as the run produced them.
+///
+/// The fields are the recording's categories (`fixtures/script-oracle/
+/// permissions.txt`): the events the run dispatched in order, with whether
+/// the handler ran; the says in order, the channel and the kept text; the
+/// question the run asked, the task id and the mask asked, kept after the
+/// answer; the Control record the proceeded [`llTakeControls`] wrote; the
+/// granter the engine noted for the grant; the mask the grant carries now;
+/// the events posted and not yet dispatched; the log drops the readout
+/// reported, since the last readout; and the original length of each say the
+/// log cut at the pin's chat bound since the last readout, which the
+/// recording has no line for because its says stay inside the bound.
+///
+/// [`llTakeControls`]: https://wiki.secondlife.com/wiki/LlTakeControls
+#[derive(Debug, Default, PartialEq)]
+pub struct PermsRun {
+    /// The events in dispatch order: the name and whether the handler ran.
+    pub events: Vec<(String, bool)>,
+    /// The says in order.
+    pub says: Vec<HostSay>,
+    /// The question the run asked: the task id and the mask asked.
+    pub question: Option<(String, i32)>,
+    /// The Control record: controls, accept and pass_on, as the call passed them.
+    pub controls: Option<(i32, i32, i32)>,
+    /// The granter the engine noted for the grant.
+    pub granter: Option<String>,
+    /// The mask the session's grant carries now.
+    pub mask: i32,
+    /// Events posted and not yet dispatched.
+    pub queue: usize,
+    /// Says the log dropped at [`PERMS_SAYS`] since the last readout.
+    pub dropped_says: u64,
+    /// Events the log dropped at [`PERMS_EVENTS`] since the last readout.
+    pub dropped_events: u64,
+    /// The original byte length of each say the log cut at
+    /// [`PERMS_CHAT_BYTES`] since the last readout, in cut order. Each entry
+    /// reports once, on `script.chat-bytes`, at the readout that carries it.
+    pub cut_says: Vec<u64>,
+}
+
+/// One host-supplied key string: at most [`PERMS_KEY_BYTES`], present, and
+/// every byte printable without a space. Checked before the command is sent,
+/// and again at the shim. A key past the bound is refused on
+/// `script.perms-key`; an empty or non-printable key is a validation error,
+/// not a bound hit.
+pub(crate) fn check_perms_key(key: &str) -> Result<(), ExecError> {
+    let len = u64::try_from(key.len()).unwrap_or(u64::MAX);
+    if len > PERMS_KEY_BYTES as u64 {
+        refuse(
+            SCRIPT_PERMS_KEY,
+            Kind::Hard,
+            PERMS_KEY_BYTES as u64,
+            len,
+            "script.perms",
+        );
+        return Err(ExecError::Engine(
+            "a permission session key is too long".to_owned(),
+        ));
+    }
+    if key.is_empty() {
+        return Err(ExecError::Engine(
+            "a permission session key is missing".to_owned(),
+        ));
+    }
+    if !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
+        return Err(ExecError::Engine(
+            "a permission session key holds a space or control".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// One live permission-grant session. The script thread is the only owner.
+pub(crate) struct PermsSession {
+    raw: *mut FerroanPerms,
+    _nosend: PhantomData<*const ()>,
+}
+
+impl PermsSession {
+    /// Compile one LSL source, run its `state_entry`, and read the run's
+    /// first observations. The script thread is the caller.
+    pub(crate) fn open(
+        source: &[u8],
+        task: &str,
+        owner: &str,
+        clock: crate::stats::RegionClock,
+    ) -> Result<(PermsSession, PermsRun), ExecError> {
+        bound_source(source)?;
+        check_perms_key(task)?;
+        check_perms_key(owner)?;
+        let mut err = [0u8; 512];
+        let mut slices_hit = 0u8;
+        // SAFETY:
+        // Ownership: the call allocates the one session handle; this value
+        // owns it until `Drop`, and nowhere else stores it. `source`, `task`
+        // and `owner` are borrowed for the call.
+        // Lifetime: the shim does not keep `source`, `task`, `owner` or `err`;
+        // it copies what it compiles and stores.
+        // Threading: the script thread is the caller and stays the caller of
+        // every later call on the handle; the shim refuses a call from
+        // another thread.
+        // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+        // `FERROAN_EXECUTOR_CHUNK_BYTES`. The keys are at most
+        // `PERMS_KEY_BYTES`, which is `FERROAN_PERMS_KEY_BYTES`. `err.len()`
+        // is the capacity the shim writes. `slices_hit` is this value's own
+        // byte, borrowed for the call.
+        let raw = unsafe {
+            ferroan_executor_perms_open(
+                source.as_ptr(),
+                source.len(),
+                task.as_ptr().cast::<c_char>(),
+                task.len(),
+                owner.as_ptr().cast::<c_char>(),
+                owner.len(),
+                clock.sim_fps,
+                clock.time_dilation,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+                &mut slices_hit,
+            )
+        };
+        if raw.is_null() {
+            if slices_hit != 0 {
+                refuse(
+                    SCRIPT_PERMS_SLICES,
+                    Kind::Hard,
+                    PERMS_SLICES,
+                    PERMS_SLICES,
+                    "script.perms",
+                );
+            }
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        // The readout runs before the session value exists, so the failure
+        // arm's close is the one free and `Drop` never sees the handle.
+        let run = match Self::readout_raw(raw) {
+            Ok(run) => run,
+            Err(error) => {
+                // SAFETY:
+                // Ownership: `raw` is the handle just returned and the
+                // `PermsSession` value is not built, so this is the one free
+                // and `Drop` cannot free it again.
+                // Lifetime: none.
+                // Threading: the script thread owns the handle.
+                // Bounds: the call takes that one pointer.
+                unsafe { ferroan_executor_perms_close(raw) }
+                return Err(error);
+            }
+        };
+        let session = PermsSession {
+            raw,
+            _nosend: PhantomData,
+        };
+        Ok((session, run))
+    }
+
+    /// The host's answer to the pending question, then the run's
+    /// observations. The script thread is the caller.
+    pub(crate) fn answer(&mut self, granter: &str, answer: i32) -> Result<PermsRun, ExecError> {
+        check_perms_key(granter)?;
+        let mut err = [0u8; 512];
+        let mut slices_hit = 0u8;
+        // SAFETY:
+        // Ownership: `raw` is the handle `open` returned and this value still
+        // owns. The call does not free it. `granter` is borrowed for the call.
+        // Lifetime: the shim does not keep `granter` or `err`; it copies the
+        // key it notes.
+        // Threading: the script thread is the caller. The shim refuses a call
+        // from another thread.
+        // Bounds: `granter` is at most `PERMS_KEY_BYTES`, which is
+        // `FERROAN_PERMS_KEY_BYTES`. `err.len()` is the capacity the shim
+        // writes. `slices_hit` is this value's own byte, borrowed for the
+        // call.
+        let code = unsafe {
+            ferroan_executor_perms_answer(
+                self.raw,
+                granter.as_ptr().cast::<c_char>(),
+                granter.len(),
+                answer,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+                &mut slices_hit,
+            )
+        };
+        if code != 0 {
+            if slices_hit != 0 {
+                refuse(
+                    SCRIPT_PERMS_SLICES,
+                    Kind::Hard,
+                    PERMS_SLICES,
+                    PERMS_SLICES,
+                    "script.perms",
+                );
+            }
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        self.readout()
+    }
+
+    /// The run's observations so far. The readout drains the drop counters,
+    /// so each drop is reported once, here.
+    fn readout(&self) -> Result<PermsRun, ExecError> {
+        Self::readout_raw(self.raw)
+    }
+
+    /// The readout over one live handle. The caller guarantees `raw` is an
+    /// open session handle it owns: [`Self::open`] passes the handle it just
+    /// opened, before the session value exists, and [`Self::readout`] passes
+    /// the handle its value owns until `Drop`.
+    fn readout_raw(raw: *mut FerroanPerms) -> Result<PermsRun, ExecError> {
+        let mut buffer = vec![0u8; PERMS_READOUT_BYTES];
+        let mut out_len = 0usize;
+        let mut err = [0u8; 512];
+        // SAFETY:
+        // Ownership: `raw` is the open handle the caller owns, as documented
+        // on this function. The call writes the log into `buffer`, which is
+        // ours.
+        // Lifetime: the shim does not keep `buffer` or `err`.
+        // Threading: the script thread is the caller.
+        // Bounds: `buffer.len()` is the capacity the shim writes; `err.len()`
+        // is the capacity the shim writes, including the trailing NUL.
+        let code = unsafe {
+            ferroan_executor_perms_readout(
+                raw,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut out_len,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+            )
+        };
+        if code != 0 {
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        if out_len > buffer.len() {
+            return Err(ExecError::Engine(
+                "observation record exceeds the buffer".to_owned(),
+            ));
+        }
+        buffer.truncate(out_len);
+        let text = String::from_utf8(buffer)
+            .map_err(|_| ExecError::Engine("observation record is not utf-8".to_owned()))?;
+        let run = parse_perms_readout(&text)?;
+        for observed in &run.cut_says {
+            hit(&Hit {
+                id: SCRIPT_CHAT_BYTES,
+                kind: Kind::Hard,
+                configured: PERMS_CHAT_BYTES,
+                observed: *observed,
+                action: Action::Truncate,
+                route: "script perms",
+                agent_id: None,
+            });
+        }
+        if run.dropped_says > 0 {
+            drop_bound(
+                SCRIPT_PERMS_SAYS,
+                Kind::Hard,
+                PERMS_SAYS,
+                run.dropped_says,
+                "script perms",
+            );
+        }
+        if run.dropped_events > 0 {
+            drop_bound(
+                SCRIPT_PERMS_EVENTS,
+                Kind::Hard,
+                PERMS_EVENTS,
+                run.dropped_events,
+                "script perms",
+            );
+        }
+        Ok(run)
+    }
+}
+
+impl Drop for PermsSession {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `raw` is the handle `open` returned and this value still
+        // owns it. This is the one free. The pointer is cleared so a second
+        // drop does not free it.
+        // Lifetime: no borrow of the session outlives this call.
+        // Threading: drop runs on the thread that owns the value. The type is
+        // not `Send`, so the session is not freed from another thread.
+        // Bounds: the call takes that one pointer.
+        unsafe { ferroan_executor_perms_close(self.raw) }
+        self.raw = ptr::null_mut();
+    }
+}
+
+/// The readout's lines into [`PermsRun`]. The shim's format is fixed and the
+/// session bounds the log, so the parse is exact: every line is one of the
+/// known shapes with its field count, the state lines appear once each, the
+/// once-only lines appear at most once, and an unknown line, a number that
+/// does not parse or a hex field that is odd or not lower hex is an error,
+/// never a tolerated variation.
+fn parse_perms_readout(text: &str) -> Result<PermsRun, ExecError> {
+    fn unknown(line: &str) -> ExecError {
+        ExecError::Engine(format!(
+            "the observation record holds an unknown line: {line}"
+        ))
+    }
+
+    fn number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+        text: &str,
+        line: &str,
+    ) -> Result<T, ExecError> {
+        text.parse().map_err(|_| unknown(line))
+    }
+
+    let mut run = PermsRun::default();
+    let mut seen = [false; 4];
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        let head = words.next().unwrap_or_default();
+        match head {
+            "event" => {
+                let name = words.next().unwrap_or_default();
+                let outcome = words.next().unwrap_or_default();
+                if words.next().is_some() || name.is_empty() {
+                    return Err(unknown(line));
+                }
+                let ran = match outcome {
+                    "ran" => true,
+                    "dropped" => false,
+                    _ => return Err(unknown(line)),
+                };
+                run.events.push((name.to_owned(), ran));
+            }
+            "said" => {
+                let channel = words.next().unwrap_or_default();
+                let hex = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.says.push(HostSay {
+                    channel: number(channel, line)?,
+                    message: unhex(hex)?,
+                });
+            }
+            "question" => {
+                if run.question.is_some() {
+                    return Err(unknown(line));
+                }
+                let task = words.next().unwrap_or_default();
+                let mask = words.next().unwrap_or_default();
+                if words.next().is_some() || task.is_empty() {
+                    return Err(unknown(line));
+                }
+                run.question = Some((task.to_owned(), number(mask, line)?));
+            }
+            "controls" => {
+                if run.controls.is_some() {
+                    return Err(unknown(line));
+                }
+                let controls = words.next().unwrap_or_default();
+                let accept = words.next().unwrap_or_default();
+                let pass_on = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.controls = Some((
+                    number(controls, line)?,
+                    number(accept, line)?,
+                    number(pass_on, line)?,
+                ));
+            }
+            "granter" => {
+                if run.granter.is_some() {
+                    return Err(unknown(line));
+                }
+                let granter = words.next().unwrap_or_default();
+                if words.next().is_some() || granter.is_empty() {
+                    return Err(unknown(line));
+                }
+                run.granter = Some(granter.to_owned());
+            }
+            "mask" => {
+                if seen[0] {
+                    return Err(unknown(line));
+                }
+                let mask = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.mask = number(mask, line)?;
+                seen[0] = true;
+            }
+            "queue" => {
+                if seen[1] {
+                    return Err(unknown(line));
+                }
+                let queue = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.queue = number(queue, line)?;
+                seen[1] = true;
+            }
+            "cut" => {
+                let observed = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.cut_says.push(number(observed, line)?);
+            }
+            "dropped-says" => {
+                if seen[2] {
+                    return Err(unknown(line));
+                }
+                let dropped = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.dropped_says = number(dropped, line)?;
+                seen[2] = true;
+            }
+            "dropped-events" => {
+                if seen[3] {
+                    return Err(unknown(line));
+                }
+                let dropped = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.dropped_events = number(dropped, line)?;
+                seen[3] = true;
+            }
+            _ => return Err(unknown(line)),
+        }
+    }
+    if seen.iter().any(|found| !found) {
+        return Err(ExecError::Engine(
+            "the observation record is incomplete".to_owned(),
+        ));
+    }
+    Ok(run)
+}
+
+/// The lowercase hex field a said line carries: even length, every digit
+/// lower hex, and no other text folded through.
+fn unhex(hex: &str) -> Result<Vec<u8>, ExecError> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(ExecError::Engine(
+            "the observation record holds an odd hex field".to_owned(),
+        ));
+    }
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index < bytes.len() {
+        let digit = |c: u8| -> Result<u8, ExecError> {
+            match c {
+                b'0'..=b'9' => Ok(c - b'0'),
+                b'a'..=b'f' => Ok(c - b'a' + 10),
+                _ => Err(ExecError::Engine(
+                    "the observation record holds a non-hex digit".to_owned(),
+                )),
+            }
+        };
+        out.push((digit(bytes[index])? << 4) | digit(bytes[index + 1])?);
+        index += 2;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::thread;
@@ -2374,6 +3833,18 @@ mod tests {
 
     use super::*;
     use crate::ScriptThread;
+
+    /// The routing a region-start test hands the script thread: no stored
+    /// choice, on a region with the shipped ini's layout (Phlox the default,
+    /// both engines loaded, no saved state). Its sources carry no
+    /// `//YEngine:` header, so a compile failure stays an ordinary error.
+    fn test_routing() -> crate::StartRouting {
+        crate::StartRouting {
+            object: Uuid::nil(),
+            flags: 0,
+            layout: crate::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
+    }
 
     /// Allocates past the default limit with no `pcall`. `seen` is set before
     /// that loop and assigned again only after it. This source is a test
@@ -2401,6 +3872,794 @@ seen = 1
         assert_eq!(exact.eval(b"return ll.SetMemoryLimit(131072)").unwrap(), 1);
         let above = ScriptThread::start().unwrap();
         assert_eq!(above.eval(b"return ll.SetMemoryLimit(131073)").unwrap(), 0);
+    }
+
+    /// The refusal readouts of one limit id, counted from the diag metrics.
+    fn refuse_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The most entries whose blocks alone fit the budget.
+    fn max_entries() -> usize {
+        (crate::json::JSON_BUDGET / crate::json::JSON_ENTRY_BYTES) as usize
+    }
+
+    /// One zeroed specifier block: kind 0 is `JSON_SPEC_INT`, so the charge
+    /// loops read it without following any pointer.
+    fn int_spec() -> FerroanJsonSpecifier {
+        FerroanJsonSpecifier {
+            kind: JSON_SPEC_INT,
+            int_value: 0,
+            float_bits: 0,
+            components: [0.0; 4],
+            str_ptr: std::ptr::null(),
+            str_len: 0,
+        }
+    }
+
+    /// One zeroed value block, the `JSON_LIST_INT` twin of [`int_spec`].
+    fn int_value() -> FerroanJsonListValue {
+        FerroanJsonListValue {
+            tag: JSON_LIST_INT,
+            int_value: 0,
+            float_value: 0.0,
+            components: [0.0; 4],
+            str_ptr: std::ptr::null(),
+            str_len: 0,
+        }
+    }
+
+    /// The entries charge at the setter (docs/LIMITS.md,
+    /// `script.json-bytes`): a list whose blocks alone pass the budget, and a
+    /// list whose texts pass it mid-walk, answer `JSON_INVALID` and report
+    /// the refusal; the list at the charge exactly — blocks alone, and
+    /// blocks plus texts — stays through, so the counters are the difference
+    /// between the two. The lock serializes the spans against the byte-budget
+    /// test's own refusals in this binary.
+    #[test]
+    fn the_entry_charge_bounds_the_setter() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+        let max = max_entries();
+
+        // The blocks alone, one past: refused before any copy.
+        let specs: Vec<FerroanJsonSpecifier> = (0..=max).map(|_| int_spec()).collect();
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+        // SAFETY: `specs` names exactly the `max + 1` blocks this test built,
+        // the document is its two bytes, `out`, `out_len`, `out_cap` and `err`
+        // are this test's writable buffers, and the written block is read and
+        // freed exactly once below.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, JSON_OK_STR,
+            "the refusal is an answer, not an internal error"
+        );
+        // SAFETY: `out`, `out_len` and `out_cap` are the block this call
+        // wrote; it is read here and freed exactly once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(
+            bytes,
+            crate::json::JSON_INVALID.as_bytes(),
+            "the refusal is the pin's JSON_INVALID"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the refusal reports script.json-bytes"
+        );
+
+        // The texts on top of the blocks, past it mid-walk: twenty elements
+        // of 61,440 bytes cross the budget at the eighteenth.
+        let text = vec![b'x'; 61_440];
+        let specs: Vec<FerroanJsonSpecifier> = (0..20)
+            .map(|_| FerroanJsonSpecifier {
+                kind: JSON_SPEC_STR,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_spec()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                20,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the text crossing reports script.json-bytes"
+        );
+
+        // At the charge exactly, blocks alone: 10,922 elements stay through.
+        // The path then fails on the document and the answer may be the same
+        // bytes, so the counter is the difference.
+        let specs: Vec<FerroanJsonSpecifier> = (0..max).map(|_| int_spec()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let _bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget is not a refusal"
+        );
+
+        // At the charge exactly with texts: 10,000 blocks (960,000) plus one
+        // 88,576-byte text is 1,048,576 — the budget — and stays through; one
+        // byte more refuses.
+        let big = vec![b'x'; 88_576];
+        let mut specs: Vec<FerroanJsonSpecifier> = (0..9_999).map(|_| int_spec()).collect();
+        specs.push(FerroanJsonSpecifier {
+            kind: JSON_SPEC_STR,
+            str_ptr: big.as_ptr(),
+            str_len: big.len(),
+            ..int_spec()
+        });
+        // SAFETY: the same contract as above; the text block names the buffer
+        // this test holds for the call.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                10_000,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let _bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget with texts is not a refusal"
+        );
+        let mut specs: Vec<FerroanJsonSpecifier> = (0..9_999).map(|_| int_spec()).collect();
+        let big = vec![b'x'; 88_577];
+        specs.push(FerroanJsonSpecifier {
+            kind: JSON_SPEC_STR,
+            str_ptr: big.as_ptr(),
+            str_len: big.len(),
+            ..int_spec()
+        });
+        // SAFETY: the same contract as the call above.
+        let status = unsafe {
+            ferroan_json_set(
+                b"{}".as_ptr(),
+                2,
+                specs.as_ptr(),
+                10_000,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 3,
+            "one byte past the charge with texts refuses"
+        );
+    }
+
+    /// The entries charge at `llList2Json`: the same arithmetic answers the
+    /// same refusals, and the list at the charge builds the array the pin's
+    /// rules write.
+    #[test]
+    fn the_entry_charge_bounds_list2json() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+        let max = max_entries();
+        let kind = crate::json::JSON_ARRAY.as_bytes();
+
+        // The blocks alone, one past.
+        let values: Vec<FerroanJsonListValue> = (0..=max).map(|_| int_value()).collect();
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+        // SAFETY: `values` names exactly the `max + 1` blocks this test built,
+        // `kind` is the constant's bytes, the out slots and `err` are this
+        // test's writable buffers, and the written block is read and freed
+        // exactly once below.
+        let status = unsafe {
+            ferroan_json_list2json(
+                kind.as_ptr(),
+                kind.len(),
+                values.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1);
+
+        // The texts past the budget mid-walk: twenty elements of 61,440 bytes.
+        let text = vec![b'x'; 61_440];
+        let values: Vec<FerroanJsonListValue> = (0..20)
+            .map(|_| FerroanJsonListValue {
+                tag: JSON_LIST_STR,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_value()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_json_list2json(
+                kind.as_ptr(),
+                kind.len(),
+                values.as_ptr(),
+                20,
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 2);
+
+        // At the charge exactly: the list builds, ten thousand nine hundred
+        // and twenty-two zeros in the array the pin's rules write.
+        let values: Vec<FerroanJsonListValue> = (0..max).map(|_| int_value()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks.
+        let status = unsafe {
+            ferroan_json_list2json(
+                kind.as_ptr(),
+                kind.len(),
+                values.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(
+            bytes,
+            format!("[{}]", (0..max).map(|_| "0").collect::<Vec<_>>().join(",")).as_bytes(),
+            "the array at the charge builds byte for byte"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget is not a refusal"
+        );
+    }
+
+    /// The entries charge at the getters: the same arithmetic stops the
+    /// script with the refusal's text, as a document past the budget fails
+    /// its parse, and the list at the charge stays through.
+    #[test]
+    fn the_entry_charge_bounds_the_getter() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+        let max = max_entries();
+
+        // The blocks alone, one past: the getter stops.
+        let specs: Vec<FerroanJsonSpecifier> = (0..=max).map(|_| int_spec()).collect();
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+        // SAFETY: `specs` names exactly the `max + 1` blocks this test built,
+        // the document is its three bytes, the out slots and `err` are this
+        // test's writable buffers, and no block is written on a throw.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[1]".as_ptr(),
+                3,
+                specs.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_THROW, "the getter stops the script");
+        let end = err.iter().position(|&b| b == 0).unwrap_or(err.len());
+        let text: Vec<u8> = err[..end].iter().map(|&b| b as u8).collect();
+        let message = String::from_utf8_lossy(&text);
+        assert!(
+            message.contains("past the budget"),
+            "the stop carries the refusal's text: {message}"
+        );
+        assert_eq!(refuse_hits(id), before + 1);
+
+        // The texts past the budget mid-walk: the getter stops too.
+        let text = vec![b'x'; 61_440];
+        let specs: Vec<FerroanJsonSpecifier> = (0..20)
+            .map(|_| FerroanJsonSpecifier {
+                kind: JSON_SPEC_STR,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_spec()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE_TYPE,
+                b"[1]".as_ptr(),
+                3,
+                specs.as_ptr(),
+                20,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_THROW);
+        assert_eq!(refuse_hits(id), before + 2);
+
+        // At the charge exactly: the getter answers, and the counters stay.
+        let specs: Vec<FerroanJsonSpecifier> = (0..max).map(|_| int_spec()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[1]".as_ptr(),
+                3,
+                specs.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let _bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the charge at the budget is not a refusal"
+        );
+    }
+
+    /// The two shim entries and the charge's derivation: the exports answer
+    /// what the marshalling relies on, and the per-element charge is the sum
+    /// of the copies the boundary makes per element.
+    #[test]
+    fn the_entries_export_reports_and_answers() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let before = refuse_hits(id);
+
+        // The check answers 1 at the charge and 0 past it, reporting only
+        // the crossing.
+        // SAFETY: the entry names no pointer; it is arithmetic and a diag
+        // report on the values this test chooses.
+        let at_charge = unsafe { ferroan_json_entries_ok(max_entries() as u64, 0) };
+        assert_eq!(at_charge, 1);
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the charge at the budget is silent"
+        );
+        // SAFETY: the same contract as the call above.
+        let past_charge = unsafe { ferroan_json_entries_ok(max_entries() as u64 + 1, 0) };
+        assert_eq!(past_charge, 0);
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the crossing reports script.json-bytes"
+        );
+        // SAFETY: the same contract as the call above.
+        let text_past = unsafe { ferroan_json_entries_ok(0, crate::json::JSON_BUDGET + 1) };
+        assert_eq!(text_past, 0);
+        assert_eq!(refuse_hits(id), before + 2);
+        // SAFETY: the same contract as the call above.
+        let text_at = unsafe { ferroan_json_entries_ok(0, crate::json::JSON_BUDGET) };
+        assert_eq!(text_at, 1);
+        assert_eq!(refuse_hits(id), before + 2);
+
+        // The invalid-block writer: the fixed JSON_INVALID text, and a null
+        // slot an internal error without a write.
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        // SAFETY: the slots are this test's writable buffers, and the written
+        // block is read and freed exactly once below.
+        let status = unsafe { ferroan_json_invalid(&mut out, &mut out_len, &mut out_cap) };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(
+            bytes,
+            crate::json::JSON_INVALID.as_bytes(),
+            "the block is the pin's JSON_INVALID"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        // SAFETY: a null slot names no buffer; the entry writes nothing and
+        // the length and capacity slots keep their initial values.
+        let refused =
+            unsafe { ferroan_json_invalid(std::ptr::null_mut(), &mut out_len, &mut out_cap) };
+        assert_eq!(refused, JSON_INTERNAL);
+        assert_eq!(refuse_hits(id), before + 2);
+    }
+
+    /// The charge's derivation on the 64-bit targets the repository builds:
+    /// the per-element charge is the shim's block, the key slot and the
+    /// specifier the call builds. The C++ `static_assert`s hold the two block
+    /// sizes; this holds the Rust side and the sum.
+    #[test]
+    fn the_entry_charge_mirrors_the_copies() {
+        assert_eq!(std::mem::size_of::<FerroanJsonSpecifier>(), 48);
+        assert_eq!(std::mem::size_of::<FerroanJsonListValue>(), 48);
+        assert_eq!(std::mem::size_of::<Option<String>>(), 24);
+        assert_eq!(std::mem::size_of::<crate::json::SetSpecifier>(), 24);
+        assert_eq!(std::mem::size_of::<crate::json::ListValue>(), 24);
+        assert_eq!(std::mem::size_of::<crate::json::Specifier>(), 24);
+        assert_eq!(
+            (48 + 24 + 24) as u64,
+            crate::json::JSON_ENTRY_BYTES,
+            "the charge is the block plus the key slot plus the specifier"
+        );
+    }
+
+    /// The self-review's finding at the post-merge tip: the document
+    /// argument reached `transcode` before any bound fired, and the
+    /// transcode allocates the whole document when it repairs the engine's
+    /// surrogate bytes — the same charge-before-copy gap the entries charge
+    /// closed for the lists. The setter and the getter now bound the
+    /// document at the entry, ahead of the copy; `llJson2List` keeps the
+    /// parse-level bound, because its answer for a past-budget document is
+    /// the source itself. The sections pin the answers and the readouts,
+    /// and — with a past-budget document whose tail the runtime cannot
+    /// transcode — the order: without the entry bound the transcode fails
+    /// on the tail and reports nothing, with it the refusal reports first.
+    #[test]
+    fn the_document_bound_precedes_the_copy() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let big = vec![b'x'; (crate::json::JSON_BUDGET + 1) as usize];
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+
+        // The setter: the JSON_INVALID answer with the readout.
+        let before = refuse_hits(id);
+        // SAFETY: the document names `big`, the specifier list is empty,
+        // `out`, `out_len`, `out_cap` and `err` are this test's writable
+        // buffers, and the written block is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_set(
+                big.as_ptr(),
+                big.len(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR, "the refusal is an answer");
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1, "the document bound reports");
+
+        // The getter: the same JSON_INVALID answer its parse-level bound
+        // answers, with the readout.
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the setter's call, `func` is the
+        // value getter and the specifier list is empty.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                big.as_ptr(),
+                big.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR, "the refusal is an answer");
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1, "the getter's bound reports");
+
+        // `llJson2List` keeps the parse-level bound: the answer is the
+        // one-item list of the source, and the readout is the parse's.
+        let before = refuse_hits(id);
+        let mut list_out: *mut FerroanJsonList = std::ptr::null_mut();
+        // SAFETY: the document names `big`, `list_out` and `err` are this
+        // test's writable buffers, and the list block is freed once below.
+        let status = unsafe {
+            ferroan_json_2_list(
+                big.as_ptr(),
+                big.len(),
+                &mut list_out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_LIST, "the answer is the one-item list");
+        // SAFETY: the list block came from this call; it is read here and
+        // freed exactly once below, and the element's text names bytes
+        // inside it.
+        unsafe {
+            let list = &*list_out;
+            assert_eq!(list.element_count, 1);
+            let element = &*list.elements;
+            assert_eq!(element.tag, JSON_ELEMENT_STR);
+            let text = std::slice::from_raw_parts(element.str_ptr, element.str_len);
+            assert_eq!(text, big.as_slice(), "the one item is the source");
+        }
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_list_free(list_out) };
+        assert_eq!(refuse_hits(id), before + 1, "the parse bound reports");
+
+        // The order: a past-budget document the runtime cannot transcode.
+        let mut broken = big.clone();
+        broken.push(0xFF);
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the setter's first call, with the
+        // document naming `broken`.
+        let status = unsafe {
+            ferroan_json_set(
+                broken.as_ptr(),
+                broken.len(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the bound reports ahead of the transcode's failure"
+        );
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the getter's first call, with the
+        // document naming `broken`.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                broken.as_ptr(),
+                broken.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, JSON_OK_STR,
+            "the bound answers before the transcode fails"
+        );
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the getter's bound reports ahead"
+        );
+
+        // The guard lets an in-budget document through: the setter writes
+        // the document it set, the getter reads the element it found, and
+        // neither reports a refusal.
+        let before = refuse_hits(id);
+        let mut spec = int_spec();
+        spec.int_value = 1;
+        let specs = [spec];
+        let value = b"5";
+        // SAFETY: `specs` names the one block this test built, the document
+        // and the value name their own bytes, `out`, `out_len`, `out_cap`
+        // and `err` are this test's writable buffers, and the written block
+        // is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_set(
+                b"[1,2]".as_ptr(),
+                5,
+                specs.as_ptr(),
+                1,
+                1,
+                value.as_ptr(),
+                value.len(),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, b"[1,5]", "the in-budget document sets");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the in-budget setter reports nothing"
+        );
+
+        let specs = [int_spec()];
+        // SAFETY: the same contract, the document names its own bytes and
+        // the written block is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[7,8]".as_ptr(),
+                5,
+                specs.as_ptr(),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, b"7", "the in-budget getter reads the element");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the in-budget getter reports nothing"
+        );
     }
 
     #[test]
@@ -2490,27 +4749,12 @@ seen = 1
     /// pin's exception wording.
     #[test]
     fn the_strings_match_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`strings.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/strings.sha256");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut recorded_script = None;
         let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
@@ -3050,6 +5294,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                test_routing(),
             )
             .unwrap();
         assert_eq!(
@@ -3070,6 +5315,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                test_routing(),
             )
             .unwrap();
         assert_eq!(
