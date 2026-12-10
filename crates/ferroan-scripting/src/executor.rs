@@ -5697,6 +5697,10 @@ seen = 1
         // 40,000-unit replacement, 1.6 billion units, past the 1,048,576
         // cap. The refused call says nothing, and the fault carries the
         // limit id.
+        // The refusal counter is process-global: the entry test in
+        // `functions` asserts a delta on it, and this refusal must not
+        // land inside that read, so both hold the one lock.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
         let source = b"local s = string.rep(\"a\", 40000)\n\
                        local r = string.rep(\"b\", 40000)\n\
                        ll.Say(7, ll.ReplaceSubString(s, \"a\", r, 0))";

@@ -1190,6 +1190,10 @@ mod tests {
     fn the_replace_entry_reports_the_refusal_and_throws_the_cap_text() {
         // The input of `replace_sub_string_refuses_past_the_output_cap`:
         // the result would be 2,048,100 units, past the 1,048,576 cap.
+        // The lock is the engine-path refusal test's other half: the
+        // counter is process-global, and the delta below is this call's
+        // only while no other test refuses under it.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
         let mut src = vec![b'a'; 2000];
         src.extend_from_slice(&[b'z'; 100]);
         let before = replace_char_refusals();
@@ -1209,8 +1213,10 @@ mod tests {
     }
 
     /// The `script.replace-chars` refusal count in the diagnostics, the
-    /// observable the readout carries. No other test in this binary
-    /// replaces past the cap, so the count moves only when this call does.
+    /// observable the readout carries. The count is process-global and the
+    /// engine-path refusal test in `executor` drives it too, so callers
+    /// hold `crate::hold_replace_refusal_lock` across a read-call-read;
+    /// under that lock the count moves only when this call does.
     fn replace_char_refusals() -> u64 {
         for line in ferroan_diag::metrics().lines() {
             if let Some(count) = line

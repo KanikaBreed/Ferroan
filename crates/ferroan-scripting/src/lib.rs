@@ -126,6 +126,23 @@ mod timers;
 mod tokenize;
 mod write;
 
+// The `script.replace-chars` refusal counter is process-global, and two
+// tests drive a refusal past that cap: the entry test in `functions` and
+// the engine-path test in `executor`. Each holds this lock across the
+// read-call-read of the counter, so the delta either asserts is its own
+// and neither can be moved by the other's refusal. A poisoned hold is
+// taken as it stands: the test that panicked under it has already failed,
+// and the next one still gets its own delta.
+#[cfg(test)]
+static REPLACE_REFUSAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
+    REPLACE_REFUSAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
