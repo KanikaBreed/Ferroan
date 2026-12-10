@@ -32,9 +32,11 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// Cite LSLSystemAPI.cs 1-6 and the 2015 notice at 8-37. The full Halcyon terms
-// are also in licenses/Halcyon.txt; NOTICE.md records the Phlox.ScriptEngine
-// Apache-2.0 origin, licenses/Phlox.txt.
+// Cite LSLSystemAPI.cs 1-7 and the 2015 notice at 9-37. The full Halcyon terms
+// are in licenses/Halcyon.txt. NOTICE.md splits the two trees this file ports
+// from: LSLSystemAPI.cs and PhloxEngine.cs carry that Halcyon BSD-3-Clause
+// grant, and LSLList.cs and Encoding.cs are Apache-2.0 from HalcyonGrid/phlox,
+// licenses/Phlox.txt.
 //
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 12323-12327 (osFormatString),
