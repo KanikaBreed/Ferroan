@@ -487,9 +487,68 @@ fn warning_list(values: Vec<String>) -> Vec<LoadWarning> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SOURCES, normalize_dots, push_unique, resolve_include};
+    use super::{MAX_SOURCES, list_ini, normalize_dots, push_unique, resolve_include};
     use crate::ConfigError;
     use std::path::{Path, PathBuf};
+
+    /// The F1 path on its own: `list_ini` over a directory holding names whose
+    /// four-byte tail does not start on a character boundary. The integration
+    /// fuzz in `tests/fuzz.rs` reaches this through `RegionLoad::load`, which is
+    /// how the panic was reproduced, and this pins the call itself so a change
+    /// to the loader's order cannot leave that fuzz passing without listing.
+    ///
+    /// Two of the names are the ones the old slice mis-offsets: `aébé` is six
+    /// bytes and `len - 4` is 2, the second byte of the first `é`, and `中é` is
+    /// five bytes and `len - 4` is 1, the second byte of `中`. The third, `éa`,
+    /// is three bytes, so the length guard is what skips it. None of the three
+    /// ends in `.ini`, so none is listed.
+    #[test]
+    fn list_ini_takes_the_suffix_over_bytes() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q587-list");
+        for name in [
+            "a\u{e9}b\u{e9}",
+            "\u{4e2d}\u{e9}",
+            "\u{e9}a",
+            "a\u{e9}b\u{e9}.ini",
+            "OpenSim.ini",
+            "OPEN.SIM.INI",
+            "x.txt",
+            "ab",
+        ] {
+            std::fs::write(dir.path().join(name), b"[Startup]\n").expect("write");
+        }
+        assert_eq!(
+            listed(dir.path(), true),
+            vec![
+                "OPEN.SIM.INI".to_string(),
+                "OpenSim.ini".to_string(),
+                "a\u{e9}b\u{e9}.ini".to_string()
+            ],
+            "the ignore-case listing did not return exactly the .ini names"
+        );
+        assert_eq!(
+            listed(dir.path(), false),
+            vec!["OpenSim.ini".to_string(), "a\u{e9}b\u{e9}.ini".to_string()],
+            "the case-sensitive listing did not return exactly the lower-case names"
+        );
+    }
+
+    /// The file names `list_ini` returned, sorted, so the assertion does not
+    /// depend on the order `read_dir` gives.
+    fn listed(directory: &Path, ignore_case: bool) -> Vec<String> {
+        let mut names: Vec<String> = list_ini(directory, ignore_case)
+            .expect("the listing")
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .expect("a file name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
 
     /// The source-list cap now reports. Ten thousand distinct paths is what
     /// `push_unique` allows; the next one is refused and counted, and the list
