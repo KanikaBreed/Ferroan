@@ -51,11 +51,10 @@ const MAX_INPUT: usize = 64 * 1024;
 /// Bytes that mean something to one of the three formats, plus the
 /// encodings and control bytes the readers special-case.
 const ALPHABET: &[u8] = &[
-    0x00, 0x09, 0x0a, 0x0d, 0x1e, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2b,
-    0x2d, 0x2e, 0x2f, 0x30, 0x34, 0x36, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x41, 0x46,
-    0x5b, 0x5c, 0x5d, 0x61, 0x62, 0x64, 0x65, 0x66, 0x69, 0x6b, 0x6c, 0x72, 0x73, 0x74, 0x75,
-    0x78, 0x7b, 0x7d, 0x80, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xef, 0xbb, 0xbf, 0xff, 0xfe, 0x00,
-    0xff,
+    0x00, 0x09, 0x0a, 0x0d, 0x1e, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2b, 0x2d,
+    0x2e, 0x2f, 0x30, 0x34, 0x36, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x41, 0x46, 0x5b, 0x5c,
+    0x5d, 0x61, 0x62, 0x64, 0x65, 0x66, 0x69, 0x6b, 0x6c, 0x72, 0x73, 0x74, 0x75, 0x78, 0x7b, 0x7d,
+    0x80, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xef, 0xbb, 0xbf, 0xff, 0xfe, 0x00, 0xff,
 ];
 
 /// SplitMix64: deterministic, dependency free, good enough to spread the
@@ -157,7 +156,7 @@ fn guarded<T: Send + 'static>(
 /// Feed one input to all three decoders. A binary parse also owes the
 /// consumed count within the input.
 fn decode_all(label: &str, input: &[u8]) {
-    let _ = guarded(label, "xml", input, |bytes| from_xml(bytes));
+    let _ = guarded(label, "xml", input, from_xml);
     let (value, used) = guarded(label, "binary", input, |bytes| {
         from_binary(bytes).unwrap_or_else(|_| (ferroan_llsd::Llsd::Undef, 0))
     });
@@ -168,7 +167,7 @@ fn decode_all(label: &str, input: &[u8]) {
         input.len(),
         hex_of(input)
     );
-    let _ = guarded(label, "notation", input, |bytes| from_notation(bytes));
+    let _ = guarded(label, "notation", input, from_notation);
 }
 
 fn counted(marker: u8, bytes: &[u8]) -> Vec<u8> {
@@ -267,57 +266,43 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
         add("xml-depth", xml_deep(depth));
     }
     // Deep binary maps with keys, which charge per entry.
-    add(
-        "binary-map-depth",
-        {
-            let mut out = Vec::new();
-            for _ in 0..140 {
-                out.extend_from_slice(b"{\0\0\0\x01k\0\0\0\x01a");
-            }
-            out.push(b'!');
-            out.extend(std::iter::repeat_n(b'}', 140));
-            out
-        },
-    );
+    add("binary-map-depth", {
+        let mut out = Vec::new();
+        for _ in 0..140 {
+            out.extend_from_slice(b"{\0\0\0\x01k\0\0\0\x01a");
+        }
+        out.push(b'!');
+        out.extend(std::iter::repeat_n(b'}', 140));
+        out
+    });
 
     // Sizes: counts and lengths far past the input.
     add("binary-array-huge-count", b"[\x7f\xff\xff\xff".to_vec());
     add("binary-map-huge-count", b"{\x7f\xff\xff\xff".to_vec());
     add("binary-string-huge-len", b"s\x7f\xff\xff\xff".to_vec());
     add("binary-negative-len", b"s\xff\xff\xff\xff".to_vec());
-    add("binary-negative-count-array", b"[\xff\xff\xff\xff]".to_vec());
     add(
-        "binary-long-string",
-        counted(b's', &vec![b'a'; 100_000]),
+        "binary-negative-count-array",
+        b"[\xff\xff\xff\xff]".to_vec(),
     );
-    add(
-        "binary-long-bad-utf8",
-        counted(b's', &vec![0xff; 100_000]),
-    );
-    add(
-        "notation-s-huge-len",
-        b"s(2000000)\"" .to_vec(),
-    );
-    add(
-        "notation-s-negative-len",
-        b"s(-1)\"x\"".to_vec(),
-    );
+    add("binary-long-string", counted(b's', &vec![b'a'; 100_000]));
+    add("binary-long-bad-utf8", counted(b's', &vec![0xff; 100_000]));
+    add("notation-s-huge-len", b"s(2000000)\"".to_vec());
+    add("notation-s-negative-len", b"s(-1)\"x\"".to_vec());
     add(
         "notation-s-overflow-len",
         b"s(99999999999999999999)\"x\"".to_vec(),
     );
-    add(
-        "notation-long-string",
-        {
-            let mut out = b"'".to_vec();
-            out.extend(std::iter::repeat_n(b'a', 100_000));
-            out.push(b'\'');
-            out
-        },
-    );
+    add("notation-long-string", {
+        let mut out = b"'".to_vec();
+        out.extend(std::iter::repeat_n(b'a', 100_000));
+        out.push(b'\'');
+        out
+    });
     add(
         "xml-long-string",
-        b"<llsd><map><key>k</key><string>".to_vec()
+        b"<llsd><map><key>k</key><string>"
+            .to_vec()
             .into_iter()
             .chain(std::iter::repeat_n(b'a', 100_000))
             .chain(b"</string></map></llsd>".to_vec())
@@ -338,11 +323,23 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
     add("notation-real-nan", b"rnan".to_vec());
     add("notation-real-dotted", b"r1.2.3".to_vec());
     add("notation-real-only-sign", b"r-+".to_vec());
-    add("xml-int-overflow", b"<llsd><integer>99999999999999999999</integer></llsd>".to_vec());
-    add("xml-int-white", b"<llsd><integer>  -12 </integer></llsd>".to_vec());
+    add(
+        "xml-int-overflow",
+        b"<llsd><integer>99999999999999999999</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-int-white",
+        b"<llsd><integer>  -12 </integer></llsd>".to_vec(),
+    );
     add("xml-real-nan", b"<llsd><real>NaN</real></llsd>".to_vec());
-    add("xml-real-inf-word", b"<llsd><real>Infinity</real></llsd>".to_vec());
-    add("xml-real-infinity-symbol", b"<llsd><real>\xe2\x88\x9e</real></llsd>".to_vec());
+    add(
+        "xml-real-inf-word",
+        b"<llsd><real>Infinity</real></llsd>".to_vec(),
+    );
+    add(
+        "xml-real-infinity-symbol",
+        b"<llsd><real>\xe2\x88\x9e</real></llsd>".to_vec(),
+    );
     add("xml-real-empty", b"<llsd><real></real></llsd>".to_vec());
     add("xml-real-self-closing", b"<llsd><real/></llsd>".to_vec());
 
@@ -407,7 +404,10 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
         "",
         "                                        ",
     ] {
-        add("xml-uuid", format!("<llsd><uuid>{text}</uuid></llsd>").into_bytes());
+        add(
+            "xml-uuid",
+            format!("<llsd><uuid>{text}</uuid></llsd>").into_bytes(),
+        );
         add("notation-uuid", format!("u{text}").into_bytes());
     }
     add("bin-uuid-short", b"u\0\0\0".to_vec());
@@ -440,7 +440,8 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
     }
     add(
         "xml-binary-long-base64",
-        b"<llsd><binary encoding=\"base64\">".to_vec()
+        b"<llsd><binary encoding=\"base64\">"
+            .to_vec()
             .into_iter()
             .chain(std::iter::repeat_n(b'A', 200_000))
             .chain(b"</binary></llsd>".to_vec())
@@ -451,125 +452,251 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
     add("notation-binary-bare", b"b".to_vec());
 
     // XML structure and encoding corners.
-    add("xml-decl-utf8", b"<?xml version=\"1.0\" encoding=\"utf-8\"?><llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-decl-utf16", b"<?xml version=\"1.0\" encoding=\"utf-16\"?><llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-decl-ucs4", b"<?xml version=\"1.0\" encoding=\"ucs-4\"?><llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-decl-iso", b"<?xml version=\"1.0\" encoding=\"iso-ir-100\"?><llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-decl-latin1", b"<?xml version=\"1.0\" encoding=\"latin-1\"?><llsd><string>caf\xe9</string></llsd>".to_vec());
-    add("xml-decl-bogus", b"<?xml version=\"1.0\" encoding=\"bogus\"><llsd><integer>1</integer></llsd>".to_vec());
+    add(
+        "xml-decl-utf8",
+        b"<?xml version=\"1.0\" encoding=\"utf-8\"?><llsd><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-decl-utf16",
+        b"<?xml version=\"1.0\" encoding=\"utf-16\"?><llsd><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-decl-ucs4",
+        b"<?xml version=\"1.0\" encoding=\"ucs-4\"?><llsd><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-decl-iso",
+        b"<?xml version=\"1.0\" encoding=\"iso-ir-100\"?><llsd><integer>1</integer></llsd>"
+            .to_vec(),
+    );
+    add(
+        "xml-decl-latin1",
+        b"<?xml version=\"1.0\" encoding=\"latin-1\"?><llsd><string>caf\xe9</string></llsd>"
+            .to_vec(),
+    );
+    add(
+        "xml-decl-bogus",
+        b"<?xml version=\"1.0\" encoding=\"bogus\"><llsd><integer>1</integer></llsd>".to_vec(),
+    );
     add("xml-decl-broken", b"<?xml version".to_vec());
-    add("xml-decl-second", b"<?xml version=\"1.0\"?><llsd><integer>1</integer></llsd><?xml version=\"1.0\"?>".to_vec());
-    add("bom-utf8", [vec![0xef, 0xbb, 0xbf], b"<llsd><integer>1</integer></llsd>".to_vec()].concat());
-    add("bom-utf16le-doc", utf16le("<llsd><integer>42</integer></llsd>"));
-    add("bom-utf32le-doc", utf32le("<llsd><integer>42</integer></llsd>"));
-    add("xml-bare-utf16le", utf16le("<llsd><integer>42</integer></llsd>"));
+    add(
+        "xml-decl-second",
+        b"<?xml version=\"1.0\"?><llsd><integer>1</integer></llsd><?xml version=\"1.0\"?>".to_vec(),
+    );
+    add(
+        "bom-utf8",
+        [
+            vec![0xef, 0xbb, 0xbf],
+            b"<llsd><integer>1</integer></llsd>".to_vec(),
+        ]
+        .concat(),
+    );
+    add(
+        "bom-utf16le-doc",
+        utf16le("<llsd><integer>42</integer></llsd>"),
+    );
+    add(
+        "bom-utf32le-doc",
+        utf32le("<llsd><integer>42</integer></llsd>"),
+    );
+    add(
+        "xml-bare-utf16le",
+        utf16le("<llsd><integer>42</integer></llsd>"),
+    );
     add("xml-nul", b"<llsd><integer>\0</integer></llsd>".to_vec());
-    add("xml-control", b"<llsd><integer>\x01\x02</integer></llsd>".to_vec());
-    add("xml-entity-named", b"<llsd><string>&lt;&gt;&amp;&quot;&apos;</string></llsd>".to_vec());
-    add("xml-entity-undeclared", b"<llsd><string>&foo;</string></llsd>".to_vec());
-    add("xml-entity-no-semi", b"<llsd><string>&lt</string></llsd>".to_vec());
-    add("xml-charref-max", b"<llsd><string>&#2147483647;</string></llsd>".to_vec());
-    add("xml-charref-overflow", b"<llsd><string>&#99999999999999999999;</string></llsd>".to_vec());
-    add("xml-charref-hex-overflow", b"<llsd><string>&x7ffffffff;</string></llsd>".to_vec());
-    add("xml-charref-surrogates", b"<llsd><string>&#xD800;&#xDC00;&#xD800;</string></llsd>".to_vec());
-    add("xml-charref-zero", b"<llsd><string>&#0;&#x0;</string></llsd>".to_vec());
-    add("xml-charref-digits", b"<llsd><string>&#0000000000000000000000000000041;</string></llsd>".to_vec());
-    add("xml-cdata", b"<llsd><string><![CDATA[<not>&tags]]></string></llsd>".to_vec());
-    add("xml-cdata-unterminated", b"<llsd><string><![CDATA[open</string></llsd>".to_vec());
-    add("xml-comment", b"<llsd><!-- c --><integer>1</integer></llsd>".to_vec());
-    add("xml-comment-unterminated", b"<llsd><!-- open</llsd>".to_vec());
-    add("xml-comment-nested-dashes", b"<llsd><!-- a -- b --><integer>1</integer></llsd>".to_vec());
-    add("xml-pi", b"<?php echo ?><llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-doctype", b"<!DOCTYPE llsd><llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-doctype-after-root", b"<llsd><integer>1</integer></llsd><!DOCTYPE x>".to_vec());
-    add("xml-attr-dup", b"<llsd><binary encoding=\"base64\" encoding=\"hex\">AQID</binary></llsd>".to_vec());
-    add("xml-attr-ns", b"<llsd xmlns:a=\"urn:x\"><a:integer>1</a:integer></llsd>".to_vec());
-    add("xml-attr-quote-in-value", b"<llsd><string attr=\"a'b\">x</string></llsd>".to_vec());
-    add("xml-lt-in-attr", b"<llsd><string attr=\"<\">x</string></llsd>".to_vec());
-    add("xml-mismatched-end", b"<llsd><integer>1</string></llsd>".to_vec());
-    add("xml-unclosed", b"<llsd><map><key>k</key><integer>1</integer>".to_vec());
-    add("xml-extra-root", b"<llsd><integer>1</integer></llsd><llsd><integer>2</integer></llsd>".to_vec());
-    add("xml-namespace-wrapped", b"<llsd><map><key>k</key><value><integer>1</integer></value></map></llsd>".to_vec());
-    add("xml-key-not-string", b"<llsd><map><key><integer>1</integer></key></map></llsd>".to_vec());
+    add(
+        "xml-control",
+        b"<llsd><integer>\x01\x02</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-entity-named",
+        b"<llsd><string>&lt;&gt;&amp;&quot;&apos;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-entity-undeclared",
+        b"<llsd><string>&foo;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-entity-no-semi",
+        b"<llsd><string>&lt</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-charref-max",
+        b"<llsd><string>&#2147483647;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-charref-overflow",
+        b"<llsd><string>&#99999999999999999999;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-charref-hex-overflow",
+        b"<llsd><string>&x7ffffffff;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-charref-surrogates",
+        b"<llsd><string>&#xD800;&#xDC00;&#xD800;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-charref-zero",
+        b"<llsd><string>&#0;&#x0;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-charref-digits",
+        b"<llsd><string>&#0000000000000000000000000000041;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-cdata",
+        b"<llsd><string><![CDATA[<not>&tags]]></string></llsd>".to_vec(),
+    );
+    add(
+        "xml-cdata-unterminated",
+        b"<llsd><string><![CDATA[open</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-comment",
+        b"<llsd><!-- c --><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-comment-unterminated",
+        b"<llsd><!-- open</llsd>".to_vec(),
+    );
+    add(
+        "xml-comment-nested-dashes",
+        b"<llsd><!-- a -- b --><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-pi",
+        b"<?php echo ?><llsd><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-doctype",
+        b"<!DOCTYPE llsd><llsd><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-doctype-after-root",
+        b"<llsd><integer>1</integer></llsd><!DOCTYPE x>".to_vec(),
+    );
+    add(
+        "xml-attr-dup",
+        b"<llsd><binary encoding=\"base64\" encoding=\"hex\">AQID</binary></llsd>".to_vec(),
+    );
+    add(
+        "xml-attr-ns",
+        b"<llsd xmlns:a=\"urn:x\"><a:integer>1</a:integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-attr-quote-in-value",
+        b"<llsd><string attr=\"a'b\">x</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-lt-in-attr",
+        b"<llsd><string attr=\"<\">x</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-mismatched-end",
+        b"<llsd><integer>1</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-unclosed",
+        b"<llsd><map><key>k</key><integer>1</integer>".to_vec(),
+    );
+    add(
+        "xml-extra-root",
+        b"<llsd><integer>1</integer></llsd><llsd><integer>2</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-namespace-wrapped",
+        b"<llsd><map><key>k</key><value><integer>1</integer></value></map></llsd>".to_vec(),
+    );
+    add(
+        "xml-key-not-string",
+        b"<llsd><map><key><integer>1</integer></key></map></llsd>".to_vec(),
+    );
     add("xml-self-closing-map", b"<llsd><map/></llsd>".to_vec());
     add("xml-self-closing-array", b"<llsd><array/></llsd>".to_vec());
-    add("xml-unknown-element", b"<llsd><widget>1</widget></llsd>".to_vec());
+    add(
+        "xml-unknown-element",
+        b"<llsd><widget>1</widget></llsd>".to_vec(),
+    );
     add("xml-root-is-value", b"<integer>1</integer>".to_vec());
     add("xml-no-root", b"   ".to_vec());
-    add("xml-text-before-root", b"hello<llsd><integer>1</integer></llsd>".to_vec());
-    add("xml-brackets-in-text", b"<llsd><string>]]&gt;</string></llsd>".to_vec());
-    add("xml-uri-accepted", b"<llsd><uri>http://example.test/x</uri></llsd>".to_vec());
-    add("xml-uri-refused", b"<llsd><uri>https://:example.test/x</uri></llsd>".to_vec());
-    add("xml-uri-long", format!("<llsd><uri>http://x/{}\"</uri></llsd>", "b".repeat(70_000)).into_bytes());
+    add(
+        "xml-text-before-root",
+        b"hello<llsd><integer>1</integer></llsd>".to_vec(),
+    );
+    add(
+        "xml-brackets-in-text",
+        b"<llsd><string>]]&gt;</string></llsd>".to_vec(),
+    );
+    add(
+        "xml-uri-accepted",
+        b"<llsd><uri>http://example.test/x</uri></llsd>".to_vec(),
+    );
+    add(
+        "xml-uri-refused",
+        b"<llsd><uri>https://:example.test/x</uri></llsd>".to_vec(),
+    );
+    add(
+        "xml-uri-long",
+        format!("<llsd><uri>http://x/{}\"</uri></llsd>", "b".repeat(70_000)).into_bytes(),
+    );
 
     // Attribute and declaration lists at and past the caps
     // (`llsd.xml-attrs`, `llsd.xml-ns-decls`): refused at the bound, and
     // the walk that the bound stops stays small.
-    add(
-        "xml-attrs-at-cap",
-        {
-            let mut out = String::from("<llsd><string ");
-            for i in 0..256 {
-                out.push_str(&format!("a{i}=\"\" "));
-            }
-            out.push_str(">x</string></llsd>");
-            out.into_bytes()
-        },
-    );
-    add(
-        "xml-attrs-past-cap",
-        {
-            let mut out = String::from("<llsd><string ");
-            for i in 0..4096 {
-                out.push_str(&format!("a{i}=\"\" "));
-            }
-            out.push_str(">x</string></llsd>");
-            out.into_bytes()
-        },
-    );
-    add(
-        "xml-ns-decls-at-cap",
-        {
-            let mut out = String::from("<llsd");
-            for i in 0..64 {
-                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
-            }
-            out.push_str("><string>x</string></llsd>");
-            out.into_bytes()
-        },
-    );
-    add(
-        "xml-ns-decls-past-cap",
-        {
-            let mut out = String::from("<llsd");
-            for i in 0..4096 {
-                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
-            }
-            out.push_str("><string>x</string></llsd>");
-            out.into_bytes()
-        },
-    );
+    add("xml-attrs-at-cap", {
+        let mut out = String::from("<llsd><string ");
+        for i in 0..256 {
+            out.push_str(&format!("a{i}=\"\" "));
+        }
+        out.push_str(">x</string></llsd>");
+        out.into_bytes()
+    });
+    add("xml-attrs-past-cap", {
+        let mut out = String::from("<llsd><string ");
+        for i in 0..4096 {
+            out.push_str(&format!("a{i}=\"\" "));
+        }
+        out.push_str(">x</string></llsd>");
+        out.into_bytes()
+    });
+    add("xml-ns-decls-at-cap", {
+        let mut out = String::from("<llsd");
+        for i in 0..64 {
+            out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+        }
+        out.push_str("><string>x</string></llsd>");
+        out.into_bytes()
+    });
+    add("xml-ns-decls-past-cap", {
+        let mut out = String::from("<llsd");
+        for i in 0..4096 {
+            out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+        }
+        out.push_str("><string>x</string></llsd>");
+        out.into_bytes()
+    });
     // A two-level chain at the declaration cap, with prefixed attributes
     // on the child: the walk the cap bounds, kept small by it.
-    add(
-        "xml-ns-chain-under-cap",
-        {
-            let mut out = String::from("<llsd><array");
-            for i in 0..32 {
-                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
-            }
-            out.push_str("><array");
-            for i in 0..32 {
-                out.push_str(&format!(" xmlns:q{i}=\"urn:x\""));
-            }
-            out.push_str("><string p0_0:a=\"\" p31_31:b=\"\">x</string></array></array></llsd>");
-            out.into_bytes()
-        },
-    );
+    add("xml-ns-chain-under-cap", {
+        let mut out = String::from("<llsd><array");
+        for i in 0..32 {
+            out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+        }
+        out.push_str("><array");
+        for i in 0..32 {
+            out.push_str(&format!(" xmlns:q{i}=\"urn:x\""));
+        }
+        out.push_str("><string p0_0:a=\"\" p31_31:b=\"\">x</string></array></array></llsd>");
+        out.into_bytes()
+    });
 
     // Notation structure corners.
     add("notation-header-spaced", b"<? llsd/notation ?>i5".to_vec());
-    add("notation-header-unchecked", b"<? anything at all here ?>i5".to_vec());
+    add(
+        "notation-header-unchecked",
+        b"<? anything at all here ?>i5".to_vec(),
+    );
     add("notation-boolean-words", b"truefalseTRUEFALSE".to_vec());
     add("notation-boolean-partial", b"tr".to_vec());
     add("notation-escape-hex", b"'\\x41\\x7f\\x80'".to_vec());
@@ -582,7 +709,10 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
     add("notation-map-missing-colon", b"{'a'}".to_vec());
     add("notation-map-nonstring-key", b"{1:'a'}".to_vec());
     add("notation-uri", b"l\"http://example.test/x\"".to_vec());
-    add("notation-uri-refused", b"l\"https://:example.test/x\"".to_vec());
+    add(
+        "notation-uri-refused",
+        b"l\"https://:example.test/x\"".to_vec(),
+    );
     add("notation-after-value", b"i5 trailing".to_vec());
     add("notation-whitespace-only", b"   \t\r\n ".to_vec());
     add("notation-only-header", b"<? llsd/notation ?>".to_vec());

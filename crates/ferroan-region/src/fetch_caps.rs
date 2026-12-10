@@ -2894,10 +2894,7 @@ mod caps_fuzz {
         let mut folders = Llsd::new_array();
         for i in 0..count {
             let mut one = Llsd::new_map();
-            one.insert(
-                "folder_id",
-                Uuid::from_u128(folder.wrapping_add(i as u128)),
-            );
+            one.insert("folder_id", Uuid::from_u128(folder.wrapping_add(i as u128)));
             one.insert("owner_id", Uuid::from_u128(7));
             one.insert("fetch_folders", i % 2 == 0);
             one.insert("fetch_items", i % 3 == 0);
@@ -2959,11 +2956,11 @@ mod caps_fuzz {
         paths.sort();
         let mut oracle_read = 0usize;
         for path in paths {
-            if let Ok(bytes) = std::fs::read(&path) {
-                if bytes.len() <= FUZZ_MAX_BYTES {
-                    seeds.push(bytes);
-                    oracle_read += 1;
-                }
+            if let Ok(bytes) = std::fs::read(&path)
+                && bytes.len() <= FUZZ_MAX_BYTES
+            {
+                seeds.push(bytes);
+                oracle_read += 1;
             }
         }
         // The module doc and docs/found/Q584.md say the run drives the
@@ -3110,11 +3107,10 @@ mod caps_fuzz {
     /// The worker's call for one handler: the runtime handle and the
     /// handler instance, both cheap to clone, with the exchange moved in.
     fn worker_call(
-        handle: &tokio::runtime::Handle,
+        handle: tokio::runtime::Handle,
         caps: &Arc<FetchCaps>,
         exchange: CapExchange,
     ) -> impl FnOnce() -> CapAnswer + Send + 'static {
-        let handle = handle.clone();
         let caps = Arc::clone(caps);
         move || handle.block_on(caps.handle(exchange))
     }
@@ -3151,7 +3147,9 @@ mod caps_fuzz {
         // offering after the first batches. Rotating keeps the offer and
         // completion paths live for the whole run, and the refusals a full
         // agent draws are themselves covered.
-        let agents: Vec<Uuid> = (1..=4u128).map(|i| Uuid::from_u128(0x584_0000 + i)).collect();
+        let agents: Vec<Uuid> = (1..=4u128)
+            .map(|i| Uuid::from_u128(0x584_0000 + i))
+            .collect();
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -3207,10 +3205,12 @@ mod caps_fuzz {
                 offer_body("texture", 4),
             );
             let body_for_label = offer.body.clone();
-            let answer =
-                guarded_call("offer", "NewFileAgentInventory", &body_for_label,
-                    worker_call(&handle, &caps, offer),
-                );
+            let answer = guarded_call(
+                "offer",
+                "NewFileAgentInventory",
+                &body_for_label,
+                worker_call(handle.clone(), &caps, offer),
+            );
             offered_path(&answer)
         };
 
@@ -3237,13 +3237,20 @@ mod caps_fuzz {
                 .expect("the corpus agent registers");
             for doc in &seeds {
                 for name in NAMES {
-                    let exchange =
-                        ask(agent, name, "POST", String::new(), None, "/seed".into(), doc.clone());
+                    let exchange = ask(
+                        agent,
+                        name,
+                        "POST",
+                        String::new(),
+                        None,
+                        "/seed".into(),
+                        doc.clone(),
+                    );
                     let answer = guarded_call(
                         "corpus",
                         name,
                         doc,
-                        worker_call(&handle, &corpus_caps, exchange),
+                        worker_call(handle.clone(), &corpus_caps, exchange),
                     );
                     let _ = answer;
                 }
@@ -3263,7 +3270,7 @@ mod caps_fuzz {
                             "corpus-query",
                             "GetTexture",
                             query.as_bytes(),
-                            worker_call(&handle, &corpus_caps, exchange),
+                            worker_call(handle.clone(), &corpus_caps, exchange),
                         );
                         let _ = answer;
                     }
@@ -3308,7 +3315,11 @@ mod caps_fuzz {
                 let query = mutate(&mut rng, &query_seeds[pick], &query_seeds);
                 let pick = rng.below(ranges.len());
                 let range = ranges[pick].clone();
-                let method = if rng.next_u64() & 1 == 0 { "GET" } else { "POST" };
+                let method = if rng.next_u64() & 1 == 0 {
+                    "GET"
+                } else {
+                    "POST"
+                };
                 let name = NAMES[rng.below(NAMES.len())];
                 ask(
                     agent,
@@ -3321,7 +3332,15 @@ mod caps_fuzz {
                 )
             } else {
                 let name = NAMES[rng.below(NAMES.len())];
-                ask(agent, name, "POST", String::new(), None, "/seed".into(), body)
+                ask(
+                    agent,
+                    name,
+                    "POST",
+                    String::new(),
+                    None,
+                    "/seed".into(),
+                    body,
+                )
             };
             let label = format!("mutation #{index}");
             let body_for_label = exchange.body.clone();
@@ -3331,16 +3350,16 @@ mod caps_fuzz {
                 &label,
                 &offered_name,
                 &body_for_label,
-                worker_call(&handle, &caps, exchange),
+                worker_call(handle.clone(), &caps, exchange),
             );
-            if offered_name == "NewFileAgentInventory" {
-                if let Some(path) = offered_path(&answer) {
-                    pending.push((offer_agent, path));
-                    // The handler bounds this list far lower; the harness
-                    // keeps at most one per agent so a pair always finds one.
-                    if pending.len() > agents.len() {
-                        pending.remove(0);
-                    }
+            if offered_name == "NewFileAgentInventory"
+                && let Some(path) = offered_path(&answer)
+            {
+                pending.push((offer_agent, path));
+                // The handler bounds this list far lower; the harness
+                // keeps at most one per agent so a pair always finds one.
+                if pending.len() > agents.len() {
+                    pending.remove(0);
                 }
             }
         }

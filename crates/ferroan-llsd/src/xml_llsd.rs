@@ -2075,9 +2075,10 @@ mod tests {
         assert!(matches!(read(&doc(257)), Err(LlsdError::Xml(_))));
         assert!(matches!(read(&doc(4096)), Err(LlsdError::Xml(_))));
         // Every refusal reports the id (docs/LIMITS.md).
-        assert!(ferroan_diag::metrics().contains(
-            "ferroan_limit_hits_total{limit=\"llsd.xml-attrs\",action=\"refuse\"}"
-        ));
+        assert!(
+            ferroan_diag::metrics()
+                .contains("ferroan_limit_hits_total{limit=\"llsd.xml-attrs\",action=\"refuse\"}")
+        );
     }
 
     /// Resolving a prefixed qualified name walks the declarations in scope
@@ -2114,20 +2115,18 @@ mod tests {
         ));
         // The count spans the open elements: 40 on the root and 25 on the
         // child refuse the 65th.
-        let root: String = (0..40)
-            .map(|i| format!(" xmlns:p{i}=\"urn:x\""))
-            .collect();
-        let child: String = (0..25)
-            .map(|i| format!(" xmlns:q{i}=\"urn:x\""))
-            .collect();
+        let root: String = (0..40).map(|i| format!(" xmlns:p{i}=\"urn:x\"")).collect();
+        let child: String = (0..25).map(|i| format!(" xmlns:q{i}=\"urn:x\"")).collect();
         let nested = format!("<llsd{root}><string{child}>x</string></llsd>");
         assert!(matches!(
             from_xml(nested.as_bytes()),
             Err(LlsdError::Xml(_))
         ));
-        assert!(ferroan_diag::metrics().contains(
-            "ferroan_limit_hits_total{limit=\"llsd.xml-ns-decls\",action=\"refuse\"}"
-        ));
+        assert!(
+            ferroan_diag::metrics().contains(
+                "ferroan_limit_hits_total{limit=\"llsd.xml-ns-decls\",action=\"refuse\"}"
+            )
+        );
     }
 
     #[test]
