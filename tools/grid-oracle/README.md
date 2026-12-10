@@ -124,8 +124,11 @@ The Rust provider then writes rows of its own: `Rust One` and a 128-character
 name, a 129-character name and an evil-named field that both answer true with
 nothing written (TB282), a row under a scope that is re-stored under another, a
 row whose caller map still carries the nine reserved keys, a coercion row, and
-a fresh row whose map holds the `bigint` handle as text, which answers true and
-stays unwritten, as the pin's does (TB281).
+a fresh row whose map holds the `bigint` handle as text. That last row is the
+fix round's Rust-writes, C#-reads handle check: the store binds the cell as the
+`Int64` the parse answers and writes it, where the pin's own store of the same
+string shape is refused (TB281), and the pinned plugin reads the handle back
+equal to the one written through the boxed-`ulong` registration shape (D175).
 Two rows are written behind its back with raw SQL. The plugin reads them all,
 throws `InvalidCastException` out of `RunCommand` for the row with no position
 while Ferroan answers `RegionStoreError::Row` (TB271), reads the `NULL`

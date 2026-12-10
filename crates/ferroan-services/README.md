@@ -80,10 +80,11 @@ server's own default backslash escape applies, reads a NULL cell as the empty
 string and a NULL or unparseable id cell as the nil UUID without refusing the
 lookup, never updates `regionName`, truncates nothing, and swallows a failed
 statement and answers true, so false remains the answer only for an insert that
-reports zero rows (TB281, TB282). A field whose column is `bigint` is refused
-before any statement is built — true, nothing written and a warning — because
-the pin's parameter for such a column carries an `Int64` under a `Varchar` type
-that Npgsql refuses (TB281). `Store` removes the nine
+reports zero rows (TB281, TB282). A field whose column is `bigint` is bound as
+the `Int64` `CreateParameterValue` answers for it — `long.TryParse` of its text,
+zero when it does not parse — and written, so registration through the store
+writes what the pin's registration writes and the read-modify-write paths write
+where the pin swallows the refusal (TB281, D175). `Store` removes the nine
 reserved keys from the caller's field map. Five bounds report through
 `ferroan-diag` and are listed in [docs/LIMITS.md](../../docs/LIMITS.md):
 `regions.null-regions`, `regions.results`, `regions.fields`,
