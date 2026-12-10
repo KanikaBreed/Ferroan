@@ -362,9 +362,10 @@ async fn get_multiple_folders_content(
     // taken out of the running total when the later one overwrites it. The
     // subtraction saturates: when the later entry carries fewer rows the total
     // keeps the earlier one's count instead of falling, so it is an upper bound
-    // on what the reply carries and `docs/LIMITS.md`'s row over-counts in that
-    // case. `kept >= old` does hold — inductively over the inserts, since a key
-    // whose rows fall leaves the total at or above the value it replaces — so
+    // on what the reply carries in that case, which is what `docs/LIMITS.md`'s
+    // row now says. `kept >= old` does hold — inductively over the inserts,
+    // since a key whose rows fall leaves the total at or above the value it
+    // replaces — so
     // the exact form is available; the saturating one only ever refuses earlier,
     // and the two reads of one key are sequential in a single request, so the
     // difference needs a write between them.
