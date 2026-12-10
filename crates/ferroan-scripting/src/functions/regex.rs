@@ -678,7 +678,7 @@ pub fn iw_match_string(str_: &[u8], pattern: &[u8], match_type: i32) -> RegexCal
 /// [`REGEX_INPUT_BYTES`], so a pattern at the ceiling builds at most 2,097,152
 /// code points — 3.1% of [`MATCH_SEARCH_STEPS`] — where the comparison is the
 /// open work the row stands in for. Measured in
-/// [found/Q347.md](../../../docs/found/Q347.md).
+/// [found/Q347.md](../../../../docs/found/Q347.md).
 fn iw_culture_match(source_units: &[u16], pattern_units: &[u16], match_type: i32) -> RegexCall {
     iw_culture_match_capped(source_units, pattern_units, match_type, MATCH_SEARCH_STEPS)
 }
@@ -743,7 +743,7 @@ fn iw_culture_match_capped(
 /// branch and reaches the nested quantifier only on the search after it. The
 /// pin answers 1 with no shout there; a walk raises the timeout at 250 ms and
 /// answers 0 with the shout. Measured on .NET 10.0.14 and 10.0.15 and on the
-/// crate, in [found/Q347.md](../../../docs/found/Q347.md). Types 3 and 4 keep
+/// crate, in [found/Q347.md](../../../../docs/found/Q347.md). Types 3 and 4 keep
 /// the walk, because 15668 and 15670 are `Matches(str).Count`.
 fn iw_anchored_match(subject: &str, pat: &str) -> RegexCall {
     let anchored = format!("^{pat}$");
