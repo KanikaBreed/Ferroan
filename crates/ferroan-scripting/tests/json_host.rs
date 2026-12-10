@@ -44,10 +44,34 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The SHA-256 of the bytes, lowercase hex — the form the oracle's
+/// `<set>.sha256` holds beside each recording.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// One JSON recording beside the digest the oracle wrote for it (Q432): the
+/// file this host compares must be the file the pin's run produced.
+fn checked_recording<'a>(fixture: &'a str, digest: &str) -> &'a str {
+    assert_eq!(
+        sha256_hex(fixture.as_bytes()),
+        digest.trim(),
+        "a JSON recording does not match its digest"
+    );
+    fixture
+}
+
 /// The 35 say lines the pin recorded for `json.lsl`, in the order the script
 /// says them: g01-g13, t01-t09, d01-d04, j01-j09.
 fn recorded_says() -> Vec<Vec<u8>> {
-    let text = include_str!("../../../fixtures/script-oracle/json.txt");
+    let text = checked_recording(
+        include_str!("../../../fixtures/script-oracle/json.txt"),
+        include_str!("../../../fixtures/script-oracle/json.sha256"),
+    );
     assert!(
         text.starts_with("pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a\n"),
         "the recording is the pin's"
@@ -289,8 +313,9 @@ fn a_lone_surrogate_value_stops_the_script() {
     // the recording's terminated line, byte for byte; the say before the
     // stop is the Phlox harness's record, and `run_script` surfaces the stop.
     let source = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.lsl");
-    let want = terminated_message(include_str!(
-        "../../../fixtures/script-oracle/json-lone-surrogate-get.txt"
+    let want = terminated_message(checked_recording(
+        include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt"),
+        include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.sha256"),
     ));
     assert_eq!(stop_message(source.as_bytes()), want);
 }
@@ -298,8 +323,9 @@ fn a_lone_surrogate_value_stops_the_script() {
 #[test]
 fn a_lone_surrogate_element_stops_json2list() {
     let source = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.lsl");
-    let want = terminated_message(include_str!(
-        "../../../fixtures/script-oracle/json-lone-surrogate-list.txt"
+    let want = terminated_message(checked_recording(
+        include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt"),
+        include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.sha256"),
     ));
     assert_eq!(stop_message(source.as_bytes()), want);
 }
@@ -309,8 +335,9 @@ fn a_malformed_member_name_stops_both_getters() {
     // FIX 2: the lookup of "a" reads past its match into the malformed name
     // and stops there, through either getter — the probe-confirmed rule the
     // crate's unit tests hold.
-    let want = terminated_message(include_str!(
-        "../../../fixtures/script-oracle/json-lone-surrogate-get.txt"
+    let want = terminated_message(checked_recording(
+        include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt"),
+        include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.sha256"),
     ));
     let value = r#"default
 {
