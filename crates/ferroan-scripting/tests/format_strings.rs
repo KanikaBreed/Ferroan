@@ -732,10 +732,13 @@ fn the_engine_throttle_switch_reaches_the_binding() {
 /// entries compile their source as Luau (`run_quanta`'s contract, the
 /// `compileAssetOrThrow` path), and the install puts the two bindings on the
 /// global `ossl` and `iw` tables, so the calls below name them the way the
-/// tables carry them. An install that dropped them here fails: the globals
-/// hold no such field, and the call answers `attempt to call a nil value`
-/// (the registration gap the JSON getters' fix carries in
-/// `tests/json_host.rs`).
+/// tables carry them. An install that dropped them here fails through the
+/// environment's own placeholder: `register_ossl` keeps every declared name
+/// bound, so the field holds the unported stub, whose `Command not
+/// implemented` shout the quanta environment drops (it carries no `ll.Say`)
+/// and whose answer is the type's zero — the record comes back empty against
+/// the expected lines, the detection shape the JSON getters' registration
+/// gap carries in `tests/json_host.rs`.
 fn quanta_format_source() -> &'static [u8] {
     br#"print(tostring(ossl.osFormatString("value: {0}", {"hello"})))
 print(tostring(iw.iwFormatString("{0}-{1}", {"a", "b"})))
