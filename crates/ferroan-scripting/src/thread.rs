@@ -974,7 +974,7 @@ pub const MIN_TIMER_INTERVAL_SECONDS: f32 = 0.1;
 /// The applied interval in milliseconds: the API entry's floor clamp first
 /// (`LSLSystemAPI.cs` 2802-2812, the comparison in the pin's own f32),
 /// then `SetTimer`'s `(int)(sec * 1000)` store
-/// (`PhloxExecutionScheduler.cs` 1235), the multiply in f32 as the pin
+/// (`PhloxExecutionScheduler.cs` 1236), the multiply in f32 as the pin
 /// multiplies. The pin stores int32 milliseconds and its unchecked cast
 /// takes .NET's indefinite value past that range; Ferroan stores i64 and
 /// the f32-to-i64 cast saturates instead (docs/found/Q240.md).

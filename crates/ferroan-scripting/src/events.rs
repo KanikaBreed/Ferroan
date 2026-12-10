@@ -184,7 +184,7 @@ impl EventQueue {
     /// when no timer waits. `SetTimer` calls it on every request and
     /// `TrackTimer` calls it on every arm, so a fired timer that still waits
     /// in the queue is dropped when a later request re-arms or stops
-    /// (`PhloxExecutionScheduler.cs` 1248, 3448). The return is the removed
+    /// (`PhloxExecutionScheduler.cs` 1248, 3449). The return is the removed
     /// event's position from the front, for a queue that keeps a payload
     /// beside each kind.
     pub fn remove_timer(&mut self) -> Option<usize> {
