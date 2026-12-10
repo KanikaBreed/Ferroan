@@ -1279,4 +1279,64 @@ mod tests {
             Err(FrameError::NotAMap)
         );
     }
+
+    /// A divergence from the pin, pinned where the code is so it cannot be
+    /// forgotten. `ViewerSky.cs` 349, 363 and 430 assign `cloud_scale`, `gamma`
+    /// and `star_brightness` straight from the OSD, and the pin coerces the OSD
+    /// with .NET's `float.TryParse` under the server's culture while the port
+    /// reads every scalar float slot through `Llsd::as_f32`, whose String arm is a
+    /// Rust parse. Over the fourteen texts `docs/found/Q569a.md`'s last bullet
+    /// records, the port agrees on eight; the first four rows here are the
+    /// divergences and the last two are agreements, so the test is not only ever
+    /// asserting a failure. [D177](../../../docs/DECISIONS.md) records why the
+    /// coercion is not landed and what landing it needs, and a change on either
+    /// side turns this red.
+    #[test]
+    fn a_scalar_float_slot_diverges_from_the_pin_as_d177_records() {
+        // The text, the bits the port answers, the bits the pin answers and what
+        // the row is. Both columns are measured through the same call: the pin's
+        // through `SkyData.FromOSD`, the port's through `Llsd::as_f32` over the
+        // texts the cast was measured on.
+        let rows: [(&str, u32, u32, &str); 6] = [
+            (
+                "NaN",
+                0x7fc0_0000,
+                0xffc0_0000,
+                "Rust's NaN is positive and .NET's carries its sign",
+            ),
+            (
+                "Infinity",
+                0x7f80_0000,
+                0x0000_0000,
+                "the pin refuses the word and answers zero",
+            ),
+            (
+                "-Infinity",
+                0xff80_0000,
+                0x0000_0000,
+                "and so does the other sign of it",
+            ),
+            (
+                "1,5",
+                0x0000_0000,
+                0x4170_0000,
+                "the pin reads the current culture's group separator as fifteen",
+            ),
+            ("301.5", 0x4396_c000, 0x4396_c000, "a numeric string agrees"),
+            (" 42 ", 0x4228_0000, 0x4228_0000, "and a padded one does"),
+        ];
+        for (text, port, pin, what) in rows {
+            let mut sky = SkyData::default();
+            let value = Llsd::Map(ferroan_llsd::Map::from_iter([(
+                "cloud_scale".to_owned(),
+                Llsd::from(text),
+            )]));
+            sky.from_osd("S", &value).unwrap();
+            assert_eq!(
+                sky.cloud_scale.to_bits(),
+                port,
+                "{text}: {what}, and the pin answers {pin:#010x} — the divergence                  D177 records"
+            );
+        }
+    }
 }

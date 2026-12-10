@@ -318,4 +318,30 @@ mod tests {
             Err(FrameError::NotAMap)
         );
     }
+
+    /// The divergence `sky.rs` pins, on the water side: `ViewerWater.cs` 91-122
+    /// assigns `blur_multiplier` and six more straight from the OSD and the port
+    /// reads them through `Llsd::as_f32` too. [D177](../../../docs/DECISIONS.md)
+    /// records the measurement; a change on either side turns this red.
+    #[test]
+    fn a_scalar_float_slot_diverges_from_the_pin_as_d177_records() {
+        let rows: [(&str, u32, u32); 3] = [
+            ("NaN", 0x7fc0_0000, 0xffc0_0000),
+            ("1,5", 0x0000_0000, 0x4170_0000),
+            ("301.5", 0x4396_c000, 0x4396_c000),
+        ];
+        for (text, port, pin) in rows {
+            let mut water = WaterData::default();
+            let value = Llsd::Map(ferroan_llsd::Map::from_iter([(
+                "blur_multiplier".to_owned(),
+                Llsd::from(text),
+            )]));
+            water.from_osd("W", &value).unwrap();
+            assert_eq!(
+                water.blur_multiplier.to_bits(),
+                port,
+                "{text}: the port answers this and the pin answers {pin:#010x}, which                  is the divergence D177 records"
+            );
+        }
+    }
 }
