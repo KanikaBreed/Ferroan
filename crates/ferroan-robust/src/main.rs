@@ -3,7 +3,7 @@
 
 //! The grid-services process. This build listens for the asset, user-account,
 //! user-alias, authentication, authorization, avatar, agent-preferences,
-//! estate, Experience, friends, mute-list and grid-user routes whose ini
+//! estate, Experience, friends, grid, mute-list and grid-user routes whose ini
 //! sections are present. It also serves the configured XBakes connector on
 //! this listener. When the appearance connector is selected, the viewer bake
 //! read is served on the connector's public port. A port of 0, or
@@ -34,7 +34,10 @@
 //! present); the shipped grid ini lists neither. An estate database must
 //! already be an EstateStore: SQLite version 13, MySQL version 38, or
 //! PostgreSQL version 16. An Experience database must be MySQL Experience
-//! version 4, the only Experience store the pin has.
+//! version 4, the only Experience store the pin has. A grid service regions
+//! database must already be a Tranquillity regions store: MySQL version 11.
+//! The pin has no SQLite regions data, so the Null provider is the only other
+//! one.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -46,7 +49,7 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, MuteListHttp, PresenceHttp,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, MuteListHttp, PresenceHttp,
     authorization_router, listen_address, network_port, open_authorization,
 };
 
@@ -98,6 +101,7 @@ fn run() -> Result<(), String> {
         let avatars = config.section_names().any(|name| name == "AvatarService");
         let bakes = Bakes::configured(config, port).map_err(|e| e.to_string())?;
         let griduser = config.section_names().any(|name| name == "GridUserService");
+        let grid = config.section_names().any(|name| name == "GridService");
         let presence = config.section_names().any(|name| name == "PresenceService");
         let appearance = AppearanceHttp::selected(config, port).map_err(|error| error.to_string())?;
         if appearance.is_some() && (!avatars || !assets) {
@@ -124,6 +128,7 @@ fn run() -> Result<(), String> {
             && !auth
             && !authorization
             && !griduser
+            && !grid
             && !avatars
             && !agentprefs
             && !friends
@@ -134,7 +139,7 @@ fn run() -> Result<(), String> {
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, FriendsService or MuteListService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, GridService, FriendsService or MuteListService section"
                     .to_string(),
             );
         }
@@ -229,6 +234,14 @@ fn run() -> Result<(), String> {
             pools = pools.griduser(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid user service on {listen}:{port}");
+        }
+        if grid {
+            let http = GridHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.grid(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: grid service on {listen}:{port}");
         }
         if agentprefs {
             let http = AgentPreferencesHttp::open(config)

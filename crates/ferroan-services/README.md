@@ -30,13 +30,13 @@ XML bytes are `ServerUtils.SerializeResult`: UTF-8 BOM, LF, two-space indentatio
 
 ### Services
 
-The asset service, the user-account service (including user aliases), the authentication and authorization services, the grid-user service, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
+The asset service, the user-account service (including user aliases), the authentication and authorization services, the grid-user service, the grid service, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
 
 Asset, account, authentication and grid user each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL, and `POST /griduser` serves it.
 
 A people-search query is one split pass and one UTF-16 count per word: linear in a query the `POST /accounts` body cap (`http.query-bytes`, 1 MiB) already bounds. The authorization id reader has no length-prefixed allocation under the same cap. The grid-user float spelling gives its scientific, fixed and bump helpers only the ASCII digits of the value's own spelling.
 
-The inventory service, grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, and the inventory stores on SQLite are implemented.
+The inventory service, the grid name lookups, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration and id lookups, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, and the inventory stores on SQLite are implemented.
 
 ### Avatars and appearance
 
@@ -75,6 +75,24 @@ reserved keys from the caller's field map. Four bounds report through
 `regions.null-regions`, `regions.results`, `regions.fields` and
 `regions.row-bytes`, the last of them on a row read back as well as on one
 stored. [Pin10 recording](../../fixtures/grid/null.json)
+
+### Grid service
+
+The grid service serves `POST /grid` over the regions store above:
+registration, deregistration and the three id lookups. `register` and
+`deregister` answer the indented `Result` document through `Util.DocToBytes`,
+and the `get_*` methods answer the compact `BuildXmlResponse` document, all
+200 `application/xml`. The dictionary constructor keeps the pin's failure
+shapes: the `sizeY` else-branch that forces `RegionSizeX` to 256 and stores
+`RegionSizeY` zero (TB273), the `serverPort` null reference in
+`ToKeyValuePairs`, and the conversion refusals that answer `Error
+communicating with grid service`. The registration refusals keep the pin's
+order and words: the zero UUID, the Y bound, the overlap box, the reservation
+and authentication rules, and the duplicate name. A `X-SecondLife-Shard`
+header is an empty 403 unless `AllowllHTTPRequestIn` is true, as
+`ServiceAuth.Create` makes it everywhere. A body over the cap is 413 and
+reports `http.query-bytes`. The name lookups, the region lists, the flags, the
+extra features and the console commands are later parts of P1.6.
 
 ### Authorization and authentication
 

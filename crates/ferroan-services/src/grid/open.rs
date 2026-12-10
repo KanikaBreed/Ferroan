@@ -1,0 +1,243 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Services.GridService/GridServiceBase.cs (the storage keys
+//     38–77)
+//   Source/OpenSim.Services.GridService/GridService.cs (the [GridService]
+//     settings 65–86)
+//   Source/OpenSim.Framework/ServiceAuth/ServiceAuth.cs (Create 39–67)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! Opening the grid service from the `[GridService]` section.
+//!
+//! `GridServiceBase` reads `StorageProvider` and `ConnectionString` from
+//! `[DatabaseService]` and lets a present `[GridService]` key override them,
+//! empty included; `Realm` defaults to `regions`. The pin loads any
+//! `IRegionData` plugin; this build serves the two regions stores Q29a
+//! ported, Null and MySQL, and refuses any other provider. The pin's
+//! `AuthenticationService` key loads an in-process authentication plugin,
+//! which this build does not have, so a non-empty value refuses here rather
+//! than being ignored — `No authentication possible` is then the
+//! registration's answer, as with the pin's absent service
+//! (docs/found/Q29c.md). `SuppressConsoleCommands`,
+//! `AllowHypergridMapSearch` and the linker keys belong to the console
+//! commands, the name lookups and the extra features — later parts of P1.6 —
+//! and are not read here.
+
+use std::sync::Arc;
+
+use ferroan_config::Config;
+use ferroan_db::Pool;
+
+use crate::regions::{MySqlRegionData, NullRegionData, RegionStore};
+
+use super::http::GridHttp;
+use super::service::{GridService, GridSettings, SystemClock};
+
+/// The realm the pin defaults to.
+pub const DEFAULT_REALM: &str = "regions";
+
+#[derive(Debug, thiserror::Error)]
+pub enum GridError {
+    #[error("grid configuration: {0}")]
+    Config(&'static str),
+    #[error("{0}")]
+    Message(String),
+    #[error(transparent)]
+    Db(#[from] ferroan_db::DbError),
+    #[error(transparent)]
+    Store(#[from] crate::regions::RegionStoreError),
+}
+
+impl GridHttp {
+    pub async fn open(config: &Config) -> Result<Self, GridError> {
+        if !matches!(
+            config.get("GridService", "LocalServiceModule"),
+            Some(
+                "GridService"
+                    | "OpenSim.Services.GridService.dll"
+                    | "OpenSim.Services.GridService.dll:GridService"
+            )
+        ) {
+            return Err(GridError::Config(
+                "expected LocalServiceModule OpenSim.Services.GridService.dll:GridService",
+            ));
+        }
+        refuse_transport(config)?;
+        authentication_service(config)?;
+        // The pin's ServiceAuth.Create adds DisallowLlHttpRequest unless the
+        // section or [Network] allows the script HTTP marker in, and the
+        // latter section wins (Util.GetConfigVarFromSections).
+        let allow_shard = either_bool(config, "AllowllHTTPRequestIn", false)?;
+
+        let provider = setting(config, "StorageProvider").unwrap_or("");
+        let mut pool = None;
+        let store: Arc<dyn RegionStore> = match provider {
+            "OpenSim.Data.Null.dll" | "OpenSim.Data.Null.dll:NullRegionData" => {
+                // The connection string only decides the instance: the pin's
+                // "!static" keeps its own map and every other value joins the
+                // process instance, the first default one winning.
+                match setting(config, "ConnectionString") {
+                    Some("!static") => Arc::new(NullRegionData::local()),
+                    _ => Arc::new(NullRegionData::shared()),
+                }
+            }
+            "OpenSim.Data.MySQL.dll" | "OpenSim.Data.MySQL.dll:MySQLRegionData" => {
+                let connection = setting(config, "ConnectionString")
+                    .filter(|value| !value.is_empty())
+                    .ok_or(GridError::Config("missing ConnectionString"))?;
+                let realm = realm(config);
+                let db = Pool::open(ferroan_db::Backend::Mysql, connection, &["GridStore"]).await?;
+                let mysql = db
+                    .mysql()
+                    .ok_or(GridError::Config("expected a MySQL pool"))?;
+                // MySqlRegionData holds a pool clone, which keeps the shared
+                // inner alive after the wrapper drops; the handle keeps the
+                // closer and the occupancy readout (docs/TESTING.md).
+                let store = MySqlRegionData::new(mysql.clone(), &realm)?;
+                pool = Some(db);
+                Arc::new(store)
+            }
+            _ => {
+                return Err(GridError::Config(
+                    "expected a Null or MySQL StorageProvider",
+                ))
+            }
+        };
+
+        let service = GridService::<dyn RegionStore, SystemClock>::new(
+            store,
+            Arc::new(SystemClock),
+            settings(config),
+        );
+        Ok(Self::with_pool(Arc::new(service), !allow_shard, pool))
+    }
+}
+
+fn settings(config: &Config) -> GridSettings {
+    let mut region_flags = Vec::new();
+    for (key, value) in config.keys("GridService") {
+        if key.starts_with("Region_") {
+            region_flags.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    GridSettings {
+        delete_on_unregister: section_bool(config, "DeleteOnUnregister", true),
+        allow_duplicate_names: section_bool(config, "AllowDuplicateNames", false),
+        default_region_flags: config
+            .get("GridService", "DefaultRegionFlags")
+            .unwrap_or("")
+            .to_owned(),
+        region_flags,
+    }
+}
+
+/// `GridServiceBase`: a present `[GridService]` key wins, an empty one
+/// included; otherwise `[DatabaseService]` answers; otherwise nothing.
+fn setting<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
+    config
+        .get("GridService", key)
+        .or_else(|| config.get("DatabaseService", key))
+}
+
+fn realm(config: &Config) -> String {
+    config
+        .get("GridService", "Realm")
+        .unwrap_or(DEFAULT_REALM)
+        .to_owned()
+}
+
+/// `Util.GetConfigVarFromSections` over `[Network]` and the section: the
+/// latter section overwrites, and an empty value counts as present.
+fn either_bool(config: &Config, key: &str, default: bool) -> Result<bool, GridError> {
+    let mut value = default;
+    for section in ["Network", "GridService"] {
+        let Some(text) = config.get(section, key) else {
+            continue;
+        };
+        value = parse_bool(section, key, text)?;
+    }
+    Ok(value)
+}
+
+/// A `[GridService]`-only boolean, as the pin's `gridConfig.GetBoolean` reads.
+fn section_bool(config: &Config, key: &str, default: bool) -> bool {
+    match config.get("GridService", key) {
+        Some(text) if !text.is_empty() => parse_bool("GridService", key, text).unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn parse_bool(section: &str, key: &str, text: &str) -> Result<bool, GridError> {
+    match text.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => Ok(true),
+        "false" | "no" | "off" => Ok(false),
+        _ => Err(GridError::Message(format!(
+            "{section} {key} is not a boolean"
+        ))),
+    }
+}
+
+fn refuse_transport(config: &Config) -> Result<(), GridError> {
+    let https = match config.get("Network", "https_main") {
+        Some(text) if !text.is_empty() => parse_bool("Network", "https_main", text)?,
+        _ => false,
+    };
+    if https {
+        return Err(GridError::Config(
+            "https_main is set and this build serves HTTP only",
+        ));
+    }
+    let mut auth = "None".to_owned();
+    for section in ["Network", "GridService"] {
+        if let Some(value) = config.get(section, "AuthType")
+            && !value.is_empty()
+        {
+            auth = value.to_owned();
+        }
+    }
+    if !matches!(auth.as_str(), "None" | "TrustedGridAuthentication") {
+        return Err(GridError::Message(format!(
+            "AuthType {auth} is not implemented"
+        )));
+    }
+    Ok(())
+}
+
+/// The pin loads `IAuthenticationService` from this key. This build has no
+/// in-process authentication plugin, so a configured value refuses instead of
+/// being silently ignored (docs/found/Q29c.md).
+fn authentication_service(config: &Config) -> Result<(), GridError> {
+    match config.get("GridService", "AuthenticationService") {
+        Some(value) if !value.is_empty() => Err(GridError::Message(
+            "GridService AuthenticationService is configured and this build loads no authentication service"
+                .to_owned(),
+        )),
+        _ => Ok(()),
+    }
+}
