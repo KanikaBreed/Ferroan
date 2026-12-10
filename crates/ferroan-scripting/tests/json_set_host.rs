@@ -49,10 +49,27 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The SHA-256 of the bytes, lowercase hex — the form the oracle's
+/// `<set>.sha256` holds beside each recording.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// The say lines the pin recorded for `json-set.lsl`, in the order the script
 /// says them: s01-s48, then L01-L24.
 fn recorded_says() -> Vec<Vec<u8>> {
     let text = include_str!("../../../fixtures/script-oracle/json-set.txt");
+    // The recording is the one the oracle digested beside it (Q432):
+    // `json-set.sha256` is the SHA-256 of `json-set.txt` alone.
+    assert_eq!(
+        sha256_hex(text.as_bytes()),
+        include_str!("../../../fixtures/script-oracle/json-set.sha256").trim(),
+        "json-set.txt does not match json-set.sha256"
+    );
     assert!(
         text.starts_with("pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a\n"),
         "the recording is the pin's"

@@ -4749,38 +4749,12 @@ seen = 1
     /// pin's exception wording.
     #[test]
     fn the_strings_match_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-        let json = include_str!("../../../fixtures/script-oracle/json.txt");
-        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-        let json_list =
-            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-        let json_set = include_str!("../../../fixtures/script-oracle/json-set.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`strings.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/strings.sha256");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
-        // The digest covers the whole recording set — default, flood,
-        // strings, overflow, reset, permissions, int, int-kill,
-        // parsestring2list, mindelay, timers, vec and the four JSON recordings,
-        // joined in that order, as tools/script-oracle documents.
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{json_set}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut recorded_script = None;
         let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
