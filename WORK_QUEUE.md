@@ -675,7 +675,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432 and Q246 |
 | Q476 | P4.G9.2: Avatar animation and overrides | READY after Q232, Q256, Q432, Q246 and Q50 |
 | Q477 | P4.G9.3: Object animation | READY after Q232, Q256, Q432 and Q65 |
-| Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246 and Q571 |
+| Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246, Q571a, Q571c and Q571d |
 | Q479 | P4.G9.5: Sit targets and unsit | READY after Q232, Q256, Q432, Q198 and Q199 |
 | Q480 | P4.G9.6: Camera | READY after Q232, Q256, Q432 and Q246 |
 | Q481 | P4.G9.7: Game control, floaters and point-at | READY after Q232, Q256 and Q432 |
@@ -709,7 +709,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235 and Q238 |
 | Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432 and Q237 |
 | Q511 | P4.G14.1: Teleports | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q18c |
-| Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q571 |
+| Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q571a, Q571c, Q571d and Q571e |
 | Q513 | P4.G14.3: Kick, avatar animation and forced sit | BLOCKED (waits on P5.19, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q50 and Q198 |
 | Q514 | P4.G14.4: Avatar lists, names and details | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q84 and Q37 |
 | Q515 | P4.G14.5: Save appearance | READY after Q232, Q256, Q432, Q253, Q418, Q52 and Q537 |
@@ -775,7 +775,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q569f | P5.80f: the EnvironmentSettings and ExtEnvironment cap registrations and handlers | READY after Q569b, Q569c and Q569d |
 | Q569g | P5.80g: the environment live compare | READY after Q569a to Q569f |
 | Q570 | P5.81: Wind module | READY |
-| Q571 | P2.13: Attachments module | READY |
+| Q571 | P2.13: Attachments module | SPLIT into Q571a to Q571g |
+| Q571a | P2.13a: the presence attachment list and the group fields it writes | READY |
+| Q571b | P2.13b: the `[Attachments]` config section, the disable gate and the console commands | READY after Q571a |
+| Q571c | P2.13c: attach (`Client_OnObjectAttach`, `AttachObjectInternal`) and the appearance write | READY after Q571a, Q571b and Q571d |
+| Q571d | P2.13d: detach to ground and to inventory | READY after Q571a and Q571b |
+| Q571e | P2.13e: rez from inventory, the arrival rez and the appearance rows to the region | READY after Q571a, Q571b, Q571c and Q73 |
+| Q571f | P2.13f: the logout derez, the scene delete and both copy directions | READY after Q571a, Q571b and Q571d |
+| Q571g | P2.13g: the harness scenario and the capture compare | READY after Q571c, Q571d, Q571e and Q571f |
 | Q572 | P5.82: Avatar health and damage | READY after Q432 |
 | Q573 | P3.86: Inertia overrides | READY after Q118 |
 | Q574 | P3.87: Avatar speed overrides | READY after Q145 |
@@ -1491,6 +1498,16 @@ The `after` column names the parts' real dependencies, not the old order link to
 The Pin3 note is satisfied by the pin, with the commits that carry it: the standalone gatekeeper's in-process simulation service (`18b31edbd9`; `GatekeeperService.cs` 78 and 87–88), AllowPrivateGrids authorizing private gatekeeper destinations (`1407e26ffb`; `GatekeeperService.cs` 76 and GridServer.HG.ini.example 245), script-marked XML-RPC callers untrusted (`5e1e9979c0`; the control-plane access the HG groups handler runs through, Q433's Rust port), and the HG connector constructors receiving the actual HTTP server (GridServer.HG.ini.example 152–158). The four commits the rows cite are ancestors of Pin10: the visitor alert (`ab9cad0b7d`, `HGInventoryAccessModule.cs` and the two config examples), LocateUser's equivalent URIs (`0fff3fb2cf`, `UserAgentService.cs`), the gatekeeper's offline IM answered as delivered (`6604a4c8d5`, `HGInstantMessageService.cs` 164–165) and the group-proxy origin checks (`ffbe10d008`, `HGGroupsService.cs`, `GroupsSecretKey.cs` and the two Robust/Remote connectors). Fourteen commits touch the hypergrid surface since Pin3 `40432e0f83`; the rows name what each part consumes.
 
 Open for the manager: whether Q38 and Q514 are retargeted to the last part or stay after the parent (Q429 left Q30 after Q29); the Q580 section's open question about retargeting Q37 to Q36g is superseded for Q37 itself by this split — the row now reads SPLIT, and the parts' login dependency is Q36d on Q37b3; the Hypergrid V2 rows' dependencies on P1.14a, P1.14c, P1.14d and P1.14e (HG1a's is the gatekeeper's link-region pair — Q37a2 — and the harness — Q37a1; HG0b, HG2a, HG3a, HG3c, HG3d and AS12 name the parts or their parents); the stock OpenSimulator revision P1.14a1's baseline names, which the row cites none of; whether the Q429 open question about `AllowHypergridMapSearch = true` before P1.14 is answered by Q37a2, which is the row that turns the linker on; and whether the standalone hypergrid grid (`StandaloneHypergrid.ini`, `HypergridServiceInConnectorModule.cs` 123–129) gets a row — the parts cover the grid-mode Robust path the harness runs. Shared files: `GatekeeperService.cs`, `GatekeeperServerConnector.cs` and `GatekeeperServiceConnector.cs` span Q37a2 and Q37b1 (the link-region pair and the arrival side), and the queue gates the order: Q37b1 after Q37a2, the arrival part extending the minimal gatekeeper surface the link-region part provides — the parts cannot be built independently, the pin's connector constructor building the handlers and registering the pair (88–90); the "switch one component at a time behind C# regions" rule governs how each part is validated, not the landing order.
+
+### Q571 split (Q571)
+
+**9 December 2026.** Q571 (P2.13, the attachments module) was reported as more than a day by the lane that scoped it: the row names the whole of `AttachmentsModule.cs` at Pin10 `7dbaf74dd6` — 1546 lines and 44 declared methods, of which its six cited ranges carry 21 — and none of the module's observable surface exists in Ferroan. It is split the way Q429 split the Phase 1 rows: each part about a day, its own acceptance, its Pin10 files and lines on its TASKS.md row, and the issue stays on the parent. The parts are Q571a to Q571g (P2.13a to P2.13g), and Q571 is marked SPLIT.
+
+The `after` lines name real dependencies, re-read from the bodies rather than carried from the scoping note, which proposed that rows 3 to 7 wait on row 1 alone. Three corrections: the `attachments show` report reads the presence list (`GetAttachmentsReport`, 231), so Q571b waits on Q571a; `AttachObjectInternal` removes a wear-replaced attachment through `DetachSingleAttachmentToInv` (721), so Q571c waits on Q571d, not the reverse; and the two `osForceAttach...FromInventory` calls rez through `RezSingleAttachmentFromInventory`, so Q512 waits on Q571e as well. The region-side appearance write (`SetAttachment`/`DetachAttachment` and the avatar factory's `QueueAppearanceSave`) is missing from `crates/` and starts in Q571c, which Q571d reuses; the rez-from-inventory subsystem is Q73's (P2.8e, whose cited `RezObject` overloads at `InventoryAccessModule.cs:902` and `:944` are exactly the two the module calls), so Q571e calls it rather than re-porting it. Q478 (P4.G9.4) and Q512 (P4.G14.2) are retargeted from the parent to the parts each script body really calls, read at the pin in `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`: Q478 waits on Q571a, Q571c and Q571d, Q512 on Q571a, Q571c, Q571d and Q571e.
+
+One packet correction: 398 (`CreateNewOutfitAttachments`) is not the module's — at the pin `LLClientView.cs:11671` handles it in the unimplemented-handlers region and only raises `OnMoveItemsAndLeaveCopy`, an inventory move — so the module has six client handlers (1429, 1445, 1454, 1505, 1518, 1537), not seven, and the compare covers 112, 113, 114, 395, 396 and 397.
+
+Open for the manager: whether Q571e should carry the two `RezObject` overloads itself if Q73 slips, its row naming Q73 as the owner; whether the per-part oracle evidence — a `tools/attachments-oracle` started in Q571c in the `tools/take-oracle` pattern (D13), extended per part — or the Q77-style harness-only compare is the closing shape for the family, P2.13g carrying the harness compare either way; and the two reference behaviours to carry into whichever part takes them: the `MaxAgentAttachments` bound counts what would remain plus the new one (703), and the attachment point is a one-byte `Shape.State`, so a point above 255 truncates before the `LastValid` test (671) can see it.
 
 ## Found while working
 

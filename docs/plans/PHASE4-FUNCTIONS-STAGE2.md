@@ -767,7 +767,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S9 (Q303) at the pin: 70 methods. Rows P4.G9.1 to P4.G9.12, queue Q475 to Q486. Of these, 2 stay on the stage-1 rows in the first table below.
 
-The permission grant is P4.12 (done). Animations ride on P2.3b. Sit is Phase 3's sit target (P3.78, P3.79). Teleports ride on P2.0i. Friends are P1.8 (Q31). Money is Phase 5 (P5.36a, P5.36b) and the money server P1.15. The attachments module row is P2.13 (Q571), a Phase 2 follow-on (question 1, answered 9 December 2026). The `Defer` and `RunAsync` calls also wait on P4.21 and P4.19n. `llRequestPermissions` and `llGetPermissions` are P4.12.
+The permission grant is P4.12 (done). Animations ride on P2.3b. Sit is Phase 3's sit target (P3.78, P3.79). Teleports ride on P2.0i. Friends are P1.8 (Q31). Money is Phase 5 (P5.36a, P5.36b) and the money server P1.15. The attachments module row is P2.13 (Q571), split into P2.13a to P2.13g (Q571a to Q571g), a Phase 2 follow-on (question 1, answered 9 December 2026). The `Defer` and `RunAsync` calls also wait on P4.21 and P4.19n. `llRequestPermissions` and `llGetPermissions` are P4.12.
 
 | Stage-1 function | Row | `ISystemAPI.cs` | Phlox body |
 | --- | --- | --- | --- |
@@ -828,7 +828,7 @@ Live: the bot receives the `ObjectAnimation` packet on both servers.
 
 ### P4.G9.4 Attach and detach
 
-Queue Q478. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.12 (Q246) and the attachments module row P2.13 (Q571).
+Queue Q478. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.12 (Q246) and the attachments parts P2.13a, P2.13c and P2.13d (Q571a, Q571c and Q571d): the presence attachment list and point the two list calls and `llGetAttached` read, `AttachObject` behind `llAttachToAvatar` and `llAttachToAvatarTemp`, and `DetachSingleAttachmentToInv` behind `llDetachFromAvatar` (each read at the pin in `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1492,7 +1492,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S14 (Q308) at the pin: 39 methods. Rows P4.G14.1 to P4.G14.6, queue Q511 to Q516.
 
-Every row in the `os` groups waits on P4.16 (the gate, done) and Q418 (P4.16a, the routing patch, in review). Teleports ride on P2.0i, animation on P2.3b, sit on P3.78. The attachments module row is P2.13 (Q571), a Phase 2 follow-on (question 1, answered 9 December 2026). Groups are Phase 5 (P5.26, P5.27).
+Every row in the `os` groups waits on P4.16 (the gate, done) and Q418 (P4.16a, the routing patch, in review). Teleports ride on P2.0i, animation on P2.3b, sit on P3.78. The attachments module row is P2.13 (Q571), split into P2.13a to P2.13g (Q571a to Q571g), a Phase 2 follow-on (question 1, answered 9 December 2026). Groups are Phase 5 (P5.26, P5.27).
 
 ### P4.G14.1 Teleports
 
@@ -1516,7 +1516,7 @@ Live: the bot is teleported on both servers.
 
 ### P4.G14.2 Attachments
 
-Queue Q512. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.21 (Q273), P4.19n (Q270) and P2.13 (Q571).
+Queue Q512. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.21 (Q273), P4.19n (Q270) and the attachments parts P2.13a, P2.13c, P2.13d and P2.13e (Q571a, Q571c, Q571d and Q571e): the presence list and per-point count, `AttachObject`, `DetachSingleAttachmentToInv` and `DetachSingleAttachmentToGround`, and `RezSingleAttachmentFromInventory` behind the two `osForceAttach...FromInventory` calls (each read at the pin in `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
