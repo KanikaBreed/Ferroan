@@ -17,7 +17,7 @@ pub fn verify(fixture_dir: Option<PathBuf>) -> ExitCode {
     run(false, fixture_dir)
 }
 
-struct PluginCross {
+pub(crate) struct PluginCross {
     label: &'static str,
     artifacts: &'static str,
     project: &'static str,
@@ -71,6 +71,15 @@ const PRESENCE_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_PRESENCE_ADO",
 };
 
+const GRID_CROSS: PluginCross = PluginCross {
+    label: "grid",
+    artifacts: ".scratch/grid-oracle/artifacts",
+    project: "tools/grid-oracle/GridOracle.csproj",
+    dll: "bin/GridOracle/release/GridOracle.dll",
+    oracle_env: "FERROAN_REGIONS_ORACLE",
+    ado_prefix: "FERROAN_REGIONS_ADO",
+};
+
 const AGENTPREFS_CROSS: PluginCross = PluginCross {
     label: "agentprefs",
     artifacts: ".scratch/agentprefs-oracle/artifacts",
@@ -93,6 +102,61 @@ const EXPERIENCE_SERVICE: PluginCross = PluginCross {
     label: "experience",
     ..ESTATE_SERVICE
 };
+/// Rust writes `regions` rows and the pinned MySQL plugin reads them, then the
+/// reverse, in the default `regions` realm and in a configured one. The C#
+/// constructor runs the `GridStore` migration.
+///
+/// The two connection strings default to the containers
+/// `cargo xtask schema servers` uses. A value already in the environment wins,
+/// so a machine whose canonical MySQL port belongs to another run can point
+/// this one at its own container.
+pub fn grid_mysql_cross() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_REGIONS_CROSS", "1")
+        .env(GRID_CROSS.oracle_env, &dll);
+    for (name, default) in [
+        (
+            "FERROAN_MYSQL_URL",
+            "mysql://ferroan:ferroan@127.0.0.1:13306/ferroan?ssl-mode=disabled",
+        ),
+        (
+            &format!("{}_MYSQL", GRID_CROSS.ado_prefix),
+            "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false",
+        ),
+    ] {
+        if env::var_os(name).is_none() {
+            command.env(name, default);
+        }
+    }
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--lib",
+        "mysql_regions_plugins_cross_read",
+        "--",
+        "--nocapture",
+    ]);
+    println!("$ cargo test -p ferroan-services --lib mysql_regions_plugins_cross_read");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("grid: cross-read exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 const GROUPS_CROSS: PluginCross = PluginCross {
     label: "groups",
@@ -101,6 +165,33 @@ const GROUPS_CROSS: PluginCross = PluginCross {
     dll: "bin/GroupsOracle/release/GroupsOracle.dll",
     oracle_env: "FERROAN_GROUPS_ORACLE",
     ado_prefix: "FERROAN_GROUPS_ADO",
+};
+
+/// Q28f's library oracle: no database and no HTTP, only the pinned
+/// `LibraryService` tree over the shipped control file.
+const LIBRARY_ORACLE: PluginCross = PluginCross {
+    label: "library",
+    artifacts: ".scratch/library-oracle/artifacts",
+    project: "tools/library-oracle/LibraryOracle.csproj",
+    dll: "bin/LibraryOracle/release/LibraryOracle.dll",
+    oracle_env: "FERROAN_LIBRARY_ORACLE",
+    ado_prefix: "FERROAN_LIBRARY_ADO",
+};
+
+/// The shipped library control file inside the prepared reference clone.
+fn library_control(reference: &Path) -> PathBuf {
+    reference.join(
+        "OpenSim-Tranquillity/Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml",
+    )
+}
+
+pub(crate) const INVENTORY_CROSS: PluginCross = PluginCross {
+    label: "inventory",
+    artifacts: ".scratch/inventory-oracle/artifacts",
+    project: "tools/inventory-oracle/InventoryOracle.csproj",
+    dll: "bin/InventoryOracle/release/InventoryOracle.dll",
+    oracle_env: "FERROAN_INVENTORY_ORACLE",
+    ado_prefix: "FERROAN_INVENTORY_ADO",
 };
 
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
@@ -325,6 +416,160 @@ pub fn groups_cross_sqlite() -> ExitCode {
     )
 }
 
+/// Rust writes `os_groups_*` rows and the pinned PostgreSQL plugin reads
+/// them, then the reverse, over the eight tables of `os_groups_Store` v6 on
+/// PostgreSQL. The plugin migrates `os_groups_Store` on its first call, so an
+/// empty PostgreSQL 16 database is enough; the operator sets
+/// `FERROAN_GROUPS_ADO_POSTGRES`, which carries no `Pooling` key because
+/// Ferroan runs its own pool and `Pool::connect` refuses one. The entry fails
+/// loudly when that variable is unset rather than reporting a skip as a pass.
+pub fn groups_cross_postgres() -> ExitCode {
+    match std::env::var_os("FERROAN_GROUPS_ADO_POSTGRES") {
+        Some(value) if !value.is_empty() => {}
+        _ => {
+            eprintln!(
+                "groups: FERROAN_GROUPS_ADO_POSTGRES is unset. The cross-read migrates \
+                 os_groups_Store on its first call, so an empty PostgreSQL 16 is enough; start \
+                 one and point the entry at it, for example:\n  \
+                 docker run --name ferroan-pg16 -e POSTGRES_USER=ferroan -e POSTGRES_PASSWORD=ferroan \
+                 -e POSTGRES_DB=ferroan -p 127.0.0.1:25432:5432 -d postgres:16\n  \
+                 export FERROAN_GROUPS_ADO_POSTGRES='Host=127.0.0.1;Port=25432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable'\n\
+                 (The ADO string carries no Pooling key: Ferroan runs its own pool. Loading \
+                 fixtures/db/postgres/schema.sql into the container, as the Linux CI job does, \
+                 also works.)"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    run_plugin_cross(
+        &GROUPS_CROSS,
+        "postgres_groups_plugins_cross_read",
+        "FERROAN_GROUPS_PG_CROSS",
+        false,
+    )
+}
+
+/// Record the pin's `LibraryService` tree over the shipped
+/// `AppData/inventory/Libraries.xml` into `fixtures/library/tree.json`
+/// (Q28f): the digest of the order-sensitive canonical form, the counts,
+/// and the representative literal cases.
+pub fn library_generate() -> ExitCode {
+    library_oracle_run(&["record"])
+}
+
+/// Re-run the pin against the committed fixture and fail on any mismatch.
+pub fn library_verify() -> ExitCode {
+    library_oracle_run(&["verify"])
+}
+
+/// The Rust loader's tree against the pin's live `GetAllFolders` and
+/// `GetMultipleItems` answers, folder by folder and item by item.
+pub fn library_compare() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&LIBRARY_ORACLE) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("library: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_LIBRARY_CROSS", "1")
+        .env(LIBRARY_ORACLE.oracle_env, &dll)
+        .env("FERROAN_LIBRARY_REF", &reference);
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--test",
+        "library_tree",
+        "library_tree_matches_the_oracle",
+        "--",
+        "--nocapture",
+    ]);
+    println!(
+        "$ cargo test -p ferroan-services --test library_tree library_tree_matches_the_oracle"
+    );
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("library: compare exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("library: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn library_oracle_run(action: &[&str]) -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, revision) = match build_plugin_oracle(&LIBRARY_ORACLE) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("library: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let control = library_control(&reference);
+    if !control.is_file() {
+        eprintln!("library: missing {}", control.display());
+        return ExitCode::FAILURE;
+    }
+    let fixture = root.join("fixtures/library/tree.json");
+    if action[0] == "record"
+        && let Some(parent) = fixture.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!("library: could not create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
+    let control = control.to_string_lossy().into_owned();
+    let revision = revision.clone();
+    let fixture = fixture.to_string_lossy().into_owned();
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .arg(action[0])
+        .arg(&revision)
+        .arg(&control)
+        .arg(&fixture)
+        .status();
+    match status {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("library: {} exited with {status}", action[0]);
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("library: could not run dotnet: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
+/// `SQLiteXInventoryData` reads them, then the reverse, on one SQLite file. No
+/// MySQL, no PostgreSQL, no HTTP and no live harness; those are P1.5b to P1.5g.
+pub fn inventory_cross_sqlite() -> ExitCode {
+    run_plugin_cross(
+        &INVENTORY_CROSS,
+        "inventory_plugins_cross_read",
+        "FERROAN_INVENTORY_CROSS",
+        false,
+    )
+}
+
 fn service_http(
     target: &PluginCross,
     writing: bool,
@@ -385,7 +630,7 @@ pub fn avatar_appearance(writing: bool) -> ExitCode {
     }
 }
 
-fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, String), ExitCode> {
+pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, String), ExitCode> {
     let root = crate::repo_root();
     let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
         Ok(path) => path,

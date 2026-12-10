@@ -497,6 +497,32 @@ struct PosedPart {
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
+/// The group a crossing sends, taken when the crossing starts.
+pub(crate) struct CrossStart {
+    pub root_id: Uuid,
+    pub die_at_edge: bool,
+    /// `HasGroupChanged`, sent as `modified`.
+    pub modified: bool,
+    pub group: ObjectGroup,
+    /// Every part's local id, root first.
+    pub ids: Vec<u32>,
+}
+
+/// The region's X and Y size, for `CrossAsyncCompleted`'s clamp.
+const REGION_EDGE: [f32; 2] = [256.0, 256.0];
+
+/// `Utils.Clamp(value, 0.5f, size - 0.5f)`. A NaN stays NaN, as in C#.
+fn clamp_inside(value: f32, size: f32) -> f32 {
+    let max = size - 0.5;
+    if value < 0.5 {
+        0.5
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
 /// What [`StoredScene::take_copy_prepare`] computed for one admitted root:
 /// the snapshot the copy worker serializes, and the live write the frame
 /// applies only once the job is queued. C# narrows the live `RootPart` inside
@@ -534,6 +560,13 @@ impl EditBack {
     fn attachment(&self) -> bool {
         match self {
             Self::Runtime { .. } | Self::Stored { .. } => false,
+        }
+    }
+
+    fn root_part_mut(&mut self) -> Option<&mut ObjectPart> {
+        match self {
+            Self::Runtime { part, .. } => Some(part),
+            Self::Stored { parts, .. } => parts.first_mut(),
         }
     }
 
@@ -583,6 +616,7 @@ fn untouched() -> Applied {
     Applied {
         offers: Vec::new(),
         changed: false,
+        cross: None,
     }
 }
 
@@ -611,13 +645,6 @@ pub(crate) struct PartFacts {
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
     pub attachment: bool,
-}
-
-/// One live part and the rest of its linkset. The slices borrow the stored group.
-pub(crate) struct LiveLinkset<'a> {
-    pub part: &'a ObjectPart,
-    pub root: &'a ObjectPart,
-    pub children: &'a [ObjectPart],
 }
 
 /// A hidden part of a removed group, for the deleted-update kill conversion.
@@ -649,6 +676,11 @@ pub(crate) struct StoredScene {
     spans: Vec<Option<GroupSpan>>,
     /// In-memory hide. The store row stays. A lookup pretends the part is gone.
     removed: Mutex<HashSet<u32>>,
+    /// Every part of a group a crossing has taken (`SceneObjectGroup.inTransit`).
+    /// A viewer pass drops their queued updates (`LLClientView.cs` 5070) and
+    /// backup skips the root. Its own lock: a viewer pass reads it under the
+    /// entity-queue lock.
+    transit: Mutex<HashSet<u32>>,
     runtime: Mutex<RuntimeObjects>,
     prim_limits: Option<PrimScaleLimits>,
     physics_limits: PhysicsScaleLimits,
@@ -897,6 +929,7 @@ impl StoredScene {
             by_uuid,
             spans,
             removed: Mutex::new(HashSet::new()),
+            transit: Mutex::new(HashSet::new()),
             runtime: Mutex::new(RuntimeObjects::default()),
             prim_limits: limits,
             physics_limits: physics,
@@ -1283,28 +1316,6 @@ impl StoredScene {
         })
     }
 
-    /// The addressed part, with the root first in `parts`. A removed id is absent.
-    pub(crate) fn live_linkset(&self, local_id: u32) -> Option<LiveLinkset<'_>> {
-        if self.hidden(local_id) {
-            return None;
-        }
-        let index = *self.by_local_id.get(&local_id)?;
-        let entry = self.parts.get(index)?;
-        let group = &self.groups[entry.group];
-        let root = group.parts.first()?;
-        let part = group.parts.get(entry.part)?;
-        let children = if group.parts.len() > 1 {
-            &group.parts[1..]
-        } else {
-            &[]
-        };
-        Some(LiveLinkset {
-            part,
-            root,
-            children,
-        })
-    }
-
     /// A queued update whose part was hidden with its group. `ProcessEntityUpdates`
     /// turns the root's update into one kill and drops a child.
     pub(crate) fn removed_part(&self, local_id: u32) -> Option<RemovedPart> {
@@ -1528,7 +1539,7 @@ impl StoredScene {
         CacheView {
             backup: !attachment,
             temporary: part.flags & TEMPORARY_ON_REZ != 0,
-            in_transit: false,
+            in_transit: self.in_transit(root_id),
             physical: part.flags & PHYSICS != 0,
             selected: self.group_selected(root_id),
             attachment,
@@ -2420,6 +2431,121 @@ impl StoredScene {
         (selected, live)
     }
 
+    /// `SceneObjectGroup.inTransit` for the group that holds `local_id`.
+    pub(crate) fn in_transit(&self, local_id: u32) -> bool {
+        self.transit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .contains(&local_id)
+    }
+
+    fn transit(&self) -> std::sync::MutexGuard<'_, HashSet<u32>> {
+        self.transit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The `AbsolutePosition` setter's `inTransit = true`, then the snapshot
+    /// `CreateObject` serializes (`SimulationServiceConnector.cs` 499–519 at
+    /// Pin10): the group as it is now, the extra field, and `HasGroupChanged`.
+    /// `None` is a missing or hidden root, a child id, or a group already in
+    /// transit: the setter ignores a second crossing (943–945).
+    pub(crate) fn begin_crossing(&self, root: u32) -> Option<CrossStart> {
+        if root == 0 || self.hidden(root) || self.root_local(root) != Some(root) {
+            return None;
+        }
+        let ids = self.group_local_ids(root)?;
+        let group = self.snapshot_group(root)?;
+        let root_part = group.parts.first()?;
+        let start = CrossStart {
+            root_id: root_part.uuid,
+            die_at_edge: root_part.die_at_edge,
+            modified: self.runtime().dirty.contains(&root),
+            group,
+            ids: ids.clone(),
+        };
+        let mut transit = self.transit();
+        if transit.contains(&root) {
+            return None;
+        }
+        transit.extend(ids);
+        Some(start)
+    }
+
+    /// `CrossAsyncCompleted` for a group that stays (`SceneObjectGroup.cs`
+    /// 1840–1880 at Pin10): the root is put back 0.5 m inside the border and
+    /// stopped, `inTransit` is cleared, and the group is attached to backup
+    /// again. The frame then offers every part a full update. Returns the
+    /// part ids, root first, or nothing when the group has gone.
+    pub(crate) fn end_crossing_kept(&self, root: u32, ids: &[u32]) -> Vec<u32> {
+        {
+            let mut transit = self.transit();
+            for id in ids {
+                transit.remove(id);
+            }
+        }
+        if self.hidden(root) {
+            return Vec::new();
+        }
+        let Some((mut links, mut back)) = self.gather_edit(root) else {
+            return Vec::new();
+        };
+        let Some(first) = links.first_mut() else {
+            return Vec::new();
+        };
+        let before = first.position;
+        first.position[0] = clamp_inside(first.position[0], REGION_EDGE[0]);
+        first.position[1] = clamp_inside(first.position[1], REGION_EDGE[1]);
+        let moved = first.position != before;
+        back.paint(&links);
+        let stopped = back.root_part_mut().is_some_and(|part| {
+            let moving = part.velocity != [0.0; 3]
+                || part.angular_velocity != [0.0; 3]
+                || part.acceleration != [0.0; 3];
+            part.velocity = [0.0; 3];
+            part.angular_velocity = [0.0; 3];
+            part.acceleration = [0.0; 3];
+            moving
+        });
+        if moved || stopped {
+            self.store_edit(back);
+        }
+        self.group_local_ids(root).unwrap_or_default()
+    }
+
+    /// `DeleteSceneObject` after a successful `CreateObject`
+    /// (`EntityTransferModule.cs` 2988 at Pin9): the group leaves the scene
+    /// and `RemoveObject` deletes its row. The crossing passes `silent`, so no
+    /// viewer is sent a kill. `inTransit` stays set until the frame has
+    /// dropped every queued update for the group ([`Self::clear_transit`]).
+    pub(crate) fn end_crossing_left(&self, root: u32, root_id: Uuid) -> bool {
+        if !self.remove_group(root) {
+            return false;
+        }
+        self.queue_storage_delete(root_id);
+        true
+    }
+
+    /// Forget the transit mark of a group that left once no viewer queue
+    /// holds an update for it.
+    pub(crate) fn clear_transit(&self, ids: &[u32]) {
+        let mut transit = self.transit();
+        for id in ids {
+            transit.remove(id);
+        }
+    }
+
+    /// `DIE_AT_EDGE` (`SceneObjectGroup.cs` 1192–1204 at Pin10): the group
+    /// is deleted where it is, with a kill, instead of crossing.
+    pub(crate) fn delete_at_edge(&self, root: u32, root_id: Uuid, ids: &[u32]) -> bool {
+        self.clear_transit(ids);
+        if !self.remove_group(root) {
+            return false;
+        }
+        self.queue_storage_delete(root_id);
+        true
+    }
+
     fn hidden(&self, local_id: u32) -> bool {
         self.removed
             .lock()
@@ -2463,8 +2589,10 @@ impl StoredScene {
         }
     }
 
-    /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary.
-    fn queue_storage_delete(&self, uuid: Uuid) {
+    /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary,
+    /// or that a Delete without trash removed (`Scene.Inventory.cs` 3027–3030,
+    /// whose `RemoveObject` this queues for the backup batch).
+    pub(crate) fn queue_storage_delete(&self, uuid: Uuid) {
         if uuid.is_nil() {
             return;
         }
@@ -2545,7 +2673,7 @@ impl StoredScene {
             let facts = crate::persist::BackupFacts {
                 backup: true,
                 deleted: false,
-                in_transit: false,
+                in_transit: self.in_transit(root),
                 uuid_zero: root_part.uuid.is_nil(),
                 temporary: root_part.flags & TEMPORARY_ON_REZ != 0,
                 selected: self.group_selected(root),
@@ -3608,6 +3736,36 @@ mod backup_tests {
         assert_eq!(prepared.batch.save[0].parts[0].name, "after");
         assert_eq!(prepared.roots, vec![id]);
         scene.commit_backup(&prepared.roots);
+        let again = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(again.batch.save.is_empty());
+    }
+
+    /// A removed root stays out of the backup even with a dirty mark on it.
+    /// The state is constructed, not one the derez path leaves behind:
+    /// `remove_group` clears the mark itself (2189–2190), so the region's
+    /// shutdown-backup test never reaches this skip. What the skip guarantees
+    /// is that a root the scene has unlinked is not saved whatever its marks
+    /// say, and that skipping it also clears the mark.
+    #[test]
+    fn a_removed_root_is_not_saved_while_it_still_carries_a_dirty_mark() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(31);
+        root.name = "gone".to_owned();
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.remove_group(id));
+        scene.runtime().dirty.insert(id);
+
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(
+            prepared.batch.save.is_empty(),
+            "the removed root is not saved, dirty or not"
+        );
+        assert!(prepared.roots.is_empty());
+        assert!(
+            !scene.runtime().dirty.contains(&id),
+            "the skip drops the mark, as `drop_dirty` does"
+        );
         let again = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert!(again.batch.save.is_empty());
     }

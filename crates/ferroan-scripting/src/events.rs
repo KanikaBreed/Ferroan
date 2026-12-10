@@ -251,29 +251,12 @@ mod tests {
     /// did, and the queue left behind must be the one Phlox left.
     #[test]
     fn the_flood_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let hash = include_str!("../../../fixtures/script-oracle/hash.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`flood.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/flood.sha256");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{hash}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
         let kind = |name: &str| match name {
             "TOUCH_START" => Posted::Ordinary,
             "TIMER" => Posted::Timer,
@@ -391,29 +374,12 @@ mod tests {
     /// produce and nothing unclassified is left.
     #[test]
     fn the_reset_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let hash = include_str!("../../../fixtures/script-oracle/hash.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`reset.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/reset.sha256");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{hash}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         // The recording: pin and engine lines, the four script hashes, then the
         // sections. Every line inside a section is kept, tagged with its section,

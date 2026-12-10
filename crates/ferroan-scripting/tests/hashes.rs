@@ -227,33 +227,17 @@ fn hash_recording() -> HashRecording {
 /// the SLua path in their own test; the one pending `osSHA256` case is
 /// skipped by exact name until the `ossl` routing lands, and the count
 /// assertion at the end proves the replay walked every case neither skip
-/// carries. The recording is the pin's, and the digest covers the whole
-/// recording set, so the comparison is against Phlox's own answers, not a
-/// Ferroan round trip.
+/// carries. The recording is the pin's, and its own digest (`hash.sha256`,
+/// written by the oracle beside it) covers it, so the comparison is against
+/// Phlox's own answers, not a Ferroan round trip.
 #[test]
 fn the_hash_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-    let int = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let text = include_str!("../../../fixtures/script-oracle/hash.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/hash.sha256");
     assert_eq!(
-        sha256_hex(
-            format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{text}"
-            )
-            .as_bytes()
-        ),
+        sha256_hex(text.as_bytes()),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let recording = hash_recording();
