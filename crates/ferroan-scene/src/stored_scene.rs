@@ -781,6 +781,22 @@ pub(crate) struct PartFacts {
     pub attachment: bool,
 }
 
+/// One part's stored media, as the `ObjectMedia` capability get reads it
+/// (`MoapModule.cs` 295–333 at Pin10). The capability does the face filter,
+/// the version choice and the LLSD; this is the scene's half of the read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaFacts {
+    /// `part.GetNumberOfSides()` (`MoapModule.cs` 295).
+    pub sides: i32,
+    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null list.
+    pub entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// `TextureEntry.GetFace(face).MediaFlags` for every face below `sides`
+    /// (`MoapModule.cs` 307–314), in face order.
+    pub flags: Vec<bool>,
+    /// `part.MediaUrl` (`MoapModule.cs` 330). Empty when the stored cell is null.
+    pub media_url: String,
+}
+
 /// A live linkset's root and the rest of it, children in link order. Owned
 /// because a runtime linkset member lives behind the runtime lock (Q71).
 /// Test builds only: the production delete and take checks resolve through
@@ -1657,6 +1673,64 @@ impl StoredScene {
             .values()
             .find(|prim| prim.part.uuid == uuid)
             .map(|prim| prim.part.local_id)
+    }
+
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10): the side count, the stored media
+    /// list, the `MediaFlags` bit of every face below that count, and the
+    /// stored `MediaUrl`. `None` is the pin's missing part (286–292), which the
+    /// capability answers with its bad request.
+    ///
+    /// The read does not apply the pin's own clearing at 315–319. That writes
+    /// `part.Shape.Media = null`, and the admitted groups are one `Arc` shared
+    /// with the simulation service, so a write would copy every group in the
+    /// region per request. [docs/found/Q608.md](../../../docs/found/Q608.md)
+    /// records the difference and the one stored shape where it shows.
+    pub(crate) fn media_facts(&self, uuid: Uuid) -> Option<MediaFacts> {
+        let local_id = match self.by_uuid.get(&uuid) {
+            Some(local_id) => {
+                let local_id = *local_id;
+                if self.hidden(local_id) {
+                    return None;
+                }
+                local_id
+            }
+            None => {
+                let runtime = self.runtime();
+                runtime
+                    .parts
+                    .values()
+                    .find(|prim| prim.part.uuid == uuid)?
+                    .part
+                    .local_id
+            }
+        };
+        let part = self.live_part(local_id)?;
+        let sides = crate::prim_appearance::number_of_sides(&part.shape);
+        let textures = crate::prim_appearance::parsed_entry(&part.shape.texture);
+        let limit = if sides < 0 { 0 } else { sides as usize };
+        let flags = (0..limit)
+            .map(|face| crate::prim_appearance::face_media_flags(&textures, face))
+            .collect();
+        Some(MediaFacts {
+            sides,
+            entries: part.shape.media_entries.clone(),
+            flags,
+            media_url: part.media_url.clone(),
+        })
+    }
+
+    /// One live part by local id, from the runtime layer first and then from
+    /// the admitted groups.
+    fn live_part(&self, local_id: u32) -> Option<ObjectPart> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.clone());
+            }
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.groups.get(entry.group)?.parts.get(entry.part).cloned()
     }
 
     pub(crate) fn insert_runtime(

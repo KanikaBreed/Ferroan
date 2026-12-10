@@ -349,7 +349,7 @@ pub(crate) fn update_texture(
     Ok(Some(stored.to_bytes_max(limit)))
 }
 
-fn parsed_entry(data: &[u8]) -> TextureEntry {
+pub(crate) fn parsed_entry(data: &[u8]) -> TextureEntry {
     // A short buffer is `new TextureEntry(bytes, 0, length)` with a zero
     // texture, not a null default face. A null default is still `BLANK_TEXTURE`.
     // Bytes that do not parse become `new TextureEntry(UUID.Zero)`, as
@@ -400,6 +400,14 @@ fn texture_changed(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -
 
 fn effective_face(entry: &TextureEntry, index: usize) -> Option<TextureFaceView> {
     entry.face_view(index).or_else(|| entry.default_view())
+}
+
+/// `TextureEntry.GetFace(i).MediaFlags` as `MoapModule.HandleObjectMediaRequest`
+/// reads it (`MoapModule.cs` 309–313 at Pin10). `GetFace` never answers null for
+/// an ordinary texture entry, so a face the wire leaves out reads the default
+/// face's bit, which is what [`effective_face`] gives.
+pub(crate) fn face_media_flags(entry: &TextureEntry, index: usize) -> bool {
+    effective_face(entry, index).is_some_and(|view| view.media_flags)
 }
 
 fn other_face_field(old_face: &TextureFaceView, new_face: &TextureFaceView) -> bool {

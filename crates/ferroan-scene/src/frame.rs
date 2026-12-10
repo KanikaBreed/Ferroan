@@ -112,7 +112,7 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, StoredScene};
+use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -849,6 +849,11 @@ enum Request {
     ObjectSay {
         source: Uuid,
         reply: Sender<Option<([f32; 3], String, Uuid)>>,
+    },
+    /// The stored media of one part, for the `ObjectMedia` capability get.
+    ObjectMedia {
+        prim: Uuid,
+        reply: oneshot::Sender<Option<MediaFacts>>,
     },
     Teleport {
         agent: Uuid,
@@ -1968,6 +1973,17 @@ impl TerrainFrame {
         Arc::clone(&self.objects.groups)
     }
 
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10). `None` is the pin's missing part
+    /// (286–292), which the capability answers with its bad request. The read
+    /// runs on the frame thread, so it sees a runtime prim and every edit the
+    /// frame has applied (D6).
+    pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
+    }
+
     /// A feed for one viewer, reading this frame's board.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
         Arc::new(ViewerFeed::sharing(
@@ -3025,6 +3041,10 @@ fn answer(
         Request::ObjectSay { source, .. } => Some(scene.objects.speaker(*source)),
         _ => None,
     };
+    let media = match &request {
+        Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
@@ -3327,6 +3347,9 @@ fn answer(
         }
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
+        }
+        Request::ObjectMedia { reply, .. } => {
+            let _ = reply.send(media);
         }
         Request::Teleport {
             agent,

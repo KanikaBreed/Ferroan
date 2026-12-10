@@ -131,7 +131,8 @@ mod store;
 mod stored_scene;
 mod viewer_cache;
 mod viewer_environment;
-pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub use stored_scene::{MediaFacts, PhysicsScaleLimits, PrimScaleLimits};
+pub use xml::media_face_osd;
 pub mod take;
 pub mod terse;
 #[cfg(test)]
