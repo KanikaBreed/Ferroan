@@ -348,6 +348,14 @@ async fn mysql_groups_store_round_trip() {
             .expect("memberships"),
         vec![member(G1, AGENT)]
     );
+    // `RetrieveMembers` (103-106) is the same table read by group. It is asked
+    // here as well as after the deletes below, where the table is empty: an
+    // assertion on an emptied table passes for a statement that bound the wrong
+    // column, read the wrong table or always answered none.
+    assert_eq!(
+        store.retrieve_members(uuid(G1)).await.expect("members"),
+        vec![member(G1, AGENT)]
+    );
 
     assert!(
         store
@@ -403,6 +411,13 @@ async fn mysql_groups_store_round_trip() {
             .await
             .expect("member roles"),
         vec![role_member(G1, R1, AGENT)]
+    );
+    // `RetrieveRoles` (157-161) is the role table read by group, and the role
+    // written above is its whole answer — asked here for the reason the
+    // memberships above give, and kept empty after the deletes below.
+    assert_eq!(
+        store.retrieve_roles(uuid(G1)).await.expect("roles"),
+        vec![role(G1, R1, "18446744073709551615")]
     );
 
     let principal = PrincipalData {

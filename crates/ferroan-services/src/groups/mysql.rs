@@ -790,8 +790,9 @@ impl MysqlGroupsStore {
     // ----------------------------------------------------------- combinations
 
     /// `RetrievePrincipalGroupMembership`: the MySQL plugin answers null —
-    /// its body is a `TODO` (`MySQLGroupsData.cs` 335-339), and the service
-    /// does not use it.
+    /// its body is an unimplemented stub at `MySQLGroupsData.cs` 335-339, and
+    /// the service does not use it. `docs/found/Q33b.md` keeps the pin's own
+    /// wording for that body.
     pub async fn retrieve_principal_group_membership(
         &self,
         _principal_id: &str,
