@@ -135,6 +135,6 @@ The Rust side is `recorded_bigint_folds` in
 [crates/ferroan-services/src/dotnet.rs](../../crates/ferroan-services/src/dotnet.rs), which both
 `int64_parse_takes_the_range_and_the_same_edges` there and the bind fold in
 [crates/ferroan-services/src/regions/pgsql_tests.rs](../../crates/ferroan-services/src/regions/pgsql_tests.rs)
-read. The runtime and the SDK go to the run log and not into the file, so a patch-level difference
-does not rewrite it; a difference in an answer does, and `parse-verify` then fails until the
-fixture is regenerated.
+read. The runtime the probe ran on goes to the run log and not into the file, so a patch-level
+difference does not rewrite it; a difference in an answer does, and `parse-verify` then fails
+until the fixture is regenerated.
