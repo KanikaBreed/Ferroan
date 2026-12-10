@@ -92,6 +92,7 @@ use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use std::borrow::Cow;
 
 /// The five algorithm names the two switches name between them. `SHA224` is in
 /// `llVerifyRSA`'s switch only (20786), and the runtime then throws on it, so
@@ -208,15 +209,56 @@ fn hash_with<D: Digest>(data: &[u8]) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
+/// The bytes the pin hashes for one `data` argument: `Encoding.UTF8.GetBytes` of
+/// the same LSL string, at 20764 for the sign and 20791 for the verify. The shim
+/// hands the engine's bytes of that string over unchanged - `pure_string` in
+/// `executor.cpp` returns `lua_tolstring` and converts nothing - and a lone
+/// surrogate travels as the three-byte UTF-8-style encoding `ED [A0-BF] [80-BF]`
+/// that `functions/strings.rs` documents and writes, so the two byte strings
+/// differ only where the argument holds such a unit. .NET's encoder replaces an
+/// unpaired unit with U+FFFD, whose own encoding is `EF BF BD`, and
+/// `fixtures/script-oracle/strings.txt` records the pin writing exactly those
+/// three bytes for `iwInt2Char(55296)` on the chat path, which is the measurement
+/// behind the mapping and not an inference from it.
+///
+/// `ED` leads no other sequence a Ferroan string holds, so the three bytes name
+/// the unit and nothing else, the mapping is length-preserving and the copy stays
+/// inside `pure_string`'s 1 MiB cap. The shim's `strict_utf8_text` does the same
+/// to the say and print records; this is the hashing side of it.
+fn pin_data_bytes(data: &[u8]) -> Cow<'_, [u8]> {
+    if !data.contains(&0xED) {
+        return Cow::Borrowed(data);
+    }
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if i + 2 < data.len()
+            && data[i] == 0xED
+            && (0xA0..=0xBF).contains(&data[i + 1])
+            && (0x80..=0xBF).contains(&data[i + 2])
+        {
+            out.extend_from_slice(&[0xEF, 0xBF, 0xBD]);
+            i += 3;
+        } else {
+            out.push(data[i]);
+            i += 1;
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// The digest of `data` for one algorithm, or `None` for `SHA224`, which the
-/// pin's runtime does not have.
+/// pin's runtime does not have. `data` is the engine's bytes of the LSL string
+/// and [`pin_data_bytes`] gives the bytes the pin hashes; both RSA entries read
+/// the datum through here, so neither can reach a hash without the mapping.
 fn digest_of(data: &[u8], algorithm: Algorithm) -> Option<Vec<u8>> {
+    let data = pin_data_bytes(data);
     match algorithm {
-        Algorithm::Sha1 => Some(hash_with::<Sha1>(data)),
+        Algorithm::Sha1 => Some(hash_with::<Sha1>(&data)),
         Algorithm::Sha224 => None,
-        Algorithm::Sha256 => Some(hash_with::<Sha256>(data)),
-        Algorithm::Sha384 => Some(hash_with::<Sha384>(data)),
-        Algorithm::Sha512 => Some(hash_with::<Sha512>(data)),
+        Algorithm::Sha256 => Some(hash_with::<Sha256>(&data)),
+        Algorithm::Sha384 => Some(hash_with::<Sha384>(&data)),
+        Algorithm::Sha512 => Some(hash_with::<Sha512>(&data)),
     }
 }
 
@@ -345,9 +387,11 @@ fn key_bits_within_bound(key: &impl PublicKeyParts) -> bool {
 
 /// `llSignRSA` (LSLSystemAPI.cs 20749-20773): the base64 of the PKCS#1 v1.5
 /// signature over `data` with the key the PEM names, or the empty string for
-/// every answer the pin's catch gives. `data` is the argument's UTF-8 bytes,
-/// which is what `Encoding.UTF8.GetBytes` (20764) produces from the same LSL
-/// string the shim handed over.
+/// every answer the pin's catch gives. `data` arrives as the engine's bytes of
+/// the LSL string the shim handed over; the pin hashes `Encoding.UTF8.GetBytes`
+/// of that same string (20764), which is those bytes everywhere but where the
+/// string holds a lone surrogate, and [`pin_data_bytes`] closes the one
+/// difference before [`digest_of`] hashes.
 pub fn sign_rsa(data: &[u8], private_key_pem: &[u8], algorithm: &[u8]) -> Vec<u8> {
     let Some(alg) = sign_algorithm(algorithm) else {
         return Vec::new();
@@ -377,7 +421,8 @@ pub fn sign_rsa(data: &[u8], private_key_pem: &[u8], algorithm: &[u8]) -> Vec<u8
 /// answers true, and 0 for a false answer and for every exception its catch
 /// swallows — an algorithm the switch does not name, `SHA224`, a PEM it refuses,
 /// a signature that will not base64-decode, or a signature the key rejects.
-/// The script goes on after any of them.
+/// The script goes on after any of them. Its `data` argument is hashed through
+/// the same [`pin_data_bytes`] the sign takes, at 20791 rather than 20764.
 pub fn verify_rsa(data: &[u8], signature: &[u8], public_key_pem: &[u8], algorithm: &[u8]) -> i32 {
     let Some(alg) = verify_algorithm(algorithm) else {
         return 0;
@@ -827,6 +872,55 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
         ] {
             assert!(decode_base64(refused).is_none(), "{refused:?}");
         }
+    }
+
+    /// The one place the engine's bytes and the pin's differ: a lone surrogate.
+    /// [`digest_of`] is the seam both RSA entries read the datum through, so the
+    /// wiring is checked there rather than by signing, which would need a key
+    /// this module does not hold; the recording's two `sign_lone_surrogate*`
+    /// cases are the pin's own answer for it. Each assertion below is an edge of
+    /// the mapping - a unit mapped wherever it sits, two in a row, the argument's
+    /// tail, a truncated unit and an `ED` that names no unit, all left alone, and
+    /// a datum with none borrowed rather than copied.
+    #[test]
+    fn a_lone_surrogate_hashes_the_bytes_the_pin_writes() {
+        let lone = [0xED, 0xA0, 0x80];
+        let replacement = [0xEF, 0xBF, 0xBD];
+        assert_eq!(&*pin_data_bytes(&lone), replacement.as_slice());
+        assert_eq!(
+            &*pin_data_bytes(b"a\xED\xA0\x80b"),
+            b"a\xEF\xBF\xBDb".as_slice()
+        );
+        assert_eq!(
+            &*pin_data_bytes(b"x\xED\xA0\x80"),
+            [b'x', 0xEF, 0xBF, 0xBD].as_slice()
+        );
+        assert_eq!(
+            &*pin_data_bytes(&[0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]),
+            [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD].as_slice()
+        );
+        assert_eq!(
+            pin_data_bytes(b"\xED\xA0"),
+            Cow::Borrowed(b"\xED\xA0".as_slice())
+        );
+        assert_eq!(
+            pin_data_bytes(b"\xED\x9F\x80"),
+            Cow::Borrowed(b"\xED\x9F\x80".as_slice())
+        );
+        assert_eq!(pin_data_bytes(b""), Cow::Borrowed(b"".as_slice()));
+        for algorithm in [
+            Algorithm::Sha1,
+            Algorithm::Sha256,
+            Algorithm::Sha384,
+            Algorithm::Sha512,
+        ] {
+            assert_eq!(
+                digest_of(&lone, algorithm),
+                digest_of(&replacement, algorithm),
+                "{algorithm:?}"
+            );
+        }
+        assert_eq!(digest_of(&lone, Algorithm::Sha224), None);
     }
 
     /// A bad signature, a bad PEM or a bad algorithm each answer 0 and the

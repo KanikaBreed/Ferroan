@@ -26,9 +26,15 @@
 // Each block is held as its 64-character lines joined with `+` and a `\n` between them,
 // which is the form a PEM is written in. The pin's compiler was measured to accept a
 // single 1216-character string literal, so the split is the readable form and not a way
-// round a limit. The two data strings are a fixed ASCII one and a
-// non-ASCII one built with `llChar` the way the strings run builds them, so the source
-// stays ASCII and the UTF-8 bytes the pin hashes are the bytes Ferroan hashes.
+// round a limit. The three data strings are a fixed ASCII one, a non-ASCII one
+// built with `llChar` the way the strings run builds them, and a lone surrogate
+// built with `iwInt2Char(55296)`, the call the strings run already records, so
+// the source stays ASCII. The first two hash the same bytes on both sides. The
+// third does not unless `functions/rsa.rs` maps the unit: the pin hashes
+// `Encoding.UTF8.GetBytes(data)` (20764) and .NET's encoder writes U+FFFD for an
+// unpaired surrogate, while the engine hands a pure result's three-byte encoding
+// of that unit over unchanged - `strings.txt`'s `i2c.surro` line is the pin's
+// own `efbfbd` for `iwInt2Char(55296)` on the chat path, recorded by P4.F1.7.
 //
 // The verify cases chain a sign into the verify they test, because the signature a
 // real script verifies is one it made. That is not a round trip through Ferroan: the
@@ -78,7 +84,7 @@ internal static partial class Program
     // ── RSA and colour (P4.F1.10) ─────────────────────────────────────────────
 
     /// <summary>
-    /// The LSL prelude: the two PEM blocks and the third that mixes them, the two data
+    /// The LSL prelude: the two PEM blocks and the third that mixes them, the three data
     /// strings. Each line is an LSL statement inside `state_entry`, and each PEM literal
     /// carries the `\n` escape the pin's compiler reads.
     /// </summary>
@@ -125,16 +131,18 @@ internal static partial class Program
         "\"WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\\n\" + " +
         "\"1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\\n\" + \"MwIDAQAB\\n\" + " +
         "\"-----END PRIVATE KEY-----\\n\";\n        string data = \"Ferroan Q344 RSA test data\";\n      " +
-        "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n";
+        "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n" +
+        "        string lone = iwInt2Char(55296);\n";
 
     /// <summary>
-    /// The 145 cases, in the order the script says them: 33 for the two RSA functions (16 sign, 17
+    /// The 147 cases, in the order the script says them: 35 for the two RSA functions (18 sign, 17
     /// verify), 23 for the sRGB conversions and the round trip between them (12 linear, 9 sRGB, 2 round
     /// trip), 11 for the blackbody fit, 34 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
     /// show, plus the two code points whose case fold is an ASCII letter and which the pin's lookup
-    /// does not fold). Every input is a literal or made at run time like the vector cases; no case calls a
-    /// function this row does not deliver, so the Rust compare can replay each one.
+    /// does not fold). Every input is a literal or made at run time like the vector cases. The one
+    /// function a case calls outside this row is `iwInt2Char`, which P4.F1.7 delivers and the strings
+    /// recording already runs, so the Rust compare can replay each one.
     /// </summary>
     private static readonly (string Name, string Expr)[] RsaColourCases =
     {
@@ -156,6 +164,17 @@ internal static partial class Program
         ("sign_public_pem", "llSignRSA(data, pubKey, \"SHA256\")"),
         ("sign_mismatched_pem", "llSignRSA(data, mismatchedPem, \"SHA256\")"),
         ("sign_wide_sha256", "llSignRSA(wide, privKey, \"SHA256\")"),
+        // The pin hashes `Encoding.UTF8.GetBytes(data)` (20764), and .NET's UTF-8
+        // encoder writes U+FFFD for an unpaired surrogate, so the pin signs the
+        // three bytes EF BF BD while the engine hands the unit's own three-byte
+        // encoding over unchanged; `functions/rsa.rs` maps one to the other before
+        // it hashes, and docs/found/Q344.md records the measurement. Both cases are
+        // signs and not verifies: a chained verify answers 1 whichever bytes either
+        // side hashed, so only a signature text read back against the recording can
+        // fail here. The second puts the unit first, so a mapping anchored at the
+        // end of the argument cannot pass it.
+        ("sign_lone_surrogate", "llSignRSA(lone, privKey, \"SHA256\")"),
+        ("sign_lone_surrogate_then_text", "llSignRSA(lone + \"x\", privKey, \"SHA256\")"),
         ("sign_empty_data", "llSignRSA(\"\", privKey, \"SHA256\")"),
         ("sign_sha256_repeat", "llSignRSA(data, privKey, \"SHA256\")"),
         ("verify_sha1", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA1\"), pubKey, \"SHA1\")"),

@@ -42,6 +42,7 @@ default
         string mismatchedPem = "-----BEGIN PRIVATE KEY-----\n" + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\n" + "st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\n" + "D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\n" + "MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\n" + "WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\n" + "1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\n" + "MwIDAQAB\n" + "-----END PRIVATE KEY-----\n";
         string data = "Ferroan Q344 RSA test data";
         string wide = "Ferroan " + llChar(233) + llChar(255) + " " + llChar(26085);
+        string lone = iwInt2Char(55296);
         llSay(0, "sign_sha1 " + (string)(llSignRSA(data, privKey, "SHA1")));
         llSay(0, "sign_sha256 " + (string)(llSignRSA(data, privKey, "SHA256")));
         llSay(0, "sign_sha384 " + (string)(llSignRSA(data, privKey, "SHA384")));
@@ -56,6 +57,8 @@ default
         llSay(0, "sign_public_pem " + (string)(llSignRSA(data, pubKey, "SHA256")));
         llSay(0, "sign_mismatched_pem " + (string)(llSignRSA(data, mismatchedPem, "SHA256")));
         llSay(0, "sign_wide_sha256 " + (string)(llSignRSA(wide, privKey, "SHA256")));
+        llSay(0, "sign_lone_surrogate " + (string)(llSignRSA(lone, privKey, "SHA256")));
+        llSay(0, "sign_lone_surrogate_then_text " + (string)(llSignRSA(lone + "x", privKey, "SHA256")));
         llSay(0, "sign_empty_data " + (string)(llSignRSA("", privKey, "SHA256")));
         llSay(0, "sign_sha256_repeat " + (string)(llSignRSA(data, privKey, "SHA256")));
         llSay(0, "verify_sha1 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA1"), pubKey, "SHA1")));
