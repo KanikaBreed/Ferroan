@@ -89,10 +89,6 @@ const CLIENT_ITERATIONS: usize = 120;
 const POST_BODY: usize = 1024 * 1024;
 /// `region.cross-post-bytes` (`docs/LIMITS.md`).
 const CROSS_POST_BYTES: usize = 50_000_000;
-/// `email.message-chars`'s ceiling (`docs/LIMITS.md`), which `EmailConfig`
-/// clamps to.
-const EMAIL_MESSAGE_MAX: i32 = 1_000_000;
-
 /// The largest reply a loop reads. A reply is bounded by what the fuzz wrote
 /// into it, so anything past this is a finding, not a slow path.
 const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
@@ -1241,6 +1237,17 @@ fn email_config(rng: &mut Rng, now: f64) -> EmailConfig {
     }
 }
 
+/// One queued mail, the shape the loop inserts.
+fn queued_mail(rng: &mut Rng) -> Email {
+    Email {
+        time: (rng.next() % 100_000).to_string(),
+        sender: chaos(rng, 48),
+        subject: chaos(rng, 48),
+        message: chaos(rng, 256),
+        num_left: rng.i32(),
+    }
+}
+
 fn fuzz_address(rng: &mut Rng) -> String {
     let mut out = if rng.chance(6) {
         format!("\"{}\"", chaos(rng, 24))
@@ -1281,10 +1288,18 @@ fn the_email_module_survives_fuzzed_addresses_and_mail() {
     let mut delivered = 0usize;
     let mut parsed = 0usize;
     let mut taken = 0usize;
+    let mut longest_queue = 0usize;
 
     for iteration in 0..EMAIL_ITERATIONS {
         let started = Instant::now();
-        let mut mail = match EmailModule::new(email_config(&mut rng, now)) {
+        let config = email_config(&mut rng, now);
+        // The bound this module's queue is actually under. `EmailConfig` reads a
+        // negative queue length as no queue at all, so the published
+        // `email.queue` figure for this iteration is the drawn value read as a
+        // `usize`, and the config is drawn per iteration, so the bound moves
+        // with it.
+        let queue_bound = usize::try_from(config.max_queue).unwrap_or(0);
+        let mut mail = match EmailModule::new(config) {
             Some(mail) => mail,
             None => {
                 // `smtp_from` is the only refusal, and it is MimeKit's strict
@@ -1361,7 +1376,16 @@ fn the_email_module_survives_fuzzed_addresses_and_mail() {
             }
         }
         if let ferroan_region::email::QueueState::Count(count) = mail.queue(object) {
-            assert!(count <= EMAIL_MESSAGE_MAX as usize);
+            // The pin stores one email into a null queue without reading
+            // `m_MaxQueueSize` (`EmailModule.cs` 298-303 at Pin10) and reads it
+            // only on the list path (306-307), so a queue configured for none
+            // still holds one and the bound is the larger of the two.
+            assert!(
+                count <= queue_bound.max(1),
+                "iteration {iteration}: the queue held {count} past the configured {}",
+                queue_bound.max(1)
+            );
+            longest_queue = longest_queue.max(count);
         }
         let _ = mail.last_present(object);
         if mail
@@ -1384,7 +1408,8 @@ fn the_email_module_survives_fuzzed_addresses_and_mail() {
     }
     println!(
         "the email loop met queued={queued} refused={refused} delivered={delivered} \
-         parsed={parsed} taken={taken} over {EMAIL_ITERATIONS} iterations"
+         parsed={parsed} taken={taken} over {EMAIL_ITERATIONS} iterations, longest \
+         queue {longest_queue}"
     );
     assert!(
         queued > 0 && refused > 0 && delivered > 0 && parsed > 0,
@@ -1392,6 +1417,58 @@ fn the_email_module_survives_fuzzed_addresses_and_mail() {
          delivered={delivered} parsed={parsed}"
     );
     assert!(taken > 0, "the email loop never took a queued message");
+
+    // `email.queue` at its published boundary, which the loop cannot reach: it
+    // draws the configuration per iteration and inserts one mail into a fresh
+    // module, so no queue it builds approaches the configured length, and the
+    // assertion above only ever compares a count of one. The pin's default is 50
+    // (`EmailModule.cs` 72 at Pin10, and `QUEUE_DEFAULT`), the null-queue path
+    // stores the first mail without reading it, and every insert after that is
+    // refused at 50 with the published bound.
+    let drawn = email_config(&mut rng, now);
+    let mut pinned = match EmailModule::new(EmailConfig {
+        enabled: true,
+        max_queue: ferroan_region::email::QUEUE_DEFAULT,
+        max_email_size: ferroan_region::email::MESSAGE_CHAR_MAX,
+        smtp_from: None,
+        ..drawn
+    }) {
+        Some(mail) => mail,
+        None => panic!("the pinned email configuration did not construct"),
+    };
+    let pinned_object = *rng.pick(&objects);
+    match pinned.add_mailbox(pinned_object) {
+        Ok(()) => {}
+        Err(bound) => panic!("add_mailbox refused with {bound:?}"),
+    }
+    let queue = ferroan_region::email::QUEUE_DEFAULT;
+    for slot in 0..queue {
+        match pinned.insert_email(pinned_object, queued_mail(&mut rng), now) {
+            Ok(true) => {}
+            other => {
+                panic!("insert {slot} of {queue} was answered {other:?}")
+            }
+        }
+    }
+    let held = ferroan_region::email::QueueState::Count(queue as usize);
+    assert_eq!(
+        pinned.queue(pinned_object),
+        held,
+        "the queue did not hold exactly the configured length"
+    );
+    match pinned.insert_email(pinned_object, queued_mail(&mut rng), now) {
+        Err(EmailBound::Queue) => {}
+        other => panic!("the insert past email.queue was answered {other:?}"),
+    }
+    assert_eq!(
+        pinned.queue(pinned_object),
+        held,
+        "the refused insert changed the queue"
+    );
+    println!(
+        "the queue bound held {queue} mails and refused the insert past it \
+         with email.queue"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2210,4 +2287,70 @@ async fn the_neighbour_connector_survives_fuzzed_replies() {
         "the connector loop met only one branch: answered={answered} refused={refused}"
     );
     server.abort();
+}
+
+/// The figures `docs/LIMITS.md` publishes for the three modules these loops
+/// fuzz, written out as literals here rather than read from the modules under
+/// test. An import moves with a raised cap and the loop that asserts it keeps
+/// passing; these do not, so raising a cap fails here as well as in the loop
+/// that asserts it. `http.post-body` and `region.cross-post-bytes` are the two
+/// the loops already write out, as [`POST_BODY`] and [`CROSS_POST_BYTES`].
+#[test]
+fn the_published_figures_are_the_modules_own_caps() {
+    use ferroan_region::{email, lsl_http, script_http};
+    // `lsl-http.*`
+    assert_eq!(15_000, lsl_http::URL_CAP, "lsl-http.urls");
+    assert_eq!(4_096, lsl_http::REQUEST_CAP, "lsl-http.requests");
+    assert_eq!(64, lsl_http::HEADER_COUNT_CAP, "lsl-http.header-count");
+    assert_eq!(8_192, lsl_http::VALUE_BYTE_CAP, "lsl-http.value-bytes");
+    assert_eq!(16_384, lsl_http::BODY_BYTE_CAP, "lsl-http.body-bytes");
+    assert_eq!(253, lsl_http::HOST_BYTE_CAP, "lsl-http.host-bytes");
+    assert_eq!(8_192, lsl_http::URL_BYTE_CAP, "lsl-http.url-bytes");
+    assert_eq!(8_192, lsl_http::QUERY_BYTE_CAP, "lsl-http.query-bytes");
+    // `script-http.*`
+    assert_eq!(
+        16_384,
+        script_http::REQUEST_BYTE_DEFAULT,
+        "script-http.request-bytes"
+    );
+    assert_eq!(8_192, script_http::URL_BYTE_CAP, "script-http.url-bytes");
+    assert_eq!(
+        64,
+        script_http::HEADER_COUNT_CAP,
+        "script-http.header-count"
+    );
+    assert_eq!(
+        8_192,
+        script_http::VALUE_BYTE_CAP,
+        "script-http.value-bytes"
+    );
+    assert_eq!(64, script_http::PARAMETER_CAP, "script-http.parameters");
+    assert_eq!(4_096, script_http::PENDING_CAP, "script-http.pending");
+    assert_eq!(
+        4_096,
+        script_http::THROTTLE_KEY_CAP,
+        "script-http.throttle-keys"
+    );
+    assert_eq!(
+        256,
+        script_http::FILTER_ENTRY_CAP,
+        "script-http.filter-entries"
+    );
+    assert_eq!(253, script_http::HOST_BYTE_CAP, "script-http.host-bytes");
+    // `email.*`
+    assert_eq!(320, email::ADDRESS_CHAR_CAP, "email.address-chars");
+    assert_eq!(
+        4_096,
+        email::MESSAGE_CHAR_DEFAULT,
+        "email.message-chars default"
+    );
+    assert_eq!(256, email::MESSAGE_CHAR_MIN, "email.message-chars floor");
+    assert_eq!(
+        1_000_000,
+        email::MESSAGE_CHAR_MAX,
+        "email.message-chars ceiling"
+    );
+    assert_eq!(50, email::QUEUE_DEFAULT, "email.queue");
+    assert_eq!(4_096, email::THROTTLE_KEY_CAP, "email.throttle-keys");
+    assert_eq!(100_000, email::MAILBOX_CAP, "email.mailboxes");
 }
