@@ -1049,7 +1049,9 @@ async fn deletes_off_is_served_as_the_pin_serves_it() {
     let agent = record["agent"].as_str().expect("the recorded agent");
     let router = http.clone().into_router();
     let cases = record["cases"].as_array().expect("the recorded cases");
-    assert!(!cases.is_empty(), "the no-delete record has cases");
+    // The twelve delete-side behaviours the record exists to pin: a truncated
+    // or empty record must fail here, not replay nothing and pass.
+    assert_eq!(cases.len(), 12, "the no-delete record has its twelve cases");
     for case in cases {
         let label = case["label"].as_str().expect("label");
         let body = case["body"].as_str().expect("body");
