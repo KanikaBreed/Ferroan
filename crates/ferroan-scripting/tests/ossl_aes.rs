@@ -289,11 +289,13 @@ fn recording() -> BTreeMap<String, Section> {
             "empty",
             "encrypt",
             "exact",
+            "partialblock",
+            "shortiv",
             "shout",
             "switchoff",
             "wrongkey"
         ],
-        "ossl-aes.txt does not hold the six sections"
+        "ossl-aes.txt does not hold the eight sections"
     );
     sections
 }
@@ -416,6 +418,104 @@ fn the_wrong_key_kill_matches_the_phlox_recording() {
     let asset = Uuid::parse_str(section.asset.as_deref().expect("an asset line")).unwrap();
 
     let item = Uuid::from_u128(0x3530_0015);
+    let mut worker = ScriptThread::start().unwrap();
+    let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
+    assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
+    assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    assert!(
+        matches!(
+            notes.last(),
+            Some(RegionNote::Killed { message }) if *message == terminated
+        ),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    assert!(
+        worker.region_state(item).unwrap().is_none(),
+        "the stopped script is still held"
+    );
+    worker.stop().unwrap();
+}
+
+/// The short-IV kill, against the pin: `osAESDecrypt` whose IV part is one byte
+/// throws the runtime's IV-length message out of the `aes.IV` setter (Util.cs
+/// 1470, outside the hex try) and the script dies with it. The terminated text
+/// is read from the recording the pin's engine wrote and the port's kill is
+/// compared to it, so the message is checked against the engine rather than
+/// repeated back from the port's own constant.
+#[test]
+fn the_short_iv_kill_matches_the_phlox_recording() {
+    let recording = recording();
+    let section = &recording["shortiv"];
+    let source = include_str!("../../../fixtures/script-oracle/aes-shortiv.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of aes-shortiv.lsl"
+    );
+    let status = section.status.as_deref().expect("a status line");
+    assert!(
+        status.contains("RunState=Killed") && status.contains("GeneralEnable=False"),
+        "the recorded status is not a kill: {status}"
+    );
+    assert_eq!(section.on_run_queue.as_deref(), Some("false"));
+    let terminated = status
+        .split_once("terminated=")
+        .map(|(_, message)| message.to_owned())
+        .expect("the status records the termination reason");
+    assert_eq!(
+        terminated,
+        "Specified initialization vector (IV) does not match the block size for this algorithm."
+    );
+    let asset = Uuid::parse_str(section.asset.as_deref().expect("an asset line")).unwrap();
+
+    let item = Uuid::from_u128(0x3530_0016);
+    let mut worker = ScriptThread::start().unwrap();
+    let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
+    assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
+    assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    assert!(
+        matches!(
+            notes.last(),
+            Some(RegionNote::Killed { message }) if *message == terminated
+        ),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    assert!(
+        worker.region_state(item).unwrap().is_none(),
+        "the stopped script is still held"
+    );
+    worker.stop().unwrap();
+}
+
+/// The incomplete-block kill, against the pin: `osAESDecrypt` whose ciphertext
+/// part is not a whole number of 16-byte blocks throws the runtime's
+/// incomplete-block message out of the uncapped decryptor (Util.cs 1474-1479)
+/// and the script dies with it. The terminated text is read from the recording
+/// the pin's engine wrote, as in the short-IV case.
+#[test]
+fn the_partial_block_kill_matches_the_phlox_recording() {
+    let recording = recording();
+    let section = &recording["partialblock"];
+    let source = include_str!("../../../fixtures/script-oracle/aes-partialblock.lsl");
+    assert_eq!(
+        section.script.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str()),
+        "the recording is not of aes-partialblock.lsl"
+    );
+    let status = section.status.as_deref().expect("a status line");
+    assert!(
+        status.contains("RunState=Killed") && status.contains("GeneralEnable=False"),
+        "the recorded status is not a kill: {status}"
+    );
+    assert_eq!(section.on_run_queue.as_deref(), Some("false"));
+    let terminated = status
+        .split_once("terminated=")
+        .map(|(_, message)| message.to_owned())
+        .expect("the status records the termination reason");
+    assert_eq!(terminated, "The input data is not a complete block.");
+    let asset = Uuid::parse_str(section.asset.as_deref().expect("an asset line")).unwrap();
+
+    let item = Uuid::from_u128(0x3530_0017);
     let mut worker = ScriptThread::start().unwrap();
     let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
     assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
