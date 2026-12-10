@@ -20,7 +20,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-bot`](tools/bot/README.md) | Headless viewer for the live harness (`tools/bot`) | 0 | Done; scenarios grow with each phase |
 | [`xtask`](xtask/README.md) | Repository tasks: checks, oracles, fixtures and the live harness | 0 | In use |
 | [`ferroan-testkit`](crates/ferroan-testkit/README.md) | Dev-only test helpers: temp dirs that leave nothing behind on drop and a panic-catching test body for database teardown | 0 | In use by the crates whose tests write scratch space |
-| [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide), including estates and Experiences (off unless listed, as in the shipped grid ini); the inventory service, grid and login planned |
+| [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide), including estates and Experiences (off unless listed, as in the shipped grid ini); the inventory service writes, grid and login planned |
 | [`ferroan-robust`](crates/ferroan-robust/README.md) | The grid-services process | 1 | Serves the implemented services beside C# Robust |
 | [`ferroan-client`](crates/ferroan-client/README.md) | Region side of one LLUDP circuit, the seed capability and the event queue | 2 | In progress |
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
