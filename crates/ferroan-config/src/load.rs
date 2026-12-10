@@ -328,7 +328,7 @@ fn list_ini(directory: &Path, ignore_case: bool) -> Result<Vec<PathBuf>, ConfigE
             continue;
         };
         let matches = if ignore_case {
-            name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".ini")
+            ends_with_ini_ignore_case(name)
         } else {
             name.ends_with(".ini")
         };
@@ -337,6 +337,20 @@ fn list_ini(directory: &Path, ignore_case: bool) -> Result<Vec<PathBuf>, ConfigE
         }
     }
     Ok(files)
+}
+
+/// Whether `name` ends with `.ini`, comparing the four suffix bytes without
+/// case.
+///
+/// The suffix is taken over `as_bytes`, not over the `&str`: `name.len() - 4`
+/// is a byte offset that can land inside a multi-byte character, and slicing a
+/// `&str` there panics. A file system accepts any Unicode name, so the region
+/// loader's include directory can hold one — `a\u{e9}b\u{e9}` is six bytes whose
+/// offset 2 is the second byte of `é`.
+fn ends_with_ini_ignore_case(name: &str) -> bool {
+    const SUFFIX: &[u8] = b".ini";
+    let bytes = name.as_bytes();
+    bytes.len() >= SUFFIX.len() && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
 }
 
 fn finish_path_text(path: &str) -> String {
