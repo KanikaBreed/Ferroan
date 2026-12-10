@@ -112,6 +112,12 @@ A stored height blob shorter than eight bytes is `TerrainError::Damaged` before 
 
 `environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one.
 
+## Wind
+
+`wind.rs` ports `IWindModule`: the `[Wind]` gates and defaults, plugin discovery with the shipped `SimpleRandomWind`, and the 150-frame update rate with its below-1 warning. The frame runs `WindUpdate` every tick (`Scene.cs` 1871–1878); a due tick prunes expired volumes, regenerates the 16×16 cells and hands one `LayerData` packet — layer type 0x37 — to every open viewer, rebuilt only when the data version changed and cached otherwise, as `SendWindData` (`LLClientView.cs` 1900–1949) does. That packet leaves zero-coded and unreliable, so the circuit codes it `Coding::Zero` and spends the wind throttle bucket (slot 2, 1750 B/s by default); one wind packet waits per viewer feed and a newer one replaces a waiting one, like the minimap list. Region wind stays zero in the physics: Phase 3's question 10 leaves injection to P3.23d.
+
+`wind_volumes.rs` ports the `[Weather]` volume store: off unless enabled, the rules and caps that refuse with the pin's error codes before anything stores, expiry on the store's clock, falloff sampling whose sum clamps to the speed cap, the cylinder's end bands, and the `weather volumes` / `weather clear` console text. Every path that drops an object group from the scene ends that creator's volumes, as the pin's one `DeleteSceneObject` trigger does. The wind oracle (`tools/wind-oracle`) records the pin's compressor bytes for eight fixed matrices, the store, console, finite-float, Nini-getter and plugin verdicts in `fixtures/wind/round.json`, and `wind_oracle_tests.rs` replays every line through this crate.
+
 ## OAR loads
 
 `load_oar` in the `oar` module reads an OAR control file and maps each member path to a region. It does not yet load terrain, objects, parcels or settings. `load_oar_assets` uploads `assets/` members. The RAW32 decoder matches Pin8 `LoadStream` and the section `LoadFile`. `merge.rs` is the console merge (`MergeWithBounding`; `load oar` always inserts `bounding-origin`).
