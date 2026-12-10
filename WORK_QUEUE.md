@@ -632,9 +632,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q458 | P4.G7.6: Ground textures and terrain edits | BLOCKED (waits on P5.18a, P5.18d and P5.18k, not queued); then READY after Q232, Q256 and Q432 |
 | Q459 | P4.G7.7: Region identity and flags | READY after Q232, Q256, Q432, Q56, Q60 and Q254 |
 | Q460 | P4.G7.8: Simulator data and environment strings | READY after Q232, Q256, Q432, Q273, Q270 and Q79 |
-| Q461 | P4.G7.9: Sun, moon and day | READY after Q232, Q256, Q432, Q226 and Q569 |
-| Q462 | P4.G7.10: Get, set and replace the environment | READY after Q232, Q256, Q432, Q226, Q461 and Q569 |
-| Q463 | P4.G7.11: Wind, cloud and agent environment | READY after Q232, Q256, Q432, Q462, Q569 and Q570 |
+| Q461 | P4.G7.9: Sun, moon and day | READY after Q232, Q256, Q432, Q226 and Q569c |
+| Q462 | P4.G7.10: Get, set and replace the environment | READY after Q232, Q256, Q432, Q226, Q461 and Q569d |
+| Q463 | P4.G7.11: Wind, cloud and agent environment | READY after Q232, Q256, Q432, Q462, Q569d and Q570 |
 | Q464 | P4.G8.1: Forces, impulses and torque | READY after Q232, Q256, Q432, Q393, Q126, Q127 and Q174 |
 | Q465 | P4.G8.2: Velocity and mass readouts | READY after Q232, Q256, Q432, Q118, Q123, Q126 and Q142 |
 | Q466 | P4.G8.3: Targets, buoyancy and hover | READY after Q232, Q256, Q432, Q128, Q120 and Q272 |
@@ -691,7 +691,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q517 | P4.G15.1: Parcel details, join and subdivide | BLOCKED (waits on P5.1c, P5.2, P5.3 and P5.12b, not queued); then READY after Q232, Q256, Q432, Q253, Q418 and Q60 |
 | Q518 | P4.G15.2: Region notice, restart, water and map | BLOCKED (waits on P5.13e, P5.18b, P5.19 and P5.55a, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q519 | P4.G15.3: Terrain height and textures | BLOCKED (waits on P5.18a, P5.18d and P5.18k, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q14 and Q114 |
-| Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13, not queued); then READY after Q232, Q256, Q432, Q253, Q418 and Q569 |
+| Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13, not queued); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
 | Q521 | P4.G15.5: Parcel media, music and SIP | BLOCKED (waits on P5.71, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253 and Q418 |
@@ -740,7 +740,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q566 | P4.G27.10: Wind and ground edits | BLOCKED (waits on P5.18k, not queued); then READY after Q232, Q256, Q432, Q418 and Q463 |
 | Q567 | P4.G27.11: Local time | READY after Q232, Q256, Q432 and Q418 |
 | Q568 | P4.36: XML-RPC remote-data module | READY after Q333 |
-| Q569 | P5.80: Environment module | READY after Q226 |
+| Q569 | P5.80: Environment module | SPLIT into Q569a to Q569g |
+| Q569a | P5.80a: the sky and water frames | READY |
+| Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | READY after Q569a |
+| Q569c | P5.80c: the module's gates, the stored row, the lookup and the getters | READY after Q569b |
+| Q569d | P5.80d: the capability word, the cap registrations and the light-share push | READY after Q569b and Q569c |
+| Q569e | P5.80e: the 2.5 s viewer-time delivery and the parcel-entry refresh | READY after Q569b, Q569c and Q569d |
+| Q569f | P5.80f: the EnvironmentSettings and ExtEnvironment cap handlers | READY after Q569b, Q569c and Q569d |
+| Q569g | P5.80g: the environment live compare | READY after Q569a to Q569f |
 | Q570 | P5.81: Wind module | READY |
 | Q571 | P2.13: Attachments module | READY |
 | Q572 | P5.82: Avatar health and damage | READY after Q432 |
@@ -1424,6 +1431,18 @@ Q217 stays `READY after Q216` until the manager retargets it to the last part. P
 The `after` column now names real dependencies only. P1.5 to P1.12 depend on P1.1 (Q24, DONE), and P1.7 on P1.6, so the chain from Q28 to Q35 was order, not dependency, and the parts can run in parallel. Q30 stays after Q29. One order link is left outside this split: Q36 (P1.13) still reads after Q35, while P1.13 depends on P1.2 to P1.6 (Q25 to Q29, so the Q28 and Q29 parts), not on P1.12. Its line is the manager's to retarget. Q37 after Q36 is a real dependency (P1.14 depends on P1.13).
 
 Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; whether the Phase 5 plan rows P5.23c, P5.23g and P5.23h, which own region-side group chat (`GroupsMessagingModule.cs`) and which P1.10 now points at, get TASKS.md rows and queue ids (P1.10 and #73 close only after they do); what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's unquoted mixed-case column reads are matched or fixed (Q28c).
+
+### Q569 split (Q569)
+
+**9 December 2026.** Q569 (P5.80, the `IEnvironmentModule` port) was reported as more than a day by the lane that tried it. The row itself is correct: every C# range it cites is right at Pin10 `7dbaf74dd6`. It is split the way Q28, Q29, Q33 and Q34 were. The row needs on the order of 3,000 new lines because three gaps are not in its dependency note. The environment model was never ported: Q226's `crates/ferroan-scene/src/environment.rs` (1,351 lines) stores the cell, parses five scalars into `AppliedRegionEnvironment` (81–89) and detects a WindLight array without rewriting it, and no `DayCycle`, sky frame, water frame or track type exists in `crates/` — the only `sun_rotation` and `moon_rotation` strings there are field names `crates/ferroan-scene/src/parcels.rs` validates (844–845) and never keeps. Nothing sends the viewer-time packet: `SimulatorViewerTimeMessage` is in the template at `crates/ferroan-protocol/message_template.msg` 3403–3416 and already listed as timer-driven traffic at `xtask/src/twice.rs:33`, but no code in `crates/` sends it. And one of the two named capability branches has no source: Ferroan has no per-viewer capability word, and `EnvironmentSettings` and `ExtEnvironment` appear in no cap handler. Each part's acceptance, Pin10 files and lines are on its TASKS.md row.
+
+**The shape.** Seven parts in landing order: the model in two (Q569a the sky and water frames, Q569b the cell, the day cycle and the sun and moon geometry), then the module's gates, stored row, lookup and getters (Q569c), then the capability word, the two cap registrations and the light-share push (Q569d), then the two consumers, the 2.5 s delivery and the parcel entry (Q569e) and the seven cap handlers (Q569f), then the live compare (Q569g). Q569e and Q569f are parallel after Q569d. Against the five areas the split was asked for, the model is Q569a and Q569b, storage is Q569c, the viewer-time delivery is Q569d and Q569e, the AdvEnv cap handlers are Q569f and the live compare is Q569g.
+
+Two departures from that order, both forced by the code. The capability word lands with Q569d rather than with the handlers in Q569f, because all four sites that read `GetViewerCaps()` — `WindlightRefresh` 272, `WindlightRefreshForced` 299, `OnAvatarEnteringNewParcel` 925 and `UpdateClientsSunTime` 962 — are in Q569d and Q569e, and a part that reads a word nothing in production sets cannot close on "both capability branches". The light-share push in Q569d is cited by the plan's source column (259–316, 318–330 and 809–915) but not by its closing list; it gets a part because `ResetEnvironmentSettings` (250–257) and all seven handlers call `WindlightRefresh`, so it cannot stay unowned.
+
+Two parts run past a day and say so on their own row: Q569b, at 1,204 lines of C# over two files, and Q569f, at 436 lines of handler. Each names the seam for a further split so the lane that takes it can block again rather than deliver a second-day row quietly.
+
+Open for the manager: whether Q569b and Q569f split again before they are taken; whether Ferroan's asset service serves the default day asset's bytes, which decides whether Q569c closes on the decode branch or only on the null-asset branch (the library manifest is metadata only, `tools/asset-oracle/README.md:14`, and `fixtures/asset/library-manifest.json` asset 419 holds the id, the type and the length but not the data); whether the environment fixture moves to Pin10 or a second Pin10 fixture is added beside `fixtures/regionstore/environment-apply.json`, which is Pin9 and asserted as such at `crates/ferroan-scene/src/environment.rs:576` while `xtask/src/regionstore.rs:233` writes that same file at :249; and who owns `IEstateModule.HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894), which the AdvEnv refresh branch delegates to and which no environment row can supply.
 
 ## Found while working
 
