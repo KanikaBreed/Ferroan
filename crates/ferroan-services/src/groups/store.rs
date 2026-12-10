@@ -87,6 +87,19 @@ pub enum StoreError {
     Db(#[from] sqlx::Error),
     #[error("groups row is not readable: {0}")]
     Row(String),
+    /// The PostgreSQL store refuses a `Get`/`Delete`/`GetCount` whose field
+    /// and key lists are both empty (Q33c): `PGSQLGenericTableHandler.Get`
+    /// tests only that the counts are equal, so an empty pair builds
+    /// `WHERE ` with nothing after it and PostgreSQL rejects the statement.
+    /// No groups caller passes one.
+    #[error("groups lookup carries no field and key pair")]
+    EmptyPair,
+    /// The PostgreSQL store refuses a `Data` key naming the invites'
+    /// `TMStamp`, the one `timestamp` column (Q33c): the plugin casts its
+    /// text to a `DateTime` and throws (`PGSQLManager.cs` 227-234), so the
+    /// column's `now()` default is the only value the plugin can store.
+    #[error("groups data column {0} is a timestamp the PostgreSQL plugin cannot write from text")]
+    Stamp(String),
 }
 
 /// The groups store: the eight `os_groups_*` tables under one realm, the
