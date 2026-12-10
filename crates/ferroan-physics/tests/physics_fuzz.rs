@@ -17,13 +17,20 @@
 //!   the heartbeat steps. That scene refuses a non-finite descriptor a layer
 //!   up and answers `NativeError::Bounds` before it reaches the world, on a
 //!   wider rule than the world's: it covers the box's gravity factor too.
+//!
+//! Two more paths reach the same rule, one seating the prims the frame restores
+//! and one handing a seated part a value from a script:
+//!
 //! * [`Physics::sync_scene_prims`], where the frame's restored prims enter the
-//!   same scene, and the five script-value setters. Those refuse on the pin's
-//!   whole `NonFiniteGuard` rule — a position, an orientation, a size, a spin
-//!   and a gravity factor — which is wider than the create descriptor's six
-//!   floats, so they report `physics.prim-finite` and not `physics.body-finite`
-//!   ([`the_scene_path_reports_a_refused_prim_input`] and
-//!   [`the_script_value_setters_report_a_refused_value`] below).
+//!   same scene, and [`Physics::recook_scene_prims`], where a part the frame
+//!   resized enters it. Those refuse on the pin's whole `NonFiniteGuard` rule
+//!   for a part — a position, an orientation and a size — which is wider than
+//!   the create descriptor's six floats, so they report `physics.prim-finite`
+//!   and not `physics.body-finite`
+//!   ([`the_scene_path_reports_a_refused_prim_input`] below).
+//! * The five script-value setters, which take a scalar, a spin and a gravity
+//!   modifier and refuse on the same whole rule
+//!   ([`the_script_value_setters_report_a_refused_value`] below).
 //!
 //! The contract all four owe is the pin's, and it is quoted rather than
 //! invented here. Pin9 `CreateBody` refuses a descriptor whose position is not
