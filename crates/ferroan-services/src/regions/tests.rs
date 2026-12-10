@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::{
     MAX_FIELDS, MAX_NULL_REGIONS, MAX_RESULTS, MAX_ROW_BYTES, NullRegionData, RegionData,
-    RegionLimit, RegionStore, RegionStoreError, compare_floats, contains, distance_compare,
-    like_matcher, overlaps, unescape_like,
+    RegionFlag, RegionLimit, RegionStore, RegionStoreError, compare_floats, contains,
+    distance_compare, flagged, like_matcher, overlaps, unescape_like,
 };
 
 /// A limit refusal, whose `maximum` the tests compare with the figure published
@@ -344,6 +344,59 @@ async fn a_local_provider_has_no_process_instance_for_its_flag_lists() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn the_flags_cell_folds_where_the_pins_convert_throws() {
+    // NullRegionData.cs 297 reads Convert.ToInt32(r.Data["flags"]) with no
+    // guard. Measured on .NET 10.0.114 under the invariant culture, in both
+    // the string and the boxed-object form the provider calls: a cell that is
+    // not an integer throws FormatException, one outside Int32 throws
+    // OverflowException, a null cell is zero, and a padded or signed number
+    // converts the way Rust's trim and parse read it. D161 records Ferroan's
+    // side of the two throwing forms: an unparseable cell folds to zero, the
+    // column default, and one that parses outside i32 is masked as i64 bits.
+    // The fixture step online-regions-bad-value records the pin's throw and
+    // replays Ferroan's answer; this pins the whole matrix.
+    let five = [
+        RegionFlag::DefaultRegion,
+        RegionFlag::FallbackRegion,
+        RegionFlag::RegionOnline,
+        RegionFlag::Hyperlink,
+        RegionFlag::DefaultHgRegion,
+    ];
+    for (cell, expected) in [
+        // The pin's own answers: a padded number, a negative whose bits are
+        // the same two's complement on both sides, and a null cell the pin
+        // reads as zero.
+        (Some(" 5 "), [true, false, true, false, false]),
+        (Some("-5"), [true, true, false, true, true]),
+        (None, [false; 5]),
+        // The pin throws for these: FormatException on "abc" and "5.5",
+        // OverflowException on the last two. Ferroan folds the unparseable
+        // cell to zero, and masks "4294967300" as i64 bits, whose bit 2 is
+        // RegionOnline; folding it to zero would answer false there.
+        (Some("abc"), [false; 5]),
+        (Some("5.5"), [false; 5]),
+        (Some("4294967300"), [false, false, true, false, false]),
+        (Some("99999999999999999999999"), [false; 5]),
+    ] {
+        let mut data = BTreeMap::new();
+        data.insert("flags".to_owned(), cell.map(str::to_owned));
+        let row = RegionData::new(
+            id(20),
+            Uuid::nil(),
+            "Bad".into(),
+            8000,
+            5400,
+            256,
+            256,
+            data,
+        );
+        for (flag, want) in five.iter().zip(expected) {
+            assert_eq!(flagged(&row, *flag), want, "cell {cell:?}, flag {flag:?}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -992,6 +992,45 @@
           }
         }
       ]
+    },
+    {
+      "instance": 1,
+      "op": "delete-noflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000d"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-badflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000f",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Bad Flags",
+        "x": 8000,
+        "y": 5400,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 21,
+        "data": {
+          "Token": "token-badflags",
+          "flags": "abc"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-bad-value",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "FormatException"
+      }
     }
   ]
 }

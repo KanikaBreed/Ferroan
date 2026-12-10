@@ -39,8 +39,8 @@ async fn three_null_providers_match_the_pin10_sequence() {
     let steps = fixture["steps"].as_array().unwrap();
     assert_eq!(
         steps.len(),
-        46,
-        "docs/found/Q29a.md reports 46 recorded steps"
+        49,
+        "docs/found/Q29a.md reports 49 recorded steps"
     );
     let instances: BTreeSet<u64> = steps
         .iter()
@@ -83,6 +83,9 @@ async fn three_null_providers_match_the_pin10_sequence() {
         "default-regions",
         "online-regions",
         "online-regions-without-cell",
+        "delete-noflags",
+        "store-badflags",
+        "online-regions-bad-value",
     ] {
         assert!(
             ops.contains(wanted),
@@ -109,9 +112,9 @@ async fn three_null_providers_match_the_pin10_sequence() {
         let input = &step["input"];
         let op = step["op"].as_str().unwrap();
         let actual = replay(store, op, input, &step["result"], wanted, &mut held).await;
-        // Every step is compared with the recording except the one documented
-        // divergence, whose arm above checks the pinned answer itself.
-        if op != "online-regions-without-cell" {
+        // Every step is compared with the recording except the two documented
+        // divergences, whose arms check the pinned answer themselves.
+        if op != "online-regions-without-cell" && op != "online-regions-bad-value" {
             assert_eq!(
                 &actual, &step["result"],
                 "step {index} ({op}) differs from the Pin10 recording"
@@ -137,7 +140,7 @@ async fn replay(
         |result: Result<Vec<Arc<RegionData>>, RegionStoreError>| recorded(result, rows_value);
     match op {
         "store" | "store-long" | "store-percent" | "store-scoped" | "store-noflags"
-        | "store-after-delete" => {
+        | "store-after-delete" | "store-badflags" => {
             let built = build_row(input);
             held[instance] = Some(Arc::clone(&built));
             outcome(store.store(built).await)
@@ -195,13 +198,16 @@ async fn replay(
         "get-specific-folded" | "get-specific-miss" => {
             one(store.get_specific(&text(input, "name"), scope(input)).await)
         }
-        "delete-miss" | "delete-hit" | "delete-middle" => outcome(store.delete(id(input)).await),
+        "delete-miss" | "delete-hit" | "delete-middle" | "delete-noflags" => {
+            outcome(store.delete(id(input)).await)
+        }
         "online-regions-without-cell" => {
-            // The one place the port and the recording disagree. NullRegionData.cs
-            // 297 reads `r.Data["flags"]` with no guard, so one row without the
-            // cell throws KeyNotFoundException for the whole list. Ferroan reads
-            // the cell as the column default, zero, and returns the rows that
-            // match. The difference is recorded in docs/found/Q29a.md and TB268.
+            // One of the two places the port and the recording disagree.
+            // NullRegionData.cs 297 reads `r.Data["flags"]` with no guard, so
+            // one row without the cell throws KeyNotFoundException for the
+            // whole list. Ferroan reads the cell as the column default, zero,
+            // and returns the rows that match. The difference is recorded in
+            // docs/found/Q29a.md and TB268.
             assert!(
                 pinned.get("error").and_then(Value::as_str) == Some("KeyNotFoundException"),
                 "the pin threw for a row with no flags cell"
@@ -218,6 +224,48 @@ async fn replay(
                 Some("5"),
                 "the row with no flags cell reads as the column default, zero"
             );
+            found
+        }
+        "online-regions-bad-value" => {
+            // The value form of the same unguarded read: a cell that is
+            // present but not an integer throws FormatException for the whole
+            // list (NullRegionData.cs 297), as the missing cell threw
+            // KeyNotFoundException. The row without a cell was deleted first,
+            // so the recorded exception is the value form's. Ferroan folds the
+            // cell to the column default, zero, and answers the rows that
+            // match; D161 records the difference.
+            assert!(
+                pinned.get("error").and_then(Value::as_str) == Some("FormatException"),
+                "the pin threw for a flags cell that is not an integer"
+            );
+            let found = many(
+                store
+                    .get_flagged(RegionFlag::RegionOnline, scope(input))
+                    .await,
+            );
+            let rows = found.as_array().unwrap();
+            assert_eq!(rows.len(), 1, "only the row that holds the bit answers");
+            assert_eq!(rows[0]["name"].as_str(), Some("Alpha Region"));
+            assert_eq!(
+                rows[0]["data"]["flags"].as_str(),
+                Some("5"),
+                "the malformed cell folded to zero and answers no list"
+            );
+            // The DefaultRegion list answers the same row and not the folded
+            // one: a fold to any value with bit 0 or bit 2 would put it in a
+            // list, and a refusal would panic in the `recorded` helper.
+            let defaults = many(
+                store
+                    .get_flagged(RegionFlag::DefaultRegion, scope(input))
+                    .await,
+            );
+            let default_rows = defaults.as_array().unwrap();
+            assert_eq!(
+                default_rows.len(),
+                1,
+                "the folded cell matches no flag, so no list holds it"
+            );
+            assert_eq!(default_rows[0]["name"].as_str(), Some("Alpha Region"));
             found
         }
         "flags-before-instance"

@@ -200,6 +200,19 @@ static class NullCases
         Call(1, "store-after-delete", Row(deltaRow), () => shared.Store(deltaRow));
         Call(1, "get-name-after-reuse", Pattern("%"), () => Names(shared, "%"));
 
+        // The value form of the same unguarded read at NullRegionData.cs 297:
+        // a cell that is present but not an integer throws FormatException for
+        // the whole list, as the missing cell threw KeyNotFoundException. The
+        // row without a cell is deleted first, so the recorded exception is the
+        // value form's and not the missing cell's. Ferroan folds the cell to
+        // the column default; D161 records the difference.
+        Call(1, "delete-noflags", new { id = noflags.ToString() }, () => shared.Delete(noflags));
+        var badflagsRow = New(Id(15), "Bad Flags", 8000, 5400, 256, 256, UUID.Zero,
+            ("Token", "token-badflags"), ("flags", "abc"));
+        Call(1, "store-badflags", Row(badflagsRow), () => shared.Store(badflagsRow));
+        Call(1, "online-regions-bad-value", Scope("RegionOnline"),
+            () => shared.GetOnlineRegions(UUID.Zero).Select(Row).ToArray());
+
         string json = JsonSerializer.Serialize(new { revision, steps },
             new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
         string path = Path.Combine(directory, "null.json");

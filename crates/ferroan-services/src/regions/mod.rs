@@ -756,8 +756,10 @@ impl RegionStore for NullRegionData {
 }
 
 /// `Convert.ToInt32(r.Data["flags"]) & regionFlags` on Null, where a missing
-/// `flags` cell throws. Ferroan reads it as zero, which is what the column
-/// default is, and records the difference in docs/found/Q29a.md.
+/// `flags` cell throws `KeyNotFoundException` and one present but not an
+/// integer throws `FormatException` or `OverflowException` (TB268). Ferroan
+/// reads a missing or unparseable cell as zero, the column default, and masks
+/// one that parses outside `i32` as `i64` bits; D161 records the difference.
 fn flagged(row: &RegionData, flag: RegionFlag) -> bool {
     let bits = row
         .fields()
