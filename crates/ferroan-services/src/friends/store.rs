@@ -550,3 +550,218 @@ fn delete_sql(realm: &str) -> String {
 fn delete_postgres_sql(realm: &str) -> String {
     format!("delete from {realm} where \"PrincipalID\" = $1 and \"Friend\" = $2")
 }
+
+#[cfg(test)]
+mod tests {
+    //! The measurement SQL the friends read builds for each dialect, without
+    //! a live server — the friends sibling of the mute-list module's pins,
+    //! which `docs/found/Q579.md` records the fifth review pass asked for.
+    //! The friends PostgreSQL arm keeps the bare `octet_length(column)`:
+    //! every column of the pin's `Friends` table is `varchar`/`char` from
+    //! VERSION 3 on (the review verified the path live, and the replays
+    //! verify it again whenever `FERROAN_FRIENDS_ADO_POSTGRES` is set), so
+    //! PostgreSQL resolves `octet_length` over text and the missing
+    //! integer arm that broke the mute list has no column here to break.
+    //! A regression in any dialect's measurement, column list, bound or
+    //! join fails here; the pin-migrated replays stay
+    //! `mysql_friends_http_matches_the_pin` and
+    //! `postgres_friends_http_matches_the_pin`.
+
+    use super::*;
+
+    /// One column measured each way, exactly as the three dialects spell it.
+    /// SQLite has no declared width to measure, so it measures the stored
+    /// cell as a BLOB; MySQL and PostgreSQL share the bare form.
+    #[test]
+    fn each_backend_measures_a_column_its_own_way() {
+        assert_eq!(
+            cell_bytes(Backend::Sqlite, "a.Flags"),
+            "length(CAST(a.Flags AS BLOB))"
+        );
+        assert_eq!(
+            cell_bytes(Backend::Mysql, "a.Flags"),
+            "octet_length(a.Flags)"
+        );
+        assert_eq!(
+            cell_bytes(Backend::Postgres, r#"b."Flags""#),
+            r#"octet_length(b."Flags")"#
+        );
+    }
+
+    /// The whole total per dialect: the five joined text sources in the
+    /// read's order, each measured its own way, unquoted for SQLite and
+    /// MySQL and quoted for PostgreSQL exactly as `select_postgres` spells
+    /// them.
+    #[test]
+    fn the_total_sums_the_five_joined_columns_per_dialect() {
+        let sqlite = [
+            "coalesce(length(CAST(a.PrincipalID AS BLOB)), 0)",
+            "coalesce(length(CAST(a.Friend AS BLOB)), 0)",
+            "coalesce(length(CAST(a.Flags AS BLOB)), 0)",
+            "coalesce(length(CAST(a.Offered AS BLOB)), 0)",
+            "coalesce(length(CAST(b.Flags AS BLOB)), 0)",
+        ]
+        .join(" + ");
+        assert_eq!(measured_total(Backend::Sqlite, JOINED_COLUMNS), sqlite);
+        let mysql = [
+            "coalesce(octet_length(a.PrincipalID), 0)",
+            "coalesce(octet_length(a.Friend), 0)",
+            "coalesce(octet_length(a.Flags), 0)",
+            "coalesce(octet_length(a.Offered), 0)",
+            "coalesce(octet_length(b.Flags), 0)",
+        ]
+        .join(" + ");
+        assert_eq!(measured_total(Backend::Mysql, JOINED_COLUMNS), mysql);
+        let postgres = [
+            r#"coalesce(octet_length(a."PrincipalID"), 0)"#,
+            r#"coalesce(octet_length(a."Friend"), 0)"#,
+            r#"coalesce(octet_length(a."Flags"), 0)"#,
+            r#"coalesce(octet_length(a."Offered"), 0)"#,
+            r#"coalesce(octet_length(b."Flags"), 0)"#,
+        ]
+        .join(" + ");
+        assert_eq!(
+            measured_total(
+                Backend::Postgres,
+                [
+                    r#"a."PrincipalID""#,
+                    r#"a."Friend""#,
+                    r#"a."Flags""#,
+                    r#"a."Offered""#,
+                    r#"b."Flags""#,
+                ]
+            ),
+            postgres
+        );
+    }
+
+    /// The shared projection wraps every column in the bound, builds
+    /// `TheirFlags` from `b.Flags` with the missing-reverse-row `-1`, and
+    /// answers the measured total once more under its own name — the
+    /// statement SQLite and MySQL share.
+    #[test]
+    fn the_projection_wraps_every_column_and_answers_the_total() {
+        let total = measured_total(Backend::Mysql, JOINED_COLUMNS);
+        let projected = projection(&total);
+        for (column, alias) in [
+            ("a.PrincipalID", "PrincipalID"),
+            ("a.Friend", "Friend"),
+            ("a.Flags", "Flags"),
+            ("a.Offered", "Offered"),
+        ] {
+            assert!(
+                projected.contains(&format!(
+                    "case when ({total}) <= {MAX_ROW_BYTES} then {column} end as {alias}"
+                )),
+                "the projection lost the bound for {column}: {projected}"
+            );
+        }
+        assert!(
+            projected.contains(&format!(
+                "case when ({total}) <= {MAX_ROW_BYTES} \
+                 then case when b.Flags is null then -1 else b.Flags end end as TheirFlags"
+            )),
+            "the projection lost the TheirFlags arm: {projected}"
+        );
+        assert!(
+            projected.ends_with(&format!("({total}) as {TEXT_BYTES}")),
+            "the projection lost the measured total: {projected}"
+        );
+    }
+
+    /// The PostgreSQL projection quotes every identifier and answers the
+    /// `'-1'` text the pin's PostgreSQL join answers for a missing reverse
+    /// row.
+    #[test]
+    fn the_postgres_projection_quotes_and_answers_text_minus_one() {
+        let total = measured_total(
+            Backend::Postgres,
+            [
+                r#"a."PrincipalID""#,
+                r#"a."Friend""#,
+                r#"a."Flags""#,
+                r#"a."Offered""#,
+                r#"b."Flags""#,
+            ],
+        );
+        let projected = projection_postgres(&total);
+        for (column, alias) in [
+            (r#"a."PrincipalID""#, r#""PrincipalID""#),
+            (r#"a."Friend""#, r#""Friend""#),
+            (r#"a."Flags""#, r#""Flags""#),
+            (r#"a."Offered""#, r#""Offered""#),
+        ] {
+            assert!(
+                projected.contains(&format!(
+                    r#"case when ({total}) <= {MAX_ROW_BYTES} then {column} end as {alias}"#
+                )),
+                "the PostgreSQL projection lost the bound for {column}: {projected}"
+            );
+        }
+        assert!(
+            projected.contains(
+                r#"then case when b."Flags" is null then '-1' else b."Flags" end end as "TheirFlags""#
+            ),
+            "the PostgreSQL projection lost the '-1' TheirFlags arm: {projected}"
+        );
+        assert!(
+            projected.ends_with(&format!("({total}) as {TEXT_BYTES}")),
+            "the PostgreSQL projection lost the measured total: {projected}"
+        );
+    }
+
+    /// The three selects join the realm to itself the way the pin's read
+    /// does, filter on the principal (`?` for SQLite and MySQL, `$1` and
+    /// the quoted identifier for PostgreSQL, `LIKE … ESCAPE '!'` for the
+    /// prefix read), and embed the measurement their backend builds.
+    #[test]
+    fn the_selects_join_and_filter_as_the_pin_reads() {
+        let exact = select_exact("Friends", Backend::Mysql);
+        assert!(
+            exact.contains(
+                "from Friends as a left join Friends as b \
+                            on a.PrincipalID = b.Friend and a.Friend = b.PrincipalID \
+                            where a.PrincipalID = ?"
+            ),
+            "the exact select lost the join or the filter: {exact}"
+        );
+        assert!(
+            exact.contains(&measured_total(Backend::Mysql, JOINED_COLUMNS)),
+            "the exact select does not measure the MySQL total: {exact}"
+        );
+        let prefix = select_prefix("Friends", Backend::Sqlite);
+        assert!(
+            prefix.contains("where a.PrincipalID LIKE ? ESCAPE '!'"),
+            "the prefix select lost its escape filter: {prefix}"
+        );
+        assert!(
+            prefix.contains(&measured_total(Backend::Sqlite, JOINED_COLUMNS)),
+            "the prefix select does not measure the SQLite total: {prefix}"
+        );
+        let postgres = select_postgres("Friends");
+        for fragment in [
+            "from Friends as a left join Friends as b",
+            r#"on a."PrincipalID" = b."Friend" and a."Friend" = b."PrincipalID""#,
+            r#"where a."PrincipalID" = $1"#,
+        ] {
+            assert!(
+                postgres.contains(fragment),
+                "the PostgreSQL select lost {fragment}: {postgres}"
+            );
+        }
+        let total = measured_total(
+            Backend::Postgres,
+            [
+                r#"a."PrincipalID""#,
+                r#"a."Friend""#,
+                r#"a."Flags""#,
+                r#"a."Offered""#,
+                r#"b."Flags""#,
+            ],
+        );
+        assert!(
+            postgres.contains(&total),
+            "the PostgreSQL select does not measure the quoted total: {postgres}"
+        );
+    }
+}
