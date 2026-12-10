@@ -112,10 +112,10 @@
 //! (`GridServer.ini.example` 830, `GridCommon.ini.example` 19: `Old
 //! Guids=true`) — and diverges from the connector's default mode on a
 //! `char(36)` cell; whether the store should follow the key instead
-//! (`ferroan_db` accepts and ignores it,
-//! `crates/ferroan-db/src/connect.rs` 172) is a decision recorded for the
-//! manager in `docs/found/Q28b.md` with both probed answers. TB263's
-//! mute-list Failure is this connector rule and not a null `out` parameter:
+//! (`ferroan_db` accepts and ignores it, `crates/ferroan-db/src/connect.rs`
+//! 172) is the manager's: D167 records the rule kept here, the divergence and
+//! both probed answers (`docs/found/Q28b.md`). TB263's mute-list Failure is
+//! this connector rule and not a null `out` parameter:
 //! `MuteList.MuteID` is `char(36)` (`fixtures/db/mysql/schema.sql` 85). A
 //! NULL uuid cell reads as the zero UUID on both as well: SQLite's converter
 //! parses a NULL into its seed, MySQL's converter skips the cell before the
@@ -1151,17 +1151,17 @@ where
 /// regardless (probed). The shipped example configs carry `Old Guids=true`
 /// (`GridServer.ini.example` 830, `GridCommon.ini.example` 19); whether this
 /// store should follow the key instead — `ferroan_db` accepts and ignores it
-/// (`crates/ferroan-db/src/connect.rs` 172) — is the manager's, recorded in
-/// `docs/found/Q28b.md` with both probed answers. A NULL cell never reaches
-/// `FromDB` — the converter skips it, and the connector's Guid reader is not
-/// reached for a NULL either (probed in both modes) — and the field keeps the
-/// struct default, which is the zero UUID. [`omv_uuid`] is the recorded rule
-/// of that `UUID.TryParse`: dashed or compact hex with ASCII space padding
-/// only. The braced, `urn:uuid:` and tab-padded spellings the SQLite
-/// cross-read seeds cannot be seeded here at all: they are 37 to 47 characters
-/// and the fixture schema's `varchar(36)` and `char(36)` columns refuse them
-/// under `STRICT_TRANS_TABLES`. The cell's bytes are counted by the row bound
-/// before this runs.
+/// (`crates/ferroan-db/src/connect.rs` 172) — is the manager's; D167 records
+/// the rule and the divergence, and `docs/found/Q28b.md` carries both probed
+/// answers. A NULL cell never reaches `FromDB` — the converter skips it, and
+/// the connector's Guid reader is not reached for a NULL either (probed in
+/// both modes) — and the field keeps the struct default, which is the zero
+/// UUID. [`omv_uuid`] is the recorded rule of that `UUID.TryParse`: dashed
+/// or compact hex with ASCII space padding only. The braced, `urn:uuid:` and
+/// tab-padded spellings the SQLite cross-read seeds cannot be seeded here at
+/// all: they are 37 to 47 characters and the fixture schema's `varchar(36)`
+/// and `char(36)` columns refuse them under `STRICT_TRANS_TABLES`. The cell's
+/// bytes are counted by the row bound before this runs.
 fn cell_uuid_mysql(row: &MySqlRow, column: &str) -> Result<Uuid, StoreError> {
     match row.try_get::<Option<String>, _>(column) {
         Ok(Some(text)) => Ok(omv_uuid(&text)),
