@@ -611,17 +611,38 @@
       "sides": 6,
       "created_faces": [],
       "media_flags_read_back": [
-        false,
         true,
+        false,
         false,
         false,
         false,
         false
       ],
       "status": 200,
-      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_id\u003C/key\u003E\u003Cuuid\u003E71000000-0000-4000-8000-8a3ce67f0a6d\u003C/uuid\u003E\u003Ckey\u003Eobject_media_data\u003C/key\u003E\u003Carray\u003E\u003Cundef /\u003E\u003C/array\u003E\u003Ckey\u003Eobject_media_version\u003C/key\u003E\u003Cstring\u003Ex-mv:0000000000/00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
-      "body_sha256": "502d13bebdb55d8e9fae9855334ad6f2068413842f2456b479ce72545e1c7275",
-      "stored_media_after": null
+      "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eobject_id\u003C/key\u003E\u003Cuuid\u003E71000000-0000-4000-8000-8a3ce67f0a6d\u003C/uuid\u003E\u003Ckey\u003Eobject_media_data\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003Ealt_image_enable\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eauto_loop\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Eauto_play\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003Eauto_scale\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003Eauto_zoom\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Econtrols\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Ecurrent_url\u003C/key\u003E\u003Cstring\u003Ehttps://full.example/e\u003C/string\u003E\u003Ckey\u003Efirst_click_interact\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003Eheight_pixels\u003C/key\u003E\u003Cinteger\u003E64\u003C/integer\u003E\u003Ckey\u003Ehome_url\u003C/key\u003E\u003Cstring\u003Ehttps://full.example/home\u003C/string\u003E\u003Ckey\u003Eperms_control\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003Eperms_interact\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003Ckey\u003Ewhitelist\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003Ehttps://ok.example/*\u003C/string\u003E\u003Cstring\u003Eother.example\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Ewhitelist_enable\u003C/key\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003Ckey\u003Ewidth_pixels\u003C/key\u003E\u003Cinteger\u003E512\u003C/integer\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003Eobject_media_version\u003C/key\u003E\u003Cstring\u003Ex-mv:0000000000/00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "body_sha256": "dc0c2a3dc18aea4d1a35420d02dce77a71ab1f2a8060ef592a70c22c5fa762e5",
+      "stored_media_after": [
+        {
+          "alt_image_enable": true,
+          "auto_loop": true,
+          "auto_play": false,
+          "auto_scale": false,
+          "auto_zoom": true,
+          "controls": 3,
+          "current_url": "https://full.example/e",
+          "first_click_interact": false,
+          "height_pixels": 64,
+          "home_url": "https://full.example/home",
+          "perms_control": 1,
+          "perms_interact": 2,
+          "whitelist": [
+            "https://ok.example/*",
+            "other.example"
+          ],
+          "whitelist_enable": true,
+          "width_pixels": 512
+        }
+      ]
     },
     {
       "label": "default-entry",

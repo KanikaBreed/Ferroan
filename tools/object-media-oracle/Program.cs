@@ -212,8 +212,17 @@ public static class Program
             GetCase("face-zero-flagged", new[] { Entry("https://one.example/a"), null }, new[] { 0 }, "", false, "GET"),
             GetCase("face-two-flagged", new[] { null, Entry("https://two.example/b") }, new[] { 2 }, "https://stored.example/v", false, "GET"),
             GetCase("no-face-flagged", new[] { Entry("https://three.example/c"), Entry("https://four.example/d") }, Array.Empty<int>(), "", false, "GET"),
-            GetCase("more-entries-than-sides", Eight(), Enumerable.Range(0, 8).ToArray(), "x-mv:0000000003/00000000-0000-0000-0000-0000000000b2", false, "GET"),
-            GetCase("whitelist-and-permissions", new[] { Full() }, new[] { 1 }, "", false, "GET"),
+            // Eight entries on a six-sided box, and only the six sides flagged:
+            // the pin's loop stops at nentries = min(len, nsides) (301-307) but
+            // returns the whole array, so the two entries above the side count
+            // are written whatever their MediaFlags say. Flagging all eight
+            // would leave that claim untested.
+            GetCase("more-entries-than-sides", Eight(), Enumerable.Range(0, 6).ToArray(), "x-mv:0000000003/00000000-0000-0000-0000-0000000000b2", false, "GET"),
+            // Face 0, so the full entry survives the filter and the reply
+            // carries every field with a value the other kept faces do not:
+            // flagging face 1 would null the only entry and record nothing
+            // about the whitelist or the permissions.
+            GetCase("whitelist-and-permissions", new[] { Full() }, new[] { 0 }, "", false, "GET"),
             GetCase("default-entry", new[] { new MediaEntry() }, new[] { 0 }, "", false, "GET"),
             GetCase("absent-prim", null, Array.Empty<int>(), "", true, "GET"),
             GetCase("lowercase-verb", null, Array.Empty<int>(), "", false, "get"),
