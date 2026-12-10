@@ -1682,6 +1682,65 @@ mod tests {
         );
     }
 
+    /// The engine's own bound stops `osRegexIsMatch` with its id and no shout,
+    /// where the pin's bare catch at 12424 would swallow it (Q347, the
+    /// self-review's finding). This is the one body of the four whose
+    /// catch-all has to shout, so it carries a `MatchError::Limit` arm of its
+    /// own to keep a Ferroan bound out of that catch, and no test reached it:
+    /// every other case gives the call a short string, and the two over-cap
+    /// cases above are refused by `first_over_budget` before the engine runs.
+    /// Both caps are driven from inside the input bound — 65,537 ASCII bytes
+    /// are 65,537 UTF-16 units, one past `regex.subject-chars` and far inside
+    /// `script.regex-bytes`'s 524,288 — and a pattern that long is one past
+    /// `regex.pattern-chars`, which `parse` checks before it reads a
+    /// character. The ferroan-diag readout is not asserted: `metrics()` is
+    /// process-global and other tests in this binary refuse the same ids, so a
+    /// `contains` here could be satisfied by a refusal running in parallel,
+    /// and the stop text already carries the id.
+    #[test]
+    fn the_engine_bound_stops_os_regex_is_match_with_its_own_id() {
+        assert_eq!(REGEX_INPUT_BYTES, 524_288, "the row's figure moved");
+        let over_engine = vec![b'a'; 65_537];
+        let at_cap = vec![b'a'; 65_536];
+        let small = b"abc";
+
+        // The subject, one unit past the engine's cap and inside the bound.
+        let call = os_regex_is_match(&over_engine, small);
+        assert_eq!(
+            call.shout, None,
+            "the pin's catch shouted where Ferroan stops"
+        );
+        assert_eq!(
+            die(call),
+            "the call was refused: regex.subject-chars",
+            "the subject cap did not answer with its own id"
+        );
+
+        // The pattern, which `prepare` parses before it copies the subject, so
+        // this refusal is the pattern cap's and not the subject cap's.
+        let call = os_regex_is_match(small, &over_engine);
+        assert_eq!(
+            call.shout, None,
+            "the pin's catch shouted where Ferroan stops"
+        );
+        assert_eq!(
+            die(call),
+            "the call was refused: regex.pattern-chars",
+            "the pattern cap did not answer with its own id"
+        );
+
+        // The control: a subject at the cap is inside it, so the call runs and
+        // answers no match. Without this the two refusals above could be a
+        // string that cannot match rather than the bounds'.
+        let call = os_regex_is_match(&at_cap, small);
+        assert_eq!(call.shout, None, "a subject at the cap shouted");
+        assert_eq!(
+            call.outcome,
+            RegexOutcome::Int(0),
+            "a subject at the cap did not answer"
+        );
+    }
+
     /// The input bound runs before the pin's outside-start early-out, and the
     /// two answer differently for an over-cap string with a start outside the
     /// subject (Q347, the self-review's finding). The pin checks the start at
