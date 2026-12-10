@@ -1309,7 +1309,7 @@ impl InventoryService {
         Ok(true)
     }
 
-    /// `ParentIsTrashOrLost` (925–951): the walk `DeleteFolders`, `PurgeFolder`
+    /// `ParentIsTrashOrLost` (925–950): the walk `DeleteFolders`, `PurgeFolder`
     /// and the connector's deletes are gated on. The starting folder is read
     /// and answered for itself — Trash or Lost And Found at the top is true —
     /// and then the parent chain is walked, a missing parent answering false
