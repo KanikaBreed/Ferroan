@@ -26,6 +26,8 @@ Parcel privacy follows `SeeAVs` (`ParcelHideThisAvatar`): a subject whose parcel
 
 The frame hands the region's terrain and water inputs to the physics worker the way Pin9 connects them: startup submits the loaded map and the 20 m default water before the first request (`PhysicsScene.Initialise` 118–122), and every stored water height goes to the worker with the next hand-off (`JoltScene.SetWaterLevel` 3691–3695). The OAR load path has no worker and only stores. A tainted terrain tick also only stores: no production caller runs the tick yet, and the C# order's `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949–960) lands with the caller that runs it.
 
+Stored prims go to the worker the same way, and a tick compares each root against the parts it placed last: one that changed only its material keeps its bodies and takes the new friction and restitution (`JoltPrim.cs` 1382–1432), and one whose parts changed only their size or shape re-cooks them where they are (`JoltPrim.Size` and `Shape` 1141–1168, `Rebuild` 960–984) — a lone part keeps its body and its handle, a welded child keeps its place in its root's compound and marks its root, whose compound the next heartbeat's drain rebuilds, and a compound root takes the same branch on its own shape — while any other change removes the bodies it had and places the ones its parts make now. A part the re-cook's size guard refused is warned on through the applied count, as a place the worker refused is, because the new shape is already in `physics_placed` by then.
+
 ## Child agents and culling
 
 The child gate offers one enable at SendInitialData for a root, not from CompleteMovement, and reproduces the arrival stamp wrap (TB155, D113).
@@ -118,7 +120,7 @@ A stored height blob shorter than eight bytes is `TerrainError::Damaged` before 
 
 ## Environment
 
-`environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one.
+`environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one. A write is refused when the value cannot be stored: [`region.environment-bytes`](../../docs/LIMITS.md) on the finished notation, and [`region.environment-frames`](../../docs/LIMITS.md) on the day cycle before its tree and notation are built. A frame is the part of an environment document whose serialized size does not follow its input — `DayCycle.ToOSD` writes every frame's full field map whatever the parsed entry held — so Pin10, which builds the whole value and lets the column refuse, can be driven from a document inside the OAR member cap to a notation many times the byte cap. Parsing one is linear in the frame count: `viewer_environment.rs` indexes the two frame dictionaries by key, as the pin's `Dictionary` does, instead of rescanning the list per entry.
 
 ## OAR loads
 
@@ -129,6 +131,8 @@ For each selected terrain member, P2.0e4.3b (Q216b) merges into the scene resolv
 `parse_load_oar` is `HandleLoadOarConsoleCommand`: the flags, the vectors and `--default-user`. A vector that does not parse is logged and stays at its default, and the load still starts. An unresolved name is logged and the load does not start. A missing option value is `OptionException` and the load does not start.
 
 `load_oar_terrain` wires that merge for a `terrains/` member whose name ends in `.r32` or `.f32` and whose declared size is at most 75,759,615 bytes (`oar.terrain-member`). A larger declaration of a member the walk will read is refused before the body is read. `--merge` without `--merge-terrain`, and another region's terrain, are skipped before that cap. `--merge` skips a terrain member unless `--merge-terrain`. The walk takes those flags and does not parse the console line.
+
+`load_oar_settings` is the `settings/` half of an OAR load (`LoadRegionSettings`). It keeps every `settings/` member a non-`--merge` load reaches and applies them in archive order: `StoreOnRegion` on the parsed environment first — a member without an `Environment` section stores null, which removes the row and resets the version counter — then the copy list through the property setters, the control file's creation fields, a fresh cache id, the row write `Save()` reaches, the estate write and the handshake signal. `Maturity` is not in the list. A member that fails its parse, including one that resolves to no scene, fails where it stands and the walk runs on; a failed estate merge leaves its in-memory partial. A walk error or an abort stops the load where it stands: the members the walk retained before it are applied in archive order, the report keeps that stop as its error, and the tail does not run. After the last member the `DearchiveRegion` tail runs for every scene any member resolved to: a live telehub no loaded object matches is zeroed and its spawn points cleared, with no save. The [settings oracle](../../tools/oar-settings-oracle/README.md) records Pin10's loads, and `pin10_settings_loads_match_the_recorded_observations` replays the fixture's archive bytes through the loader.
 
 ### Owners and groups
 
