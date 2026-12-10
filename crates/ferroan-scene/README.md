@@ -125,7 +125,7 @@ three-component rotation string derives its `W` as `sqrt(1 - X*X - Y*Y - Z*Z)` a
 at or below. The four parsers are shared with the parcel environment and the OAR reader in
 `parcels/vector_text.rs`. `convertToAngles`' middle `lightnorm` arm compares in `f64`, because
 `ViewerEnvironment.cs` 180's `-0.12` is a `double` literal beside a `float`. The [sky and water
-oracle](../../tools/skywater-oracle/README.md) records eight frames and 85 reads, and
+oracle](../../tools/skywater-oracle/README.md) records eight frames and 91 reads, and
 `tests/sky_water_frames.rs` compares both halves. The crate holds a second and reduced model of both frames in `viewer_environment.rs`, which Q222 landed for the `regionenvironment` document over `crate::environment::Osd`: 45 sky and 13 water fields, `new`, `apply_osd` and `to_osd` and nothing else, no WindLight form, no `gather_assets` and no `Name`, its water fields named after the wire keys rather than the C# ones. Its module is private and re-exports only `ViewerEnvironment`, so the crate's public `SkyData` and `WaterData` are the two files above, and which of the two models a later row extends is a choice for that row rather than something these two decide.
 
 ## OAR loads

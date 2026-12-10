@@ -196,7 +196,10 @@ mod tests {
     /// the order the subtraction runs in. Every answer here was measured
     /// against the 1.2.9 assemblies, not read from a summary: `t` is
     /// recomputed from the parsed components in this module's order, and the
-    /// `W` is the one the pin gave.
+    /// `W` is the one the pin gave. All six texts are recorded reads too, in
+    /// `fixtures/skywater/frames.json` under the `derived-w` names, and each
+    /// records the same `W` bits, so `cargo xtask skywater generate`
+    /// reproduces this table rather than leaving it hand-copied.
     #[test]
     fn the_derived_w_is_the_pin_s_to_the_bit() {
         let rows: [Row; 6] = [

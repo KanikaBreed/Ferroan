@@ -674,8 +674,18 @@ static class Program
             new OSDMap { ["glow"] = "< 1 , 2 , 3 >" }, false, false, ["glow"]));
         // A rotation string with three components and a closing bracket gets a
         // derived `W`: `1 - X*X - Y*Y - Z*Z` subtracted in that order, and
-        // `sqrt` of it only above `1e-6f`. `<2, 0, 0>` is the clamp, `<0, 0, 0>`
-        // the identity and `<0.5, 0.5, 0.5>` a `W` that is not the default.
+        // `sqrt` of it only above `1e-6f`. `<2, 0, 0>` is below the clamp,
+        // `<0, 0, 0>` the identity and `<0.5, 0.5, 0.5>` a `W` that is not the
+        // default. None of the three reaches the clamp's edge or tells the
+        // order apart from a sum, so the six below do, each at the ulp or a binade clear of it: the
+        // two whose `t` is `1e-6f` exactly answer `0`, which is what tells `>`
+        // from `>=`; the one float below answers `0`; the one float above
+        // answers `sqrt(t)`; `<0.99999905, 0, 0>` is a binade clear of it and
+        // answers `sqrt(t)`; and `(0.9, 0.1, 0.1)` answers the sequential
+        // `0.41231063` rather than the summed `0.41231066`. Every one of those
+        // numbers is what the pin answers here, so `cargo xtask skywater
+        // generate` reproduces the table `vector_text.rs`'s clamp test asserts
+        // rather than leaving it hand-copied from a probe.
         cases.Add(Read("sun-rotation-derived-w-identity", "sky_default", "Rot",
             new OSDMap { ["sun_rotation"] = "<0, 0, 0>" }, false, false, ["sun_rotation"]));
         cases.Add(Read("moon-rotation-derived-w", "sky_default", "Rot",
@@ -683,6 +693,24 @@ static class Program
             ["moon_rotation"]));
         cases.Add(Read("sun-rotation-derived-w-clamped", "sky_default", "Rot",
             new OSDMap { ["sun_rotation"] = "<2, 0, 0>" }, false, false, ["sun_rotation"]));
+        cases.Add(Read("sun-rotation-derived-w-at-clamp", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "<0.99999857, 0.0013641932, 0>" }, false, false,
+            ["sun_rotation"]));
+        cases.Add(Read("moon-rotation-derived-w-at-clamp", "sky_default", "Rot",
+            new OSDMap { ["moon_rotation"] = "<0.9999991, 0.0008877721, 0>" }, false, false,
+            ["moon_rotation"]));
+        cases.Add(Read("sun-rotation-derived-w-under-clamp", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "<0.99999905, 0.0009525485, 0>" }, false, false,
+            ["sun_rotation"]));
+        cases.Add(Read("sun-rotation-derived-w-over-clamp", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "<0.99999774, 0.0018788169, 0>" }, false, false,
+            ["sun_rotation"]));
+        cases.Add(Read("moon-rotation-derived-w-far-above-clamp", "sky_default", "Rot",
+            new OSDMap { ["moon_rotation"] = "<0.99999905, 0, 0>" }, false, false,
+            ["moon_rotation"]));
+        cases.Add(Read("moon-rotation-derived-w-subtraction-order", "sky_default", "Rot",
+            new OSDMap { ["moon_rotation"] = "<0.9, 0.1, 0.1>" }, false, false,
+            ["moon_rotation"]));
         // The pair cast, which does not stop its last component at a space and
         // splits `1,000` into `1` and `000` rather than reading one thousand.
         cases.Add(Read("cloud-scroll-rate-vector-string", "sky_default", "Scroll",
