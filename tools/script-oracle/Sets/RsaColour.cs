@@ -50,9 +50,11 @@
 // declare: its `builtins.txt` carries `llLinear2sRGB`, `llSignRSA`, `llVerifyRSA` and
 // `llsRGB2Linear`, and no `llSRGB2Linear`. The script therefore calls `llsRGB2Linear`,
 // which the pin forwards to `llSRGB2Linear` at 21550, so both engines run the same body
-// and the recording still compares it; docs/found/Q344.md records the gap and the
-// Phlox-versus-builtins argument order of the two RSA declarations, which agrees on
-// every argument because all seven are strings.
+// and the recording still compares it. Neither engine's compiler declares that
+// spelling, because builtins.txt is the compiler's name authority on both sides and the
+// pin's tree substitutes no file of its own, so this is not a gap in the recording.
+// docs/found/Q344.md records that and the Phlox-versus-builtins argument order of the
+// two RSA declarations, which agrees on every argument because all seven are strings.
 
 namespace Ferroan.ScriptOracle;
 

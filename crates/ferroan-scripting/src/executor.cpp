@@ -2135,9 +2135,16 @@ void populate_vector(IEnvironment &, lua_State *L) {
 //   * `llSRGB2Linear` is Phlox's own spelling (17081) and the pinned SLua
 //     compiler does not declare it. builtins.txt carries `llLinear2sRGB`
 //     (257), `llSignRSA` (475), `llVerifyRSA` (520) and `llsRGB2Linear` (530)
-//     and no `llSRGB2Linear`, so an LSL call to that spelling is a parse
-//     error on Ferroan's engine while the pin's compiler accepts it. The body
-//     is installed and the recording reaches it through `llsRGB2Linear`.
+//     and no `llSRGB2Linear`, so an LSL call to that spelling is a parse error
+//     here — and on the pin too, because that file is the compiler's name
+//     authority on both sides: the engine's `CMakeLists.txt` 58-59 embeds it
+//     into a header at configure time, `LSLBuiltins.h` and
+//     `Compiler/include/Luau/LSLCompiler.h` 165 read it, and the pin's tree
+//     carries no builtins file of its own for Phlox to substitute. Phlox's
+//     runtime table declares both spellings and 21550 forwards one to the
+//     other, so the body is installed under both cut names and the recording
+//     reaches it through `llsRGB2Linear`. There is no deviation from the pin
+//     here, and so no TB or D row for it.
 //   * builtins.txt 475 and 520 declare the SL argument order,
 //     `llSignRSA(private_key, msg, algorithm)` and `llVerifyRSA(public_key,
 //     msg, signature, algorithm)`. The pin's Phlox takes `(data,

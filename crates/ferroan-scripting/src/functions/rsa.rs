@@ -58,16 +58,27 @@
 //!
 //! # Bounds
 //!
-//! Nothing here allocates from an unbounded size. The three or four string
-//! arguments arrive through `pure_string`'s cap
+//! The three or four string arguments arrive through `pure_string`'s cap
 //! (`FERROAN_EXECUTOR_CHUNK_BYTES`, 1 MiB, `ferroan_executor.h` 28), the
 //! base64 decode below produces at most three quarters of what it was given,
-//! and a signature the key produces is the size of the key's modulus. The pin
-//! sets no bound of its own on a key, and this port does not add one: matching
-//! the pin's acceptance exactly means neither stricter nor looser.
+//! and a signature the key produces is the size of the key's modulus. Bytes are
+//! not the only quantity worth bounding here, though. The exponentiation the
+//! `rsa` crate runs is superlinear in the modulus, so an argument inside that
+//! 1 MiB cap can name a multi-megabit key whose signature takes longer than the
+//! script thread has — and one script thread serves every script in the region,
+//! so the engine's quanta cannot interrupt it either. `RSA_KEY_MAX_BYTES`
+//! refuses a key argument past 8,192 bytes before anything parses it, on
+//! `script.rsa-key-bytes`, and answers the type's zero, which is what the pin's
+//! own catch answers for a PEM it refuses: the pin caps nothing, and a refusal
+//! that stopped the script would answer differently from the one it replaces.
+//! The number is measured, not recalled — a 2,048-bit PKCS#8 PEM is 1,707 bytes
+//! and a 4,096-bit one 3,271, both on .NET 10.0.15 — so the cap admits every
+//! key size in use with room for a wider encoder's line breaks. The row is in
+//! `docs/LIMITS.md` and the measurement in `docs/found/Q344.md`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use ferroan_diag::{Kind, SCRIPT_RSA_KEY_BYTES, refuse};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
@@ -216,6 +227,28 @@ fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     STANDARD.decode(&stripped).ok()
 }
 
+/// The largest key PEM this port reads, in bytes. See the module's Bounds
+/// section for why a byte bound is the bound that matters here, and
+/// `docs/LIMITS.md` for the row.
+const RSA_KEY_MAX_BYTES: usize = 8192;
+
+/// False when `pem` is past [`RSA_KEY_MAX_BYTES`], reporting the bound hit.
+/// Checked before anything parses the key: the parse is linear in its length
+/// and the exponentiation after it is not.
+fn key_within_bound(pem: &[u8]) -> bool {
+    if pem.len() > RSA_KEY_MAX_BYTES {
+        refuse(
+            SCRIPT_RSA_KEY_BYTES,
+            Kind::Hard,
+            RSA_KEY_MAX_BYTES as u64,
+            pem.len() as u64,
+            "script.rsa",
+        );
+        return false;
+    }
+    true
+}
+
 /// `llSignRSA` (LSLSystemAPI.cs 20749-20772): the base64 of the PKCS#1 v1.5
 /// signature over `data` with the key the PEM names, or the empty string for
 /// every answer the pin's catch gives. `data` is the argument's UTF-8 bytes,
@@ -225,6 +258,9 @@ pub fn sign_rsa(data: &[u8], private_key_pem: &[u8], algorithm: &[u8]) -> Vec<u8
     let Some(alg) = sign_algorithm(algorithm) else {
         return Vec::new();
     };
+    if !key_within_bound(private_key_pem) {
+        return Vec::new();
+    }
     let Some(key) = import_private(private_key_pem) else {
         return Vec::new();
     };
@@ -249,6 +285,9 @@ pub fn verify_rsa(data: &[u8], signature: &[u8], public_key_pem: &[u8], algorith
     let Some(alg) = verify_algorithm(algorithm) else {
         return 0;
     };
+    if !key_within_bound(public_key_pem) {
+        return 0;
+    }
     let Some(hashed) = digest_of(data, alg) else {
         return 0;
     };
@@ -270,6 +309,48 @@ pub fn verify_rsa(data: &[u8], signature: &[u8], public_key_pem: &[u8], algorith
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bound refuses a key past `RSA_KEY_MAX_BYTES`, and the refusal is
+    /// visible: `ferroan_diag::metrics` counts every hit by id, so the test
+    /// asserts the counter for this id appears and that the answer is the type's
+    /// zero, which is what the pin's catch answers for a PEM it refuses. Without
+    /// the bound the counter never appears, so the assertion cannot pass by
+    /// accident. The body is base64 that is not a key, so the answer would be
+    /// the zero with or without the bound; the counter is what tells them apart.
+    #[test]
+    fn a_key_past_the_bound_is_refused_and_reported() {
+        let before = ferroan_diag::metrics();
+        assert!(
+            !before.contains("script.rsa-key-bytes"),
+            "the counter is process-global and another test raised it"
+        );
+        let over = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            "A".repeat(RSA_KEY_MAX_BYTES)
+        );
+        assert!(over.len() > RSA_KEY_MAX_BYTES, "the trip case is not over");
+        assert!(sign_rsa(b"data", over.as_bytes(), b"SHA256").is_empty());
+        assert_eq!(verify_rsa(b"data", b"", over.as_bytes(), b"SHA256"), 0);
+        let after = ferroan_diag::metrics();
+        assert!(
+            after.contains("limit=\"script.rsa-key-bytes\""),
+            "the bound reported nothing: {after}"
+        );
+        // Just inside the cap the bound does not fire, so the counter does not
+        // climb again for the same call: one over-cap key, one hit.
+        let under = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            "A".repeat(RSA_KEY_MAX_BYTES - 256)
+        );
+        assert!(under.len() <= RSA_KEY_MAX_BYTES, "the control is over");
+        assert!(sign_rsa(b"data", under.as_bytes(), b"SHA256").is_empty());
+        let hits = |text: &str| -> Option<u64> {
+            text.lines()
+                .find(|l| l.starts_with("ferroan_limit_hits_total{limit=\"script.rsa-key-bytes\""))
+                .and_then(|l| l.rsplit(' ').next()?.parse().ok())
+        };
+        assert_eq!(hits(&after), hits(&ferroan_diag::metrics()));
+    }
 
     // The byte-exact comparison against the pin is the recording replay in
     // `crates/ferroan-scripting/tests/rsa_colour.rs`, which needs the engine
