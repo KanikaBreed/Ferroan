@@ -32,11 +32,11 @@
 
 //! The Groups V2 stores and the service reads over them.
 //!
-//! The stores are the ports of `SQLiteGroupsData` (`store.rs`, Q33a) and
-//! of `PGSQLGroupsData` (`postgres.rs`, Q33c), the `IGroupsData` plugins
-//! a standalone runs with the local connector on each engine. Each has
-//! the pinned oracle and a two-way cross-read. The MySQL store is
-//! P1.10b.
+//! The stores are the ports of `SQLiteGroupsData` (`store.rs`, Q33a,
+//! P1.10a) and of `PGSQLGroupsData` (`postgres.rs`, Q33c, P1.10c), the
+//! `IGroupsData` plugins a standalone runs with the local connector on
+//! each engine. Each has the pinned oracle and a two-way cross-read.
+//! The MySQL store is P1.10b.
 //!
 //! The service reads, `GroupRules` and `POST /groups` are P1.10d (Q33d):
 //! `service.rs` follows `GroupsService`'s read half, `rules.rs` follows
