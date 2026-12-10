@@ -133,28 +133,28 @@ impl GridHttp {
         let service = GridService::<dyn RegionStore, SystemClock>::new(
             store,
             Arc::new(SystemClock),
-            settings(config),
+            settings(config)?,
         );
         Ok(Self::with_pool(Arc::new(service), !allow_shard, pool))
     }
 }
 
-fn settings(config: &Config) -> GridSettings {
+fn settings(config: &Config) -> Result<GridSettings, GridError> {
     let mut region_flags = Vec::new();
     for (key, value) in config.keys("GridService") {
         if key.starts_with("Region_") {
             region_flags.push((key.to_owned(), value.to_owned()));
         }
     }
-    GridSettings {
-        delete_on_unregister: section_bool(config, "DeleteOnUnregister", true),
-        allow_duplicate_names: section_bool(config, "AllowDuplicateNames", false),
+    Ok(GridSettings {
+        delete_on_unregister: section_bool(config, "DeleteOnUnregister", true)?,
+        allow_duplicate_names: section_bool(config, "AllowDuplicateNames", false)?,
         default_region_flags: config
             .get("GridService", "DefaultRegionFlags")
             .unwrap_or("")
             .to_owned(),
         region_flags,
-    }
+    })
 }
 
 /// `GridServiceBase`: a present `[GridService]` key wins, an empty one
@@ -185,18 +185,32 @@ fn either_bool(config: &Config, key: &str, default: bool) -> Result<bool, GridEr
     Ok(value)
 }
 
-/// A `[GridService]`-only boolean, as the pin's `gridConfig.GetBoolean` reads.
-fn section_bool(config: &Config, key: &str, default: bool) -> bool {
+/// A `[GridService]`-only boolean, as the pin's `gridConfig.GetBoolean`
+/// reads: an absent key is the default, and a present value - the empty one
+/// included - must be one the pin's `GetBoolean` answers. The pin's
+/// `ArgumentException` refusal fails the service start there; here it fails
+/// the open, which is the same observable outcome for a grid client.
+fn section_bool(config: &Config, key: &str, default: bool) -> Result<bool, GridError> {
     match config.get("GridService", key) {
-        Some(text) if !text.is_empty() => parse_bool("GridService", key, text).unwrap_or(default),
-        _ => default,
+        Some(text) => parse_bool("GridService", key, text),
+        None => Ok(default),
     }
 }
 
+/// The pin's boolean acceptance, probed on .NET 10.0.114 with nini-core
+/// 0.9.2.16, the version the pin's own restore resolves: `GetBoolean`
+/// answers only a case-insensitive `true` or `false` with the U+0009-U+000D
+/// and U+0020 edges Nini's own load trims, and throws `ArgumentException`
+/// for `yes`, `no`, `on`, `off`, `1`, `0`, `2`, `-1`, `true x`, the empty
+/// value, `xyz`, `T` and `F` alike; an absent key is the default. The
+/// branch's former `yes`/`on` acceptance had the pin throwing where it
+/// answered, so the set is exactly the probed one.
 fn parse_bool(section: &str, key: &str, text: &str) -> Result<bool, GridError> {
-    match text.to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" => Ok(true),
-        "false" | "no" | "off" => Ok(false),
+    let trimmed =
+        text.trim_matches(|c: char| matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' '));
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
         _ => Err(GridError::Message(format!(
             "{section} {key} is not a boolean"
         ))),
@@ -204,9 +218,12 @@ fn parse_bool(section: &str, key: &str, text: &str) -> Result<bool, GridError> {
 }
 
 fn refuse_transport(config: &Config) -> Result<(), GridError> {
+    // An empty `https_main` is a present value the pin's `GetBoolean`
+    // throws on (probed), so it refuses here too; only an absent key is
+    // the pin's false default.
     let https = match config.get("Network", "https_main") {
-        Some(text) if !text.is_empty() => parse_bool("Network", "https_main", text)?,
-        _ => false,
+        Some(text) => parse_bool("Network", "https_main", text)?,
+        None => false,
     };
     if https {
         return Err(GridError::Config(

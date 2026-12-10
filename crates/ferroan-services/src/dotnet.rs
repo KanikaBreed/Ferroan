@@ -192,6 +192,22 @@ pub fn parse_u32(raw: &str) -> Option<u32> {
     }
 }
 
+/// `Convert.ToByte(string)`: the same stripped edges as [`convert_i32`],
+/// then the byte range. Out of range is .NET's `OverflowException`, as is
+/// anything too large to parse - probed on .NET 10: `"-1"` and `"300"` both
+/// throw it and `"255"` converts, while the whitespace and NUL edges answer
+/// exactly as [`convert_i32`]'s do.
+pub fn convert_u8(raw: &str) -> Result<u8, ConvertError> {
+    let text = strip_dotnet_integer_edges(raw);
+    if !looks_like_integer(text) {
+        return Err(ConvertError::Format);
+    }
+    match text.parse::<i64>() {
+        Ok(value) if (0..=255).contains(&value) => Ok(value as u8),
+        _ => Err(ConvertError::Overflow),
+    }
+}
+
 /// `SqlLike.PrefixPattern`: escape `%`, `_` and the escape character with
 /// `!`, then add `%`. The query that uses it must say `ESCAPE '!'`. An empty
 /// prefix matches every value, which is why `MySQLFriendsData.GetFriends(string)`
@@ -358,6 +374,22 @@ mod tests {
         assert_eq!(parse_u32("-0 \0"), Some(0));
         assert_eq!(parse_u32("-0\0 "), None);
         assert_eq!(parse_u32("-0\x0B"), Some(0));
+    }
+
+    #[test]
+    fn convert_u8_takes_the_probed_edges_and_the_byte_range() {
+        assert_eq!(convert_u8("255"), Ok(255));
+        assert_eq!(convert_u8("0"), Ok(0));
+        assert_eq!(convert_u8(" 5 "), Ok(5));
+        assert_eq!(convert_u8("+5"), Ok(5));
+        assert_eq!(convert_u8("0005"), Ok(5));
+        assert_eq!(convert_u8("5\0"), Ok(5));
+        assert_eq!(convert_u8("\u{a0}5"), Err(ConvertError::Format));
+        assert_eq!(convert_u8("5\0 "), Err(ConvertError::Format));
+        assert_eq!(convert_u8(""), Err(ConvertError::Format));
+        assert_eq!(convert_u8("300"), Err(ConvertError::Overflow));
+        assert_eq!(convert_u8("-1"), Err(ConvertError::Overflow));
+        assert_eq!(convert_u8("3000000000"), Err(ConvertError::Overflow));
     }
 
     #[test]

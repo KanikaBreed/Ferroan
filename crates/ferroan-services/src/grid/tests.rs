@@ -413,6 +413,52 @@ async fn open_refuses_a_bad_boolean() {
 }
 
 #[tokio::test]
+async fn open_refuses_the_spellings_the_pins_get_boolean_throws_on() {
+    // Probed on nini-core 0.9.2.16 (.NET 10.0.114): GetBoolean throws
+    // ArgumentException for yes/on/1/the empty value, so the pin's service
+    // start fails on each; the branch refuses the open the same way instead
+    // of reading them as true (yes/on) or swallowing them to a default
+    // (the section keys, which previously never failed at all).
+    for value in ["yes", "on", "1", ""] {
+        let mut config = null_open_config();
+        config.set("GridService", "DeleteOnUnregister", value);
+        assert!(
+            open_error(&config).await.contains("not a boolean"),
+            "DeleteOnUnregister={value:?} refused"
+        );
+        let mut config = null_open_config();
+        config.set("GridService", "AllowllHTTPRequestIn", value);
+        assert!(
+            open_error(&config).await.contains("not a boolean"),
+            "AllowllHTTPRequestIn={value:?} refused"
+        );
+        let mut config = null_open_config();
+        config.set("Network", "https_main", value);
+        assert!(
+            open_error(&config).await.contains("not a boolean"),
+            "https_main={value:?} refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn open_accepts_the_pins_get_boolean_spellings() {
+    // The probed acceptance set, positively: case-insensitive true/false
+    // with ASCII-whitespace edges opens; a padded ` true ` is the value
+    // Nini's own load stores trimmed, so it opens too.
+    for value in ["true", "TRUE", "True", " true ", "false", " FALSE "] {
+        let mut config = null_open_config();
+        config.set("GridService", "DeleteOnUnregister", value);
+        config.set("GridService", "AllowDuplicateNames", value);
+        config.set("GridService", "AllowllHTTPRequestIn", value);
+        assert!(
+            GridHttp::open(&config).await.is_ok(),
+            "the boolean {value:?} was accepted by the pin's rules but refused here"
+        );
+    }
+}
+
+#[tokio::test]
 async fn open_refuses_https_main() {
     let mut config = null_open_config();
     config.set("Network", "https_main", "true");

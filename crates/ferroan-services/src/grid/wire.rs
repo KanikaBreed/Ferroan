@@ -66,6 +66,7 @@ use ferroan_http::{Field, FieldMap, build_xml_response};
 use uuid::Uuid;
 
 use crate::agentprefs::model::parse_uuid;
+use crate::dotnet::{ConvertError, convert_i32, convert_u8, parse_i32, parse_u32};
 use crate::regions::RegionData;
 
 /// `Constants.RegionSize`, the size both else-branches assign.
@@ -495,12 +496,13 @@ fn null_reference(field: &'static str) -> GridRegionError {
 /// `Convert.ToInt32(string)`, measured on .NET 10: a null cell is zero, and
 /// the text parses as whitespace, a sign and digits only — no thousands
 /// separator, no decimal point, no hex — with `FormatException` on anything
-/// else and `OverflowException` past the range.
+/// else and `OverflowException` past the range. The edges are `dotnet.rs`'s
+/// probed ones, not Rust's: `str::trim` strips the Unicode whitespace the
+/// parsers refuse (a leading U+00A0 is a `FormatException` there and reads
+/// 256 nowhere) and keeps the trailing NUL they accept (`"5\0"` parses), so
+/// the conversion runs through the helper instead of `trim().parse()`.
 fn convert_to_i32(cell: &str, field: &'static str) -> Result<i32, GridRegionError> {
-    match cell.trim().parse::<i32>() {
-        Ok(value) => Ok(value),
-        Err(error) => Err(number_error(&error.to_string(), field)),
-    }
+    convert_i32(cell).map_err(|error| convert_error(error, field))
 }
 
 /// The same conversion for a cell that may be null: `Convert.ToInt32((string)
@@ -512,34 +514,33 @@ fn convert_cell_to_i32(cell: Option<&str>, field: &'static str) -> Result<i32, G
     }
 }
 
-fn number_error(message: &str, field: &'static str) -> GridRegionError {
-    GridRegionError {
-        kind: if message.contains("overflow") || message.contains("too large") {
-            "OverflowException"
-        } else {
-            "FormatException"
-        },
-        field,
-    }
+fn convert_error(error: ConvertError, field: &'static str) -> GridRegionError {
+    let kind = match error {
+        ConvertError::Format => "FormatException",
+        ConvertError::Overflow => "OverflowException",
+    };
+    GridRegionError { kind, field }
 }
 
-/// `Int32.TryParse`: the same acceptance, and a refusal is zero.
+/// `Int32.TryParse`: the same acceptance, and a refusal is zero. The edges
+/// are `dotnet.rs`'s probed ones: a cell carrying whitespace the parser
+/// refuses reads as zero here exactly as it does on the pin, and `"5\0"`
+/// reads as 5 because the pin's parser accepts the trailing NUL.
 pub fn try_parse_i32(text: &str) -> i32 {
-    text.trim().parse::<i32>().unwrap_or(0)
+    parse_i32(text).unwrap_or(0)
 }
 
 /// `UInt32.TryParse` for `serverHttpPort`: a refusal is zero, and `-1` and a
-/// value past the range refuse.
+/// value past the range refuse — `-0` answers, as the pin's does, zero.
 fn try_parse_u32(text: &str) -> u32 {
-    text.trim().parse::<u32>().unwrap_or(0)
+    parse_u32(text).unwrap_or(0)
 }
 
-/// `Convert.ToByte(string)`: null is zero, and the value must fit `u8`.
+/// `Convert.ToByte(string)`: null is zero, and the value must fit `u8`. The
+/// edges are `dotnet.rs`'s probed ones; out of range is .NET's
+/// `OverflowException` (`"-1"` and `"300"` both throw it, `"255"` converts).
 fn convert_to_byte(cell: &str, field: &'static str) -> Result<u8, GridRegionError> {
-    match cell.trim().parse::<u8>() {
-        Ok(value) => Ok(value),
-        Err(error) => Err(number_error(&error.to_string(), field)),
-    }
+    convert_u8(cell).map_err(|error| convert_error(error, field))
 }
 
 /// The same conversion for a possibly null cell.
@@ -677,6 +678,67 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), value.map(str::to_owned)))
             .collect()
+    }
+
+    #[test]
+    fn the_numeric_reads_carry_the_pins_parser_edges() {
+        // Probed on .NET 10 (dotnet.rs's table, re-probed this round beside
+        // the Nini probe): Unicode whitespace is refused, a trailing NUL
+        // after digits is accepted, and no separator parses - Rust's
+        // trim().parse() diverged on both edges.
+        assert_eq!(convert_to_i32("256", "locX"), Ok(256));
+        assert_eq!(convert_to_i32(" 256 ", "locX"), Ok(256));
+        assert_eq!(
+            convert_to_i32("\u{a0}256", "locX"),
+            Err(GridRegionError {
+                kind: "FormatException",
+                field: "locX"
+            })
+        );
+        assert_eq!(
+            convert_to_i32("256\u{a0}", "locX"),
+            Err(GridRegionError {
+                kind: "FormatException",
+                field: "locX"
+            })
+        );
+        assert_eq!(
+            convert_to_i32("2147483648", "locX"),
+            Err(GridRegionError {
+                kind: "OverflowException",
+                field: "locX"
+            })
+        );
+        assert_eq!(convert_cell_to_i32(None, "locX"), Ok(0));
+        assert_eq!(try_parse_i32("5\0"), 5);
+        assert_eq!(try_parse_i32("5\0 "), 0);
+        assert_eq!(try_parse_i32("\u{a0}5"), 0);
+        assert_eq!(try_parse_i32("1,024"), 0);
+        assert_eq!(try_parse_u32("-0"), 0);
+        assert_eq!(try_parse_u32("-1"), 0);
+        assert_eq!(try_parse_u32("7\u{2000}"), 0);
+        assert_eq!(convert_to_byte("255", "access"), Ok(255));
+        assert_eq!(
+            convert_to_byte("300", "access"),
+            Err(GridRegionError {
+                kind: "OverflowException",
+                field: "access"
+            })
+        );
+        assert_eq!(
+            convert_to_byte("-1", "access"),
+            Err(GridRegionError {
+                kind: "OverflowException",
+                field: "access"
+            })
+        );
+        assert_eq!(
+            convert_to_byte("\u{a0}5", "access"),
+            Err(GridRegionError {
+                kind: "FormatException",
+                field: "access"
+            })
+        );
     }
 
     #[test]
