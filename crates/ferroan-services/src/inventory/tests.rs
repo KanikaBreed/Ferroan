@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+use super::BOUNDS_SERIAL;
 use super::model::{Folder, Item};
 use super::store::{
     GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS, StoreError,
@@ -859,16 +860,14 @@ fn limit_hits(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The diagnostics counters are process-global and libtest runs `#[tokio::test]`
-/// bodies in parallel, so the three bound tests below share this mutex: a refusal
-/// from one test landing between the other's `before` snapshot and its re-read
-/// would pass the `> before` assertion even when that test's own call never
-/// reported through the limit id. Each bound test holds the guard for its whole
-/// body, so every counter delta below is a delta of that test's own calls. No
-/// other test in this crate moves an `inventory.` counter: the fixture holds no
-/// rows, and only these tests seed rows or field lists past the bounds.
-static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+// The bound tests below take this module's `BOUNDS_SERIAL`, whose doc is in
+// `mod.rs`: the counters are process-global, libtest runs the bodies in
+// parallel, and the PostgreSQL bound test below and the MySQL one in
+// `mysql_tests.rs` report through the same two ids, so a mutex per module
+// would let one test's refusal satisfy another's `> before` assertion. No
+// other test in this crate moves an `inventory.` counter: the SQLite
+// fixture holds no rows, and only the bound tests seed rows or field
+// lists past the bounds.
 
 /// The three tests that read a PostgreSQL database share this mutex: the
 /// cross-read and the two store tests below it, each of which wipes both
@@ -891,7 +890,7 @@ static PG_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
 /// The test below pins the uuid cells to the same bound.
 #[tokio::test]
 async fn inventory_store_bounds_a_field_list_a_row_count_and_a_row() {
-    // Serialised against the other bound test; see BOUNDS_SERIAL.
+    // Serialised against the other bound tests; see BOUNDS_SERIAL in mod.rs.
     let _bounds = BOUNDS_SERIAL.lock().await;
     let fixture = Fixture::new();
     let store = fixture.store().await;
@@ -1004,7 +1003,7 @@ async fn inventory_store_bounds_a_field_list_a_row_count_and_a_row() {
 /// the running total to the uuid cells specifically.
 #[tokio::test]
 async fn inventory_store_bounds_the_uuid_cells_of_both_tables() {
-    // Serialised against the other bound test; see BOUNDS_SERIAL.
+    // Serialised against the other bound tests; see BOUNDS_SERIAL in mod.rs.
     let _bounds = BOUNDS_SERIAL.lock().await;
     let fixture = Fixture::new();
     let store = fixture.store().await;
