@@ -20,11 +20,15 @@
 //         the group position and rotates by the conjugate of the root
 //         rotation. The physics-flags case proves the branch guard is the
 //         conjunction: a physical root with no actor still computes. The five
-//         seeded-random rotations are the first five draws of the 5000-trial
-//         cross-check (seed 20261209, components uniform in [-2, 2], the
-//         position in [-100, 100]) that the design-time probe ran against the
-//         pin's DLL operator, so the committed fixture carries that evidence
-//         instead of a scratch one.
+//         random-root rotations are explicit input literals: the draws a
+//         seeded Random(20261209) made when the fixture was first recorded
+//         (components uniform in [-2, 2], the position in [-100, 100]),
+//         written out because the .NET Random sequence is not guaranteed
+//         stable across releases and the fixture must regenerate identically
+//         on any SDK. The 5000-rotation comparison of the pin's DLL operator
+//         against the matrix-form transcription obb.rs ports re-runs from the
+//         repository: RotationCrossCheck.cs, cargo xtask regionstore
+//         rotation-crosscheck.
 //
 // Float fields are little-endian IEEE-754 hex, eight characters, lowercase,
 // the convention of fixtures/prim-scale/pin8-scales.txt. The XML text is
@@ -178,26 +182,29 @@ static class InertiaProbe
             // actor still computes.
             GetCase("physics-flag-no-actor", new Vector3(4f, 5f, 6f), Quaternion.Identity, Physics, Array.Empty<(Vector3, uint)>()),
         };
-        // The seeded random rotations: the first five draws of the 5000-trial
-        // cross-check the design-time probe ran against the pin's operator
-        // (seed 20261209; components uniform in [-2, 2], the position in
-        // [-100, 100]). The part's setter normalizes the quaternion as it
-        // stores it, exactly as the design-time probe's Normalize did.
-        Random rng = new(20261209);
-        for (int i = 0; i < 5; i++)
+        // The random-root rotations: explicit literals, the five triples a
+        // seeded Random(20261209) drew when the fixture was first recorded
+        // (rotation components uniform in [-2, 2], positions in [-100, 100],
+        // that draw order), written out so the committed fixture regenerates
+        // byte for byte on any SDK: the .NET Random sequence is not guaranteed
+        // stable across releases. The part's setter normalizes the quaternion
+        // as it stores it.
+        (float A, float B, float C, float E, float PX, float PY, float PZ)[] randomRoots =
         {
-            float a = (float)(rng.NextDouble() * 4.0 - 2.0);
-            float b = (float)(rng.NextDouble() * 4.0 - 2.0);
-            float c = (float)(rng.NextDouble() * 4.0 - 2.0);
-            float e = (float)(rng.NextDouble() * 4.0 - 2.0);
-            float px = (float)(rng.NextDouble() * 200.0 - 100.0);
-            float py = (float)(rng.NextDouble() * 200.0 - 100.0);
-            float pz = (float)(rng.NextDouble() * 200.0 - 100.0);
+            (-1.1843202f, 1.0112345f, 0.12631598f, -0.46269843f, -72.011894f, 32.944412f, -40.05675f),
+            (1.9186046f, 1.6057179f, -0.67194724f, -0.019164382f, -97.91623f, -57.329144f, -57.334698f),
+            (-1.0092689f, -0.25985512f, 1.3503243f, 1.7626101f, -13.462825f, -27.442234f, 12.353582f),
+            (1.8100187f, 1.3150673f, 1.6277741f, 1.7754074f, 85.30951f, 11.244203f, -88.57969f),
+            (1.1491928f, -1.7256049f, 0.27424958f, -1.4871075f, -94.96939f, -73.766716f, 42.63906f),
+        };
+        for (int i = 0; i < randomRoots.Length; i++)
+        {
+            (float A, float B, float C, float E, float PX, float PY, float PZ) root = randomRoots[i];
             cases.Add(
                 GetCase(
                     $"random-root-{i + 1}",
-                    new Vector3(px, py, pz),
-                    new Quaternion(a, b, c, e),
+                    new Vector3(root.PX, root.PY, root.PZ),
+                    new Quaternion(root.A, root.B, root.C, root.E),
                     0,
                     Array.Empty<(Vector3, uint)>()));
         }

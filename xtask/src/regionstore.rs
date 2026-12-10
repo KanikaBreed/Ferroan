@@ -274,6 +274,32 @@ pub fn inertia(writing: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Re-run the 5000-rotation cross-check of Q573: the pin's OpenMetaverse
+/// package `Vector3 * Quaternion` operator against the matrix-form
+/// transcription `crates/ferroan-scene/src/obb.rs`'s `rotate_vec` ports
+/// (RotationCrossCheck.cs). The inputs are splitmix64 draws, so every SDK
+/// sees the same 5000 rotations. A mismatch fails the command.
+pub fn rotation_crosscheck() -> ExitCode {
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&crate::repo_root()) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match oracle_stdout(&dll, &["rotation-crosscheck", &pinned]) {
+        Some(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::FAILURE,
+    }
+}
+
 /// Record `RegionLoaded`'s parse of a few stored documents. The cell is not rewritten.
 pub fn environment_apply() -> ExitCode {
     let root = crate::repo_root();
