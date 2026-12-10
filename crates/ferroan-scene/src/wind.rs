@@ -1574,6 +1574,141 @@ mod tests {
         );
     }
 
+    /// A plugin that answers the same vector at every position, including one
+    /// that is not finite, and counts the `WindSet` calls it takes. The trait's
+    /// default floors the position and refuses a non-finite one, and the
+    /// shipped [`SimpleRandomWind`] refuses through that default, so with
+    /// either the module's own guard is the only refusal and a test cannot tell
+    /// the two apart. This stands in for the interpolating plugin the default's
+    /// doc names, and so makes the two guards the module owns observable: the
+    /// `float.IsFinite` test at `WindSpeedAt` (`WindModule.cs` 569-570) and the
+    /// null-conditional at `WindSet` (595-598).
+    struct ConstantWind {
+        sets: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl WindModelPlugin for ConstantWind {
+        fn name(&self) -> &str {
+            "ConstantWind"
+        }
+        fn version(&self) -> &str {
+            "1.0.0.0"
+        }
+        fn description(&self) -> &str {
+            "test"
+        }
+        fn wind_config(&mut self, _config: &Config) -> Result<(), ConfigThrow> {
+            Ok(())
+        }
+        fn wind_update(&mut self, _frame: u32) -> bool {
+            false
+        }
+        fn wind_speed(&self, _x: f32, _y: f32, _z: f32) -> [f32; 3] {
+            [1.0, 2.0, 3.0]
+        }
+        fn wind_speed_at(&self, _position: [f32; 3]) -> [f32; 3] {
+            [1.0, 2.0, 3.0]
+        }
+        fn wind_set(&mut self, _wind_type: i32, _loc: [f32; 3], _speed: [f32; 3]) {
+            self.sets.fetch_add(1, Ordering::Relaxed);
+        }
+        fn wind_ll_client_array(&self) -> [[f32; 2]; 256] {
+            [[0.0; 2]; 256]
+        }
+        fn wind_params(&self) -> Vec<(&'static str, &'static str)> {
+            Vec::new()
+        }
+        fn wind_param_set(&mut self, _param: &str, _value: f32) {}
+        fn wind_param_get(&self, _param: &str) -> Result<f32, String> {
+            Err("Unknown ConstantWind parameter".to_string())
+        }
+    }
+
+    /// A sphere at the origin, radius 10, no falloff start and a velocity of 2
+    /// in x: the weight is 1 at the centre and the pin's smoothstep out to the
+    /// radius, so the numbers below are the rule and not a reading of it.
+    fn volume_spec() -> WindVolumeSpec {
+        WindVolumeSpec {
+            shape: WindVolumeShape::Sphere,
+            center: [0.0, 0.0, 0.0],
+            radius: 10.0,
+            falloff_start: 0.0,
+            height: 0.0,
+            lifetime_seconds: 60.0,
+            velocity: [2.0, 0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn wind_speed_at_samples_the_volumes_at_the_true_position() {
+        // At [3.7, 4.2, 0] the distance from the centre is sqrt(31.33) =
+        // 5.5973206, t = 0.5597321 and the weight is 1 - t*t*(3 - 2*t) =
+        // 0.4108281, so a velocity of 2 in x contributes 0.8216562. The
+        // floored point [3, 4] is 5 m out, whose weight is exactly one half and
+        // would contribute 1.0, so a module that stepped the position before
+        // sampling the volumes reads 0.1783438 too much here.
+        let sets = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mut module = module_with(
+            Box::new(ConstantWind {
+                sets: Arc::clone(&sets),
+            }),
+            "[Wind]\n[Weather]\nenabled = true\n",
+        );
+        let handle = module
+            .wind_volumes()
+            .create(Uuid::from_u128(7), Uuid::nil(), &volume_spec());
+        assert_eq!(handle, 1);
+        // At the centre the weight is 1, so the read is the plugin's vector
+        // plus the whole velocity, exactly.
+        assert_eq!(module.wind_speed_at([0.0, 0.0, 0.0]), [3.0, 2.0, 3.0]);
+        let at = module.wind_speed_at([3.7, 4.2, 0.0]);
+        assert!((at[0] - 1.0 - 0.8216562).abs() < 1e-5, "{at:?}");
+        assert_eq!(at[1], 2.0);
+        assert_eq!(at[2], 3.0);
+        // The refusal is the module's and not the plugin's: this plugin answers
+        // a non-finite position with the same vector, so only the guard at
+        // `wind_speed_at` makes these zeros.
+        for position in [
+            [f32::NAN, 0.0, 0.0],
+            [0.0, f32::INFINITY, 0.0],
+            [3.7, f32::NEG_INFINITY, 0.0],
+        ] {
+            assert_eq!(module.wind_speed_at(position), [0.0; 3], "{position:?}");
+        }
+        // With the volume gone the same read is the plugin's alone, which is
+        // what makes the number above the volume's contribution and not a
+        // matrix this module changed.
+        module.wind_volumes().remove(handle, Uuid::nil());
+        assert_eq!(module.wind_speed_at([3.7, 4.2, 0.0]), [1.0, 2.0, 3.0]);
+        // `WindSet` reaches the active plugin, and the pin's null-conditional
+        // makes it a no-op with none.
+        module.wind_set(0, [0.0, 0.0, 0.0], [9.0, 0.0, 0.0]);
+        assert_eq!(sets.load(Ordering::Relaxed), 1);
+        module.active_plugin = None;
+        module.wind_set(0, [0.0, 0.0, 0.0], [9.0, 0.0, 0.0]);
+        assert_eq!(sets.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_shipped_plugin_reads_the_volumes_at_the_true_position_too() {
+        // The same falloff read through the plugin the pin ships: the two
+        // reads differ by the volume's wind alone, because the model's matrix
+        // does not move between them.
+        let mut module = WindModule::new(&config("[Wind]\n[Weather]\nenabled = true\n"), "R", None);
+        let handle = module
+            .wind_volumes()
+            .create(Uuid::from_u128(7), Uuid::nil(), &volume_spec());
+        let with = module.wind_speed_at([3.7, 4.2, 0.0]);
+        module.wind_volumes().remove(handle, Uuid::nil());
+        let without = module.wind_speed_at([3.7, 4.2, 0.0]);
+        assert!(
+            (with[0] - without[0] - 0.8216562).abs() < 1e-5,
+            "{with:?} {without:?}"
+        );
+        assert_eq!(with[1], without[1]);
+        assert_eq!(with[2], without[2]);
+    }
+
     #[test]
     fn a_removed_object_ends_its_volumes() {
         let module = WindModule::new(&config("[Wind]\n[Weather]\nenabled = true\n"), "R", None);
