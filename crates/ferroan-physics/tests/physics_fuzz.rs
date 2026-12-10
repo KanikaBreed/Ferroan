@@ -195,6 +195,63 @@ fn worker(max_bodies: u32) -> Physics {
 const ADMISSIBLE_POSITION: [f32; 3] = [128.0, 128.0, 30.0];
 const ADMISSIBLE_HALF: [f32; 3] = [0.5, 0.5, 0.5];
 
+/// The captured capacity recording, case `capacity`: the C# oracle's two-body
+/// table, written by `tools/jolt-config-oracle/SettingsOracle.cs` and read by
+/// the crate's own capacity test against `physics.scene-bodies`. The scene's
+/// seat count in [`an_oversize_create_is_refused_and_reported`] is derived
+/// from this capture rather than from the code under test, so a change to the
+/// reservation fails here instead of moving the expectation with it.
+const CAPACITY_RECORDING: &str = include_str!("../../../fixtures/jolt-record/scene-settings.txt");
+
+/// One `key value…` field of a recorded case, the same lookup the crate's own
+/// fixture readers use. An absent key yields the empty string, and every
+/// caller below parses what it gets or fails.
+fn recorded_word<'a>(text: &'a str, key: &str) -> &'a str {
+    text.lines()
+        .find_map(|line| {
+            line.split_once(' ')
+                .filter(|(name, _)| *name == key)
+                .map(|(_, value)| value)
+        })
+        .unwrap_or_default()
+}
+
+/// The seat offset the capture demonstrates, as `stored - max_bodies`.
+///
+/// The recorded case holds a two-body table in which the terrain takes one
+/// slot and exactly one of three attempted boxes is stored, so the offset is
+/// minus one. The three counts are checked against each other here rather
+/// than trusted: `live` counts the terrain slot and the stored boxes,
+/// `failures` counts the creates the table refused, and the two together must
+/// account for the three the oracle attempted. A recording that stopped
+/// demonstrating the rule fails this function instead of feeding an offset to
+/// the assertion below.
+fn recorded_seat_offset() -> i64 {
+    let case = CAPACITY_RECORDING
+        .split("case capacity\n")
+        .nth(1)
+        .expect("the capacity recording holds a capacity case");
+    let max_bodies: i64 = recorded_word(case, "max_bodies")
+        .parse()
+        .expect("the recorded max_bodies is a number");
+    // `boxes live N failures M missing false`
+    let words: Vec<&str> = recorded_word(case, "boxes").split_whitespace().collect();
+    let live: i64 = words[1]
+        .parse()
+        .expect("the recorded live count is a number");
+    let refused: i64 = words[3]
+        .parse()
+        .expect("the recorded failure count is a number");
+    let stored = live - 1;
+    assert_eq!(
+        3,
+        stored + refused,
+        "the capture's three attempted boxes are unaccounted for: {live} live \
+         and {refused} refused"
+    );
+    stored - max_bodies
+}
+
 /// The placed path: `create_placed` stores on the step owner, whose world
 /// opens on the first insert and hands the box to `FlagWorld::add_box`.
 #[test]
@@ -466,16 +523,26 @@ fn an_oversize_create_is_refused_and_reported() {
             }
         }
     }
-    // Measured, not assumed: the scene seats exactly `MaxBodies - 1` boxes,
-    // because `box_slots` reserves the terrain slot whether or not
-    // `SetTerrain` has run (`physics.scene-bodies`). A range would let the
-    // capacity be wrong in either direction and still pass, which is the one
-    // expectation in this test the owner half does not already pin.
+    // The seat count is neither Ferroan's to invent nor read off the code
+    // under test: the capture gives the offset the scene's table applies to
+    // its configured `MaxBodies`, and the scene keeps that slot whether or
+    // not `SetTerrain` has run (`docs/LIMITS.md`, `physics.scene-bodies`,
+    // which cites `JoltPhysicsBackend.cs` 2131-2138 for the invalid-id
+    // refusal and `JoltConfig.cs` 424 for `MaxBodies`). This test drives the
+    // unset case. A range would let the capacity be wrong in either direction
+    // and still pass, which is the one expectation in this test the owner
+    // half does not already pin.
+    let offset = recorded_seat_offset();
+    let expected = i64::from(OVERSIZE_TABLE) + offset;
+    assert!(
+        expected > 0,
+        "the capture's seat offset {offset} leaves no room in a {}-body table",
+        OVERSIZE_TABLE
+    );
     assert_eq!(
-        (OVERSIZE_TABLE - 1) as usize,
-        placed,
-        "the scene seated {placed} boxes in a {}-body table, so the terrain \
-         slot rule is not what happens",
+        expected as usize, placed,
+        "the scene seated {placed} boxes in a {}-body table, while the \
+         capture at its own recorded table size gives an offset of {offset}",
         OVERSIZE_TABLE
     );
     let counts = scene.scene_counts().expect("the scene counts");
