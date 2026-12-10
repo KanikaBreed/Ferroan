@@ -2095,12 +2095,12 @@ fn seed_heavy_body(agent: Uuid, region: Uuid, session: Uuid) -> Vec<u8> {
 /// It does not prove the read is linear, and its name does not claim to: a whole
 /// request inside the ten-second `OP_TIMEOUT` passes with the scan that this
 /// item removed, which took 2.44 s on the same body. The linearity guard is
-/// `the_seed_duplicate_test_runs_once_per_entry` in `src/simulation.rs`, which
-/// counts the duplicate tests the read makes and holds that count to the number
-/// of entries read, so it carries no clock; behind it
-/// `the_seed_read_is_one_pass_over_the_array` times the read alone and holds it
-/// to a ratio of two sizes of the same array rather than to an absolute time, as
-/// a backstop for a scan written inside the seam the count is taken at.
+/// `the_seed_read_is_one_pass_over_the_array` in `src/simulation.rs`, which times
+/// the read alone and holds it to a ratio of two sizes of the same array rather
+/// than to an absolute time. A count of the duplicate tests the read makes used
+/// to sit in front of it and was called the guard; it measured the shape of the
+/// code rather than its work, and `docs/found/Q585.md` carries the two mutation
+/// runs that showed it.
 #[tokio::test]
 async fn the_create_body_at_the_post_ceiling_is_answered() {
     let agent = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001);

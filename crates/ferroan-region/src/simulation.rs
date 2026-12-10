@@ -2698,75 +2698,6 @@ impl AgentFields {
     }
 }
 
-/// The duplicate test both readers of `children_seeds` make against the handles
-/// stored so far, and the claim the second one makes with it.
-///
-/// The pin makes the test as one dictionary operation in each of its two
-/// readers: `ChildrenCapSeeds.ContainsKey(handle)` in
-/// `AgentCircuitData.UnpackAgentCircuitData` (`AgentCircuitData.cs` 291 at
-/// Pin10) and `ChildrenCapSeeds.TryAdd(handle, …)` in `AgentPosition.Unpack`
-/// (`ChildAgentDataUpdate.cs` 210 and 212 at Pin10), both against a
-/// `Dictionary<ulong, string>` declared at `AgentCircuitData.cs` 67 and
-/// `ChildAgentDataUpdate.cs` 98. An entry therefore costs one hash lookup and
-/// the whole read is one pass over the array.
-///
-/// Both readers reach their duplicate test through one of these two functions
-/// and nowhere else, which is what makes that provable without a clock. The
-/// scan this shape replaced tested a new handle by walking every stored one,
-/// quadratic in an outside count, and a scan written anywhere but inside these
-/// two functions is not counted by [`count_seed_duplicate_test`], so the count
-/// falls below the number of entries read and
-/// `the_seed_duplicate_test_runs_once_per_entry` goes red. What the seam does
-/// not catch is a scan written *inside* one of them: that is still one call per
-/// entry, the key set holds no list to walk, and
-/// `the_seed_read_is_one_pass_over_the_array` is the backstop for that shape.
-#[inline]
-fn seed_handle_stored(seen: &HashSet<u64>, handle: u64) -> bool {
-    count_seed_duplicate_test();
-    seen.contains(&handle)
-}
-
-/// [`seed_handle_stored`] for the reader that claims the handle as it tests it.
-/// `AgentPosition.Unpack` calls `TryAdd` on both of its branches
-/// (`ChildAgentDataUpdate.cs` 209–212 at Pin10), so the key enters before the
-/// seed is read. Returns whether the handle was new.
-#[inline]
-fn seed_handle_claim(seen: &mut HashSet<u64>, handle: u64) -> bool {
-    count_seed_duplicate_test();
-    seen.insert(handle)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    /// How many duplicate tests the seed readers have performed on this thread
-    /// since the last reset. Thread-local and not process-wide because cargo
-    /// runs one binary's tests in parallel, and a shared counter would mix the
-    /// readers' counts and make the assertion below read another test's work.
-    static SEED_DUPLICATE_TESTS: std::cell::Cell<usize> = const {
-        std::cell::Cell::new(0)
-    };
-}
-
-/// Counts one duplicate test in a test build, and is nothing at all in a build
-/// that is not one.
-#[inline]
-fn count_seed_duplicate_test() {
-    #[cfg(test)]
-    SEED_DUPLICATE_TESTS.with(|count| count.set(count.get() + 1));
-}
-
-/// Forgets the duplicate tests counted so far on this thread.
-#[cfg(test)]
-fn reset_seed_duplicate_tests() {
-    SEED_DUPLICATE_TESTS.with(|count| count.set(0));
-}
-
-/// How many duplicate tests this thread has counted since the last reset.
-#[cfg(test)]
-fn seed_duplicate_tests() -> usize {
-    SEED_DUPLICATE_TESTS.with(|count| count.get())
-}
-
 /// `AgentCircuitData.UnpackAgentCircuitData` of `children_seeds`. A missing or
 /// non-array value is empty. An entry that is not a map is skipped. A handle
 /// that does not parse is skipped. The first handle wins. A missing handle is
@@ -2776,16 +2707,21 @@ fn seed_duplicate_tests() -> usize {
 /// difference is recorded in `docs/found/Q585.md` and left to the row that owns
 /// the circuit unpack, and `agent_position_seeds` below does not have it.
 ///
-/// The pin reads this array into a `Dictionary<ulong, string>` and tests each
-/// handle with `ContainsKey` (`AgentCircuitData.UnpackAgentCircuitData`,
-/// `AgentCircuitData.cs` 275–303 at Pin10), so its duplicate test is one hash
-/// lookup and the whole read is linear in the
-/// array. `seen` is that dictionary's key set and the test reaches it through
-/// [`seed_handle_stored`], the seam the count below is taken at: a handle enters
-/// it only when the entry is stored, because the pin adds the key inside the
-/// `TryGetValue("seed")` branch, so an entry with no seed leaves the handle
-/// free for a later entry that carries one. The order the list keeps is the
-/// order the array arrived in.
+/// The pin reads this array into a `Dictionary<ulong, string>` declared at
+/// `AgentCircuitData.cs` 67 and tests each handle with `ContainsKey` at line
+/// 291, inside the loop of `AgentCircuitData.UnpackAgentCircuitData`
+/// (`AgentCircuitData.cs` 275–303 at Pin10), so its duplicate test is one hash
+/// lookup and the whole read is linear in the array. `seen` is that
+/// dictionary's key set and the lookup is the one the pin makes, written inline
+/// rather than behind a helper: a helper this crate used to route it through
+/// carried a `#[cfg(test)]` counter, and the count of its calls measured the
+/// shape of this code rather than its work — it stayed at the number of entries
+/// for a scan written inside the helper and fell to zero for this same inline
+/// lookup. `docs/found/Q585.md` records both runs. A handle enters `seen` only
+/// when the entry is stored, because the pin adds the key inside the
+/// `TryGetValue("seed")` branch, so an entry with no seed leaves the handle free
+/// for a later entry that carries one. The order the list keeps is the order the
+/// array arrived in.
 fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
@@ -2808,7 +2744,7 @@ fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
             }
             None => 0,
         };
-        if seed_handle_stored(&seen, handle) {
+        if seen.contains(&handle) {
             continue;
         }
         let Some(seed) = pair.get("seed").and_then(Value::as_str) else {
@@ -2841,13 +2777,13 @@ fn osd_string(value: &Value) -> Option<String> {
 /// seed. An empty result does not clear known regions; the caller replaces
 /// only when this is nonempty.
 ///
-/// The pin reads this array into a `Dictionary<ulong, string>` and stores each
-/// handle with `TryAdd` (`ChildAgentDataUpdate.cs` 198–217 at Pin10), so the
-/// duplicate test is one hash lookup and the read is linear in the array.
-/// `seen` is that dictionary's key set and the test reaches it through
-/// [`seed_handle_claim`], the claiming half of the seam the count is taken at;
-/// every parsed handle enters it, because the pin adds the key on both the seed
-/// and the no-seed branch.
+/// The pin reads this array into a `Dictionary<ulong, string>` declared at
+/// `ChildAgentDataUpdate.cs` 98 and stores each handle with `TryAdd` at lines
+/// 210 and 212 (`ChildAgentDataUpdate.cs` 198–217 at Pin10), so the duplicate
+/// test is one hash lookup and the read is linear in the array. `seen` is that
+/// dictionary's key set and `insert` is the claim the pin makes, written inline
+/// for the reason `child_seeds` above gives; every parsed handle enters it,
+/// because the pin adds the key on both the seed and the no-seed branch.
 fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
@@ -2864,7 +2800,7 @@ fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
         let Ok(handle) = handle.trim().parse::<u64>() else {
             continue;
         };
-        if !seed_handle_claim(&mut seen, handle) {
+        if !seen.insert(handle) {
             continue;
         }
         let seed = match pair.get("seed") {
@@ -6462,20 +6398,24 @@ mod tests {
     /// The bound the read of that array must land on, and a backstop against a
     /// hang rather than a guard on linearity: an absolute time moves with the
     /// host, so the same number that a loaded machine could reach on the linear
-    /// read is one a faster machine could fall under on the scan. Neither time
-    /// assertion in the test below is the regression guard any more;
-    /// `the_seed_duplicate_test_runs_once_per_entry` counts the duplicate tests
-    /// and carries no clock.
+    /// read is one a faster machine could fall under on the scan. What carries
+    /// the regression is the ratio in `SEED_READ_RATIO` below, and this is the
+    /// second of the two assertions the test makes.
     const SEED_READ_BOUND: Duration = Duration::from_secs(2);
 
     /// A thirty-second of `SEED_ENTRIES`, read in the same process as the whole.
     const SEED_ENTRIES_SMALL: usize = SEED_ENTRIES / 32;
 
     /// The largest ratio of the whole read to a thirty-second of it that still
-    /// says "one pass over the array", and a backstop and not the guard. What is
-    /// left for it is the one shape the count cannot see: a scan written inside
-    /// [`seed_handle_stored`] or [`seed_handle_claim`], which would still be one
-    /// call per entry and would leave the count at the number of entries read.
+    /// says "one pass over the array", and the read's only complexity signal.
+    ///
+    /// A count of the duplicate tests used to sit beside it and was called the
+    /// guard. It counted the calls of a seam the two readers reached their
+    /// duplicate test through, so it measured the shape of the code and not its
+    /// work: it stayed at the number of entries for a scan written *inside* that
+    /// seam, and it fell to zero for the same lookup written inline, which is
+    /// correct code. `docs/found/Q585.md` carries both mutation runs, and the
+    /// seam, the counter and the assertion are gone with them.
     ///
     /// A linear read multiplies by thirty-two when the array multiplies by
     /// thirty-two; the scan this replaced multiplies by a thousand and
@@ -6484,32 +6424,32 @@ mod tests {
     /// array the small read does not, and the per-entry cost of the two need not
     /// be equal, so the ratio sits off the theoretical one on any host.
     ///
-    /// It is the geometric mean of the two *extremes* the logs hold instead,
-    /// which is the point that leaves each side the same margin. Recomputed from
-    /// the durations the test prints, across every log that holds a reading of
-    /// this array — both readers, all three profiles, the fixed code and the
-    /// scan put back — the widest fixed reading is 59.6 and the lowest scan
-    /// reading is 637.2, and the geometric mean of those two is 194. The bound
-    /// is then 3.26 times the widest fixed reading and 3.28 times the lowest
-    /// scan reading, where the 143 it replaces left them at 2.40 and 4.46.
+    /// It is the geometric mean of the two *extremes* the readings the round left
+    /// on disk hold instead, which is the point that leaves each side the same
+    /// margin. Recomputed from the durations the test prints, across every log
+    /// that holds a reading of this array — both readers, all three profiles, the
+    /// fixed code and the scan put back — the widest fixed reading is 60.02 and
+    /// the lowest scan reading is 637.15, the geometric mean of those two is
+    /// 195.55, and the bound stands one below it at 194. It is then 3.23 times
+    /// the widest fixed reading and 3.28 times the lowest scan reading, where the
+    /// 143 it replaces left them at 2.38 and 4.46.
     ///
-    /// Raising it is affordable because the ratio is no longer the guard: a scan
-    /// the wider bound let through would still be caught by the count, and the
-    /// count is what the mutation runs in `docs/found/Q585.md` turn red. What it
-    /// does not do is make the bound host-independent, and it cannot: it is
-    /// fitted to readings of this code on this host, and a host worse than any
-    /// the logs hold can still turn it red on correct code. The assertion prints
-    /// both readings and the bound, so such a red names itself.
+    /// What the bound does not do is make the assertion host-independent, and it
+    /// cannot: it is fitted to readings of this code on this host, and a host
+    /// worse than any the logs hold can still turn it red on correct code. The
+    /// assertion prints both readings and the bound, so such a red names itself.
+    /// The bound is not re-derived every time a run leaves a log behind, because
+    /// it would then be a function of how many runs a host happened to keep
+    /// rather than of the code it guards.
     ///
     /// The size ratio is thirty-two and not the eight this backstop used at
     /// first, because of the penalty the theory does not predict. At eight the
     /// fixed read measured 8 in debug and 12 to 14 on a loaded host, a penalty
     /// of up to 1.75, against a bound of 28 with twice the margin on each side.
     /// Widening the ratio widens that margin as its square root and the penalty
-    /// does not fall with it, which is the lever for a wider margin than 3.26:
+    /// does not fall with it, which is the lever for a wider margin than 3.23:
     /// it is not pulled here, because pulling it re-derives every figure this
-    /// comment and the record quote, and the count test now carries the
-    /// regression rather than the bound.
+    /// comment and the record quote.
     ///
     /// Both readings come from one process, so the bound does not move with the
     /// host's speed, which an absolute time cannot: the 500 ms an earlier
@@ -6544,68 +6484,16 @@ mod tests {
     /// lets one guard time them together.
     type SeedReader = fn(&Map<String, Value>) -> Vec<(u64, String)>;
 
-    /// The linearity guard, and the one that carries no clock.
+    /// The complexity guard on this read, and the only one it has.
     ///
-    /// Every entry of `seed_args` carries a handle that parses, so each one
-    /// reaches the duplicate test and each test is one call of
-    /// [`seed_handle_stored`] or [`seed_handle_claim`]. The count of those calls
-    /// is therefore exactly the number of entries read, on either reader and at
-    /// either size, and it is a number the code produces rather than a time the
-    /// host produces: it does not move with the load, the profile or the shape
-    /// of the machine.
-    ///
-    /// That is what makes it the guard. The scan this replaced tested a new
-    /// handle by walking every stored one and so never called the seam at all,
-    /// and a read put back on that scan drops the count to zero against an
-    /// expectation of 34,000 and fails here on every host. The timing test below
-    /// is a backstop and not the guard: its bound is a constant fitted to
-    /// readings of the code under test, and `docs/found/Q585.md` carries the
-    /// spread those readings have.
-    ///
-    /// What this does not catch is a scan written *inside* the seam, which would
-    /// still be one call per entry. The key set there is a `HashSet<u64>` and
-    /// holds no list to walk, so that shape needs the timing backstop, and the
-    /// seam's own doc comment says so.
-    #[test]
-    fn the_seed_duplicate_test_runs_once_per_entry() {
-        let args = seed_args(SEED_ENTRIES);
-        let small_args = seed_args(SEED_ENTRIES_SMALL);
-        let readers: [(&str, SeedReader); 2] = [
-            ("child_seeds", child_seeds),
-            ("agent_position_seeds", agent_position_seeds),
-        ];
-        for (name, read) in readers {
-            for (entries, map) in [(SEED_ENTRIES, &args), (SEED_ENTRIES_SMALL, &small_args)] {
-                reset_seed_duplicate_tests();
-                let seeds = read(map);
-                let tests = seed_duplicate_tests();
-                // The read answers with every entry it was given, so the count
-                // below is about the entries read and not about a shorter one.
-                assert_eq!(seeds.len(), entries, "{name}");
-                assert_eq!(
-                    tests, entries,
-                    "{name} made {tests} duplicate tests over {entries} entries. The pin does its \
-                     duplicate test in one dictionary operation, `ContainsKey` in \
-                     `AgentCircuitData.UnpackAgentCircuitData` and `TryAdd` in \
-                     `AgentPosition.Unpack`, and this read makes one call of the seam per entry, \
-                     so a count below the entries read means the duplicate test is somewhere \
-                     else — the scan of the stored handles is what this replaced, and it is \
-                     quadratic in an outside count."
-                );
-            }
-        }
-    }
-
-    /// A backstop against a read that is not one pass, and the second of the
-    /// two things that catch the scan this record replaced.
-    ///
-    /// It is not the regression guard. `the_seed_duplicate_test_runs_once_per_entry`
-    /// is, and it carries no clock; what is left for the ratio below is a scan
-    /// written inside the seam, which the count would still read as one call per
-    /// entry, and a hang, which `SEED_READ_BOUND` also covers. Both figures here
-    /// are fitted to readings of this code on the host that took them, so a host
-    /// worse than any the logs hold can turn this red on correct code, and the
-    /// message prints the readings and the bound so that red names itself.
+    /// It catches the scan this record replaced wherever that scan is written —
+    /// inline at the call site or inside a helper — because the scan is quadratic
+    /// in an outside count and this ratio is not. `SEED_READ_BOUND` is the
+    /// second assertion in the test, against a hang rather than against a ratio.
+    /// Both figures here are fitted to readings of this code on the host that
+    /// took them, so a host worse than any the logs hold can turn
+    /// this red on correct code, and the message prints the readings and the
+    /// bound so that red names itself.
     #[test]
     fn the_seed_read_is_one_pass_over_the_array() {
         let args = seed_args(SEED_ENTRIES);
@@ -6646,10 +6534,9 @@ mod tests {
                 ((SEED_ENTRIES - 1) as u64, String::new()),
                 "{name}"
             );
-            // A backstop, and not the guard: the count test is the guard. A
-            // one-pass read multiplies by thirty-two when the array multiplies by
-            // thirty-two; the scan this replaced multiplies by a thousand and
-            // twenty-four.
+            // The guard on the read's complexity. A one-pass read multiplies by
+            // thirty-two when the array multiplies by thirty-two; the scan this
+            // replaced multiplies by a thousand and twenty-four.
             let ratio = elapsed.as_micros() / small_elapsed.as_micros().max(1);
             assert!(
                 ratio <= SEED_READ_RATIO,
@@ -6657,12 +6544,13 @@ mod tests {
                  {small_elapsed:?} for {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past \
                  {SEED_READ_RATIO}"
             );
-            // The other backstop, against a hang and not against a ratio: more
+            // The second assertion, against a hang and not against a ratio: more
             // than thirty times the linear read this test measures in debug. The
             // ratio above is the one that catches the scan on a host fast enough
             // to fall under an absolute time, and on the host that took the
             // readings `docs/found/Q585.md` holds a scan measured 1.83369651 s
-            // and cleared this bound, which is why neither time is the guard.
+            // and cleared this bound, which is why the absolute time is not the
+            // guard.
             assert!(
                 elapsed < SEED_READ_BOUND,
                 "reading {SEED_ENTRIES} seed entries through {name} took {elapsed:?}, past the \
