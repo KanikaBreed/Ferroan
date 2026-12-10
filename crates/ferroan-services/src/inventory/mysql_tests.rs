@@ -72,18 +72,58 @@ const NULL_ITEM: &str = "aaaaaaaa-8888-4888-8888-000000000001";
 /// store writes.
 const NULL_INT_AGENT: &str = "66666666-9999-4999-8999-666666666666";
 const NULL_INT_ITEM: &str = "66666666-9999-4999-8999-666666666601";
+/// The agent the row bound's rows hang from, and the shape of those rows: the
+/// fixture schema's widest legal text, which is what carries the running total
+/// past 64 MiB under the 100,000-row cap. 50 batches of 900 rows are 45,000
+/// rows of 1,557 measured bytes — 64 characters of U+4E2D in the name, 128 in
+/// the description and 255 in `creatorID`, which are 192, 384 and 765 bytes,
+/// with the six uuid columns at 36 each — and 70,065,000 bytes in total, so
+/// the read refuses at the 43,102nd row. A measurement of characters rather
+/// than bytes would total 519 per row and answer every row.
+const BOUND_AGENT: &str = "55555555-4444-4444-8444-444444444444";
+const BOUND_BATCHES: i64 = 50;
+const BOUND_ROWS_PER_BATCH: i64 = 900;
+/// U+4E2D spelled the way the seed spells it: three bytes in UTF-8.
+/// `CHAR(20013 USING utf8mb4)` does not spell it here — it answers two
+/// characters — and a bare literal would depend on the client connection's
+/// charset, so the seed spells the bytes.
+const BOUND_FILLER: &str = "CONVERT(UNHEX('E4B8AD') USING utf8mb4)";
+
+/// The two tests that write rows on the MySQL server take this for their whole
+/// bodies. The cross-read compares both tables' counts around itself, so the
+/// bound test's 45,000 rows landing between those two reads would fail it for
+/// a reason that has nothing to do with what it tests; `tests.rs` serialises
+/// its two bound tests the same way, for the same reason.
+static MYSQL_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The refusals one limit id has reported, read from the diagnostics counters.
+/// `tests.rs` carries the same reader for the SQLite bound tests: the two are
+/// sibling `#[cfg(test)]` modules and the metrics line is the only readout
+/// `ferroan_diag` offers, so this mirrors it rather than reaching across.
+fn limit_hits(id: &str) -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find(|line| {
+            line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+        })
+        .and_then(|line| line.rsplit_once(' '))
+        .and_then(|(_, count)| count.parse().ok())
+        .unwrap_or(0)
+}
 /// The agents every row this run writes carries — a folder's `agentID` or an
 /// item's `avatarID` — the pin's rows included, which the oracle writes with
-/// `AGENT`, and the folder Rust replaces, which carries `OTHER`. The cleanup
+/// `AGENT`, the folder Rust replaces, which carries `OTHER`, and the bound
+/// test's 45,000 rows, which carry `BOUND_AGENT`. The cleanup
 /// deletes exactly these rows before and after the phases, so a run neither
 /// leaves its rows behind nor touches a row another writer owns.
-const OWNED_AGENTS: [&str; 6] = [
+const OWNED_AGENTS: [&str; 7] = [
     AGENT,
     OTHER,
     SPELLING_AGENT,
     PERM_AGENT,
     NULL_AGENT,
     NULL_INT_AGENT,
+    BOUND_AGENT,
 ];
 
 /// A character outside the BMP, two UTF-16 code units.
@@ -412,6 +452,9 @@ async fn inventory_mysql_plugins_cross_read() {
         return;
     };
 
+    // The bound test below seeds 45,000 rows on the same server, and this run
+    // compares both tables' counts around itself, so the two never run at once.
+    let _serial = MYSQL_SERIAL.lock().await;
     let raw = raw_pool().await;
     let (before_folders, before_items, before_owned_folders, before_owned_items) =
         counts(&raw).await;
@@ -1610,23 +1653,36 @@ fn scrub(text: &str) -> String {
 /// with the `:` that starts the password, the tail with the `@` that ends
 /// the authority. `None` when the text carries no such credential.
 ///
-/// The authority ends at the first `/`, `?` or `#` and the password at the
-/// last `@` inside it, the way RFC 3986 3.2.1 splits userinfo from host. A
-/// password may carry an `@` of its own, and cutting at the first one would
-/// leave the rest of it — and with it the host — in the message.
+/// The authority ends at the first `/`, `?` or `#` and the userinfo at the
+/// last `@` inside it, the way RFC 3986 3.2.1 splits userinfo from host, so a
+/// password carrying an `@` of its own is cut whole and cutting at the first
+/// one would leave the rest of it — and with it the host — in the message.
+/// Two spellings that rule leaves behind are credentials all the same: an
+/// empty user, where the `@` is there and the user is not, and a password
+/// carrying an unescaped `/`, which pushes the `@` out of the authority and
+/// into the path. For the second, the last `@` of the URL's own token ends the
+/// credential; the token is bounded by the first whitespace, so the scan
+/// cannot reach into the prose that follows it. A `host:port` authority
+/// carries no `@` in either place and stays as written.
 fn url_credential(text: &str) -> Option<(&str, &str)> {
     let scheme = text.find("://")?;
     let after = &text[scheme + 3..];
     let colon = after.find(':')?;
-    let user = &after[..colon];
-    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let token = after.find(char::is_whitespace).unwrap_or(after.len());
+    let end = after
+        .find(['/', '?', '#'])
+        .unwrap_or(after.len())
+        .min(token);
     let authority = &after[colon + 1..end];
-    let mark = authority.rfind('@')?;
-    let pass = &authority[..mark];
-    if user.is_empty() || pass.is_empty() {
+    let mark = match authority.rfind('@') {
+        Some(mark) => colon + 1 + mark,
+        None => colon + 1 + after[colon + 1..token].rfind('@')?,
+    };
+    let pass = &after[colon + 1..mark];
+    if pass.is_empty() {
         return None;
     }
-    Some((&text[..scheme + 3 + colon + 1], &after[colon + 1 + mark..]))
+    Some((&text[..scheme + 3 + colon + 1], &after[mark..]))
 }
 
 /// The scrubber keeps a credential out of every panic message the oracle's
@@ -1714,5 +1770,146 @@ fn scrub_redacts_every_credential_spelling() {
     assert!(
         json_scrubbed.contains("\"Pwd\":\"redacted\""),
         "the scrubber did not reach the field after the quoted one: {json_scrubbed}"
+    );
+
+    // Two spellings the authority's own separator rules leave behind, and both
+    // credentials: an empty user, where the `@` is there and the user is not,
+    // and a password carrying an unescaped `/`, which pushes the `@` out of the
+    // authority into the path. A `host:port` authority carries no credential in
+    // either place and stays as written, which is the line the fallback must
+    // not cross.
+    for line in [
+        "connector failed: mysql://:hunter2@127.0.0.1:13306/ferroan (tail)".to_string(),
+        "connector failed: mysql://ferroan:hunter2/nter2@127.0.0.1:13306/ferroan?pool=1 (tail)"
+            .to_string(),
+    ] {
+        let scrubbed = scrub(&line);
+        assert!(
+            !scrubbed.contains("hunter2") && !scrubbed.contains("nter2"),
+            "the scrubber left a credential: {scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("@127.0.0.1:13306"),
+            "the scrubber took the host with the credential: {scrubbed}"
+        );
+        assert_eq!(
+            scrub(&scrubbed),
+            scrubbed,
+            "a scrubbed line scrubs again without change"
+        );
+    }
+    let bare = "connector failed: mysql://127.0.0.1:13306/ferroan?pool=1 (tail)";
+    assert_eq!(
+        scrub(bare),
+        bare,
+        "a host:port authority carries no credential and stays as written"
+    );
+}
+
+/// The MySQL half of the row bound, which the fixture schema is the only
+/// reason the SQLite bound test cannot reach on this backend: every text cell
+/// is bounded by its declared type, so no single row carries `MAX_ROW_BYTES`
+/// and the per-row refusal is unreachable here. The running total across the
+/// rows of one read is the half MySQL can reach, and what it measures has to
+/// be bytes rather than characters: the seed's cells are three-byte
+/// characters, so a character measurement would total a third of the bytes and
+/// the read would answer every row.
+///
+/// The refusal reports through `inventory.row-bytes` and `inventory.rows` does
+/// not move — 45,000 rows are under the 100,000-row cap, so the cap is not
+/// what refused. `cargo xtask inventory cross mysql`'s harness runs this with
+/// `FERROAN_INVENTORY_MYSQL_CROSS=1`; it skips with a printed reason when that
+/// is unset, as CI's checks job leaves it.
+#[tokio::test]
+async fn inventory_mysql_row_bound_refuses_a_running_total_of_measured_bytes() {
+    if std::env::var("FERROAN_INVENTORY_MYSQL_CROSS")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
+        eprintln!("FERROAN_INVENTORY_MYSQL_CROSS is unset; the MySQL row bound was not run");
+        return;
+    }
+    if std::env::var("FERROAN_MYSQL_URL").is_err() {
+        eprintln!("FERROAN_MYSQL_URL is unset; the MySQL row bound was not run");
+        return;
+    }
+    // The cross-read compares both tables' counts around itself, so the two
+    // tests that write rows never run at once (see MYSQL_SERIAL).
+    let _serial = MYSQL_SERIAL.lock().await;
+    let raw = raw_pool().await;
+    cleanup(&raw).await;
+    let before = counts(&raw).await;
+
+    // The schema's widest legal text, in batches under the default recursive
+    // CTE depth. Every cell is a value the store's own decoder reads, so the
+    // refusal below is the bound's and not a decode failure.
+    for batch in 0..BOUND_BATCHES {
+        let offset = batch * BOUND_ROWS_PER_BATCH;
+        let seed = format!(
+            "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+             inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+             inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+             creationDate, groupID, groupOwned, flags, inventoryID, avatarID, parentFolderID, \
+             inventoryGroupPermissions, experienceID) \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n \
+              WHERE i < {BOUND_ROWS_PER_BATCH}) \
+             SELECT ?, 1, REPEAT({BOUND_FILLER}, 64), REPEAT({BOUND_FILLER}, 128), 0, 4, 0, \
+                    REPEAT({BOUND_FILLER}, 255), 0, 0, 0, 0, 0, ?, 0, 0, \
+                    CONCAT('ffffffff-ffff-4fff-8fff-', LPAD(? + i, 12, '0')), ?, ?, 0, ? \
+             FROM n"
+        );
+        sqlx::query(&seed)
+            .bind(ASSET)
+            .bind(ROOT)
+            .bind(offset)
+            .bind(BOUND_AGENT)
+            .bind(ROOT)
+            .bind(ZERO)
+            .execute(&raw)
+            .await
+            .expect("seed the bound rows");
+    }
+    let seeded =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventoryitems WHERE avatarID = ?")
+            .bind(BOUND_AGENT)
+            .fetch_one(&raw)
+            .await
+            .expect("count the seeded rows");
+    assert_eq!(
+        seeded,
+        BOUND_BATCHES * BOUND_ROWS_PER_BATCH,
+        "the seed did not write every row"
+    );
+
+    let store = open_store().await;
+    let bytes_before = limit_hits(ferroan_diag::INVENTORY_ROW_BYTES);
+    let rows_before = limit_hits(ferroan_diag::INVENTORY_ROWS);
+    let refused = store.get_items(&["avatarID"], &[BOUND_AGENT]).await;
+    // The message names the shape, never the rows: a refusal that did not
+    // happen would otherwise dump 45,000 decoded items into the log.
+    assert!(
+        matches!(refused, Err(StoreError::Limit)),
+        "a running total of measured bytes past 64 MiB was not refused: {}",
+        match &refused {
+            Err(error) => format!("{error:?}"),
+            Ok(items) => format!("Ok with {} items", items.len()),
+        }
+    );
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_ROW_BYTES) > bytes_before,
+        "the refusal did not report through inventory.row-bytes"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::INVENTORY_ROWS),
+        rows_before,
+        "the row cap reported instead of the byte bound"
+    );
+
+    cleanup(&raw).await;
+    assert_eq!(
+        counts(&raw).await,
+        before,
+        "the bound test left rows behind"
     );
 }
