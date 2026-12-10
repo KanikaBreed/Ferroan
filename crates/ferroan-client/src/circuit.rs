@@ -1259,7 +1259,7 @@ impl State {
                     // message and not the box: `**packet` is the `RegionInfo`
                     // and `encode_payload` takes `&M`.
                     let mut stamped = (**packet).clone();
-                    let _ = self.viewer_session; // MUTATION
+                    stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
                 }
             };
