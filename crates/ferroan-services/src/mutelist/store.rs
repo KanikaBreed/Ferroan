@@ -59,7 +59,10 @@
 //!
 //! Ferroan stops a read at [`MAX_ROWS`] rows or [`MAX_ROW_BYTES`] of column
 //! text and refuses past it, because the service turns every row it read into
-//! reply text. C#'s plugins return every row the query finds.
+//! reply text. The measurement runs in SQL: every cell of a row whose own
+//! measured total passes the bound is projected as NULL, so an oversized cell
+//! reaches neither the driver nor a Rust `String`, as the inventory and avatar
+//! stores do. C#'s plugins return every row the query finds.
 
 use std::collections::BTreeMap;
 
@@ -79,6 +82,72 @@ pub const MAX_ROWS: usize = 4096;
 /// is about 6,200 rows of the widest row, and 4,096 of them stay under 1 MiB:
 /// the row count bound trips first.
 pub const MAX_ROW_BYTES: usize = 1024 * 1024;
+
+/// The measured total of one row, projected under this name beside the
+/// columns, as the friends and inventory stores' `TEXT_BYTES` is.
+const TEXT_BYTES: &str = "ferroan_text_bytes";
+
+/// The six columns of the read, in the order the row converter reads them.
+const MUTELIST_COLUMNS: [&str; 6] = [
+    "AgentID",
+    "MuteID",
+    "MuteName",
+    "MuteType",
+    "MuteFlags",
+    "Stamp",
+];
+
+/// The bytes of one column as the backend measures them, without copying the
+/// cell: SQLite has no declared width for a column, so a stored cell can be
+/// far wider than the pin's `char(36)`/`varchar(64)`, and the measurement is
+/// what keeps an oversized cell out of the driver. `$column` is already
+/// quoted for the dialect, so the three agree on one identifier.
+fn cell_bytes(backend: Backend, column: &str) -> String {
+    match backend {
+        Backend::Sqlite => format!("length(CAST({column} AS BLOB))"),
+        Backend::Mysql | Backend::Postgres => format!("octet_length({column})"),
+    }
+}
+
+/// The measured total of one row: the byte lengths of its six cells, each
+/// `$quote`d for the dialect. PostgreSQL folds an unquoted identifier to
+/// lower case, so its quoted mixed-case columns must be quoted here exactly
+/// as the projection quotes them.
+fn measured_total(backend: Backend, quote: fn(&str) -> String) -> String {
+    MUTELIST_COLUMNS
+        .iter()
+        .map(|column| format!("coalesce({}, 0)", cell_bytes(backend, &quote(column))))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// The six columns of the read, each wrapped in a `CASE WHEN` that answers
+/// NULL once the row's own measured total passes the bound, and the total
+/// itself as the one column `read_rows` checks before it decodes any of the
+/// row. A `select *` would make the driver copy every cell value before that
+/// check runs, copying the oversized cell the bound exists to keep out; the
+/// wrapped projection answers NULL for it instead. `$quote` wraps an
+/// identifier for the backend, so one body serves the three dialects. The rows
+/// and the values of a kept row are the ones the pin reads.
+fn projection(total: &str, quote: fn(&str) -> String) -> String {
+    MUTELIST_COLUMNS
+        .iter()
+        .map(|column| {
+            let name = quote(column);
+            format!("case when ({total}) <= {MAX_ROW_BYTES} then {name} end as {name}")
+        })
+        .chain(std::iter::once(format!("({total}) as {TEXT_BYTES}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn backtick(column: &str) -> String {
+    format!("`{column}`")
+}
+
+fn double_quote(column: &str) -> String {
+    format!("\"{column}\"")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -131,6 +200,25 @@ macro_rules! read_rows {
                     Kind::Hard,
                     MAX_ROWS as u64,
                     (MAX_ROWS + 1) as u64,
+                    "mutelist",
+                );
+                return Err(StoreError::Limit);
+            }
+            // The row's own text, measured by the database: the projection
+            // has already answered NULL for every cell of a row past the
+            // bound, so the driver copied none of it and refusing here loses
+            // nothing the read keeps. The running total below counts the
+            // materialized text of the rows that pass, exactly as it did
+            // before the measurement was added.
+            let declared = row
+                .try_get::<i64, _>(TEXT_BYTES)
+                .map_err(StoreError::Db)?;
+            if declared > MAX_ROW_BYTES as i64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::MUTELIST_ROW_BYTES,
+                    Kind::Hard,
+                    MAX_ROW_BYTES as u64,
+                    u64::try_from(declared).unwrap_or(u64::MAX),
                     "mutelist",
                 );
                 return Err(StoreError::Limit);
@@ -190,21 +278,33 @@ impl MuteListStore {
                 let Some(pool) = self.pool.sqlite() else {
                     return Err(StoreError::Db(sqlx::Error::PoolClosed));
                 };
-                let sql = format!("select * from {TABLE} where `AgentID` in (?)");
+                let total = measured_total(Backend::Sqlite, backtick);
+                let sql = format!(
+                    "select {} from {TABLE} where `AgentID` in (?)",
+                    projection(&total, backtick)
+                );
                 read_rows!(pool, sql, UuidField::Zero, principal)
             }
             Backend::Mysql => {
                 let Some(pool) = self.pool.mysql() else {
                     return Err(StoreError::Db(sqlx::Error::PoolClosed));
                 };
-                let sql = format!("select * from {TABLE} where `AgentID` = ?");
+                let total = measured_total(Backend::Mysql, backtick);
+                let sql = format!(
+                    "select {} from {TABLE} where `AgentID` = ?",
+                    projection(&total, backtick)
+                );
                 read_rows!(pool, sql, UuidField::Null, principal)
             }
             Backend::Postgres => {
                 let Some(pool) = self.pool.postgres() else {
                     return Err(StoreError::Db(sqlx::Error::PoolClosed));
                 };
-                let sql = format!(r#"SELECT * FROM {TABLE} WHERE "AgentID" = $1"#);
+                let total = measured_total(Backend::Postgres, double_quote);
+                let sql = format!(
+                    r#"SELECT {} FROM {TABLE} WHERE "AgentID" = $1"#,
+                    projection(&total, double_quote)
+                );
                 read_rows!(pool, sql, UuidField::Zero, principal)
             }
         }
