@@ -239,6 +239,18 @@ pub struct RegionConfig {
     /// `Scene.Inventory.cs` 2962). The region passes this to the frame
     /// (`TerrainFrame::set_use_trash_on_delete`) before logins.
     pub use_trash_on_delete: bool,
+    /// The linkset capacity `LinkPartsToGroup` refuses a merge against:
+    /// `[Startup] LinksetPrims`, default 0 (`Scene.cs` 1048), replaced by the
+    /// region's own `LinksetPrims` in its Regions.ini section when that reads
+    /// positive (`RegionInfo.cs` 683, `Scene.cs` 1049–1051). A negative value
+    /// leaves the C# `> 0` gate open, so it reads 0, and the D42 hard cap of
+    /// `MAX_LINKSET_PRIMS` stands as the only bound (Q71). A positive value
+    /// above the cap stays as configured here, but the bound clamps it to the
+    /// cap where a link runs (`ferroan-scene`'s `effective_capacity`): the
+    /// backup refuses to write such a linkset, the store refuses to load it
+    /// and the physics cook refuses it, so an unclamped merge would leave the
+    /// region running a linkset none of the layers can persist or cook.
+    pub linkset_prims: u32,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -565,6 +577,7 @@ impl RegionConfig {
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             script_engines: script_engines(server)?,
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
+            linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1368,6 +1381,41 @@ fn backup_policy(server: &Config) -> Result<ferroan_scene::BackupPolicy, RegionC
     })
 }
 
+/// The linkset capacity `LinkPartsToGroup` refuses a merge against:
+/// `[Startup] LinksetPrims`, default 0 (`Scene.cs` 1048, `GetInt` with the
+/// field's zero initial value), replaced by the region's own `LinksetPrims`
+/// when that reads positive — `RegionInfo` reads it from the region's
+/// Regions.ini section with a 0 default (`RegionInfo.cs` 683) and `Scene.cs`
+/// 1049–1051 overrides the startup capacity with it. A value that is not a
+/// signed 32-bit integer stops startup, as each `GetInt` throws; a negative
+/// one reads 0, as the C# `> 0` gate does (Q71).
+fn linkset_prims(server: &Config, regions: &Config, name: &str) -> Result<u32, RegionConfigError> {
+    // The pin parses the region section first: `RegionInfo` reads its
+    // section's `LinksetPrims` when the region config loads (`RegionInfo.cs`
+    // 683, the `RegionInfo` built at `OpenSim.cs` 727 before `CreateRegion`
+    // hands it to the `Scene` constructor that reads `[Startup]` at
+    // `Scene.cs` 1048), so a bad region value throws before the startup key
+    // is read. This function resolves the startup default first and then
+    // applies the region override, matching the value resolution at
+    // `Scene.cs` 1048–1051; with both values bad it names the startup key
+    // where the pin's throw names the region section. Both stop startup
+    // either way (docs/found/Q71.md, 10 December review NIT).
+    let startup = match server.get("Startup", "LinksetPrims") {
+        None => 0,
+        Some(text) => text
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| value("Startup", "LinksetPrims", "expected a signed integer"))?,
+    };
+    let region = match regions.get(name, "LinksetPrims") {
+        None => 0,
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value(name, "LinksetPrims", "expected a signed 32-bit integer"))?,
+    };
+    let effective = if region > 0 { region } else { startup };
+    Ok(u32::try_from(effective).unwrap_or(0))
+}
+
 fn persist_ticks(
     server: &Config,
     key: &'static str,
@@ -1820,6 +1868,78 @@ mod tests {
                 .use_trash_on_delete
         );
         server.set("Startup", "UseTrashOnDelete", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
+    }
+
+    #[test]
+    fn linkset_prims_follow_startup_and_read_zero_when_unbounded() {
+        let mut server = server();
+        let regions = regions();
+        assert_eq!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .linkset_prims,
+            0
+        );
+        server.set("Startup", "LinksetPrims", "256");
+        assert_eq!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .linkset_prims,
+            256
+        );
+        // The C# `> 0` gate reads a negative capacity as no bound at all.
+        server.set("Startup", "LinksetPrims", "-5");
+        assert_eq!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .linkset_prims,
+            0
+        );
+        server.set("Startup", "LinksetPrims", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
+    }
+
+    #[test]
+    fn linkset_prims_region_override_replaces_startup_when_positive() {
+        let plain = server();
+        let mut server = server();
+        let read = |server: &Config, regions: &Config| {
+            RegionConfig::from_configs(server, regions)
+                .unwrap()
+                .linkset_prims
+        };
+        // No region key: the startup value stands (`Scene.cs` 1048).
+        server.set("Startup", "LinksetPrims", "256");
+        assert_eq!(read(&server, &regions()), 256);
+        // No startup key and a positive region key: the region value reads.
+        let mut regions = regions();
+        regions.set("Ferroan Test", "LinksetPrims", "50");
+        assert_eq!(read(&plain, &regions), 50);
+        // A positive region value replaces the startup one
+        // (`Scene.cs` 1049–1051, `RegionInfo.cs` 683).
+        assert_eq!(read(&server, &regions), 50);
+        // A region value of 0 or below keeps the startup value, as the C#
+        // `> 0` gate does.
+        regions.set("Ferroan Test", "LinksetPrims", "0");
+        assert_eq!(read(&server, &regions), 256);
+        regions.set("Ferroan Test", "LinksetPrims", "-5");
+        assert_eq!(read(&server, &regions), 256);
+        // A region value that is not an integer stops startup, as Nini's
+        // `GetInt` throws (`RegionInfo.cs` 683).
+        regions.set("Ferroan Test", "LinksetPrims", "nope");
+        assert!(matches!(
+            RegionConfig::from_configs(&server, &regions),
+            Err(RegionConfigError::Value { key, .. }) if key == "LinksetPrims"
+        ));
+        // A bad startup value stops startup even under a positive region
+        // override. The pin parses the region section first (`RegionInfo.cs`
+        // 683, at region-config load, before the `Scene` constructor reads
+        // `[Startup]` at `Scene.cs` 1048), so with both bad the pin's throw
+        // names the region section; this reads the startup default first and
+        // names that. Both stop startup either way.
+        regions.set("Ferroan Test", "LinksetPrims", "50");
+        server.set("Startup", "LinksetPrims", "nope");
         assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
@@ -2536,17 +2656,23 @@ mod tests {
             ("MaptileStaticUUID", "00000000-0000-0000-0000-000000000002"),
         ] {
             let mut regions = regions();
-            regions.merge(&Config::parse(&format!("[Ferroan Test]\n{key}={setting}\n")).unwrap());
+            regions
+                .merge(&Config::parse(&format!("[Ferroan Test]\n{key}={setting}\n")).unwrap())
+                .expect("merge");
             assert!(
                 RegionConfig::from_configs(&server(), &regions).is_err(),
                 "{key}"
             );
         }
         let mut multiple = regions();
-        multiple.merge(
-            &Config::parse("[Second Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n")
+        multiple
+            .merge(
+                &Config::parse(
+                    "[Second Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n",
+                )
                 .unwrap(),
-        );
+            )
+            .expect("merge");
         assert!(matches!(
             RegionConfig::from_configs(&server(), &multiple),
             Err(RegionConfigError::RegionCount)
@@ -2556,12 +2682,14 @@ mod tests {
     #[test]
     fn service_uri_credentials_are_refused_without_echoing_them() {
         let mut config = server();
-        config.merge(
-            &Config::parse(
-                "[GridService]\nGridServerURI=http://test:private-test-value@localhost:8003\n",
+        config
+            .merge(
+                &Config::parse(
+                    "[GridService]\nGridServerURI=http://test:private-test-value@localhost:8003\n",
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        );
+            .expect("merge");
         let error = RegionConfig::from_configs(&config, &regions())
             .err()
             .unwrap();

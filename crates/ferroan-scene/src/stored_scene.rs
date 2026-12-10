@@ -59,7 +59,7 @@
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -92,6 +92,39 @@ impl Default for ObjectCap {
     }
 }
 
+/// One packet pass's `region.objects` budget: the bound and the kept count
+/// read once, then every listed group's prims taken against them. A
+/// duplicate packet re-checks the updated count per listed id
+/// (`a_duplicate_packet_counts_each_copy_against_the_updated_bound`), and
+/// between the checks only the packet's own commits move the kept count, so
+/// one read answers every id — a packet naming thousands of ids would
+/// otherwise pay the runtime scan and the hidden-set clone per id, on the
+/// frame thread (Q71).
+pub(crate) struct RoomBudget {
+    cap: u64,
+    kept: u64,
+}
+
+impl RoomBudget {
+    /// Takes `count` prims against the budget, refusing and reporting when
+    /// the take would pass the bound. A refusal does not spend the budget:
+    /// a later id in the same packet still sees the prims it kept.
+    pub(crate) fn take(&mut self, count: u64, route: &str) -> bool {
+        if self.kept.saturating_add(count) > self.cap {
+            refuse(
+                REGION_OBJECTS,
+                Kind::Hard,
+                self.cap,
+                self.kept.saturating_add(count),
+                route,
+            );
+            return false;
+        }
+        self.kept = self.kept.saturating_add(count);
+        true
+    }
+}
+
 /// `GroupRotation * OffsetPosition`. Identity rotation leaves the offset.
 fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = rotation;
@@ -104,6 +137,23 @@ fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
         vy + w * ty + (z * tx - x * tz),
         vz + w * tz + (x * ty - y * tx),
     ]
+}
+
+/// World position, name and owner of a live part against its linkset root:
+/// the root's group position for the root itself, the root position plus the
+/// root-turned offset for a member (Q71).
+fn world_speaker(part: &ObjectPart, root: &ObjectPart) -> ([f32; 3], String, Uuid) {
+    let position = if part.local_id == root.local_id {
+        root.group_position
+    } else {
+        let turned = rotate_offset(root.rotation, part.offset);
+        [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ]
+    };
+    (position, part.name.clone(), part.owner_id)
 }
 
 impl ObjectPart {
@@ -451,11 +501,37 @@ struct PreparedPart {
     snapshot: Arc<ObjectPart>,
 }
 
+/// The queue flags of a part rezzed from inventory, as admission gives a
+/// stored root: `ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)`
+/// (`InventoryAccessModule.cs` 1117) sends the animations of an animated mesh
+/// root and the material overrides only where the part has them.
+pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
+    let (mesh_flags, probe) = crate::xml::shape_update_entries(&part.shape.extra_params);
+    let mut flags = if part.animations.is_some() && mesh_flags {
+        FULL_UPDATE_WITH_ANIM
+    } else {
+        FULL_UPDATE
+    };
+    let overrides = part
+        .shape
+        .materials
+        .as_ref()
+        .and_then(|materials| materials.overrides.as_ref())
+        .is_some_and(|entries| !entries.is_empty());
+    if overrides && !probe {
+        flags |= MATERIAL_OVR;
+    }
+    flags
+}
+
 /// One rezzed prim for the parcel tally. Sitting is not tracked.
 pub(crate) struct LiveCount {
     pub position: [f32; 3],
     pub owner: Uuid,
     pub group: Uuid,
+    /// Prims the record stands for: one for a solo, the member count for a
+    /// runtime linkset counted at its root (Q71).
+    pub parts: i32,
     pub temporary: bool,
     pub selected: bool,
 }
@@ -471,6 +547,20 @@ struct RuntimePrim {
 #[derive(Default)]
 struct RuntimeObjects {
     parts: HashMap<u32, RuntimePrim>,
+    /// A part of a runtime linkset and the local id of that linkset's root
+    /// (`SceneObjectPart.ParentID` after `LinkToGroup`). The live state of a
+    /// member stays in `parts` even when the part was admitted with the region,
+    /// so every reader resolves a member here before the admitted structure.
+    link_of: HashMap<u32, u32>,
+    /// A runtime linkset root and its member local ids in link order, root
+    /// first. Solo runtime prims and delinked parts have no entry. Every
+    /// member, the root included, maps to the root in `link_of`.
+    link_order: HashMap<u32, Vec<u32>>,
+    /// A runtime linkset root's group inventory metadata (`FromItemID`,
+    /// rez parameters). The C# group object carries these through a merge and
+    /// a new group around a delinked part starts without them, so a commit
+    /// supplies them and a solo drops them (Q71).
+    link_meta: HashMap<u32, (Uuid, Option<String>)>,
     /// Selection for admitted parts. Their groups stay immutable.
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
@@ -490,6 +580,31 @@ struct RuntimeObjects {
     /// Roots whose physics bodies the frame has not yet brought up to date.
     /// At most one entry per live or removed root.
     physics_dirty: BTreeSet<u32>,
+}
+
+impl RuntimeObjects {
+    /// Take `id` out of its current linkset structure: a member leaves its
+    /// root's order, and a root dissolves its whole order, freeing every
+    /// member. A solo is untouched (Q71).
+    fn dissolve(&mut self, id: u32) {
+        if let Some(order) = self.link_order.remove(&id) {
+            for member in order {
+                self.link_of.remove(&member);
+            }
+        }
+        if let Some(&root) = self.link_of.get(&id) {
+            self.link_of.remove(&id);
+            if root == id {
+                return;
+            }
+            if let Some(order) = self.link_order.get_mut(&root) {
+                order.retain(|member| *member != id);
+                if order.is_empty() {
+                    self.link_order.remove(&root);
+                }
+            }
+        }
+    }
 }
 
 struct PosedPart {
@@ -541,12 +656,29 @@ struct TakeCommit {
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
+/// One part's live state as a link or delink commit installs it (Q71). The
+/// frame computes the three fields from the C# schedules: the part after the
+/// merge or split, its full-update block revised at the CRC the schedules
+/// advanced, and the entity-queue flags word the last schedule left. The
+/// selection carries over from the part's current state.
+pub(crate) struct LinkMember {
+    pub part: ObjectPart,
+    pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    pub flags: u32,
+}
+
 enum EditBack {
     Runtime {
         part: Box<ObjectPart>,
         update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
     },
     Stored {
+        parts: Vec<ObjectPart>,
+        updates: Vec<Arc<Result<StoredPrimUpdate, PrimUpdateError>>>,
+    },
+    /// A runtime linkset (Q71): every member's live state stays in the
+    /// runtime set, root first as `link_order`.
+    Linkset {
         parts: Vec<ObjectPart>,
         updates: Vec<Arc<Result<StoredPrimUpdate, PrimUpdateError>>>,
     },
@@ -559,21 +691,23 @@ impl EditBack {
     /// set it. `IsAttachmentCheckFull` stays the physics-size test.
     fn attachment(&self) -> bool {
         match self {
-            Self::Runtime { .. } | Self::Stored { .. } => false,
+            Self::Runtime { .. } | Self::Stored { .. } | Self::Linkset { .. } => false,
         }
     }
 
     fn root_part_mut(&mut self) -> Option<&mut ObjectPart> {
         match self {
             Self::Runtime { part, .. } => Some(part),
-            Self::Stored { parts, .. } => parts.first_mut(),
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => parts.first_mut(),
         }
     }
 
     fn root_local(&self) -> u32 {
         match self {
             Self::Runtime { part, .. } => part.local_id,
-            Self::Stored { parts, .. } => parts.first().map(|part| part.local_id).unwrap_or(0),
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
+                parts.first().map(|part| part.local_id).unwrap_or(0)
+            }
         }
     }
 
@@ -584,7 +718,7 @@ impl EditBack {
                     paint_part(part, link, true);
                 }
             }
-            Self::Stored { parts, .. } => {
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
                 for (part, link) in parts.iter_mut().zip(links) {
                     paint_part(part, link, part.local_id == links[0].local_id);
                 }
@@ -620,7 +754,7 @@ fn untouched() -> Applied {
     }
 }
 
-fn copy_update_error(err: &PrimUpdateError) -> PrimUpdateError {
+pub(crate) fn copy_update_error(err: &PrimUpdateError) -> PrimUpdateError {
     PrimUpdateError {
         field: err.field,
         length: err.length,
@@ -645,6 +779,16 @@ pub(crate) struct PartFacts {
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
     pub attachment: bool,
+}
+
+/// A live linkset's root and the rest of it, children in link order. Owned
+/// because a runtime linkset member lives behind the runtime lock (Q71).
+/// Test builds only: the production delete and take checks resolve through
+/// `link_children` and `with_target`, and the link tests read this.
+#[cfg(test)]
+pub(crate) struct LiveLinkset {
+    pub root: ObjectPart,
+    pub children: Vec<ObjectPart>,
 }
 
 /// A hidden part of a removed group, for the deleted-update kill conversion.
@@ -697,6 +841,15 @@ pub(crate) struct StoredScene {
     /// `[Startup] physical_prim = false` (`Scene.PhysicalPrims`, `Scene.cs`
     /// 1010). False, the default, lets a flag edit make an actor physical.
     physical_prims_disabled: AtomicBool,
+    /// `Scene.m_linksetCapacity`: the configured `[Startup] LinksetPrims`
+    /// (`Scene.cs` 1048). Zero, the default, leaves the D42 hard cap as the
+    /// only bound a link runs into (Q71).
+    linkset_capacity: AtomicU32,
+    /// `Permissions.PropagatePermissions()` for a duplicate's inventory, the
+    /// region's resolved value: the `propagate_permissions` key under
+    /// enforcement, false under bypass, true without the permissions module
+    /// (Q71).
+    propagate_permissions: AtomicBool,
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
@@ -940,6 +1093,8 @@ impl StoredScene {
             backup_max: AtomicI64::new(0),
             physical_parts: Mutex::new(None),
             physical_prims_disabled: AtomicBool::new(false),
+            linkset_capacity: AtomicU32::new(0),
+            propagate_permissions: AtomicBool::new(true),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
@@ -969,6 +1124,31 @@ impl StoredScene {
         let _recount = PhysicalRecount(&self.physical_parts);
         self.physical_prims_disabled
             .store(!enabled, Ordering::Relaxed);
+    }
+
+    /// `Scene.m_linksetCapacity`, from `[Startup] LinksetPrims` (default 0).
+    /// The region calls this once at startup, before logins. Zero leaves the
+    /// D42 hard cap as the only bound (Q71).
+    pub(crate) fn set_linkset_capacity(&self, capacity: u32) {
+        self.linkset_capacity.store(capacity, Ordering::Relaxed);
+    }
+
+    /// The configured linkset capacity a link plan reads.
+    pub(crate) fn linkset_capacity(&self) -> u32 {
+        self.linkset_capacity.load(Ordering::Relaxed)
+    }
+
+    /// `Permissions.PropagatePermissions()` for a duplicate's inventory. The
+    /// region resolves the config key, the bypass flag and the missing
+    /// permissions module, and calls this once at startup (Q71).
+    pub(crate) fn set_propagate_permissions(&self, propagate: bool) {
+        self.propagate_permissions
+            .store(propagate, Ordering::Relaxed);
+    }
+
+    /// The resolved `PropagatePermissions()` a duplicate plan reads.
+    pub(crate) fn propagate_permissions(&self) -> bool {
+        self.propagate_permissions.load(Ordering::Relaxed)
     }
 
     fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {
@@ -1068,9 +1248,14 @@ impl StoredScene {
         groups
     }
 
-    /// Admission bounds for the linkset that contains `local_id`.
+    /// Admission bounds for the linkset that contains `local_id`. A runtime
+    /// prim or linkset member has none: a runtime linkset is not culled, as a
+    /// rezzed group is not (Q71).
     pub(crate) fn group_span(&self, local_id: u32) -> Option<GroupSpan> {
         if self.hidden(local_id) {
+            return None;
+        }
+        if self.runtime().parts.contains_key(&local_id) {
             return None;
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
@@ -1091,6 +1276,12 @@ impl StoredScene {
         let group = self.groups.get(group_index)?;
         let root = group.parts.first()?;
         if self.hidden(root.local_id) {
+            return None;
+        }
+        if self.runtime().parts.contains_key(&root.local_id) {
+            // The group was merged into a runtime linkset or delinked into
+            // runtime solos, so every part left the admitted structure. A
+            // runtime linkset is not culled, as a rezzed group is not (Q71).
             return None;
         }
         let mut members = Vec::with_capacity(span.len);
@@ -1135,6 +1326,11 @@ impl StoredScene {
             if hidden.contains(&part.local_id) {
                 continue;
             }
+            if runtime.parts.contains_key(&part.local_id) {
+                // Shadowed by a runtime linkset or a delinked solo: queued
+                // through the runtime set below, once (Q71).
+                continue;
+            }
             let position = runtime
                 .posed
                 .get(&root.local_id)
@@ -1152,12 +1348,20 @@ impl StoredScene {
                 prepared.flags,
             ));
         }
-        for prim in runtime.parts.values() {
+        for (id, prim) in &runtime.parts {
+            // A runtime linkset member queues under its linkset root, as an
+            // admitted part queues under its group root (Q71).
+            let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+            let root = runtime
+                .parts
+                .get(&root_id)
+                .map(|root| &root.part)
+                .unwrap_or(&prim.part);
             out.push((
                 PriorityEntity::Prim {
                     id: prim.part.uuid,
-                    linkset: prim.part.uuid,
-                    position: prim.part.group_position,
+                    linkset: root.uuid,
+                    position: root.group_position,
                     attachment: false,
                     physical: false,
                 },
@@ -1170,12 +1374,30 @@ impl StoredScene {
 
     /// The priority entity for one queued local id. A stored part uses its
     /// root. A moved root uses the posed group position, the same position
-    /// `initial_parts` and the edit offer read. A rezzed runtime prim uses
-    /// its own id and group position, the same fields `initial_parts` queues.
+    /// `initial_parts` and the edit offer read. A runtime prim uses its own
+    /// id, and a runtime linkset member the linkset root's uuid and position,
+    /// the same fields `initial_parts` queues (Q71).
     /// Attachments are not in this store. An unknown id is absent so the
     /// queue walk can continue. Hidden stored parts stay visible to this
     /// walk: the queue already holds them.
     pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
+        {
+            // A runtime prim, and every member of a runtime linkset, keeps
+            // its live state here: a member queues under its linkset root
+            // (Q71).
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id).map(|root| &root.part);
+                return Some(PriorityEntity::Prim {
+                    id: prim.part.uuid,
+                    linkset: root.map_or(prim.part.uuid, |root| root.uuid),
+                    position: root.map_or(prim.part.group_position, |root| root.group_position),
+                    attachment: false,
+                    physical: false,
+                });
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let prepared = &self.parts[index];
             let group = &self.groups[prepared.group];
@@ -1200,15 +1422,7 @@ impl StoredScene {
                 physical,
             });
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        Some(PriorityEntity::Prim {
-            id: prim.part.uuid,
-            linkset: prim.part.uuid,
-            position: prim.part.group_position,
-            attachment: false,
-            physical: false,
-        })
+        None
     }
 
     /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
@@ -1228,6 +1442,19 @@ impl StoredScene {
         if self.hidden(id) {
             return None;
         }
+        // A runtime prim, and every member of a runtime linkset, keeps its
+        // live state here. The admitted entry of a shadowed part stays for the
+        // counts and the spans; this view wins over it (Q71).
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&id) {
+                return Some(PartView {
+                    flags: prim.flags,
+                    part: Arc::new(prim.part.clone()),
+                    update: Arc::clone(&prim.update),
+                });
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&id) {
             // A posed stored part keeps the flags it was admitted with.
             let posed = self.runtime().posed.get(&id).map(|posed| PartView {
@@ -1245,13 +1472,7 @@ impl StoredScene {
                 update: Arc::clone(&entry.update),
             });
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&id)?;
-        Some(PartView {
-            flags: prim.flags,
-            part: Arc::new(prim.part.clone()),
-            update: Arc::clone(&prim.update),
-        })
+        None
     }
 
     pub(crate) fn contains(&self, id: u32) -> bool {
@@ -1259,9 +1480,21 @@ impl StoredScene {
     }
 
     /// The part and its root. A removed id is absent. The root stays `parts[0]`.
+    /// A member of a runtime linkset reports the linkset's root (Q71).
     pub(crate) fn parts_of(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>)> {
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let root = runtime.parts.get(&root_id)?;
+                    return Some((Arc::clone(&part), Arc::new(root.part.clone())));
+                }
+                return Some((Arc::clone(&part), part));
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let entry = self.parts.get(index)?;
@@ -1282,15 +1515,29 @@ impl StoredScene {
                 .unwrap_or_else(|| Arc::clone(&root.snapshot));
             return Some((self.with_text(part), self.with_text(root_part)));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = Arc::new(prim.part.clone());
-        Some((Arc::clone(&part), part))
+        None
     }
 
     pub(crate) fn describe(&self, local_id: u32) -> Option<PartFacts> {
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&local_id) {
+                // A member reports the linkset's root and owner; a solo runtime
+                // prim is its own root (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                return Some(PartFacts {
+                    root_local_id: root_id,
+                    owner_id: root.part.owner_id,
+                    is_root: local_id == root_id,
+                    // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
+                    // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
+                    attachment: false,
+                });
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let entry = self.parts.get(index)?;
@@ -1304,16 +1551,46 @@ impl StoredScene {
                 attachment: false,
             });
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        Some(PartFacts {
-            root_local_id: local_id,
-            owner_id: prim.part.owner_id,
-            is_root: true,
-            // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
-            // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
-            attachment: false,
-        })
+        None
+    }
+
+    /// The addressed part, with the root first in `parts`. A removed id is
+    /// absent. A runtime linkset member resolves through the runtime layer (Q71).
+    #[cfg(test)]
+    pub(crate) fn live_linkset(&self, local_id: u32) -> Option<LiveLinkset> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let root = runtime.parts.get(&root_id)?.part.clone();
+                    let order = runtime.link_order.get(&root_id)?;
+                    let children = order
+                        .iter()
+                        .filter(|id| **id != root_id)
+                        .filter_map(|id| runtime.parts.get(id))
+                        .map(|prim| prim.part.clone())
+                        .collect();
+                    return Some(LiveLinkset { root, children });
+                }
+                let part = prim.part.clone();
+                return Some(LiveLinkset {
+                    root: part,
+                    children: Vec::new(),
+                });
+            }
+        }
+        let index = *self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let group = &self.groups[entry.group];
+        // The admitted entry must still resolve; a stale index answers None,
+        // as the delete check's `?` did before Q213 replaced it.
+        group.parts.get(entry.part)?;
+        let root = group.parts.first()?.clone();
+        let children = group.parts.iter().skip(1).cloned().collect();
+        Some(LiveLinkset { root, children })
     }
 
     /// A queued update whose part was hidden with its group. `ProcessEntityUpdates`
@@ -1339,6 +1616,17 @@ impl StoredScene {
         let local_id = *self.by_uuid.get(&uuid)?;
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            // A runtime linkset member or solo reports its live state against
+            // its live root (Q71).
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                if let Some(root) = runtime.parts.get(&root_id) {
+                    return Some(world_speaker(&prim.part, &root.part));
+                }
+            }
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
         let group = &self.groups[entry.group];
@@ -1400,6 +1688,142 @@ impl StoredScene {
         runtime.physics_dirty.insert(local_id);
     }
 
+    /// Install `members` as the runtime linkset rooted at the first member
+    /// (`SceneGraph.LinkObjects` merging whole groups, Q71). The list is link
+    /// order, root first, with at least two members, and it must carry every
+    /// part of every group being merged: a member left out keeps a stale
+    /// parent id with no structure behind it.
+    ///
+    /// Every member leaves any structure it was in. Admitted members are
+    /// shadowed: their live state moves into the runtime set, their posed,
+    /// text and selection overlays fold away, and the admitted entries stay
+    /// for the counts. `meta` is the inventory metadata the merged C# group
+    /// object carries; the root takes the `HasGroupChanged` dirty mark the
+    /// merge leaves. A malformed list or a hidden member returns false and
+    /// changes nothing. A member still inside another linkset leaves it
+    /// through the dissolve: the delink re-link commits a remainder whose old
+    /// root is not in the list, and whatever the list does not take stays
+    /// behind consistently (Q71).
+    pub(crate) fn commit_link(
+        &self,
+        members: Vec<LinkMember>,
+        meta: (Uuid, Option<String>),
+    ) -> bool {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if members.len() < 2 {
+            return false;
+        }
+        let root = members[0].part.local_id;
+        if root == 0 || members.iter().any(|member| member.part.local_id == 0) {
+            return false;
+        }
+        if self.hidden(root)
+            || members
+                .iter()
+                .any(|member| self.hidden(member.part.local_id))
+        {
+            return false;
+        }
+        let ids: Vec<u32> = members.iter().map(|member| member.part.local_id).collect();
+        let mut runtime = self.runtime();
+        for id in &ids {
+            runtime.dissolve(*id);
+        }
+        let mut overrides = self.actor_overrides();
+        for (id, member) in ids.iter().zip(members) {
+            if *id != root {
+                // An absorbed part is no longer a root of its own.
+                runtime.changed.remove(id);
+                runtime.dirty.remove(id);
+                runtime.windows.remove(id);
+                runtime.rezzed.remove(id);
+                runtime.link_meta.remove(id);
+            }
+            // The selection carries over: the runtime prim's when the part
+            // already had one, the admitted set's otherwise (Q71).
+            let selected = match runtime.parts.get(id) {
+                Some(prim) => prim.selected,
+                None => runtime.selected.contains(id),
+            };
+            runtime.text.remove(id);
+            runtime.selected.remove(id);
+            runtime.posed.remove(id);
+            overrides.forget(*id);
+            runtime.parts.insert(
+                *id,
+                RuntimePrim {
+                    part: member.part,
+                    update: member.update,
+                    flags: member.flags,
+                    selected,
+                },
+            );
+        }
+        for id in &ids {
+            runtime.link_of.insert(*id, root);
+        }
+        runtime.link_order.insert(root, ids);
+        runtime.link_meta.insert(root, meta);
+        let window = self.persist_sample();
+        self.stamp_changed(&mut runtime, root, window);
+        runtime.physics_dirty.insert(root);
+        true
+    }
+
+    /// Install `member` as a solo runtime prim: the delinked part of a split
+    /// (`DelinkFromGroup` making a new group around it, Q71), a delink
+    /// remainder group (`SceneGraph.DelinkObjects` keeping the C# group
+    /// object), or a rezzed prim. The part leaves any linkset structure — as
+    /// a member, or by dissolving its own order — and takes the dirty mark
+    /// the C# schedules leave on the group. `meta` is the inventory metadata
+    /// the C# group object carries: a remainder keeps the original group's,
+    /// a new group around a delinked part passes the nil metadata a fresh C#
+    /// group starts with. A hidden part returns false and changes nothing.
+    pub(crate) fn commit_solo(&self, member: LinkMember, meta: (Uuid, Option<String>)) -> bool {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        let id = member.part.local_id;
+        if id == 0 || self.hidden(id) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        runtime.dissolve(id);
+        runtime.changed.remove(&id);
+        runtime.dirty.remove(&id);
+        runtime.windows.remove(&id);
+        runtime.rezzed.remove(&id);
+        runtime.link_meta.insert(id, meta);
+        // The selection carries over (Q71).
+        let selected = match runtime.parts.get(&id) {
+            Some(prim) => prim.selected,
+            None => runtime.selected.contains(&id),
+        };
+        runtime.text.remove(&id);
+        runtime.selected.remove(&id);
+        runtime.posed.remove(&id);
+        self.actor_overrides().forget(id);
+        runtime.parts.insert(
+            id,
+            RuntimePrim {
+                part: member.part,
+                update: member.update,
+                flags: member.flags,
+                selected,
+            },
+        );
+        let window = self.persist_sample();
+        self.stamp_changed(&mut runtime, id, window);
+        runtime.physics_dirty.insert(id);
+        true
+    }
+
+    /// The queue flags word a runtime prim was admitted with — the word
+    /// [`rezzed_update_flags`] handed [`Self::insert_runtime`]. Tests read it
+    /// to pin what a rez leaves on the part.
+    #[cfg(test)]
+    pub(crate) fn runtime_flags(&self, local_id: u32) -> Option<u32> {
+        self.runtime().parts.get(&local_id).map(|prim| prim.flags)
+    }
+
     /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
     pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
         if let Some(limits) = self.prim_limits {
@@ -1420,19 +1844,35 @@ impl StoredScene {
         }
     }
 
-    /// Refuse a rez once stored plus runtime prims reach `region.objects`.
-    /// Pin8's default modules have no prim-limit check. This is the bound.
-    pub(crate) fn room_for_rez(&self) -> bool {
+    /// Refuse an operation that would add `count` prims once stored plus
+    /// runtime prims plus those prims pass `region.objects`. A rez adds one
+    /// part, so a count of 1 keeps the original reading: refuse once the kept
+    /// prims reach the cap. A duplicate counts its whole copy (Q71). Pin8's
+    /// default modules have no prim-limit check. This is the bound. A pass
+    /// that lists several ids takes [`Self::room_budget`], so the scan behind
+    /// `live_prim_count` runs once per packet, not once per id.
+    pub(crate) fn room_for(&self, count: u64, route: &str) -> bool {
+        self.room_budget().take(count, route)
+    }
+
+    /// One [`RoomBudget`] pass: the bound and the kept count, read once for
+    /// the entries that check several listed ids in a single packet.
+    pub(crate) fn room_budget(&self) -> RoomBudget {
+        RoomBudget {
+            cap: self.object_cap.0.load(Ordering::Relaxed),
+            kept: self.live_prim_count(),
+        }
+    }
+
+    /// The rez bound for `count` new parts: refused when the kept prims plus
+    /// `count` would pass `region.objects`. A count of zero, the asset that
+    /// held no object, always has room.
+    pub(crate) fn room_for_parts(&self, count: usize) -> bool {
         let cap = self.object_cap.0.load(Ordering::Relaxed);
         let kept = self.live_prim_count();
-        if kept >= cap {
-            refuse(
-                REGION_OBJECTS,
-                Kind::Hard,
-                cap,
-                kept.saturating_add(1),
-                "rez",
-            );
+        let wanted = kept.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        if count > 0 && wanted > cap {
+            refuse(REGION_OBJECTS, Kind::Hard, cap, wanted, "rez");
             return false;
         }
         true
@@ -1483,6 +1923,11 @@ impl StoredScene {
             if hidden.contains(&id) {
                 continue;
             }
+            if runtime.parts.contains_key(&id) {
+                // Shadowed by a runtime linkset or a delinked solo: counted
+                // through the runtime set below, against the live root (Q71).
+                continue;
+            }
             let root_id = self.groups[entry.group].parts[0].local_id;
             let Some(&root_index) = self.by_local_id.get(&root_id) else {
                 continue;
@@ -1494,9 +1939,18 @@ impl StoredScene {
             }
         }
         for (id, prim) in &runtime.parts {
-            if !hidden.contains(id)
-                && gets_physical_actor(&prim.part, true, &prim.part, self.collidable_prims)
-            {
+            if hidden.contains(id) {
+                continue;
+            }
+            // A member is counted against its linkset root's flags, as the
+            // admitted loop counts a child against its root (Q71).
+            let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+            let root = if root_id == *id {
+                &prim.part
+            } else {
+                runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+            };
+            if gets_physical_actor(&prim.part, root_id == *id, root, self.collidable_prims) {
                 count = count.saturating_add(1);
             }
         }
@@ -1508,9 +1962,22 @@ impl StoredScene {
             .removed
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .len() as u64;
-        let runtime = self.runtime().parts.len() as u64;
-        (self.parts.len() as u64).saturating_sub(hidden) + runtime
+            .clone();
+        let runtime = self.runtime();
+        // A shadowed admitted part is counted once, through the runtime set
+        // that holds its live state (Q71). The scan runs over the runtime
+        // set and answers the admitted side through `by_local_id`, so its
+        // cost follows the runtime prims rather than the stored region; the
+        // two formulas intersect the same ids, hidden ones excluded.
+        let shadowed = runtime
+            .parts
+            .keys()
+            .filter(|id| self.by_local_id.contains_key(id) && !hidden.contains(id))
+            .count();
+        let live = (self.parts.len() as u64)
+            .saturating_sub(hidden.len() as u64)
+            .saturating_sub(shadowed as u64);
+        live + runtime.parts.len() as u64
     }
 
     #[cfg(test)]
@@ -1571,15 +2038,21 @@ impl StoredScene {
             .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
     }
 
-    fn root_local(&self, local_id: u32) -> Option<u32> {
+    pub(crate) fn root_local(&self, local_id: u32) -> Option<u32> {
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                return runtime.parts.contains_key(&root_id).then_some(root_id);
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(local_id);
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             return Some(self.groups[group].parts[0].local_id);
         }
-        self.runtime()
-            .parts
-            .contains_key(&local_id)
-            .then_some(local_id)
+        None
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1758,6 +2231,40 @@ impl StoredScene {
     }
 
     fn gather_edit(&self, local_id: u32) -> Option<(Vec<LinkPart>, EditBack)> {
+        {
+            // The runtime set is the authority for the ids it holds: a member
+            // edits its whole linkset, root first, and a solo — including a
+            // delinked part whose admitted entry stays behind — edits itself
+            // (Q71).
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let order = runtime.link_order.get(&root_id)?;
+                    let mut seeds = Vec::with_capacity(order.len());
+                    for id in order {
+                        let prim = runtime.parts.get(id)?;
+                        seeds.push((prim.part.clone(), Arc::clone(&prim.update)));
+                    }
+                    let links = seeds.iter().map(|(part, _)| link_of(part)).collect();
+                    return Some((
+                        links,
+                        EditBack::Linkset {
+                            parts: seeds.iter().map(|(part, _)| part.clone()).collect(),
+                            updates: seeds.into_iter().map(|(_, update)| update).collect(),
+                        },
+                    ));
+                }
+                let part = prim.part.clone();
+                let update = Arc::clone(&prim.update);
+                return Some((
+                    vec![link_of(&part)],
+                    EditBack::Runtime {
+                        part: Box::new(part),
+                        update,
+                    },
+                ));
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             let mut seeds = Vec::new();
@@ -1781,18 +2288,7 @@ impl StoredScene {
                 },
             ));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = prim.part.clone();
-        let update = Arc::clone(&prim.update);
-        drop(runtime);
-        Some((
-            vec![link_of(&part)],
-            EditBack::Runtime {
-                part: Box::new(part),
-                update,
-            },
-        ))
+        None
     }
 
     fn store_edit(&self, back: EditBack) {
@@ -1831,6 +2327,25 @@ impl StoredScene {
                             update: Arc::new(revised),
                         },
                     );
+                }
+            }
+            EditBack::Linkset { parts, updates } => {
+                let Some(root_part) = parts.first() else {
+                    return;
+                };
+                let root_id = root_part.local_id;
+                let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
+                for (part, update) in parts.into_iter().zip(updates) {
+                    let revised = match update.as_ref() {
+                        Ok(block) => block.revise(&part, &linkset, root_id),
+                        Err(err) => Err(copy_update_error(err)),
+                    };
+                    // A runtime linkset member keeps its live state in the
+                    // runtime set (Q71).
+                    if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                        prim.part = part;
+                        prim.update = Arc::new(revised);
+                    }
                 }
             }
         }
@@ -2074,7 +2589,17 @@ impl StoredScene {
         }
     }
 
-    fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
+    pub(crate) fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the link order, root first (Q71).
+                return runtime.link_order.get(&root_id).cloned();
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(vec![local_id]);
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             return Some(
@@ -2085,13 +2610,55 @@ impl StoredScene {
                     .collect(),
             );
         }
-        self.runtime()
-            .parts
-            .contains_key(&local_id)
-            .then_some(vec![local_id])
+        None
+    }
+
+    /// The inventory metadata of the group that contains `root` now: a runtime
+    /// prim carries what its commit supplied — the linkset metadata or the
+    /// solo's own — and an admitted group its startup metadata. A runtime solo
+    /// a delink made around a part passes the nil metadata a fresh C# group
+    /// starts with (Q71).
+    pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                return runtime
+                    .link_meta
+                    .get(&root)
+                    .cloned()
+                    .unwrap_or((Uuid::nil(), None));
+            }
+        }
+        if let Some(&index) = self.by_local_id.get(&root)
+            && let Some(stored) = self.groups.get(self.parts[index].group)
+        {
+            return (stored.from_item_id, stored.rez_parameter.clone());
+        }
+        (Uuid::nil(), None)
     }
 
     fn linkset_for_edit(&self, local_id: u32, edited: &ObjectPart) -> LinksetUpdateFlags {
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the live members, root first, with
+                // the edited part in place (Q71).
+                let mut parts: Vec<ObjectPart> = Vec::new();
+                if let Some(order) = runtime.link_order.get(&root_id) {
+                    for id in order {
+                        if *id == local_id {
+                            parts.push(edited.clone());
+                        } else if let Some(prim) = runtime.parts.get(id) {
+                            parts.push(prim.part.clone());
+                        }
+                    }
+                }
+                return match parts.split_first() {
+                    Some((root, children)) => LinksetUpdateFlags::from_parts(root, children),
+                    None => LinksetUpdateFlags::from_parts(edited, &[]),
+                };
+            }
+        }
         let Some(&index) = self.by_local_id.get(&local_id) else {
             return LinksetUpdateFlags::from_parts(edited, &[]);
         };
@@ -2137,15 +2704,61 @@ impl StoredScene {
 
     /// Hide every part of the group whose root has `root_local_id`.
     /// A child id, an unknown id, and a second call return false.
-    /// A rezzed prim leaves the runtime set instead.
+    /// A runtime linkset root or a rezzed prim leaves the runtime set instead;
+    /// its admitted-origin members are hidden with it, so the startup entries
+    /// do not resurface (Q71).
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
         let _recount = PhysicalRecount(&self.physical_parts);
+        {
+            let mut runtime = self.runtime();
+            if runtime.parts.contains_key(&root_local_id) {
+                // A member is not a root: its linkset leaves at the root.
+                if runtime
+                    .link_of
+                    .get(&root_local_id)
+                    .is_some_and(|root| *root != root_local_id)
+                {
+                    return false;
+                }
+                let members: Vec<u32> = runtime
+                    .link_order
+                    .get(&root_local_id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![root_local_id]);
+                let mut overrides = self.actor_overrides();
+                for id in &members {
+                    if self.by_local_id.contains_key(id) {
+                        self.removed
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .insert(*id);
+                    }
+                    runtime.changed.remove(id);
+                    runtime.dirty.remove(id);
+                    runtime.windows.remove(id);
+                    runtime.rezzed.remove(id);
+                    runtime.link_meta.remove(id);
+                    runtime.text.remove(id);
+                    runtime.selected.remove(id);
+                    runtime.posed.remove(id);
+                    runtime.link_of.remove(id);
+                    overrides.forget(*id);
+                }
+                runtime.link_order.remove(&root_local_id);
+                for id in &members {
+                    runtime.parts.remove(id);
+                }
+                runtime.physics_dirty.insert(root_local_id);
+                return true;
+            }
+        }
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
             let mut runtime = self.runtime();
             runtime.changed.remove(&root_local_id);
             runtime.dirty.remove(&root_local_id);
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
+            runtime.link_meta.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
@@ -2193,16 +2806,27 @@ impl StoredScene {
         true
     }
 
-    /// Every live root, for the frame's first physics sync.
+    /// Every live root, for the frame's first physics sync. An admitted group
+    /// merged into a runtime linkset or delinked leaves at its root; a runtime
+    /// linkset member is not a root, and its linkset syncs once at the root
+    /// (Q71).
     pub(crate) fn physics_roots(&self) -> Vec<u32> {
+        let runtime = self.runtime();
         let mut roots: Vec<u32> = self
             .spans
             .iter()
             .flatten()
             .map(|span| span.root_local_id)
             .filter(|root| !self.hidden(*root))
+            .filter(|root| !runtime.parts.contains_key(root))
             .collect();
-        roots.extend(self.runtime().parts.keys().copied());
+        roots.extend(
+            runtime
+                .parts
+                .keys()
+                .copied()
+                .filter(|id| runtime.link_of.get(id).is_none_or(|root| *root == *id)),
+        );
         roots
     }
 
@@ -2221,6 +2845,29 @@ impl StoredScene {
             return Vec::new();
         }
         let collidable = self.collidable_prims;
+        {
+            // The runtime set is the authority for the ids it holds: a runtime
+            // linkset root builds the prims of every member against the live
+            // root, as the admitted branch does, and a member id resolves to
+            // its linkset (Q71). A solo is its own only prim.
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                let root_id = runtime.link_of.get(&root).copied().unwrap_or(root);
+                let Some(root_prim) = runtime.parts.get(&root_id) else {
+                    return Vec::new();
+                };
+                let members: Vec<u32> = runtime
+                    .link_order
+                    .get(&root_id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![root_id]);
+                return members
+                    .iter()
+                    .filter_map(|id| runtime.parts.get(id))
+                    .filter_map(|member| scene_prim(&member.part, &root_prim.part, collidable))
+                    .collect();
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&root) {
             let group = &self.groups[self.parts[index].group];
             let posed = {
@@ -2250,19 +2897,14 @@ impl StoredScene {
                 .filter_map(|part| scene_prim(part, root_part, collidable))
                 .collect();
         }
-        let runtime = self.runtime();
-        runtime
-            .parts
-            .get(&root)
-            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable))
-            .into_iter()
-            .collect()
+        Vec::new()
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
-    /// Runtime prims are their own roots. A stored part that has been moved
-    /// uses its posed overlay. The arcs are cloned under the runtime lock,
-    /// and that lock is dropped before the stored walk.
+    /// Runtime prims pose against their linkset root; a stored part shadowed
+    /// by the runtime set poses there instead. A stored part that has been
+    /// moved uses its posed overlay. The arcs are cloned under the runtime
+    /// lock, and that lock is dropped before the stored walk.
     pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
         let hidden = self
             .removed
@@ -2270,17 +2912,26 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         let mut out = Vec::with_capacity(self.parts.len());
-        let posed = {
+        let (posed, shadowed) = {
             let runtime = self.runtime();
             out.reserve(runtime.parts.len());
-            for prim in runtime.parts.values() {
-                out.push(pose_of(&prim.part, &prim.part));
+            for (id, prim) in &runtime.parts {
+                // A runtime linkset member poses against its live root (Q71).
+                let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+                let root = if root_id == *id {
+                    &prim.part
+                } else {
+                    runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+                };
+                out.push(pose_of(&prim.part, root));
             }
-            runtime
+            let posed = runtime
                 .posed
                 .iter()
                 .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
-                .collect::<HashMap<_, _>>()
+                .collect::<HashMap<_, _>>();
+            let shadowed = runtime.parts.keys().copied().collect::<HashSet<_>>();
+            (posed, shadowed)
         };
         for group in self.groups.iter() {
             let Some(root) = group.parts.first() else {
@@ -2288,7 +2939,8 @@ impl StoredScene {
             };
             let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
             for part in &group.parts {
-                if hidden.contains(&part.local_id) {
+                if hidden.contains(&part.local_id) || shadowed.contains(&part.local_id) {
+                    // A shadowed part posed through the runtime set above.
                     continue;
                 }
                 let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
@@ -2307,6 +2959,19 @@ impl StoredScene {
         if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
             if self.hidden(local_id) {
                 return None;
+            }
+            {
+                // A runtime linkset member or solo poses against its live root
+                // (Q71).
+                let runtime = self.runtime();
+                if let Some(prim) = runtime.parts.get(&local_id) {
+                    let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                    let root = runtime
+                        .parts
+                        .get(&root_id)
+                        .map_or(&prim.part, |root| &root.part);
+                    return Some(pose_of(&prim.part, root));
+                }
             }
             let &index = self.by_local_id.get(&local_id)?;
             let entry = &self.parts[index];
@@ -2328,7 +2993,16 @@ impl StoredScene {
         }
         let runtime = self.runtime();
         let prim = runtime.parts.values().find(|prim| prim.part.uuid == uuid)?;
-        Some(pose_of(&prim.part, &prim.part))
+        let root_id = runtime
+            .link_of
+            .get(&prim.part.local_id)
+            .copied()
+            .unwrap_or(prim.part.local_id);
+        let root = runtime
+            .parts
+            .get(&root_id)
+            .map_or(&prim.part, |root| &root.part);
+        Some(pose_of(&prim.part, root))
     }
 
     /// `ParentGroup.AttachmentPoint`: the root's shape state, for every part.
@@ -2336,6 +3010,21 @@ impl StoredScene {
     pub(crate) fn attachment_point(&self, local_id: u32) -> u8 {
         if self.hidden(local_id) {
             return 0;
+        }
+        {
+            // A runtime linkset member or solo: the root's live shape state
+            // (Q71).
+            let runtime = self.runtime();
+            let root_local = match runtime.link_of.get(&local_id) {
+                Some(&root) => Some(root),
+                None if runtime.parts.contains_key(&local_id) => Some(local_id),
+                None => None,
+            };
+            if let Some(root_local) = root_local
+                && let Some(prim) = runtime.parts.get(&root_local)
+            {
+                return prim.part.shape.state;
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let Some(entry) = self.parts.get(index) else {
@@ -2369,12 +3058,15 @@ impl StoredScene {
             .unwrap_or(0)
     }
 
-    /// Posed root positions. Parcel counts use these instead of the startup snapshot.
+    /// Posed root positions. Parcel counts use these instead of the startup
+    /// snapshot. A part the runtime set holds has left the admitted structure,
+    /// so its posed entry is stale and stays out (Q71).
     pub(crate) fn posed_root_positions(&self) -> HashMap<u32, [f32; 3]> {
         let runtime = self.runtime();
         runtime
             .posed
             .iter()
+            .filter(|(id, _)| !runtime.parts.contains_key(id))
             .filter(|(_, posed)| posed.part.parent_id == 0)
             .map(|(id, posed)| (*id, posed.part.group_position))
             .collect()
@@ -2388,6 +3080,24 @@ impl StoredScene {
     ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, Vec<ObjectPart>)> {
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let root = runtime.parts.get(&root_id)?;
+                    let order = runtime.link_order.get(&root_id)?;
+                    let children = order
+                        .iter()
+                        .filter(|id| **id != root_id)
+                        .filter_map(|id| runtime.parts.get(id))
+                        .map(|prim| prim.part.clone())
+                        .collect();
+                    return Some((part, Arc::new(root.part.clone()), children));
+                }
+                return Some((Arc::clone(&part), part, Vec::new()));
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
@@ -2407,28 +3117,55 @@ impl StoredScene {
             }
             return Some((part, root, children));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = Arc::new(prim.part.clone());
-        Some((Arc::clone(&part), part, Vec::new()))
+        None
     }
 
-    /// Selected stored parts, and one record per rezzed prim, for `PrimCountModule`.
-    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>) {
+    /// Selected stored parts, one record per rezzed prim and per runtime
+    /// linkset, and the admitted group roots the runtime set has shadowed,
+    /// for `PrimCountModule` (Q71). A runtime linkset counts once, at its
+    /// root and with its member count, as an admitted group counts; a member
+    /// has no record of its own.
+    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>, HashSet<u32>) {
         let runtime = self.runtime();
         let selected = runtime.selected.clone();
-        let live = runtime
-            .parts
-            .values()
-            .map(|prim| LiveCount {
+        let mut live = Vec::new();
+        for (id, prim) in &runtime.parts {
+            if runtime.link_of.get(id).is_some_and(|root| *root != *id) {
+                continue;
+            }
+            let (parts, selected_flag) = match runtime.link_order.get(id) {
+                Some(order) => {
+                    let members = order
+                        .iter()
+                        .filter_map(|member| runtime.parts.get(member))
+                        .collect::<Vec<_>>();
+                    let any_selected = members.iter().any(|member| member.selected);
+                    (members.len() as i32, any_selected)
+                }
+                None => (1, prim.selected),
+            };
+            live.push(LiveCount {
                 position: prim.part.group_position,
                 owner: prim.part.owner_id,
                 group: prim.part.group_id,
+                parts,
                 temporary: prim.part.flags & TEMPORARY_ON_REZ != 0,
-                selected: prim.selected,
+                selected: selected_flag,
+            });
+        }
+        let shadowed = self
+            .groups
+            .iter()
+            .filter(|group| {
+                group
+                    .parts
+                    .first()
+                    .is_some_and(|root| runtime.parts.contains_key(&root.local_id))
             })
+            .filter_map(|group| group.parts.first())
+            .map(|root| root.local_id)
             .collect();
-        (selected, live)
+        (selected, live, shadowed)
     }
 
     /// `SceneObjectGroup.inTransit` for the group that holds `local_id`.
@@ -2727,7 +3464,44 @@ impl StoredScene {
         runtime.windows.remove(&root);
     }
 
+    /// The group the backup would save for `root`: a runtime linkset merged
+    /// in link order with the metadata its commit carried, a runtime solo, or
+    /// the admitted group with the text overlay applied (Q71). A child id and
+    /// a hidden part have none.
     fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&root) {
+                // A member of a runtime linkset has no snapshot of its own:
+                // the backup and the take save the group its root carries,
+                // mirroring the admitted branch's child refusal below (Q71).
+                if runtime
+                    .link_of
+                    .get(&root)
+                    .is_some_and(|group_root| *group_root != root)
+                {
+                    return None;
+                }
+                let parts: Vec<ObjectPart> = match runtime.link_order.get(&root) {
+                    Some(order) => order
+                        .iter()
+                        .filter_map(|id| runtime.parts.get(id))
+                        .map(|member| member.part.clone())
+                        .collect(),
+                    None => vec![prim.part.clone()],
+                };
+                let (from_item_id, rez_parameter) = runtime
+                    .link_meta
+                    .get(&root)
+                    .cloned()
+                    .unwrap_or((Uuid::nil(), None));
+                return Some(crate::ObjectGroup {
+                    from_item_id,
+                    rez_parameter,
+                    parts,
+                });
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&root) {
             if self.parts[index].part != 0 {
                 return None;
@@ -2748,15 +3522,7 @@ impl StoredScene {
                 parts,
             });
         }
-        let part = {
-            let runtime = self.runtime();
-            runtime.parts.get(&root).map(|prim| prim.part.clone())
-        }?;
-        Some(crate::ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        })
+        None
     }
 
     /// `ProcessBackup`: a primitive root with a nonzero state is saved with
@@ -2809,7 +3575,9 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
+    /// The part with the name and description overlay applied. A link commit
+    /// bakes the overlay into the live part and drops the entry (Q71).
+    pub(crate) fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
         let Some((name, description)) = runtime.text.get(&part.local_id) else {
             return part;
@@ -3988,5 +4756,278 @@ mod physics_cost_tests {
             part.physics_cost(actor).unwrap().to_bits(),
             expected("none")
         );
+    }
+}
+
+#[cfg(test)]
+mod link_runtime_tests {
+    use super::*;
+
+    /// A two-part group and a solo, admitted with sequential local ids from
+    /// 10: the group owns 10 and 11, the solo owns 12.
+    fn scene_with_linkset_and_solo() -> (StoredScene, u32, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        let mut solo = crate::xml::blank_part();
+        solo.uuid = Uuid::from_u128(3);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, child],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xF1),
+                    rez_parameter: Some("rez param".to_owned()),
+                    parts: vec![solo],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let solo_id = scene.groups[1].parts[0].local_id;
+        (scene, root_id, child_id, solo_id)
+    }
+
+    /// A commit member from the live view: the part with its block and word,
+    /// as the frame's commit path builds it from a plan.
+    fn member(scene: &StoredScene, local_id: u32) -> LinkMember {
+        let view = scene.view(local_id).expect("live view");
+        LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: FULL_UPDATE,
+        }
+    }
+
+    /// A commit member carrying live edits to the admitted part: what a frame
+    /// commit holds once an update has landed on the part (Q71).
+    fn live_member(
+        scene: &StoredScene,
+        local_id: u32,
+        edit: impl FnOnce(&mut ObjectPart),
+    ) -> LinkMember {
+        let mut live = member(scene, local_id);
+        edit(&mut live.part);
+        live
+    }
+
+    #[test]
+    fn a_committed_linkset_shadows_its_admitted_groups() {
+        let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
+        assert_eq!(scene.live_prim_count(), 3);
+        let meta = (Uuid::from_u128(0xB0), Some("rez param".to_owned()));
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (meta.0, meta.1.clone())));
+
+        // Every reader resolves through the runtime layer.
+        let facts = scene.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, root_id);
+        assert!(!facts.is_root);
+        assert!(scene.describe(root_id).expect("root facts").is_root);
+        assert_eq!(
+            scene.group_local_ids(child_id).expect("child ids"),
+            vec![root_id, child_id]
+        );
+        let live = scene.live_linkset(root_id).expect("live linkset");
+        assert_eq!(live.root.local_id, root_id);
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+
+        // The snapshot merges the runtime order with the commit metadata, and
+        // the metadata reads back for the root.
+        let snapshot = scene.snapshot_group(root_id).expect("snapshot");
+        assert_eq!(snapshot.parts.len(), 2);
+        assert_eq!(snapshot.parts[0].local_id, root_id);
+        assert_eq!(snapshot.parts[1].local_id, child_id);
+        assert_eq!(snapshot.from_item_id, meta.0);
+        assert_eq!(snapshot.rez_parameter.as_deref(), meta.1.as_deref());
+        assert_eq!(scene.group_meta(root_id), meta);
+
+        // The counts read the runtime set once: the shadowed admitted entries
+        // do not double.
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // A runtime linkset is not culled, as a rezzed group is not; the
+        // untouched admitted group still culls.
+        assert!(scene.cull_group_at(0).is_none());
+        assert!(scene.cull_group_at(1).is_some());
+    }
+
+    #[test]
+    fn a_committed_solo_leaves_its_linkset() {
+        let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+
+        // Then take the child out: the delink commit makes it a solo carrying
+        // the nil metadata a fresh C# group starts with.
+        assert!(scene.commit_solo(member(&scene, child_id), (Uuid::nil(), None)));
+        let facts = scene.describe(child_id).expect("child facts");
+        assert!(facts.is_root);
+        assert_eq!(facts.root_local_id, child_id);
+        assert_eq!(
+            scene.group_local_ids(child_id).expect("ids"),
+            vec![child_id]
+        );
+        assert_eq!(scene.group_meta(child_id), (Uuid::nil(), None));
+
+        // The old linkset keeps only its root, and the counts stay at three.
+        let live = scene.live_linkset(root_id).expect("root live");
+        assert!(live.children.is_empty());
+        assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The backup's snapshot belongs to a group's own root: a committed
+    /// runtime linkset member has none, as an admitted member has none, so a
+    /// member id can never write its part out as a standalone prim (Q71).
+    #[test]
+    fn a_runtime_linkset_member_has_no_snapshot_of_its_own() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+
+        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
+        assert_eq!(snapshot.parts.len(), 2);
+        // The member addresses the root's group, never a solo of its own.
+        assert!(scene.snapshot_group(child_id).is_none());
+        // The untouched solo still snapshots, as its admitted branch reads.
+        let solo = scene.snapshot_group(solo_id).expect("the solo's snapshot");
+        assert_eq!(solo.parts.len(), 1);
+    }
+
+    #[test]
+    fn a_link_commit_splits_a_linkset_it_no_longer_holds() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        let members = vec![
+            member(&scene, root_id),
+            member(&scene, child_id),
+            member(&scene, solo_id),
+        ];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // The delink re-link commits the remainder whose old root is not in
+        // the list: the commit dissolves the old structure and the root stays
+        // behind as a solo (Q71).
+        assert!(scene.commit_link(
+            vec![member(&scene, child_id), member(&scene, solo_id)],
+            (Uuid::nil(), None)
+        ));
+        let live = scene.live_linkset(child_id).expect("remainder live");
+        assert_eq!(live.root.local_id, child_id);
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, solo_id);
+        let facts = scene.describe(root_id).expect("left-behind root");
+        assert!(facts.is_root);
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // The affected-group commit then takes the left-behind root as a solo
+        // carrying the group's metadata.
+        let meta = (Uuid::from_u128(0xC0), None);
+        assert!(scene.commit_solo(member(&scene, root_id), (meta.0, meta.1.clone())));
+        assert_eq!(scene.group_meta(root_id), meta);
+        assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    #[test]
+    fn removing_a_runtime_linkset_drops_every_member() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+
+        // A member id alone is not a root: the removal refuses.
+        assert!(!scene.remove_group(child_id));
+        // The root leaves the whole runtime linkset, and its admitted-origin
+        // members hide with it so the startup entries do not resurface.
+        assert!(scene.remove_group(root_id));
+        assert!(scene.view(root_id).is_none());
+        assert!(scene.view(child_id).is_none());
+        // The untouched admitted solo stays.
+        assert!(scene.view(solo_id).is_some());
+        assert_eq!(scene.live_prim_count(), 1);
+    }
+
+    #[test]
+    fn a_malformed_link_commit_changes_nothing() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // A single member is not a linkset.
+        assert!(!scene.commit_link(vec![member(&scene, root_id)], (Uuid::nil(), None)));
+        // A hidden member refuses the whole commit: the removed solo is hidden.
+        let blocked = vec![member(&scene, root_id), member(&scene, solo_id)];
+        assert!(scene.remove_group(solo_id));
+        assert!(!scene.commit_link(blocked, (Uuid::nil(), None)));
+        // The refused commits left the admitted groups alone.
+        let live = scene.live_linkset(root_id).expect("root live");
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+        assert_eq!(scene.live_prim_count(), 2);
+    }
+
+    /// A committed runtime member or solo answers the speaker lookup with its
+    /// live state — the root-turned position against the live root, the live
+    /// name and the live owner — not the stale admitted part (Q71).
+    #[test]
+    fn a_speaker_reads_the_committed_runtime_state() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // Live values differ from the admitted blanks at every field the
+        // tuple reads. The member's own group position is a value its answer
+        // must never use: the member resolves against the linkset root.
+        let live_root = live_member(&scene, root_id, |part| {
+            part.group_position = [70.0, 70.0, 42.0];
+            // 180° about z turns the member's [1, 0, 0] offset to [-1, 0, 0]
+            // exactly in f32.
+            part.rotation = [0.0, 0.0, 1.0, 0.0];
+            part.name = "live root".to_owned();
+            part.owner_id = Uuid::from_u128(77);
+        });
+        let live_child = live_member(&scene, child_id, |part| {
+            part.group_position = [900.0, 900.0, 900.0];
+            part.offset = [1.0, 0.0, 0.0];
+            part.name = "live child".to_owned();
+            part.owner_id = Uuid::from_u128(88);
+        });
+        let live_solo = live_member(&scene, solo_id, |part| {
+            part.group_position = [80.0, 80.0, 43.0];
+            part.name = "live solo".to_owned();
+            part.owner_id = Uuid::from_u128(99);
+        });
+        assert!(scene.commit_link(vec![live_root, live_child], (Uuid::nil(), None)));
+        assert!(scene.commit_solo(live_solo, (Uuid::nil(), None)));
+
+        // The member: the live root's group position plus the root-turned
+        // offset — never its own [900, 900, 900], never the unturned
+        // [71, 70, 42], and the live name and owner.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(2)).expect("child speaker");
+        assert_eq!(position, [69.0, 70.0, 42.0]);
+        assert_eq!(name, "live child");
+        assert_eq!(owner, Uuid::from_u128(88));
+        // The root: its own live group position, name and owner.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(1)).expect("root speaker");
+        assert_eq!(position, [70.0, 70.0, 42.0]);
+        assert_eq!(name, "live root");
+        assert_eq!(owner, Uuid::from_u128(77));
+        // The solo: its own live values, where the admitted part is blank.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(3)).expect("solo speaker");
+        assert_eq!(position, [80.0, 80.0, 43.0]);
+        assert_eq!(name, "live solo");
+        assert_eq!(owner, Uuid::from_u128(99));
     }
 }
