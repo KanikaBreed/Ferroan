@@ -93,8 +93,16 @@ async fn postgres_regions_plugins_cross_read() {
     // twice on them. The schema stays: the plugin's constructor rebuilds
     // `regions` only when its GridStore version row is absent, so a table it
     // would not rebuild is cleared instead of dropped.
+    //
+    // TRUNCATE, not DELETE, as the estate run does: the position search and
+    // the five flag lists carry no `order by`, so PostgreSQL answers them in
+    // heap order, and a DELETE leaves dead rows behind whose pruning lets a
+    // later insert take an earlier slot. Measured on PostgreSQL 16.16 on a
+    // database the run had been repeated on: the row the zero-scope position
+    // check names answered at tuple 52 while a row stored after it answered
+    // at tuple 1, so the server put the scoped row first and the check failed.
     if table_exists(&pool, "regions").await {
-        sqlx::query("DELETE FROM regions")
+        sqlx::query("TRUNCATE regions")
             .execute(&pool)
             .await
             .unwrap();
@@ -344,7 +352,10 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
 
     // The five flag lists, and the scope rule that a zero scope reads every
     // row. The lists carry no `order by`, so the order is the server's heap
-    // order, which the fixed seed sequence makes the insertion order.
+    // order, which the `TRUNCATE` above makes the insertion order: one fixed
+    // sequence starting from an empty heap. Measured — three runs in a row on
+    // one database, each green, each leaving the two rows the position search
+    // above compares at the same tuples.
     assert_eq!(
         ids(&store.get_default_regions(Uuid::nil()).await.unwrap()),
         [alpha, epsilon]
