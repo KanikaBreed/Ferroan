@@ -13739,9 +13739,12 @@ mod tests {
     /// mass bits. The `same_body` verdict, the handle-change assertions and
     /// the cook's internal `_massVolume` and factor are C#-side facts the
     /// worker never surfaces. The state, cook, delivery-pose and reply
-    /// numbers are compared bit for bit; the counts against the recording's
-    /// tally less the one shared unit cells compound the C# shape table
-    /// holds beside the wrapper and the worker's mirror does not count.
+    /// numbers are compared bit for bit, the counts included: the recording's
+    /// tally is the C# shape table's whole count, which holds the shared unit
+    /// cells compound beside the scaled wrapper (`CookPrimCellsShared`,
+    /// `JoltScene.cs` 1395-1451), and the worker's mirror counts it too,
+    /// through the part's `scaled_base` flag, so the two are equal at every
+    /// beat and nothing is subtracted.
     /// The delivery beats 4, 8 and 10 record no state or counts: the scene's
     /// lazy drain and the worker's sync only agree at the settled beats.
     #[test]
@@ -14122,9 +14125,8 @@ mod tests {
         );
 
         // Which placements carry a profile shape — the re-cooked root alone;
-        // the child's uncut box is analytic and never cells — and each part's
-        // current convex flag, which the re-cooks change. A physical profile
-        // part with `convex` false cooks cells.
+        // the child's uncut box is analytic and never cells. A physical
+        // profile part with `convex` false cooks cells.
         let profiled: Vec<usize> = placements
             .iter()
             .enumerate()
@@ -14135,7 +14137,6 @@ mod tests {
             !profiled.is_empty(),
             "the recording profiles its re-cooked root"
         );
-        let mut convex_now: Vec<bool> = placements.iter().map(|part| part.prim.convex).collect();
 
         // Every mismatch is collected and reported once, so one run says all
         // of them. Each component is compared on its bits: `!=` on an `f32`
@@ -14237,27 +14238,26 @@ mod tests {
                     }
                     Beat::Count(recorded) => {
                         let counts = physics.scene_counts().expect("counts");
-                        // The recording's LiveShapeCount also counts the
-                        // shared unit cells compound the C# table holds
-                        // beside the scaled wrapper (`CookPrimCellsShared`,
-                        // JoltScene.cs 1395-1451: the base stays registered
-                        // until the last size drops it); the worker's mirror
-                        // counts each placed part's own shape once — the
-                        // wrapper, the unit compound living on Jolt's own
-                        // reference (`physical`, ellipsoid.rs). The delta is
-                        // exactly one per profiled part whose cook is cells;
-                        // every hull beat matches as recorded.
-                        let cells = profiled.iter().filter(|index| !convex_now[**index]).count();
-                        if counts.bodies != recorded.bodies
-                            || counts.shapes + cells != recorded.shapes
-                        {
+                        // The recording's LiveShapeCount is the backend's
+                        // whole shape table (`_shapes.Count`,
+                        // `JoltPhysicsBackend.cs` 4996), and for a cells part
+                        // that table holds the shared unit compound beside the
+                        // scaled wrapper (`CookPrimCellsShared`,
+                        // `JoltScene.cs` 1395-1451: the base stays registered
+                        // until the last size drops it; `ScaledFromBase`,
+                        // 1512-1531, is what registers the wrapper over it).
+                        // The worker's mirror counts both — the wrapper, and
+                        // the unit compound through the part's `scaled_base`
+                        // flag, set from the cook's
+                        // `JPH_ShapeType_Decorated` — so the two tallies are
+                        // equal at every beat and the comparison is exact.
+                        if counts.bodies != recorded.bodies || counts.shapes != recorded.shapes {
                             note!(
-                                "beat {beat} counts: got bodies {} shapes {}, want bodies {} shapes {} less the {} cells unit compound(s) the recording's table also holds",
+                                "beat {beat} counts: got bodies {} shapes {}, want bodies {} shapes {}",
                                 counts.bodies,
                                 counts.shapes,
                                 recorded.bodies,
-                                recorded.shapes,
-                                cells
+                                recorded.shapes
                             );
                         }
                     }
@@ -14307,12 +14307,6 @@ mod tests {
                             .next()
                             .flatten()
                             .expect("the re-cooked part is in the scene");
-                        // The re-cook changed this part's convex flag, which
-                        // the count delta above reads.
-                        if let Some(index) = placements.iter().position(|part| part.local == *local)
-                        {
-                            convex_now[index] = *convex;
-                        }
                         let (want_type, want_hulls) = want_cook(kind);
                         if cook.sub_type != want_type {
                             note!(
