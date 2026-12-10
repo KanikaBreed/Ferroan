@@ -19,7 +19,10 @@
 //! * **time** — one family's whole campaign runs inside [`CAMPAIGN_BUDGET`];
 //! * **input size** — no generated body or document is larger than
 //!   [`MAX_INPUT`], except the deep family, which is bounded by its depth and
-//!   stays far under `http.xml-chars`;
+//!   stays far under `http.xml-chars`. The bound is enforced, not hoped for:
+//!   every push into a generated body or document goes through [`push_piece`],
+//!   which the structured family's branching needs because its piece table does
+//!   not bound it the way `random_form` and `random_xml`'s loops do;
 //! * **output size** — a parsed map stores no more entries than its input can
 //!   hold elements, and a built query or document stays inside a multiple of
 //!   the bytes it was built from.
@@ -278,6 +281,24 @@ const XML_PIECES: &[&str] = &[
     "<k></k>",
 ];
 
+/// Append one piece of a generated body or document, and say whether it fit.
+///
+/// `random_form` and `random_xml` bound themselves by testing every piece
+/// against `MAX_INPUT` before pushing it, so their loops cannot overrun. The
+/// structured family cannot: `write_children` puts up to six children at every
+/// level and recurses, so its size is a product of the branching and the depth
+/// the caller asks for, not a sum of the pieces. Every push there goes through
+/// here, which makes `MAX_INPUT` a bound the generators enforce. A document
+/// that runs out stops mid-element and the reader refuses the truncated tail,
+/// which is a refusal this family already exercises.
+fn push_piece(out: &mut String, piece: &str) -> bool {
+    if out.len() + piece.len() > MAX_INPUT {
+        return false;
+    }
+    out.push_str(piece);
+    true
+}
+
 /// One random form body, at most `MAX_INPUT` bytes.
 fn random_form(rng: &mut Rng) -> String {
     let mut out = String::new();
@@ -333,12 +354,12 @@ fn random_xml(rng: &mut Rng) -> String {
 fn structured_xml(rng: &mut Rng, depth: usize) -> String {
     let mut out = String::new();
     if rng.below(3) == 0 {
-        out.push_str("<?xml version=\"1.0\"?>");
+        push_piece(&mut out, "<?xml version=\"1.0\"?>");
     }
     if rng.below(4) == 0 {
-        out.push_str("<!-- a comment -->");
+        push_piece(&mut out, "<!-- a comment -->");
     }
-    out.push_str("<ServerResponse>");
+    push_piece(&mut out, "<ServerResponse>");
     if rng.below(2) == 0 {
         // A chain that reaches the depth the caller asked for, so the reader's
         // own bound is exercised at real depths and not only at depth one.
@@ -346,10 +367,10 @@ fn structured_xml(rng: &mut Rng, depth: usize) -> String {
     } else {
         write_children(rng, &mut out, depth);
     }
-    out.push_str("</ServerResponse>");
+    push_piece(&mut out, "</ServerResponse>");
     if rng.below(6) == 0 {
         // Whatever follows the root is not read.
-        out.push_str(rng.pick(XML_PIECES));
+        push_piece(&mut out, rng.pick(XML_PIECES));
     }
     out
 }
@@ -358,11 +379,17 @@ fn structured_xml(rng: &mut Rng, depth: usize) -> String {
 /// leaf, closed again. Each name is distinct, so every level is stored.
 fn write_chain(rng: &mut Rng, out: &mut String, depth: usize) {
     for level in 0..depth {
-        out.push_str(&format!("<n{level} type=\"List\">"));
+        if !push_piece(out, &format!("<n{level} type=\"List\">")) {
+            return;
+        }
     }
-    out.push_str(&format!("<leaf>{}</leaf>", safe_text(rng)));
+    if !push_piece(out, &format!("<leaf>{}</leaf>", safe_text(rng))) {
+        return;
+    }
     for level in (0..depth).rev() {
-        out.push_str(&format!("</n{level}>"));
+        if !push_piece(out, &format!("</n{level}>")) {
+            return;
+        }
     }
 }
 
@@ -370,51 +397,64 @@ fn write_children(rng: &mut Rng, out: &mut String, depth: usize) {
     let count = 1 + rng.below(6);
     for position in 0..count {
         if rng.below(4) == 0 {
-            out.push_str(rng.pick(&[" ", "\n", "\t", ""]));
+            push_piece(out, rng.pick(&[" ", "\n", "\t", ""]));
         }
         // A distinct name per child, so the reader stores every one of them
         // instead of collapsing repeats.
         let name = format!("{}{position}", rng.pick(MAP_KEYS));
         if name.is_empty() {
             // An empty element name is a refusal, not a document.
-            out.push_str("<>1</>");
+            if !push_piece(out, "<>1</>") {
+                return;
+            }
             continue;
         }
         match rng.below(8) {
             0 if depth > 0 => {
-                out.push_str(&format!("<{name} type=\"List\">"));
+                if !push_piece(out, &format!("<{name} type=\"List\">")) {
+                    return;
+                }
                 write_children(rng, out, depth - 1);
-                out.push_str(&format!("</{name}>"));
+                push_piece(out, &format!("</{name}>"));
             }
             1 if depth > 0 => {
-                out.push_str(&format!("<{name} type=\"List\"/>"));
+                push_piece(out, &format!("<{name} type=\"List\"/>"));
             }
             2 => {
-                out.push_str(&format!(
-                    "<{name}><![CDATA[{text}]]></{name}>",
-                    text = cdata_text(rng)
-                ));
+                push_piece(
+                    out,
+                    &format!(
+                        "<{name}><![CDATA[{text}]]></{name}>",
+                        text = cdata_text(rng)
+                    ),
+                );
             }
             3 => {
-                out.push_str(&format!(
-                    "<{name}>{entity}</{name}>",
-                    entity = entity_text(rng)
-                ));
+                push_piece(
+                    out,
+                    &format!("<{name}>{entity}</{name}>", entity = entity_text(rng)),
+                );
             }
             4 => {
-                out.push_str(&format!(
-                    "<{name}><!-- inner -->{text}</{name}>",
-                    text = safe_text(rng)
-                ));
+                push_piece(
+                    out,
+                    &format!(
+                        "<{name}><!-- inner -->{text}</{name}>",
+                        text = safe_text(rng)
+                    ),
+                );
             }
             5 => {
-                out.push_str(&format!("<{name} />"));
+                push_piece(out, &format!("<{name} />"));
             }
             6 => {
-                out.push_str(&format!("<{name} type=\"Foo\">{}</{name}>", safe_text(rng)));
+                push_piece(
+                    out,
+                    &format!("<{name} type=\"Foo\">{}</{name}>", safe_text(rng)),
+                );
             }
             _ => {
-                out.push_str(&format!("<{name}>{}</{name}>", safe_text(rng)));
+                push_piece(out, &format!("<{name}>{}</{name}>", safe_text(rng)));
             }
         }
     }
@@ -653,6 +693,20 @@ fn is_structured_refusal(error: &HttpError) -> bool {
     matches!(error, HttpError::Limit { .. })
 }
 
+/// The refusal readouts of one limit id, counted from the diag metrics.
+///
+/// `ferroan_diag::refuse` increments the counter even when its log line is
+/// suppressed by the rate limit, so the delta across one call is exact and a
+/// cap that refuses without reporting reads as zero.
+fn refuse_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// A parsed form body stores no more fields than the bytes it came from can
 /// hold terms for: every field costs at least one byte of the body.
 fn assert_form_result(result: &Result<FieldMap, HttpError>, body: &str, tally: &mut Tally) {
@@ -772,6 +826,7 @@ fn xml_documents_never_panic_and_never_store_more_than_they_hold() {
     let start = Instant::now();
     let mut tally = Tally::default();
     let mut soup = 0usize;
+    let mut structured_widest = 0usize;
     let mut built_from_a_parsed_document = 0usize;
     for (seed_index, seed) in SEEDS.iter().enumerate() {
         for iteration in 0..XML_ITERATIONS {
@@ -784,8 +839,19 @@ fn xml_documents_never_panic_and_never_store_more_than_they_hold() {
             } else {
                 soup += 1;
                 let depth = rng.below(RANDOM_DEPTH) + 1;
-                structured_xml(&mut rng, depth)
+                let doc = structured_xml(&mut rng, depth);
+                structured_widest = structured_widest.max(doc.len());
+                doc
             };
+            // The generators enforce the cap, so this holds for every seed and
+            // every iteration and not only for the committed ones. The bound
+            // itself is proven by `the_generators_stop_at_the_input_cap`, which
+            // drives a document that is already full.
+            assert!(
+                doc.len() <= MAX_INPUT,
+                "seed {seed} iteration {iteration} generated {} bytes",
+                doc.len()
+            );
             let result = parse_xml_response(&doc);
             assert_xml_result(&result, &doc, &mut tally);
             if let Ok(map) = &result {
@@ -823,7 +889,7 @@ fn xml_documents_never_panic_and_never_store_more_than_they_hold() {
         check_campaign(start, "xml", seed_index);
     }
     println!(
-        "{} structured={soup} rebuilt={built_from_a_parsed_document}",
+        "{} structured={soup} structured-widest={structured_widest} rebuilt={built_from_a_parsed_document}",
         tally.line("xml")
     );
 }
@@ -1207,4 +1273,118 @@ fn deep_nesting_is_refused_rather_than_followed() {
         }
     }
     println!("{}", tally.line("deep"));
+}
+
+// ---------------------------------------------------------------------------
+// The campaign's own bounds, and the cap it cannot reach
+// ---------------------------------------------------------------------------
+
+/// The generators stop at the input cap, and the stop does not depend on the
+/// seeds.
+///
+/// `write_children` puts up to six children at every level and recurses to the
+/// depth the caller asks for, so its size is a product of the branching and the
+/// depth, and the committed seeds only keep it small by luck. A document that
+/// is already full has to take nothing more, at the deepest nesting the
+/// campaign can ask for; without the check in `push_piece` it grows past
+/// `MAX_INPUT` and the campaign becomes the unbounded allocation AGENTS.md
+/// section 6 is about.
+#[test]
+fn the_generators_stop_at_the_input_cap() {
+    let mut rng = Rng(SEEDS[0]);
+    let mut out = "x".repeat(MAX_INPUT);
+    write_children(&mut rng, &mut out, RANDOM_DEPTH);
+    write_chain(&mut rng, &mut out, RANDOM_DEPTH);
+    assert_eq!(
+        out.len(),
+        MAX_INPUT,
+        "a full document took {} bytes past the cap",
+        out.len().saturating_sub(MAX_INPUT)
+    );
+
+    // And a document generated from nothing is inside the cap at every depth
+    // the campaign asks for, deepest first.
+    for depth in [RANDOM_DEPTH, MAX_XML_DEPTH, 2, 1] {
+        let mut rng = Rng(SEEDS[1] ^ depth as u64);
+        let doc = structured_xml(&mut rng, depth);
+        assert!(
+            doc.len() <= MAX_INPUT,
+            "a depth-{depth} document was {} bytes",
+            doc.len()
+        );
+    }
+}
+
+/// The built-query cap refuses, reports, and stops inside the list.
+///
+/// `query.rs` keeps a built query inside `BUILT_QUERY_BUDGET` and reports the
+/// hit as `http.built-bytes`, which is the only bound here no generated input
+/// reaches: the campaign's maps are a few kilobytes, and a list parsed from a
+/// reply cannot exceed `http.query-bytes`. So the cap is exercised directly,
+/// and two properties matter that a map small enough to build cannot show.
+///
+/// The refusal is the structured `HttpError::Limit` the module documents, not a
+/// panic and not a silent truncation. And the length it reports is the one at
+/// the term that crossed the cap, not the length of the whole list: a
+/// field-level check appends every item and then measures, so an 8 MiB list is
+/// built in full before anything is refused, while charging each term stops at
+/// the first one past the cap. The second property is what makes the cap a
+/// bound on the work and not only on the result.
+#[test]
+fn a_built_query_past_its_cap_is_refused_reported_and_stops_inside_the_list() {
+    /// `z` is url-safe, so an item encodes to itself and one term costs its key,
+    /// the `[]=`, the item and the `&` before it.
+    const KEY: &str = "uuids";
+    const ITEM_LEN: usize = 512;
+    /// 8 MiB of terms under a 2 MiB cap, so the crossing is many terms in.
+    const ITEMS: usize = 16 * 1024;
+
+    let item = "z".repeat(ITEM_LEN);
+    let mut map = FieldMap::new();
+    map.insert(
+        KEY.to_string(),
+        Field::List((0..ITEMS).map(|_| item.clone()).collect()),
+    );
+
+    let before = refuse_hits(ferroan_diag::HTTP_BUILT_BYTES);
+    let built = build_query_string(&map);
+    // No other family in this file builds past the cap: the generated bodies
+    // and maps are at most `MAX_INPUT` and `random_map`'s four levels of keys,
+    // and a parsed reply cannot carry a list that large.
+    let reported = refuse_hits(ferroan_diag::HTTP_BUILT_BYTES).saturating_sub(before);
+
+    let error = match built {
+        Ok(text) => panic!(
+            "a {ITEMS}-item list built {} bytes instead of being refused",
+            text.len()
+        ),
+        Err(error) => error,
+    };
+    let HttpError::Limit { what, limit, got } = error else {
+        panic!("the cap refused with {error:?}, not a limit");
+    };
+    assert_eq!(what, "built query");
+    assert_eq!(limit, BUILT_QUERY_BUDGET);
+    assert!(got > BUILT_QUERY_BUDGET, "the cap was not crossed");
+    assert!(
+        got <= BUILT_QUERY_BUDGET + ITEM_LEN + KEY.len() + 4,
+        "the refusal reports {got} bytes, so the whole list was built before the cap was charged"
+    );
+    assert_eq!(reported, 1, "the cap left {reported} readouts");
+
+    // The same list at an eighth of the size builds, so the cap is not firing
+    // on a map that fits.
+    let mut small = FieldMap::new();
+    small.insert(
+        KEY.to_string(),
+        Field::List((0..ITEMS / 8).map(|_| item.clone()).collect()),
+    );
+    match build_query_string(&small) {
+        Ok(text) => assert!(
+            text.len() <= BUILT_QUERY_BUDGET,
+            "a list that fits built {} bytes",
+            text.len()
+        ),
+        Err(error) => panic!("a list that fits was refused with {error:?}"),
+    }
 }
