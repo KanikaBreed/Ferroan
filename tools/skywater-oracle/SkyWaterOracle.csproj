@@ -14,6 +14,19 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property, which is what the guard's own
+         text below tells the reader to set.
+
+         The xtask runner does not pass the operator's root: it checks the pins
+         out under <repo>/.scratch/oracle-sources (xtask/src/oracle_reference.rs)
+         and passes that prepared clone as -p:FerroanRef, so an equality guard of
+         the kind tools/object-say-oracle carries would refuse the very build the
+         runner sets up. tools/oar-settings-oracle explains the same choice at
+         length, and the revision binding such a guard would give is already
+         checked one layer up by pinned_and_checked in xtask/src/http_oracle.rs.
+         -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
