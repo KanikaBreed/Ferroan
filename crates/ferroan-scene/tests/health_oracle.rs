@@ -603,22 +603,19 @@ fn the_collision_batch_matches_the_recording() {
         }
 
         // 5794-5795: the collision path applies its batch with `announce` false.
-        let outcome = built
-            .as_ref()
-            .map(|built| {
-                apply_damage(
-                    &mut health,
-                    Door {
-                        agent: AGENT,
-                        viewer_god: god,
-                        listener: Some(&tapped),
-                        may_wait: true,
-                    },
-                    &DamageBatch::new(built.entries.clone()),
-                    false,
-                )
-            })
-            .flatten();
+        let outcome = built.as_ref().and_then(|built| {
+            apply_damage(
+                &mut health,
+                Door {
+                    agent: AGENT,
+                    viewer_god: god,
+                    listener: Some(&tapped),
+                    may_wait: true,
+                },
+                &DamageBatch::new(built.entries.clone()),
+                false,
+            )
+        });
         compare(name, lines, &health, &tapped, outcome.as_ref());
         checked += 1;
     }
