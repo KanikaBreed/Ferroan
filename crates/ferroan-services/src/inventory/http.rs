@@ -241,7 +241,9 @@ async fn get_root_folder(service: &InventoryService, request: &FieldMap) -> Opti
 
 /// `HandleGetFolderForType` (296): the principal and the type are required, and
 /// a type that does not parse as an `Int32` reads as 0, which is not
-/// `FolderType.Root`, so the read looks for a folder of type 0.
+/// `FolderType.Root`, so the read looks for a folder of type 0. A type that
+/// does parse is narrowed to that `sbyte` enum before the read, as
+/// `parse_folder_type` below records and the fixture pins.
 async fn get_folder_for_type(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
     let kind = parse_folder_type(&required_text(request, "TYPE")?);
