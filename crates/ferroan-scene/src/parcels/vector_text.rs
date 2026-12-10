@@ -57,9 +57,9 @@ pub(crate) fn parse_f32(component: &str) -> Option<f32> {
 
 /// .NET's `NaN`, whose sign bit is set: `float.NaN` and `float.Parse("NaN")`
 /// both answer `0xffc00000` in the 1.2.9 assemblies the pin ships, where Rust's
-/// `f32::NAN` is `0x7fc00000`. Measured, not assumed — `Quaternion.Parse` on
-/// `<nan, 0, 0, 0>` answers `0xffc00000` for `X` in all four casts, and a
-/// positive `NaN` there is the one bit the port got wrong.
+/// `f32::NAN` is `0x7fc00000`. Measured, not assumed: every `NaN` spelling the
+/// four casts accept answers `0xffc00000`, each on the texts that reach it, and
+/// `<nan, 0, 0, 0>` through `Quaternion.Parse` is the row that shows it.
 const NET_NAN_BITS: u32 = 0xffc0_0000;
 
 pub(super) fn number(component: &str) -> Option<f32> {
