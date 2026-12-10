@@ -73,9 +73,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_INVENTORY_REZ_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -14384,6 +14383,11 @@ mod tests {
     #[test]
     fn the_inventory_rez_queue_binds_at_sixteen_and_reports_the_bound() {
         use crate::inventory_rez::RezObjectRequest;
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs
+        // for `region.inventory-rez-jobs`, and both crate READMEs point at
+        // that row. The fills below run from the literal so a constant that
+        // drifts off the documented sixteen fails here and in the queue.
+        assert_eq!(INVENTORY_REZ_JOBS, 16, "docs/LIMITS.md documents sixteen");
         let _limits = crate::parcels::limits_lock();
         let frame = TerrainFrame::with_object_settings(
             None,
@@ -14407,13 +14411,11 @@ mod tests {
             rez_selected: false,
         };
         let before = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
-        for item in 1..=INVENTORY_REZ_JOBS as u128 {
+        for item in 1..=16u128 {
             frame.rez_object(request(item)).unwrap();
         }
         // The seventeenth refuses at the queue and reports the bound.
-        frame
-            .rez_object(request(INVENTORY_REZ_JOBS as u128 + 1))
-            .unwrap();
+        frame.rez_object(request(17)).unwrap();
         assert_eq!(
             crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
             before + 1,
@@ -14422,7 +14424,7 @@ mod tests {
         // The sixteen that rode are the first sixteen, in order; the
         // seventeenth is not among them.
         let mut inbox = frame.inventory_rez_inbox().unwrap();
-        for item in 1..=INVENTORY_REZ_JOBS as u128 {
+        for item in 1..=16u128 {
             let queued = inbox.try_recv().expect("the request is queued");
             assert_eq!(queued.item_id, Uuid::from_u128(item));
         }
