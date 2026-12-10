@@ -9103,6 +9103,169 @@ mod tests {
         assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
+    /// The frame's own supply of the gate facts, on a drive after the first (Q347).
+    /// The start says on its own drive and sleeps, and the gated call runs on the
+    /// drive the script thread's scheduler resumes it with, so the facts the frame
+    /// read off the stored part and its group's root have to survive into the
+    /// continuation. The gate allows `osRegexIsMatch` to one owner and no one else,
+    /// so the answer is 1 when the part the item sits in is the owner's, and the
+    /// gate's denial when it is not. That is the difference
+    /// `the_gate_facts_come_off_the_part_and_its_root` holds for the read and
+    /// `the_frame_wiring_carries_the_owner_the_gate_grants` holds for a start
+    /// drive, held here for a continuation drive and through the frame's own call:
+    /// a frame that passed `None`, read a collection that did not yet hold the
+    /// rezzed part, or dropped the facts on the way into `region_continue` would
+    /// answer the nil host's refusal on both halves and pass.
+    #[test]
+    fn the_frame_carries_the_gate_facts_onto_a_later_drive() {
+        let owner = Uuid::from_u128(0x4347_00aa);
+        let other = Uuid::from_u128(0x4347_00bb);
+        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n");
+        let source =
+            b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(1, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
+
+        // One frame per half, because the grant is a property of the part the item
+        // sits in and the two halves must not share a script thread.
+        let frame_for = |part_owner: Uuid| {
+            let mut root = crate::xml::blank_part();
+            root.uuid = Uuid::from_u128(61);
+            root.parent_id = 0;
+            root.owner_id = other;
+            root.group_position = [100.0, 200.0, 300.0];
+            root.rotation = [0.0, 0.0, 0.0, 1.0];
+            let mut part = crate::xml::blank_part();
+            part.uuid = Uuid::from_u128(62);
+            part.parent_id = 1;
+            part.owner_id = part_owner;
+            let mut item_row = crate::xml::blank_item(1);
+            item_row.item_id = Uuid::from_u128(63);
+            item_row.inv_type = INV_TYPE_LSL;
+            item_row.running = true;
+            item_row.owner_id = part_owner;
+            part.items.push(item_row);
+            TerrainFrame::with_object_settings(
+                None,
+                None,
+                Arc::new(vec![crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, part],
+                }]),
+                None,
+                crate::PhysicsScaleLimits::default(),
+                true,
+                true,
+                ferroan_config::Config::parse(&ini).expect("the ini parses"),
+            )
+            .expect("the frame opens on the region's ini")
+        };
+        let start = |frame: &TerrainFrame| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let outcome = frame
+                .start_region_script(
+                    RegionScriptItem {
+                        item_id: Uuid::from_u128(63),
+                        part_id: Uuid::from_u128(62),
+                        asset_id: Uuid::nil(),
+                    },
+                    source,
+                    true,
+                    Box::new(move |note| {
+                        let _ = tx.send(note);
+                    }),
+                    shipped_layout(),
+                )
+                .expect("the frame takes the start")
+                .blocking_wait()
+                .expect("the frame answers the start");
+            (outcome, rx)
+        };
+
+        // The owner's part: the grant answers on the drive after the sleep, which
+        // is the drive that carries the facts the frame read.
+        let owned = frame_for(owner);
+        let (outcome, notes) = start(&owned);
+        assert!(
+            matches!(
+                outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the start did not leave the script held for a later drive: {outcome:?}"
+        );
+        let mut said = Vec::new();
+        while said.len() < 2 {
+            match notes
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the later drive said nothing")
+            {
+                ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                ferroan_scripting::RegionNote::Fault(fault) => {
+                    panic!("the granted drive faulted: {fault}")
+                }
+                ferroan_scripting::RegionNote::Killed { message } => {
+                    panic!("the granted drive was killed: {message}")
+                }
+            }
+        }
+        assert_eq!(
+            said,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"a".to_vec(),
+                },
+                HostSay {
+                    channel: 1,
+                    message: b"1".to_vec(),
+                },
+            ],
+            "the drive after the sleep did not answer the gated call with the owner's grant"
+        );
+        drop(owned);
+
+        // Another owner's part, the same gate and the same source: the grant is the
+        // owner's and no one else's, so the later drive ends in the gate's denial
+        // instead of an answer. The first drive's say is the same on both halves,
+        // which is what makes the second half the observation.
+        let denied = frame_for(other);
+        let (outcome, notes) = start(&denied);
+        assert!(
+            matches!(
+                outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the other owner's start did not leave the script held either: {outcome:?}"
+        );
+        let mut said = Vec::new();
+        let mut denial: Option<String> = None;
+        while denial.is_none() {
+            match notes
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the denied drive sent no note at all")
+            {
+                ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                ferroan_scripting::RegionNote::Fault(fault) => denial = Some(fault.to_string()),
+                ferroan_scripting::RegionNote::Killed { message } => denial = Some(message),
+            }
+        }
+        assert!(
+            said.iter().all(|say| say.channel != 1),
+            "the refused script answered the gated call: {said:?}"
+        );
+        let denial = denial.expect("the later drive ended without a denial");
+        assert!(
+            denial.contains("osRegexIsMatch permission denied"),
+            "the denial is not the gate's: {denial}"
+        );
+        drop(denied);
+    }
+
     /// The script-start API answers a YEngine-routed compile failure with
     /// the refusal: the script is not started, and the answer names the
     /// object, the item and the reason (D125, Q294). The region's fresh
