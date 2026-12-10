@@ -1384,8 +1384,13 @@ fn pack_attachment(item: &Attachment) -> Osd {
     ])
 }
 
-/// `CanonicalizeResults`: only `false`, compared without case, is a refusal.
-/// `StreamReader` drops a UTF-8 byte-order mark first.
+/// `CanonicalizeResults` (`Source/OpenSim.Framework/WebUtil.cs` 706–725 at
+/// Pin10): the refusal is the response equal to `false` under
+/// `StringComparison.OrdinalIgnoreCase` — an exact, case-insensitive match,
+/// not a boolean parse, so `0` and `1` keep the default `Success = true`
+/// like every other answer. The response is read through a `StreamReader`
+/// (WebUtil.cs 658–659), which drops one UTF-8 byte-order mark before the
+/// comparison.
 fn object_reply_success(text: &str) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     !text.eq_ignore_ascii_case("false")
@@ -1821,15 +1826,40 @@ mod tests {
         );
     }
 
+    /// The refusal rule as the pin spells it: `WebUtil.cs` 706–725 at Pin10
+    /// compares the response to `false` under `StringComparison.OrdinalIgnoreCase`
+    /// — an exact match — and every other answer keeps the default
+    /// `Success = true`; the `StreamReader` at 658–659 drops one UTF-8
+    /// byte-order mark before the comparison, and only that one. Every
+    /// expected value below is that rule read off the cited lines, not the
+    /// port's own answer.
     #[test]
     fn only_false_refuses_an_object_post() {
-        for text in ["True", "true", "", "garbage", "\u{feff}True"] {
+        for text in [
+            "True",
+            "true",
+            "",
+            "garbage",
+            "\u{feff}True",
+            " False",
+            "False ",
+            "false\r",
+            "0",
+            "1",
+            "\u{feff}\u{feff}False",
+        ] {
             assert!(object_reply_success(text), "{text:?}");
         }
-        for text in ["False", "false", "FALSE", "\u{feff}False"] {
+        for text in [
+            "False",
+            "false",
+            "FALSE",
+            "falsE",
+            "\u{feff}False",
+            "\u{feff}false",
+        ] {
             assert!(!object_reply_success(text), "{text:?}");
         }
-        assert!(object_reply_success(" False"));
     }
 
     fn refuse_count(snapshot: &str, limit: &str) -> u64 {
@@ -3336,6 +3366,10 @@ mod tests {
     /// answer a structured outcome or refuse; `object_reply_success` answers
     /// one boolean. None of them may panic, and the boolean keeps the pin's
     /// rule: only `false`, in any case and behind at most one BOM, refuses.
+    /// The expected value below restates that rule; `only_false_refuses_an_object_post`
+    /// records it from the pin's cited `WebUtil.cs` lines on a fixed corpus,
+    /// and this loop checks the port against the rule on every random body,
+    /// so a change the fixed table does not reach still fails here.
     #[test]
     fn the_reply_parsers_survive_fuzzed_answers() {
         let mut rng = FuzzRng(0x0579_0000_0000_0005);
