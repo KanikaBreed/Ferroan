@@ -9107,12 +9107,13 @@ mod tests {
         group.parts[0].owner_id = owner;
         group.parts[0].last_owner_id = owner;
         group.parts[0].die_at_edge = die_at_edge;
-        let mut scene =
-            object_scene(vec![group], crate::culling::settings(false, true, 5000.0, 32.0));
-        let config = ferroan_config::Config::parse(
-            "[Wind]\nenabled = true\n[Weather]\nenabled = true\n",
-        )
-        .unwrap();
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, true, 5000.0, 32.0),
+        );
+        let config =
+            ferroan_config::Config::parse("[Wind]\nenabled = true\n[Weather]\nenabled = true\n")
+                .unwrap();
         scene.wind = crate::wind::WindModule::new(&config, "Test Region", None);
         let spec = crate::wind_volumes::WindVolumeSpec {
             shape: crate::wind_volumes::WindVolumeShape::Sphere,

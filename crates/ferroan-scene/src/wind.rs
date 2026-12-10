@@ -66,9 +66,7 @@ use ferroan_config::Config;
 use uuid::Uuid;
 
 use crate::compress;
-use crate::wind_volumes::{
-    ClockMs, WindVolumeLimits, WindVolumeStore, console as volume_console,
-};
+use crate::wind_volumes::{ClockMs, WindVolumeLimits, WindVolumeStore, console as volume_console};
 
 /// `WindModule.DefaultFrameUpdateRate`: frames between wind updates.
 pub const DEFAULT_FRAME_UPDATE_RATE: i32 = 150;
@@ -129,7 +127,11 @@ pub trait WindModelPlugin: Send {
         if !finite(position) {
             return [0.0; 3];
         }
-        self.wind_speed(position[0].floor(), position[1].floor(), position[2].floor())
+        self.wind_speed(
+            position[0].floor(),
+            position[1].floor(),
+            position[2].floor(),
+        )
     }
     /// `IWindModelPlugin.WindSet`. A plugin without wind setters ignores it.
     fn wind_set(&mut self, _wind_type: i32, _loc: [f32; 3], _speed: [f32; 3]) {}
@@ -472,10 +474,7 @@ impl WindModule {
         // Check for the desired plugin.
         if let Some(plugin) = self.available_plugins.get_mut(&self.desired_plugin) {
             self.active_plugin = Some(self.desired_plugin.clone());
-            tracing::info!(
-                "[WIND] {} plugin found, initializing.",
-                self.desired_plugin
-            );
+            tracing::info!("[WIND] {} plugin found, initializing.", self.desired_plugin);
             // The pin calls Initialise and WindConfig only when the [Wind]
             // section exists, which this path always has.
             plugin.initialise();
@@ -575,11 +574,7 @@ impl WindModule {
                 wind[2] += from_volumes[2];
             }
         }
-        if finite(wind) {
-            wind
-        } else {
-            [0.0; 3]
-        }
+        if finite(wind) { wind } else { [0.0; 3] }
     }
 
     /// `IWindModule.WindSet`: set (or unset) the wind at the given region
@@ -670,7 +665,9 @@ impl WindModule {
         }
         // (m_frame++ % m_frameUpdateRate) != 0: the post-increment tests the
         // old value, so the first frame after AddRegion is due.
-        let due = self.frame.is_multiple_of(self.frame_update_rate.max(1) as u32);
+        let due = self
+            .frame
+            .is_multiple_of(self.frame_update_rate.max(1) as u32);
         self.frame = self.frame.wrapping_add(1);
         if !due {
             return None;
@@ -1034,12 +1031,8 @@ fn create_wind_volumes(config: &Config, clock: Option<ClockMs>) -> WindVolumeSto
         max_radius: read_number(config, "max_radius", defaults.max_radius).max(0.0),
         max_height: read_number(config, "max_height", defaults.max_height).max(0.0),
         max_speed: read_number(config, "max_speed", defaults.max_speed).max(0.0),
-        max_lifetime_seconds: read_number(
-            config,
-            "max_lifetime",
-            defaults.max_lifetime_seconds,
-        )
-        .max(0.0),
+        max_lifetime_seconds: read_number(config, "max_lifetime", defaults.max_lifetime_seconds)
+            .max(0.0),
     };
     let enabled = read_switch(config, "enabled", false);
     if enabled {
@@ -1067,7 +1060,9 @@ fn read_count(config: &Config, key: &str, fallback: i32) -> i32 {
     match text.trim().parse::<i32>() {
         Ok(value) => value,
         Err(_) => {
-            tracing::warn!("[WEATHER] [Weather] {key} = {text} is not a whole number; using {fallback}.");
+            tracing::warn!(
+                "[WEATHER] [Weather] {key} = {text} is not a whole number; using {fallback}."
+            );
             fallback
         }
     }
@@ -1277,15 +1272,14 @@ mod tests {
 
     #[test]
     fn the_rate_below_one_falls_back_to_the_default() {
-        for text in ["[Wind]\nwind_update_rate = 0\n", "[Wind]\nwind_update_rate = -5\n"] {
+        for text in [
+            "[Wind]\nwind_update_rate = 0\n",
+            "[Wind]\nwind_update_rate = -5\n",
+        ] {
             let module = WindModule::new(&config(text), "R", None);
             assert_eq!(module.wind_update_rate(), DEFAULT_FRAME_UPDATE_RATE);
         }
-        let module = WindModule::new(
-            &config("[Wind]\nwind_update_rate = 7\n"),
-            "R",
-            None,
-        );
+        let module = WindModule::new(&config("[Wind]\nwind_update_rate = 7\n"), "R", None);
         assert_eq!(module.wind_update_rate(), 7);
     }
 
@@ -1418,11 +1412,7 @@ mod tests {
 
     #[test]
     fn wind_speed_adds_the_volumes_only_when_weather_is_on() {
-        let mut module = WindModule::new(
-            &config("[Wind]\n[Weather]\nenabled = true\n"),
-            "R",
-            None,
-        );
+        let mut module = WindModule::new(&config("[Wind]\n[Weather]\nenabled = true\n"), "R", None);
         assert!(module.wind_volumes().enabled());
         let creator = Uuid::from_u128(7);
         let handle = module.wind_volumes().create(
@@ -1444,7 +1434,10 @@ mod tests {
         let with = module.wind_speed(0, 0, 0);
         module.wind_volumes().remove(handle, Uuid::nil());
         let without = module.wind_speed(0, 0, 0);
-        assert!((with[0] - without[0] - 2.0).abs() < 1e-6, "{with:?} {without:?}");
+        assert!(
+            (with[0] - without[0] - 2.0).abs() < 1e-6,
+            "{with:?} {without:?}"
+        );
 
         // Weather off: the store accepts nothing and the wind is the model's.
         let off = WindModule::new(&live_config(), "R", None);
@@ -1469,11 +1462,7 @@ mod tests {
 
     #[test]
     fn a_removed_object_ends_its_volumes() {
-        let module = WindModule::new(
-            &config("[Wind]\n[Weather]\nenabled = true\n"),
-            "R",
-            None,
-        );
+        let module = WindModule::new(&config("[Wind]\n[Weather]\nenabled = true\n"), "R", None);
         let creator = Uuid::from_u128(7);
         let other = Uuid::from_u128(8);
         let spec = WindVolumeSpec {
@@ -1489,7 +1478,10 @@ mod tests {
         module.wind_volumes().create(other, Uuid::nil(), &spec);
         module.on_object_being_removed_from_scene(creator);
         assert_eq!(module.wind_volumes().count(), 1);
-        assert_eq!(module.wind_volumes().list(Uuid::nil())[0].creator_object, other);
+        assert_eq!(
+            module.wind_volumes().list(Uuid::nil())[0].creator_object,
+            other
+        );
         // An object with no volume changes nothing.
         module.on_object_being_removed_from_scene(Uuid::from_u128(9));
         assert_eq!(module.wind_volumes().count(), 1);
@@ -1530,7 +1522,9 @@ mod tests {
             velocity: [1.0, 0.0, 0.0],
         };
         assert_eq!(
-            module.wind_volumes().create(Uuid::from_u128(7), Uuid::nil(), &spec),
+            module
+                .wind_volumes()
+                .create(Uuid::from_u128(7), Uuid::nil(), &spec),
             1
         );
         // The first frame is due: the volume is live and the wind goes out.
@@ -1577,7 +1571,9 @@ mod tests {
         // A negative cap counts as 0; bad text takes the default with a
         // warning; "tru" is not a switch.
         let module = WindModule::new(
-            &config("[Wind]\n[Weather]\nenabled = tru\nmax_volumes_region = -2\nmax_radius = abc\n"),
+            &config(
+                "[Wind]\n[Weather]\nenabled = tru\nmax_volumes_region = -2\nmax_radius = abc\n",
+            ),
             "R",
             None,
         );
@@ -1591,22 +1587,19 @@ mod tests {
     fn the_strength_gate_refuses_a_non_finite_value_with_the_warning() {
         // WindValues.ReadFinite: NaN parses and falls back with the warning;
         // "abc" throws and fails AddRegion, leaving the module inert.
-        let module = WindModule::new(
-            &config("[Wind]\nstrength = NaN\n"),
-            "R",
-            None,
-        );
+        let module = WindModule::new(&config("[Wind]\nstrength = NaN\n"), "R", None);
         assert!(module.enabled());
         assert_eq!(module.wind_active_model_plugin_name(), "SimpleRandomWind");
         let module = WindModule::new(&config("[Wind]\nstrength = abc\n"), "R", None);
         assert!(!module.enabled());
-        let module = WindModule::new(
-            &config("[Wind]\nstrength = 2.5\n"),
-            "R",
-            None,
-        );
+        let module = WindModule::new(&config("[Wind]\nstrength = 2.5\n"), "R", None);
         assert!(module.enabled());
-        assert_eq!(module.wind_param_get("SimpleRandomWind", "strength").unwrap(), 2.5);
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            2.5
+        );
     }
 
     #[test]
@@ -1638,7 +1631,9 @@ mod tests {
         let out = module.handle_console_base(&["wind".to_string()], ConsoleTarget::ThisRegion);
         assert_eq!(
             out,
-            vec!["Invalid parameters to change parameters for Wind module base, usage: wind base <parameter> <value>"]
+            vec![
+                "Invalid parameters to change parameters for Wind module base, usage: wind base <parameter> <value>"
+            ]
         );
         // No region selected, and another region selected.
         let out = module.handle_console_base(&params, ConsoleTarget::NoRegion);
@@ -1660,7 +1655,10 @@ mod tests {
             "SimpleRandomWind".to_string(),
         ];
         let out = module.handle_console_base(&params, ConsoleTarget::ThisRegion);
-        assert_eq!(out, vec!["Wind model plugin SimpleRandomWind is already active"]);
+        assert_eq!(
+            out,
+            vec!["Wind model plugin SimpleRandomWind is already active"]
+        );
 
         // An unknown plugin name.
         let params = vec![
@@ -1703,7 +1701,9 @@ mod tests {
         let out = module.handle_console_param(&set, ConsoleTarget::ThisRegion);
         assert_eq!(out, vec!["strength set to 2.5"]);
         assert_eq!(
-            module.wind_param_get("SimpleRandomWind", "strength").unwrap(),
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
             2.5
         );
 
@@ -1717,7 +1717,9 @@ mod tests {
         let out = module.handle_console_param(&nan, ConsoleTarget::ThisRegion);
         assert_eq!(out, vec!["Invalid value NaN"]);
         assert_eq!(
-            module.wind_param_get("SimpleRandomWind", "strength").unwrap(),
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
             2.5
         );
 
@@ -1746,11 +1748,7 @@ mod tests {
 
     #[test]
     fn the_weather_console_commands_list_and_clear() {
-        let mut module = WindModule::new(
-            &config("[Wind]\n[Weather]\nenabled = true\n"),
-            "R",
-            None,
-        );
+        let mut module = WindModule::new(&config("[Wind]\n[Weather]\nenabled = true\n"), "R", None);
         // Off weather: the list says so.
         let mut off = WindModule::new(&live_config(), "R", None);
         let out = off.handle_weather_volumes(ConsoleTarget::ThisRegion);
@@ -1793,7 +1791,9 @@ mod tests {
         );
         assert_eq!(
             out,
-            vec!["Please change to a specific region first (change region <name>); weather clear acts on one region."]
+            vec![
+                "Please change to a specific region first (change region <name>); weather clear acts on one region."
+            ]
         );
         // Another region selected: silent.
         let out = module.handle_weather_clear(
@@ -1810,7 +1810,10 @@ mod tests {
         let module = WindModule::new(&live_config(), "R", None);
         let commands = module.console_commands();
         assert_eq!(
-            commands.iter().map(|(command, _, _)| command.as_str()).collect::<Vec<_>>(),
+            commands
+                .iter()
+                .map(|(command, _, _)| command.as_str())
+                .collect::<Vec<_>>(),
             vec![
                 "wind base wind_update_rate",
                 "wind SimpleRandomWind strength",
@@ -1869,7 +1872,11 @@ mod tests {
             ".NET rejects inf"
         );
         let overflow = config("[Wind]\nstrength = 1e40\n");
-        assert!(nini_float(&overflow, "strength", 1.0).unwrap().is_infinite());
+        assert!(
+            nini_float(&overflow, "strength", 1.0)
+                .unwrap()
+                .is_infinite()
+        );
         let missing = config("[Wind]\n");
         assert_eq!(nini_float(&missing, "strength", 1.0).unwrap(), 1.0);
     }

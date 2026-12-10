@@ -14,10 +14,10 @@
 //! type stays the evidence of what the pin did.
 
 use super::*;
-use crate::wind_volumes::{read_finite, WindVolume, WindVolumeShape, WindVolumeSpec};
+use crate::wind_volumes::{WindVolume, WindVolumeShape, WindVolumeSpec, read_finite};
 use serde_json::Value;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 const ROUND: &str = include_str!("../../../fixtures/wind/round.json");
 
@@ -162,7 +162,9 @@ fn is_f32_hex(text: &str) -> bool {
 fn the_wind_layer_bytes_match_the_pinned_compressor() {
     let round = round();
     assert!(
-        round["revision"].as_str().is_some_and(|rev| !rev.is_empty()),
+        round["revision"]
+            .as_str()
+            .is_some_and(|rev| !rev.is_empty()),
         "the fixture records the pin revision"
     );
     let cases = round["packets"]
@@ -204,7 +206,10 @@ fn the_store_disabled_scenario_matches_the_pin() {
     let (clock, _cell) = clock_cell(1000);
     let store = WindVolumeStore::new(false, None, Some(clock));
     let mut out = Vec::new();
-    out.push(format!("create {}", store.create(creator7(), creator8(), &spec())));
+    out.push(format!(
+        "create {}",
+        store.create(creator7(), creator8(), &spec())
+    ));
     out.push(format!("count {}", store.count()));
     out.push(format!("sample {}", vec_hex(store.sample([0.0; 3]))));
     out.push(format!("list {}", store.list(Uuid::nil()).len()));
@@ -236,37 +241,312 @@ fn the_store_rules_scenario_matches_the_pin() {
         };
     }
     create!("base", spec());
-    create!("radius_zero", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 0.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("radius_negative", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], -5.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("radius_nan", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], f32::NAN, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("center_nan", spec_at(WindVolumeShape::Sphere, [f32::NAN, 0.0, 0.0], 5.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("velocity_nan", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [0.0, f32::NAN, 0.0]));
-    create!("cylinder_height_zero", spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("cylinder_height_negative", spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, -3.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("cylinder_height_nan", spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, f32::NAN, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("falloff_negative", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, -0.1, 10.0, [1.0, 2.0, 3.0]));
-    create!("falloff_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 1.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("falloff_nan", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, f32::NAN, 10.0, [1.0, 2.0, 3.0]));
-    create!("lifetime_zero", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 0.0, [1.0, 2.0, 3.0]));
-    create!("lifetime_negative", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, -1.0, [1.0, 2.0, 3.0]));
-    create!("lifetime_nan", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, f32::NAN, [1.0, 2.0, 3.0]));
-    create!("radius_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 129.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("cylinder_height_over", spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, 513.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("lifetime_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 3601.0, [1.0, 2.0, 3.0]));
-    create!("speed_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [51.0, 0.0, 0.0]));
+    create!(
+        "radius_zero",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            0.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "radius_negative",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            -5.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "radius_nan",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            f32::NAN,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "center_nan",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [f32::NAN, 0.0, 0.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "velocity_nan",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [0.0, f32::NAN, 0.0]
+        )
+    );
+    create!(
+        "cylinder_height_zero",
+        spec_at(
+            WindVolumeShape::Cylinder,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "cylinder_height_negative",
+        spec_at(
+            WindVolumeShape::Cylinder,
+            [10.0, 20.0, 30.0],
+            5.0,
+            -3.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "cylinder_height_nan",
+        spec_at(
+            WindVolumeShape::Cylinder,
+            [10.0, 20.0, 30.0],
+            5.0,
+            f32::NAN,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "falloff_negative",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            -0.1,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "falloff_over",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            1.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "falloff_nan",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            f32::NAN,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "lifetime_zero",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            0.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "lifetime_negative",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            -1.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "lifetime_nan",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            f32::NAN,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "radius_over",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            129.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "cylinder_height_over",
+        spec_at(
+            WindVolumeShape::Cylinder,
+            [10.0, 20.0, 30.0],
+            5.0,
+            513.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "lifetime_over",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            3601.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "speed_over",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [51.0, 0.0, 0.0]
+        )
+    );
     // The caps are `>=`, so the boundary values are accepted.
-    create!("radius_boundary", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 128.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("cylinder_height_boundary", spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, 512.0, 0.5, 10.0, [1.0, 2.0, 3.0]));
-    create!("speed_boundary", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [30.0, 40.0, 0.0]));
+    create!(
+        "radius_boundary",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            128.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "cylinder_height_boundary",
+        spec_at(
+            WindVolumeShape::Cylinder,
+            [10.0, 20.0, 30.0],
+            5.0,
+            512.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "speed_boundary",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [30.0, 40.0, 0.0]
+        )
+    );
     // The rules come before the caps, and the caps in this order.
-    create!("radius_and_lifetime_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 129.0, 0.0, 0.5, 3601.0, [1.0, 2.0, 3.0]));
-    create!("lifetime_and_speed_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 3601.0, [51.0, 0.0, 0.0]));
+    create!(
+        "radius_and_lifetime_over",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            129.0,
+            0.0,
+            0.5,
+            3601.0,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "lifetime_and_speed_over",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            3601.0,
+            [51.0, 0.0, 0.0]
+        )
+    );
     out.push(format!("count {}", store.count()));
     // The lifetime product is a float multiply, then the cast. The fractional
     // volumes are listed too, so their expiry times are recorded: 2.675
     // seconds must expire 2675 ms out, which an f64 product truncates to 2674.
-    create!("fractional", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 2.675, [1.0, 2.0, 3.0]));
-    create!("fractional_small", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 0.1, [1.0, 2.0, 3.0]));
+    create!(
+        "fractional",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            2.675,
+            [1.0, 2.0, 3.0]
+        )
+    );
+    create!(
+        "fractional_small",
+        spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            0.1,
+            [1.0, 2.0, 3.0]
+        )
+    );
     for v in store.list(Uuid::nil()) {
         out.push(volume_line(&v));
     }
@@ -279,22 +559,52 @@ fn the_store_caps_scenario_matches_the_pin() {
     let store = WindVolumeStore::new(true, None, Some(clock));
     let mut out = Vec::new();
     for i in 0..4 {
-        out.push(format!("create A{i} {}", store.create(creator7(), creator8(), &spec())));
+        out.push(format!(
+            "create A{i} {}",
+            store.create(creator7(), creator8(), &spec())
+        ));
     }
-    out.push(format!("create A4 {}", store.create(creator7(), creator8(), &spec())));
+    out.push(format!(
+        "create A4 {}",
+        store.create(creator7(), creator8(), &spec())
+    ));
     // A nil creator skips the object cap.
     for i in 0..6 {
-        out.push(format!("create nil{i} {}", store.create(Uuid::nil(), creator8(), &spec())));
+        out.push(format!(
+            "create nil{i} {}",
+            store.create(Uuid::nil(), creator8(), &spec())
+        ));
     }
     for i in 0..4 {
-        out.push(format!("create B{i} {}", store.create(creator9(), creator8(), &spec())));
+        out.push(format!(
+            "create B{i} {}",
+            store.create(creator9(), creator8(), &spec())
+        ));
     }
-    out.push(format!("create B4 {}", store.create(creator9(), creator8(), &spec())));
-    out.push(format!("create C {}", store.create(creator9(), creator7(), &spec())));
-    out.push(format!("create D {}", store.create(creator8(), creator7(), &spec())));
-    out.push(format!("create E {}", store.create(owner_b(), creator7(), &spec())));
-    out.push(format!("create F {}", store.create(creator_c(), creator7(), &spec())));
-    out.push(format!("create G {}", store.create(creator_d(), creator7(), &spec())));
+    out.push(format!(
+        "create B4 {}",
+        store.create(creator9(), creator8(), &spec())
+    ));
+    out.push(format!(
+        "create C {}",
+        store.create(creator9(), creator7(), &spec())
+    ));
+    out.push(format!(
+        "create D {}",
+        store.create(creator8(), creator7(), &spec())
+    ));
+    out.push(format!(
+        "create E {}",
+        store.create(owner_b(), creator7(), &spec())
+    ));
+    out.push(format!(
+        "create F {}",
+        store.create(creator_c(), creator7(), &spec())
+    ));
+    out.push(format!(
+        "create G {}",
+        store.create(creator_d(), creator7(), &spec())
+    ));
     out.push(format!("count {}", store.count()));
     assert_eq!(out, scenario(&round(), "store", "caps"));
 }
@@ -311,14 +621,32 @@ fn the_store_remove_scenario_matches_the_pin() {
     out.push(format!("remove 1 again {}", store.remove(1, Uuid::nil())));
     out.push(format!("remove 2 wrong {}", store.remove(2, creator9())));
     out.push(format!("remove 2 right {}", store.remove(2, creator7())));
-    out.push(format!("remove_by_creator A {}", store.remove_by_creator(creator7())));
-    out.push(format!("create after {}", store.create(creator9(), creator8(), &spec())));
-    out.push(format!("remove_by_creator B {}", store.remove_by_creator(creator9())));
-    out.push(format!("create A {}", store.create(creator7(), creator8(), &spec())));
-    out.push(format!("create A again {}", store.create(creator7(), creator8(), &spec())));
+    out.push(format!(
+        "remove_by_creator A {}",
+        store.remove_by_creator(creator7())
+    ));
+    out.push(format!(
+        "create after {}",
+        store.create(creator9(), creator8(), &spec())
+    ));
+    out.push(format!(
+        "remove_by_creator B {}",
+        store.remove_by_creator(creator9())
+    ));
+    out.push(format!(
+        "create A {}",
+        store.create(creator7(), creator8(), &spec())
+    ));
+    out.push(format!(
+        "create A again {}",
+        store.create(creator7(), creator8(), &spec())
+    ));
     out.push(format!("clear {}", store.clear()));
     out.push(format!("count {}", store.count()));
-    out.push(format!("create after clear {}", store.create(creator7(), creator8(), &spec())));
+    out.push(format!(
+        "create after clear {}",
+        store.create(creator7(), creator8(), &spec())
+    ));
     assert_eq!(out, scenario(&round(), "store", "remove"));
 }
 
@@ -329,16 +657,30 @@ fn the_store_expiry_scenario_matches_the_pin() {
     store.create(
         creator7(),
         creator8(),
-        &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]),
+        &spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [1.0, 2.0, 3.0],
+        ),
     );
     let mut out = Vec::new();
     out.push(format!("count alive {}", store.count()));
     cell.store(10_999, Ordering::SeqCst);
     out.push(format!("count 9999 {}", store.count()));
-    out.push(format!("sample 9999 {}", vec_hex(store.sample([10.0, 20.0, 30.0]))));
+    out.push(format!(
+        "sample 9999 {}",
+        vec_hex(store.sample([10.0, 20.0, 30.0]))
+    ));
     cell.store(11_000, Ordering::SeqCst);
     out.push(format!("count 10000 {}", store.count()));
-    out.push(format!("sample expired {}", vec_hex(store.sample([10.0, 20.0, 30.0]))));
+    out.push(format!(
+        "sample expired {}",
+        vec_hex(store.sample([10.0, 20.0, 30.0]))
+    ));
     out.push(format!("list expired {}", store.list(Uuid::nil()).len()));
     cell.store(12_000, Ordering::SeqCst);
     store.prune_expired();
@@ -348,7 +690,15 @@ fn the_store_expiry_scenario_matches_the_pin() {
         store.create(
             creator7(),
             creator8(),
-            &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 60.0, [1.0, 2.0, 3.0])
+            &spec_at(
+                WindVolumeShape::Sphere,
+                [10.0, 20.0, 30.0],
+                5.0,
+                0.0,
+                0.5,
+                60.0,
+                [1.0, 2.0, 3.0]
+            )
         )
     ));
     cell.store(72_000, Ordering::SeqCst);
@@ -360,7 +710,15 @@ fn the_store_expiry_scenario_matches_the_pin() {
         store.create(
             creator7(),
             creator8(),
-            &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 60.0, [1.0, 2.0, 3.0])
+            &spec_at(
+                WindVolumeShape::Sphere,
+                [10.0, 20.0, 30.0],
+                5.0,
+                0.0,
+                0.5,
+                60.0,
+                [1.0, 2.0, 3.0]
+            )
         )
     ));
     assert_eq!(out, scenario(&round(), "store", "expiry"));
@@ -373,24 +731,61 @@ fn the_store_sample_scenario_matches_the_pin() {
     store.create(
         creator7(),
         creator8(),
-        &spec_at(WindVolumeShape::Sphere, [0.0, 0.0, 0.0], 10.0, 0.0, 0.5, 60.0, [1.0, 2.0, 3.0]),
+        &spec_at(
+            WindVolumeShape::Sphere,
+            [0.0, 0.0, 0.0],
+            10.0,
+            0.0,
+            0.5,
+            60.0,
+            [1.0, 2.0, 3.0],
+        ),
     );
     let mut out = Vec::new();
     out.push(format!("center {}", vec_hex(store.sample([0.0, 0.0, 0.0]))));
-    out.push(format!("falloff_start {}", vec_hex(store.sample([5.0, 0.0, 0.0]))));
-    out.push(format!("inside_falloff {}", vec_hex(store.sample([6.0, 0.0, 0.0]))));
+    out.push(format!(
+        "falloff_start {}",
+        vec_hex(store.sample([5.0, 0.0, 0.0]))
+    ));
+    out.push(format!(
+        "inside_falloff {}",
+        vec_hex(store.sample([6.0, 0.0, 0.0]))
+    ));
     out.push(format!("edge {}", vec_hex(store.sample([10.0, 0.0, 0.0]))));
-    out.push(format!("outside {}", vec_hex(store.sample([10.5, 0.0, 0.0]))));
-    out.push(format!("below {}", vec_hex(store.sample([0.0, 0.0, -20.0]))));
-    out.push(format!("nan_point {}", vec_hex(store.sample([f32::NAN, 0.0, 0.0]))));
+    out.push(format!(
+        "outside {}",
+        vec_hex(store.sample([10.5, 0.0, 0.0]))
+    ));
+    out.push(format!(
+        "below {}",
+        vec_hex(store.sample([0.0, 0.0, -20.0]))
+    ));
+    out.push(format!(
+        "nan_point {}",
+        vec_hex(store.sample([f32::NAN, 0.0, 0.0]))
+    ));
     // Two volumes at one point: the sum clamps to the speed cap.
     store.create(
         creator9(),
         creator8(),
-        &spec_at(WindVolumeShape::Sphere, [0.0, 0.0, 0.0], 10.0, 0.0, 0.5, 60.0, [30.0, 40.0, 0.0]),
+        &spec_at(
+            WindVolumeShape::Sphere,
+            [0.0, 0.0, 0.0],
+            10.0,
+            0.0,
+            0.5,
+            60.0,
+            [30.0, 40.0, 0.0],
+        ),
     );
-    out.push(format!("clamped_sum {}", vec_hex(store.sample([0.0, 0.0, 0.0]))));
-    out.push(format!("clamped_falloff {}", vec_hex(store.sample([6.0, 0.0, 0.0]))));
+    out.push(format!(
+        "clamped_sum {}",
+        vec_hex(store.sample([0.0, 0.0, 0.0]))
+    ));
+    out.push(format!(
+        "clamped_falloff {}",
+        vec_hex(store.sample([6.0, 0.0, 0.0]))
+    ));
     assert_eq!(out, scenario(&round(), "store", "sample"));
 }
 
@@ -401,19 +796,51 @@ fn the_store_cylinder_scenario_matches_the_pin() {
     store.create(
         creator7(),
         creator8(),
-        &spec_at(WindVolumeShape::Cylinder, [0.0, 0.0, 0.0], 4.0, 20.0, 0.5, 60.0, [0.0, 5.0, 0.0]),
+        &spec_at(
+            WindVolumeShape::Cylinder,
+            [0.0, 0.0, 0.0],
+            4.0,
+            20.0,
+            0.5,
+            60.0,
+            [0.0, 5.0, 0.0],
+        ),
     );
     let mut out = Vec::new();
     out.push(format!("center {}", vec_hex(store.sample([0.0, 0.0, 0.0]))));
-    out.push(format!("horizontal_falloff {}", vec_hex(store.sample([3.0, 0.0, 0.0]))));
-    out.push(format!("horizontal_edge {}", vec_hex(store.sample([4.0, 0.0, 0.0]))));
-    out.push(format!("horizontal_outside {}", vec_hex(store.sample([4.5, 0.0, 0.0]))));
+    out.push(format!(
+        "horizontal_falloff {}",
+        vec_hex(store.sample([3.0, 0.0, 0.0]))
+    ));
+    out.push(format!(
+        "horizontal_edge {}",
+        vec_hex(store.sample([4.0, 0.0, 0.0]))
+    ));
+    out.push(format!(
+        "horizontal_outside {}",
+        vec_hex(store.sample([4.5, 0.0, 0.0]))
+    ));
     // The cylinder stands on Z: a Y displacement leaves its radius.
-    out.push(format!("y_is_horizontal {}", vec_hex(store.sample([0.0, 7.0, 0.0]))));
-    out.push(format!("vertical_inside {}", vec_hex(store.sample([0.0, 0.0, 7.0]))));
-    out.push(format!("vertical_falloff {}", vec_hex(store.sample([0.0, 0.0, 9.0]))));
-    out.push(format!("vertical_edge {}", vec_hex(store.sample([0.0, 0.0, 10.0]))));
-    out.push(format!("vertical_outside {}", vec_hex(store.sample([0.0, 0.0, 10.5]))));
+    out.push(format!(
+        "y_is_horizontal {}",
+        vec_hex(store.sample([0.0, 7.0, 0.0]))
+    ));
+    out.push(format!(
+        "vertical_inside {}",
+        vec_hex(store.sample([0.0, 0.0, 7.0]))
+    ));
+    out.push(format!(
+        "vertical_falloff {}",
+        vec_hex(store.sample([0.0, 0.0, 9.0]))
+    ));
+    out.push(format!(
+        "vertical_edge {}",
+        vec_hex(store.sample([0.0, 0.0, 10.0]))
+    ));
+    out.push(format!(
+        "vertical_outside {}",
+        vec_hex(store.sample([0.0, 0.0, 10.5]))
+    ));
     out.push("height_ignored_for_sphere".to_string());
     assert_eq!(out, scenario(&round(), "store", "cylinder"));
 }
@@ -430,28 +857,93 @@ fn the_store_limits_scenario_matches_the_pin() {
         max_lifetime_seconds: 60.0,
     };
     let store = WindVolumeStore::new(true, Some(tight), Some(clock));
-    let good = spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 10.0, 0.0, 0.5, 60.0, [3.0, 4.0, 0.0]);
+    let good = spec_at(
+        WindVolumeShape::Sphere,
+        [10.0, 20.0, 30.0],
+        10.0,
+        0.0,
+        0.5,
+        60.0,
+        [3.0, 4.0, 0.0],
+    );
     let mut out = Vec::new();
-    out.push(format!("create one {}", store.create(creator7(), creator8(), &good)));
-    out.push(format!("create two {}", store.create(creator9(), creator8(), &good)));
-    out.push(format!("create third {}", store.create(owner_b(), creator8(), &good)));
+    out.push(format!(
+        "create one {}",
+        store.create(creator7(), creator8(), &good)
+    ));
+    out.push(format!(
+        "create two {}",
+        store.create(creator9(), creator8(), &good)
+    ));
+    out.push(format!(
+        "create third {}",
+        store.create(owner_b(), creator8(), &good)
+    ));
     // The rules are checked before the caps, so these answer with the rule
     // code even though the region is full.
     out.push(format!(
         "create radius over {}",
-        store.create(creator7(), creator8(), &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 10.5, 0.0, 0.5, 10.0, [1.0, 2.0, 3.0]))
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Sphere,
+                [10.0, 20.0, 30.0],
+                10.5,
+                0.0,
+                0.5,
+                10.0,
+                [1.0, 2.0, 3.0]
+            )
+        )
     ));
     out.push(format!(
         "create height over {}",
-        store.create(creator7(), creator8(), &spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, 21.0, 0.5, 10.0, [1.0, 2.0, 3.0]))
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Cylinder,
+                [10.0, 20.0, 30.0],
+                5.0,
+                21.0,
+                0.5,
+                10.0,
+                [1.0, 2.0, 3.0]
+            )
+        )
     ));
     out.push(format!(
         "create speed over {}",
-        store.create(creator7(), creator8(), &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [5.5, 0.0, 0.0]))
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Sphere,
+                [10.0, 20.0, 30.0],
+                5.0,
+                0.0,
+                0.5,
+                10.0,
+                [5.5, 0.0, 0.0]
+            )
+        )
     ));
     out.push(format!(
         "create lifetime over {}",
-        store.create(creator7(), creator8(), &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 61.0, [1.0, 2.0, 3.0]))
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Sphere,
+                [10.0, 20.0, 30.0],
+                5.0,
+                0.0,
+                0.5,
+                61.0,
+                [1.0, 2.0, 3.0]
+            )
+        )
     ));
     // A zero speed cap accepts a zero velocity and zeroes any sum.
     let (zero_clock, _zero_cell) = clock_cell(1000);
@@ -466,9 +958,20 @@ fn the_store_limits_scenario_matches_the_pin() {
     zeroed.create(
         creator7(),
         creator8(),
-        &spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 10.0, [0.0, 0.0, 0.0]),
+        &spec_at(
+            WindVolumeShape::Sphere,
+            [10.0, 20.0, 30.0],
+            5.0,
+            0.0,
+            0.5,
+            10.0,
+            [0.0, 0.0, 0.0],
+        ),
     );
-    out.push(format!("zero_cap_sample {}", vec_hex(zeroed.sample([10.0, 20.0, 30.0]))));
+    out.push(format!(
+        "zero_cap_sample {}",
+        vec_hex(zeroed.sample([10.0, 20.0, 30.0]))
+    ));
     assert_eq!(out, scenario(&round(), "store", "limits"));
 }
 
@@ -493,7 +996,15 @@ fn the_console_list_scenario_matches_the_pin() {
     store.create(
         creator7(),
         creator8(),
-        &spec_at(WindVolumeShape::Cylinder, [10.0, 20.0, 30.0], 5.0, 40.0, 0.5, 10.0, [1.25, 0.0, -2.5]),
+        &spec_at(
+            WindVolumeShape::Cylinder,
+            [10.0, 20.0, 30.0],
+            5.0,
+            40.0,
+            0.5,
+            10.0,
+            [1.25, 0.0, -2.5],
+        ),
     );
     let mut lines = Vec::new();
     macro_rules! emit {
@@ -581,7 +1092,11 @@ fn the_console_clear_scenario_matches_the_pin() {
     store.create(creator7(), creator8(), &spec());
     store.create(creator9(), creator8(), &spec());
     let mut out = Vec::new();
-    let words = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
+    let words = |args: &[&str]| {
+        args.iter()
+            .map(|arg| arg.to_string())
+            .collect::<Vec<String>>()
+    };
     clear_case(&store, &mut out, "all", &words(&[]));
     clear_case(&store, &mut out, "word-all", &words(&["all"]));
     clear_case(&store, &mut out, "word-ALL", &words(&["ALL"]));
@@ -593,9 +1108,24 @@ fn the_console_clear_scenario_matches_the_pin() {
     clear_case(&store, &mut out, "negative", &words(&["-1"]));
     clear_case(&store, &mut out, "handle", &words(&["4"]));
     store.create(creator7(), creator8(), &spec());
-    clear_case(&store, &mut out, "object-A", &words(&["object", &creator7().to_string()]));
-    clear_case(&store, &mut out, "object-B", &words(&["object", &creator9().to_string()]));
-    clear_case(&store, &mut out, "object-nil", &words(&["object", &Uuid::nil().to_string()]));
+    clear_case(
+        &store,
+        &mut out,
+        "object-A",
+        &words(&["object", &creator7().to_string()]),
+    );
+    clear_case(
+        &store,
+        &mut out,
+        "object-B",
+        &words(&["object", &creator9().to_string()]),
+    );
+    clear_case(
+        &store,
+        &mut out,
+        "object-nil",
+        &words(&["object", &Uuid::nil().to_string()]),
+    );
     clear_case(&store, &mut out, "object-junk", &words(&["object", "nope"]));
     clear_case(&store, &mut out, "object-alone", &words(&["object"]));
     clear_case(&store, &mut out, "left", &words(&["5"]));
@@ -643,12 +1173,19 @@ fn the_read_finite_verdicts_match_the_pin() {
             // The documented divergence: Nini reads "1,0" as 10 through its
             // thousands handling; Ferroan refuses the comma, so the module
             // stays inert (docs/found/Q570.md). The fixture records the pin.
-            assert_eq!(verdict, f32_hex(10.0), "the thousands case records the pin's 10");
+            assert_eq!(
+                verdict,
+                f32_hex(10.0),
+                "the thousands case records the pin's 10"
+            );
             assert!(
                 nini_float(&config, "strength", default).is_err(),
                 "Ferroan refuses the comma"
             );
-            assert!(fixture_warnings.is_empty(), "the pin's thousands case warns nothing");
+            assert!(
+                fixture_warnings.is_empty(),
+                "the pin's thousands case warns nothing"
+            );
             continue;
         }
         let mut mine = Vec::new();
@@ -726,15 +1263,35 @@ fn the_nini_getter_verdicts_match_the_pin() {
         (
             "int",
             &[
-                "7", " 200 ", "abc", "99999999999", "-3", "7.5", "0x10", "1,0", "2147483648",
-                "2147483647", "+5",
+                "7",
+                " 200 ",
+                "abc",
+                "99999999999",
+                "-3",
+                "7.5",
+                "0x10",
+                "1,0",
+                "2147483648",
+                "2147483647",
+                "+5",
             ],
         ),
         (
             "float",
             &[
-                "1.5", "NaN", "nan", "Infinity", "-Infinity", "inf", "1e40", ".5", "5.", "1,0",
-                "abc", "", "0.1",
+                "1.5",
+                "NaN",
+                "nan",
+                "Infinity",
+                "-Infinity",
+                "inf",
+                "1e40",
+                ".5",
+                "5.",
+                "1,0",
+                "abc",
+                "",
+                "0.1",
             ],
         ),
     ];
@@ -779,14 +1336,12 @@ fn the_nini_getter_verdicts_match_the_pin() {
         assert_eq!(want_fields.len(), got_fields.len(), "{want} against {got}");
         assert_eq!(want_fields[0], "nini");
         assert_eq!(want_fields[1], got_fields[1], "the key");
-        for (position, (w, g)) in want_fields[2..]
-            .iter()
-            .zip(&got_fields[2..])
-            .enumerate()
-        {
+        for (position, (w, g)) in want_fields[2..].iter().zip(&got_fields[2..]).enumerate() {
             let getter = ["bool", "int", "float"][position];
             let prefix = format!("{getter}=");
-            let w = w.strip_prefix(&prefix).unwrap_or_else(|| panic!("{want}: a {getter} verdict"));
+            let w = w
+                .strip_prefix(&prefix)
+                .unwrap_or_else(|| panic!("{want}: a {getter} verdict"));
             let g = g
                 .strip_prefix(&prefix)
                 .unwrap_or_else(|| panic!("{got}: a {getter} verdict"));
@@ -801,11 +1356,7 @@ fn the_nini_getter_verdicts_match_the_pin() {
                     "{}: the pin's thousands verdict",
                     want_fields[1]
                 );
-                assert_eq!(
-                    g, "throw",
-                    "{}: Ferroan refuses the comma",
-                    want_fields[1]
-                );
+                assert_eq!(g, "throw", "{}: Ferroan refuses the comma", want_fields[1]);
                 continue;
             }
             same_token(w, g, &format!("nini {} {getter}", want_fields[1]));
@@ -866,13 +1417,17 @@ fn the_plugin_facts_match_the_pin() {
     // WindConfig reads the strength key of the section config. The
     // non-finite case falls back to the plugin's own default of 1.0.
     let config = Config::parse("[Wind]\nstrength = 0.5\n").expect("the ini parses");
-    plugin.wind_config(&config).expect("a finite strength is accepted");
+    plugin
+        .wind_config(&config)
+        .expect("a finite strength is accepted");
     out.push(format!(
         "strength_config {}",
         f32_hex(plugin.wind_param_get("strength").expect("strength"))
     ));
     let nan = Config::parse("[Wind]\nstrength = NaN\n").expect("the ini parses");
-    plugin.wind_config(&nan).expect("a non-finite strength falls back");
+    plugin
+        .wind_config(&nan)
+        .expect("a non-finite strength falls back");
     out.push(format!(
         "strength_nan_config {}",
         f32_hex(plugin.wind_param_get("strength").expect("strength"))
@@ -894,8 +1449,7 @@ fn the_plugin_facts_match_the_pin() {
             assert!(!kind.is_empty(), "the pin threw a named exception");
             assert_eq!(
                 message,
-                got.strip_prefix("paramget_unknown ")
-                    .expect("the message"),
+                got.strip_prefix("paramget_unknown ").expect("the message"),
                 "the unknown-parameter message"
             );
         } else {

@@ -299,14 +299,20 @@ impl WindVolumeStore {
     fn lock(&self) -> MutexGuard<'_, StoreState> {
         // The store never panics inside the lock, so a poisoned guard still
         // holds a consistent snapshot.
-        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// The number of volumes that have not expired.
     #[must_use]
     pub fn count(&self) -> usize {
         let now = (self.clock)();
-        self.lock().volumes.iter().filter(|v| now < v.expires_at_ms).count()
+        self.lock()
+            .volumes
+            .iter()
+            .filter(|v| now < v.expires_at_ms)
+            .count()
     }
 
     /// Adds a volume. Returns its handle (1 or more) or a negative
@@ -388,9 +394,7 @@ impl WindVolumeStore {
         let now = (self.clock)();
         live(&mut state.volumes, now);
         let before = state.volumes.len();
-        state
-            .volumes
-            .retain(|v| v.creator_object != creator_object);
+        state.volumes.retain(|v| v.creator_object != creator_object);
         before - state.volumes.len()
     }
 
@@ -455,7 +459,11 @@ impl WindVolumeStore {
         let max = self.limits.max_speed;
         if length > max {
             if length > 0.0 && max > 0.0 {
-                sum = [sum[0] * (max / length), sum[1] * (max / length), sum[2] * (max / length)];
+                sum = [
+                    sum[0] * (max / length),
+                    sum[1] * (max / length),
+                    sum[2] * (max / length),
+                ];
             } else {
                 sum = [0.0; 3];
             }
@@ -497,8 +505,7 @@ fn validate(spec: &WindVolumeSpec, limits: &WindVolumeLimits) -> i32 {
     if !spec.radius.is_finite() || spec.radius <= 0.0 {
         return error::INVALID_PARAMETER;
     }
-    if spec.shape == WindVolumeShape::Cylinder && (!spec.height.is_finite() || spec.height <= 0.0)
-    {
+    if spec.shape == WindVolumeShape::Cylinder && (!spec.height.is_finite() || spec.height <= 0.0) {
         return error::INVALID_PARAMETER;
     }
     if !spec.falloff_start.is_finite() || spec.falloff_start < 0.0 || spec.falloff_start > 1.0 {
@@ -617,13 +624,17 @@ pub mod console {
             return n;
         }
 
-        if args.len() == 1 && let Some(handle) = parse_plain_int(&args[0]) {
+        if args.len() == 1
+            && let Some(handle) = parse_plain_int(&args[0])
+        {
             let result = store.remove(handle, Uuid::nil());
             if result == super::error::OK {
                 output(format!("Removed wind volume {handle} in {region_name}."));
                 return 1;
             }
-            output(format!("There is no wind volume {handle} in {region_name}."));
+            output(format!(
+                "There is no wind volume {handle} in {region_name}."
+            ));
             return 0;
         }
 
@@ -658,9 +669,7 @@ pub mod console {
         if frac == 0 {
             format!("{sign}{whole}")
         } else {
-            let frac_text = format!("{frac:02}")
-                .trim_end_matches('0')
-                .to_string();
+            let frac_text = format!("{frac:02}").trim_end_matches('0').to_string();
             format!("{sign}{whole}.{frac_text}")
         }
     }
@@ -867,16 +876,16 @@ mod tests {
 
     fn make_store(enabled: bool) -> (WindVolumeStore, Arc<std::sync::atomic::AtomicI64>) {
         let (clock, cell) = clock_pair(1_000);
-        (
-            WindVolumeStore::new(enabled, None, Some(clock)),
-            cell,
-        )
+        (WindVolumeStore::new(enabled, None, Some(clock)), cell)
     }
 
     #[test]
     fn a_disabled_store_accepts_nothing_and_answers_as_empty() {
         let (store, _) = make_store(false);
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &spec()), error::DISABLED);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &spec()),
+            error::DISABLED
+        );
         assert_eq!(store.count(), 0);
         assert_eq!(store.sample([10.0, 20.0, 30.0]), [0.0; 3]);
         assert!(store.list(Uuid::nil()).is_empty());
@@ -938,10 +947,16 @@ mod tests {
         let (store, _) = make_store(true);
         let mut bad = spec();
         bad.radius = f32::NAN;
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &bad), error::INVALID_PARAMETER);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &bad),
+            error::INVALID_PARAMETER
+        );
         let mut bad = spec();
         bad.radius = 129.0;
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &bad), error::TOO_LARGE);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &bad),
+            error::TOO_LARGE
+        );
         let mut bad = spec();
         bad.lifetime_seconds = 3601.0;
         assert_eq!(
@@ -950,13 +965,22 @@ mod tests {
         );
         let mut bad = spec();
         bad.velocity = [40.0, 40.0, 0.0];
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &bad), error::TOO_FAST);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &bad),
+            error::TOO_FAST
+        );
         let mut bad = spec();
         bad.falloff_start = 1.5;
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &bad), error::INVALID_PARAMETER);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &bad),
+            error::INVALID_PARAMETER
+        );
         let mut bad = spec();
         bad.lifetime_seconds = -1.0;
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &bad), error::INVALID_PARAMETER);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &bad),
+            error::INVALID_PARAMETER
+        );
     }
 
     #[test]
@@ -972,11 +996,17 @@ mod tests {
         let mut tall = spec();
         tall.shape = WindVolumeShape::Cylinder;
         tall.height = 513.0;
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &tall), error::TOO_LARGE);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &tall),
+            error::TOO_LARGE
+        );
         let mut flat = spec();
         flat.shape = WindVolumeShape::Cylinder;
         flat.height = 0.0;
-        assert_eq!(store.create(Uuid::nil(), Uuid::nil(), &flat), error::INVALID_PARAMETER);
+        assert_eq!(
+            store.create(Uuid::nil(), Uuid::nil(), &flat),
+            error::INVALID_PARAMETER
+        );
     }
 
     #[test]
@@ -1173,8 +1203,9 @@ mod tests {
 
         // "all" is the same, case-insensitive.
         let mut lines = Vec::new();
-        let removed =
-            console::clear(&store, "R", &["ALL".to_string()], &mut |line| lines.push(line));
+        let removed = console::clear(&store, "R", &["ALL".to_string()], &mut |line| {
+            lines.push(line)
+        });
         assert_eq!(removed, 0);
         assert_eq!(lines[0], "Removed 0 wind volume(s) in R.");
 
@@ -1184,22 +1215,25 @@ mod tests {
 
         // Words that are not a handle: the usage line.
         let mut lines = Vec::new();
-        let removed =
-            console::clear(&store, "R", &["5x".to_string()], &mut |line| lines.push(line));
+        let removed = console::clear(&store, "R", &["5x".to_string()], &mut |line| {
+            lines.push(line)
+        });
         assert_eq!(removed, 0);
         assert_eq!(lines[0], console::CLEAR_USAGE);
 
         // A handle that does not exist.
         let mut lines = Vec::new();
-        let removed =
-            console::clear(&store, "R", &["9".to_string()], &mut |line| lines.push(line));
+        let removed = console::clear(&store, "R", &["9".to_string()], &mut |line| {
+            lines.push(line)
+        });
         assert_eq!(removed, 0);
         assert_eq!(lines[0], "There is no wind volume 9 in R.");
 
         // By handle.
         let mut lines = Vec::new();
-        let removed =
-            console::clear(&store, "R", &["4".to_string()], &mut |line| lines.push(line));
+        let removed = console::clear(&store, "R", &["4".to_string()], &mut |line| {
+            lines.push(line)
+        });
         assert_eq!(removed, 1);
         assert_eq!(lines[0], "Removed wind volume 4 in R.");
 
@@ -1280,15 +1314,10 @@ mod tests {
             "[SimpleRandomWind] strength = Infinity is not a finite number; using the default 1."
         );
 
-        let value = read_finite(
-            |_| None,
-            "SimpleRandomWind",
-            "strength",
-            1.0,
-            &mut |line| warnings.push(line),
-        );
+        let value = read_finite(|_| None, "SimpleRandomWind", "strength", 1.0, &mut |line| {
+            warnings.push(line)
+        });
         assert_eq!(value, 1.0);
         assert_eq!(warnings.len(), 2);
     }
-
 }

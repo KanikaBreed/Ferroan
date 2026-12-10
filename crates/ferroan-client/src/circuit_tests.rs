@@ -367,10 +367,14 @@ async fn the_wind_packet_leaves_unreliable_and_zero_coded() {
     // A body with zero runs, so zero-encoding is smaller and the flag stays.
     let mut data = vec![0x08u8, 0x01, 16, 0x37];
     data.extend_from_slice(&[0u8; 64]);
-    source.packet.lock().unwrap().replace(ferroan_scene::wind::WindPacket {
-        kind: 0x37,
-        data: data.clone(),
-    });
+    source
+        .packet
+        .lock()
+        .unwrap()
+        .replace(ferroan_scene::wind::WindPacket {
+            kind: 0x37,
+            data: data.clone(),
+        });
     state.maintain(&io).await.unwrap();
     for _ in 0..40 {
         if state.pending_wind.is_none() {
@@ -379,7 +383,10 @@ async fn the_wind_packet_leaves_unreliable_and_zero_coded() {
         state.advance_throttle(std::time::Duration::from_millis(200));
         state.maintain(&io).await.unwrap();
     }
-    assert!(state.pending_wind.is_none(), "the wind packet did not drain");
+    assert!(
+        state.pending_wind.is_none(),
+        "the wind packet did not drain"
+    );
     let wind = wind_layers(&io.sent.lock().unwrap());
     assert_eq!(wind.len(), 1);
     // The pin's wind packet carries no `MSG_RELIABLE` and does set
@@ -405,13 +412,19 @@ async fn the_wind_bucket_gates_the_wind_packet() {
     release_throttled(&mut state, &io).await;
 
     // One spend past the credit dries the wind bucket.
-    assert!(state
-        .throttle
-        .try_spend(WIND, 100_000, state.throttle_clock.now_secs()));
-    source.packet.lock().unwrap().replace(ferroan_scene::wind::WindPacket {
-        kind: 0x37,
-        data: vec![0x08, 0x01, 16, 0x37],
-    });
+    assert!(
+        state
+            .throttle
+            .try_spend(WIND, 100_000, state.throttle_clock.now_secs())
+    );
+    source
+        .packet
+        .lock()
+        .unwrap()
+        .replace(ferroan_scene::wind::WindPacket {
+            kind: 0x37,
+            data: vec![0x08, 0x01, 16, 0x37],
+        });
     state.maintain(&io).await.unwrap();
     assert!(
         state.pending_wind.is_some(),
