@@ -1151,7 +1151,8 @@ pub struct ScenePrimState {
 /// count: the compound is one more registered shape than its parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneCounts {
-    /// Terrain, the restored prims and the stock boxes.
+    /// Terrain, the restored prims, the stock boxes and the characters'
+    /// query markers.
     pub bodies: usize,
     /// Every registered shape: the terrain wrapper, each part's own, each
     /// welded child's, and each compound.
@@ -4360,6 +4361,11 @@ impl RegionScene {
     /// compound it is scaled over is a shape the cook registered in its own
     /// right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), which is why the
     /// recording's lone counts at two metres are four shapes and not three.
+    /// A character's query marker is a body in the same count — the pin's
+    /// `CreateCharacter` adds it through `CreateAndAddBody`
+    /// (`JoltPhysicsBackend.cs` 3091–3123) and `RemoveCharacter` destroys it
+    /// (3774–3782) — and not a shape: `BuildStandingCapsule` (3744–3758)
+    /// registers no handle-table entry.
     pub(crate) fn scene_counts(&self) -> SceneCounts {
         let terrain = usize::from(self.terrain_body != INVALID_BODY);
         let mut shapes = terrain + self.more_shapes.len();
@@ -4375,7 +4381,7 @@ impl RegionScene {
                     .count();
         }
         SceneCounts {
-            bodies: terrain + self.prims.len() + self.more_bodies.len(),
+            bodies: terrain + self.held_bodies(),
             shapes,
         }
     }
@@ -13782,6 +13788,7 @@ mod tests {
             wants_contact_events: false,
             user_data: 7,
         };
+        let counts_before = physics.scene_counts().expect("counts");
         let handle = physics.add_scene_character(desc).expect("character");
         assert_eq!(handle, 0x0100_0000);
         for _ in 0..10 {
@@ -13803,6 +13810,61 @@ mod tests {
             1,
             "one counted refusal"
         );
+        let counts = physics.scene_counts().expect("counts");
+        assert_eq!(
+            counts.bodies, counts_before.bodies,
+            "the refused marker is not a body in the count"
+        );
+        assert_eq!(
+            counts.shapes, counts_before.shapes,
+            "the refused marker registers no shape"
+        );
+    }
+
+    /// The two live counts track the character's marker: the pin's
+    /// `CreateCharacter` adds the query marker to `_system.BodiesCount`
+    /// through `CreateAndAddBody` (`JoltPhysicsBackend.cs` 3091–3123) and
+    /// `RemoveCharacter` destroys it (3774–3782), while
+    /// `BuildStandingCapsule` (3744–3758) registers no shape. A character
+    /// with its marker therefore moves `scene_counts().bodies` by one and
+    /// leaves `shapes` alone, and removal drops the count back. The refused
+    /// marker — the full body table — is
+    /// `character_without_a_marker_still_walks`'s half.
+    #[test]
+    fn scene_counts_track_the_character_marker() {
+        run_scene(|scene| {
+            let before = scene.scene_counts();
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            let with_character = scene.scene_counts();
+            assert_eq!(
+                with_character.bodies,
+                before.bodies + 1,
+                "the marker is a body in the count"
+            );
+            assert_eq!(
+                with_character.shapes, before.shapes,
+                "the standing capsule registers no shape"
+            );
+            scene.remove_character(handle).expect("remove");
+            let after = scene.scene_counts();
+            assert_eq!(after.bodies, before.bodies, "removal drops the marker");
+            assert_eq!(after.shapes, before.shapes, "removal touches no shape");
+            Ok(())
+        });
     }
 
     /// Ferroan's bound on the character count (`physics.scene-characters`):
