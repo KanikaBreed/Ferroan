@@ -1098,6 +1098,74 @@ async fn postgres_regions_lookup_bound_refuses_the_extra_row() {
         other => panic!("expected the bound before the cells were read, got {other:?}"),
     }
 
+    // The measure and the aggregate budget are the same number, term for term:
+    // the name, the constant 72, both ids as the nil UUID spells, the 33 field
+    // keys and the values the rows carry. The first row sits exactly on the cap
+    // and is read; the second is a byte wider and is refused at exactly
+    // cap + 1. The first also pins the two position columns out of the
+    // measure, because a measure that charged them would refuse a row the
+    // budget allows, and the second's NULL `ScopeID` pins the nil UUID's
+    // floor, because the measure would otherwise under-report it by 36 and
+    // read a row the budget refuses.
+    const NAME: &str = "Boundary One";
+    const NAME_OVER: &str = "Boundary Two";
+    assert_eq!(
+        NAME.len(),
+        NAME_OVER.len(),
+        "the two rows carry the same name length"
+    );
+    let keys: usize = COLUMNS
+        .iter()
+        .filter(|name| !STRUCTURAL.contains(name))
+        .map(|name| name.len())
+        .sum();
+    // The nil UUID is 36 characters, and the rows carry sizeX, sizeY and flags
+    // as 256, 256 and 1; the other 29 columns are NULL and read as the empty
+    // string, and Token's own width is what the two rows vary. Five columns
+    // are left to the schema's defaults and are part of the total:
+    // `owner_uuid`, `originUUID` and `PrincipalID` spell the nil UUID, and
+    // `access` and `last_seen` are 0.
+    let fixed: usize = NAME.len() + 72 + 36 + 36 + keys + 3 + 3 + 1 + 36 + 36 + 1 + 1 + 36;
+    assert!(
+        MAX_ROW_BYTES > fixed,
+        "the boundary rows have room for a Token"
+    );
+    let token = MAX_ROW_BYTES - fixed;
+    sqlx::query(&format!(
+        "INSERT INTO {realm} (uuid, \"regionName\", \"Token\", \"ScopeID\", \"locX\", \
+         \"locY\", \"sizeX\", \"sizeY\", flags) \
+         values ($1, $2, $3, $4, 2147483647, 2147483647, 256, 256, 1)"
+    ))
+    .bind(Uuid::new_v4())
+    .bind(NAME)
+    .bind("w".repeat(token))
+    .bind(scope)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "INSERT INTO {realm} (uuid, \"regionName\", \"Token\", \"ScopeID\", \"locX\", \
+         \"locY\", \"sizeX\", \"sizeY\", flags) \
+         values ($1, $2, $3, NULL, 2147483647, 2147483647, 256, 256, 1)"
+    ))
+    .bind(Uuid::new_v4())
+    .bind(NAME_OVER)
+    .bind("w".repeat(token + 1))
+    .execute(&pool)
+    .await
+    .unwrap();
+    match store.get_specific(NAME, scope).await {
+        Ok(found) => assert!(found.is_some(), "the row sitting on the cap is read"),
+        other => panic!("expected the cap-length row to be read, got {other:?}"),
+    }
+    match store.get_specific(NAME_OVER, Uuid::nil()).await {
+        Err(RegionStoreError::Limit(limit)) => {
+            assert_eq!(limit.id, "regions.row-bytes");
+            assert_eq!(limit.observed, MAX_ROW_BYTES + 1);
+        }
+        other => panic!("expected the byte-wider row to be refused, got {other:?}"),
+    }
+
     sqlx::query(&format!("DROP TABLE IF EXISTS {realm}"))
         .execute(&pool)
         .await

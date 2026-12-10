@@ -165,17 +165,30 @@ pub(super) const STRUCTURAL: [&str; 5] = ["uuid", "ScopeID", "regionName", "locX
 /// Rust `String`. The name is not a column of the table.
 const MEASURED_COLUMN: &str = "ferroan_regions_bytes";
 
+/// The two position columns `RunCommand` leaves out of the field map, so
+/// `RegionData::validate` does not count them and the measure must not either.
+const POSITION_COLUMNS: [&str; 2] = ["locX", "locY"];
+
+/// The two id columns. A NULL or unparseable cell reads as the nil UUID, which
+/// `validate` charges as its spelled length, so the measure floors them there.
+const ID_COLUMNS: [&str; 2] = ["uuid", "ScopeID"];
+
+/// The nil UUID spelled out: the length `RegionData::validate` charges for an
+/// id cell.
+const ID_BYTES: usize = 36;
+
 /// `select "uuid"::text as "uuid", ...` over all 38 columns, then the measured
 /// total. The cast is what `result[s].ToString()` produces for a `uuid`,
 /// `bigint`, `integer` or text cell read through Npgsql 10.0.4 — a `Guid`
 /// spells hyphenated and lower case, the integers spell canonically — and it
 /// leaves NULL as NULL, which [`decode`] then reads as the empty string.
 ///
-/// The measure is one `bigint` term per cell, so the addition cannot overflow
-/// `int4` at the altered column widths [`MAX_ROW_BYTES`] contemplates, plus
-/// the constant the budget counts beyond the cells: the 72 the row formula
-/// adds and the 33 field keys' names. The two ids are `uuid` columns whose own
-/// octet lengths the measure already carries.
+/// The measure is the budget [`RegionData::validate`] sums, term for term: the
+/// region name, the two id columns floored at the nil UUID's length, the 33
+/// field keys' names and their values, and the constant 72. The two position
+/// columns are left out, because `validate` does not count them. Every term is
+/// a `bigint`, so the addition cannot overflow `int4` at the altered column
+/// widths [`MAX_ROW_BYTES`] contemplates.
 static SELECT: LazyLock<String> = LazyLock::new(|| {
     let key_bytes: usize = 72
         + COLUMNS
@@ -183,6 +196,19 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
             .filter(|name| !STRUCTURAL.contains(name))
             .map(|name| name.len())
             .sum::<usize>();
+    let measured = COLUMNS
+        .iter()
+        .filter(|name| !POSITION_COLUMNS.contains(name))
+        .map(|name| {
+            let floor = if ID_COLUMNS.contains(name) {
+                ID_BYTES
+            } else {
+                0
+            };
+            format!("coalesce(octet_length(\"{name}\"::text), {floor})::bigint")
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
     let mut text = String::from("select ");
     for (index, name) in COLUMNS.iter().enumerate() {
         if index > 0 {
@@ -194,14 +220,8 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
         text.push_str(name);
         text.push('"');
     }
-    text.push_str(", coalesce(octet_length(\"");
-    text.push_str(COLUMNS[0]);
-    text.push_str("\"::text), 0)::bigint");
-    for name in COLUMNS.iter().skip(1) {
-        text.push_str(" + coalesce(octet_length(\"");
-        text.push_str(name);
-        text.push_str("\"::text), 0)::bigint");
-    }
+    text.push_str(", ");
+    text.push_str(&measured);
     text.push_str(" + ");
     text.push_str(&key_bytes.to_string());
     text.push_str(" as \"");
