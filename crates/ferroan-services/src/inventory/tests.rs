@@ -870,13 +870,17 @@ fn limit_hits(id: &str) -> u64 {
 static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-/// The two PostgreSQL tests that read the database share this mutex as well:
-/// each wipes both inventory tables at its start, so running them together would
-/// leave one asserting against the other's rows. They take it after
-/// [`BOUNDS_SERIAL`] and never in the other order, so neither can wait on a
-/// guard the other holds. No other test in this crate touches
-/// `inventoryfolders` or `inventoryitems` on a PostgreSQL database the
-/// `FERROAN_POSTGRES_URL` names.
+/// The three tests that read a PostgreSQL database share this mutex: the
+/// cross-read and the two store tests below it, each of which wipes both
+/// inventory tables at its start, so running any two together would leave one
+/// asserting against the other's rows. The cross-read reaches its database
+/// through `FERROAN_INVENTORY_POSTGRES_URL` and the store tests through
+/// `FERROAN_POSTGRES_URL`, but `cargo xtask inventory cross postgres` points both
+/// at the one container it starts, so the two variable names are not a separation
+/// and the mutex is. The store tests take it after [`BOUNDS_SERIAL`] and never in
+/// the other order, and the cross-read takes it alone, so no test can wait on a
+/// guard another holds while holding one it waits on. No other test in this crate
+/// touches `inventoryfolders` or `inventoryitems` on a PostgreSQL database.
 static PG_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
@@ -1723,6 +1727,12 @@ async fn inventory_plugins_cross_read_postgres() {
     let Some((oracle, ado, url)) = pg_gate() else {
         return;
     };
+    // This test wipes and mutates the same two tables the two store tests assert
+    // against, and `cargo xtask inventory cross postgres` points
+    // FERROAN_POSTGRES_URL at the same database it gives
+    // FERROAN_INVENTORY_POSTGRES_URL, so it takes the same mutex rather than
+    // relying on the single-test-thread invocation. See [`PG_SERIAL`].
+    let _serial = PG_SERIAL.lock().await;
     let raw = pg_raw(&url).await;
     wipe_pg(&raw).await;
 
