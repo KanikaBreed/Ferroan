@@ -84,7 +84,11 @@ reports zero rows (TB281, TB282). A field whose column is `bigint` is bound as
 the `Int64` `CreateParameterValue` answers for it — `long.TryParse` of its text,
 zero when it does not parse — and written, so registration through the store
 writes what the pin's registration writes and the read-modify-write paths write
-where the pin swallows the refusal (TB281, D175). `Store` removes the nine
+where the pin swallows the refusal (TB281, D175). The spellings and the answers
+are recorded, not transcribed: [`fixtures/friends/dotnet-parse.json`](../../fixtures/friends/dotnet-parse.json)
+holds what the pin's own ladder answered for each of 29 of them under both cultures,
+`cargo xtask friends parse-generate` writes it and `parse-verify` re-checks it,
+and the bind fold's test reads it ([tools/friends-oracle](../../tools/friends-oracle/README.md)). `Store` removes the nine
 reserved keys from the caller's field map. Five bounds report through
 `ferroan-diag` and are listed in [docs/LIMITS.md](../../docs/LIMITS.md):
 `regions.null-regions`, `regions.results`, `regions.fields`,
