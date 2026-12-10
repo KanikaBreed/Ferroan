@@ -76,7 +76,9 @@ pub struct Terrain<'a> {
 impl Terrain<'_> {
     /// One cell, `hm[x, y]`. An index outside the map is 0, which is the value
     /// the pin's own comparison height starts at (`ShadedMapTileRenderer.cs`
-    /// 143) and the only out-of-range read either renderer can make.
+    /// 143). A cell the buffer does not hold reads as 0 too, so `cell` cannot
+    /// run past the end of `cells`; `create_map_tile` refuses a `Terrain` whose
+    /// three fields disagree rather than drawing the missing cells as water.
     pub fn cell(&self, x: i32, y: i32) -> f32 {
         match self.index(x, y) {
             Some(index) => self.cells[index],
@@ -88,7 +90,16 @@ impl Terrain<'_> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return None;
         }
-        Some((y as usize) * (self.width as usize) + (x as usize))
+        let index = (y as usize) * (self.width as usize) + (x as usize);
+        // `cells`, `width` and `height` are three public fields and nothing
+        // ties them together. `render` is public too, so a `Terrain` whose
+        // buffer is shorter than the grid it names reaches this offset without
+        // the check `create_map_tile` makes; the buffer is checked as well as
+        // the grid, and a cell it does not hold reads as 0.
+        if index >= self.cells.len() {
+            return None;
+        }
+        Some(index)
     }
 }
 
@@ -147,9 +158,11 @@ pub enum TileFailure {
     /// A colour key that is `#` plus seven characters but not six hex digits.
     /// `ShadedMapTileRenderer.cs` 66-68 and `TexturedMapTileRenderer.cs` 181-183.
     Colour { key: String },
-    /// The heightmap cannot size a bitmap, or the textured renderer's
-    /// `x / (hm.Width - 1)` would divide by zero on a one-cell map
-    /// (`TexturedMapTileRenderer.cs` 338 and 341).
+    /// The heightmap cannot size a bitmap: a side that is not positive or is
+    /// past `MAX_EDGE`, a one-cell map where the textured renderer's
+    /// `x / (hm.Width - 1)` would divide by zero
+    /// (`TexturedMapTileRenderer.cs` 338 and 341), or a `Terrain` whose buffer
+    /// does not hold the grid its dimensions name.
     Dimensions { width: i32, height: i32 },
     /// `m_scene.AssetService` threw. That call sits outside `fetchTexture`'s try
     /// (`TexturedMapTileRenderer.cs` 199), so the throw leaves the renderer.
@@ -210,6 +223,20 @@ pub fn create_map_tile(
     colours: &MapColours,
     fetch: Fetch<'_>,
 ) -> Result<Bitmap, TileFailure> {
+    // `cells`, `width` and `height` are three public fields and nothing ties
+    // them together. A buffer shorter than the grid would draw the cells it
+    // does not hold as 0, which is under every water height in a sane region,
+    // and answer an all-water tile for a heightmap that was never short. The
+    // tile fails instead, with the variant that already means the heightmap
+    // cannot size a bitmap. A grid of no cells at all is left to the renderers,
+    // which refuse it in their own words.
+    let declared = (terrain.width.max(0) as u64) * (terrain.height.max(0) as u64);
+    if declared > 0 && terrain.cells.len() as u64 != declared {
+        return Err(TileFailure::Dimensions {
+            width: terrain.width,
+            height: terrain.height,
+        });
+    }
     if texture_on_map_tile {
         textured::Renderer::new(colours, fetch).render(terrain)
     } else {
@@ -283,6 +310,59 @@ mod tests {
         // Out of range is 0, the pin's own comparison height.
         assert_eq!(terrain.cell(2, 0), 0.0);
         assert_eq!(terrain.cell(0, -1), 0.0);
+    }
+
+    #[test]
+    fn a_terrain_whose_buffer_is_shorter_than_its_grid_is_refused_and_cannot_panic() {
+        // `cells`, `width` and `height` are three public fields and nothing ties
+        // them together, so a four-cell buffer named as a 4 by 2 grid is a
+        // `Terrain` the type cannot refuse at construction. `cell` indexes
+        // `cells` at an offset bounded by the grid alone, which without the
+        // buffer check runs past the end and panics.
+        let cells = vec![30.0f32; 4];
+        let short = Terrain {
+            cells: Cow::Borrowed(&cells),
+            width: 4,
+            height: 2,
+            water_height: 20.0,
+            start_heights: [10.0; 4],
+            height_ranges: [60.0; 4],
+            terrain_textures: [Uuid::nil(); 4],
+        };
+        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> { Ok(None) };
+
+        // The four cells the buffer holds read as themselves and the other four
+        // read as 0. Each of these panics without the bound in `index`.
+        assert_eq!(short.cell(0, 0), 30.0);
+        assert_eq!(short.cell(3, 0), 30.0);
+        assert_eq!(short.cell(0, 1), 0.0);
+        assert_eq!(short.cell(3, 1), 0.0);
+
+        // `create_map_tile` refuses the mismatch rather than letting the missing
+        // cells draw as 0, which is under every water height in a sane region.
+        let expected = Some(TileFailure::Dimensions {
+            width: 4,
+            height: 2,
+        });
+        assert_eq!(
+            create_map_tile(&short, false, &MapColours::defaults(), &fetch).err(),
+            expected,
+            "the shaded renderer's path"
+        );
+        assert_eq!(
+            create_map_tile(&short, true, &MapColours::defaults(), &fetch).err(),
+            expected,
+            "the textured renderer's path"
+        );
+
+        // `render` is public, so the same `Terrain` can be drawn without going
+        // through `create_map_tile`. What it draws there is the renderer's own
+        // business and this test does not pin it; that it draws at all, at the
+        // size the grid names, is the point.
+        let map = textured::Renderer::new(&MapColours::defaults(), &fetch)
+            .render(&short)
+            .unwrap();
+        assert_eq!((map.width(), map.height()), (4, 2));
     }
 
     #[test]
