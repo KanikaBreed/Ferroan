@@ -655,8 +655,10 @@ fn the_url_module_survives_fuzzed_requests() {
                 match module.http_response(request, rng.i32(), &body) {
                     Ok(Respond::Sent { body: sent }) => {
                         answered += 1;
-                        // The wrapped form is the body plus the HTML encoding
-                        // of it, which never exceeds six bytes per input byte.
+                        // The wrapped form is the HTML encoding of the body
+                        // inside `<html>` and `</html>`, thirteen bytes
+                        // (`lsl_http.rs` 946-949), and the encoding never
+                        // exceeds six bytes per input byte.
                         assert!(
                             sent.len() <= BODY_BYTE_CAP * 6 + 64,
                             "iteration {iteration}: a response body of {} bytes is past the wrap bound",
@@ -775,7 +777,19 @@ fn the_lsl_http_formatters_survive_fuzzed_numbers() {
             "format_fixed6 wrote {} bytes",
             rendered.len()
         );
-        let _ = html_encode(&chaos(&mut rng, 256));
+        // The bound the edges below assert, over a thousand inputs more than
+        // they are. Six bytes per input byte is the encoder's exact ceiling,
+        // and the response assertions above turn a capped body into a capped
+        // allocation with that same factor, so it is measured on the encoder
+        // here rather than assumed by them.
+        let input = chaos(&mut rng, 256);
+        let encoded = html_encode(&input);
+        assert!(
+            encoded.len() <= input.len() * 6,
+            "html_encode wrote {} bytes for a {}-byte input",
+            encoded.len(),
+            input.len()
+        );
         tick(started, iteration, "lsl_http formatters");
     }
     // The published edge patterns, each under the same bound and each answered
@@ -802,10 +816,16 @@ fn the_lsl_http_formatters_survive_fuzzed_numbers() {
     for text in HTML_EDGES {
         let started = Instant::now();
         let encoded = html_encode(text);
-        // Encoding replaces one character with an entity, so the result is at
-        // most the input times the longest entity plus the input's own bytes.
+        // Six bytes per input byte with no slack, because that is the
+        // encoder's exact ceiling and not an estimate of it: `&quot;` is the
+        // widest replacement at six bytes for one, the `&#nnn;` branch is five
+        // for the two a Latin-1 character takes in UTF-8, and every other
+        // character is pushed as itself. These edges are one to nine bytes, so
+        // a slack term would be most of the bound and the assertion could not
+        // fail; with none, the one-byte quote sits exactly on it and any wider
+        // entity fails.
         assert!(
-            encoded.len() <= text.len() * 5 + 8,
+            encoded.len() <= text.len() * 6,
             "html_encode({text:?}) wrote {} bytes",
             encoded.len()
         );
