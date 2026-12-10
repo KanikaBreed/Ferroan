@@ -469,6 +469,15 @@ impl WindVolumeStore {
         let now = (self.clock)();
         live(&mut self.lock().volumes, now);
     }
+
+    /// The volumes the store still holds, expired ones included — what
+    /// [`Self::prune_expired`] frees. Test-only: no public path shows an
+    /// expired volume, because every read filters it as the pin's `Live`
+    /// does, and `remove` compacts before it looks.
+    #[cfg(test)]
+    pub(crate) fn retained_len(&self) -> usize {
+        self.lock().volumes.len()
+    }
 }
 
 fn length_of(v: [f32; 3]) -> f32 {
@@ -1011,8 +1020,13 @@ mod tests {
         assert_eq!(store.count(), 0);
         assert_eq!(store.sample([10.0, 20.0, 30.0]), [0.0; 3]);
         assert!(store.list(Uuid::nil()).is_empty());
-        // Prune frees it; a remove then finds nothing.
+        // The store still holds the expired volume until a prune frees it.
+        // The remove alone would not show it: every read filters expired
+        // volumes and the remove compacts before it looks, so it answers
+        // NOT_FOUND with or without the prune.
+        assert_eq!(store.retained_len(), 1);
         store.prune_expired();
+        assert_eq!(store.retained_len(), 0);
         assert_eq!(store.remove(1, Uuid::nil()), error::NOT_FOUND);
     }
 

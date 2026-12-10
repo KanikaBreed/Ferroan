@@ -372,17 +372,22 @@ impl WindModule {
             active_plugin: None,
             wind_speeds: [[0.0; 2]; 256],
             cached_packet: None,
-            volumes: WindVolumeStore::new(false, None, clock),
+            // The placeholder store this struct literal carries is replaced
+            // by `initialise`, which builds the real one with the injected
+            // clock.
+            volumes: WindVolumeStore::new(false, None, None),
         };
-        module.initialise(config);
+        module.initialise(config, clock);
         module.add_region(config);
         module
     }
 
-    /// `WindModule.Initialise`.
-    fn initialise(&mut self, config: &Config) {
+    /// `WindModule.Initialise`. `clock` is the volume store's clock, carried
+    /// into the store `CreateWindVolumes` builds; None uses the environment's
+    /// tick count, as the pin does when no clock is handed in.
+    fn initialise(&mut self, config: &Config, clock: Option<ClockMs>) {
         // The [Weather] store first: CreateWindVolumes never throws.
-        self.volumes = create_wind_volumes(config, None);
+        self.volumes = create_wind_volumes(config, clock);
 
         if !section_exists(config, "Wind") {
             // m_enabled stays false: the pin reads the [Wind] keys only when
@@ -1169,6 +1174,8 @@ mod oracle_tests;
 mod tests {
     use super::*;
     use crate::wind_volumes::{WindVolumeShape, WindVolumeSpec};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     fn config(text: &str) -> Config {
         Config::parse(text).expect("test config parses")
@@ -1486,6 +1493,56 @@ mod tests {
         // An object with no volume changes nothing.
         module.on_object_being_removed_from_scene(Uuid::from_u128(9));
         assert_eq!(module.wind_volumes().count(), 1);
+    }
+
+    /// A stepped clock: the cell the test moves and the closure the store
+    /// holds, as `WindModule::new`'s `clock` injection carries it.
+    fn stepped_clock(start: i64) -> (ClockMs, Arc<AtomicI64>) {
+        let cell = Arc::new(AtomicI64::new(start));
+        let clock: ClockMs = {
+            let cell = Arc::clone(&cell);
+            Arc::new(move || cell.load(Ordering::SeqCst))
+        };
+        (clock, cell)
+    }
+
+    /// The module's store runs on the clock `WindModule::new` injects: a
+    /// volume expires as the stepped clock moves past its lifetime, and the
+    /// module's due wind update — the frame's tick — prunes it from the
+    /// store. Every read already ignores an expired volume, so the retained
+    /// count is what shows the prune and not only the expiry.
+    #[test]
+    fn a_stepped_clock_expires_and_prunes_a_volume_through_the_module() {
+        let (clock, cell) = stepped_clock(1000);
+        let mut module = WindModule::new(
+            &config("[Wind]\nenabled = true\nwind_update_rate = 1\n[Weather]\nenabled = true\n"),
+            "R",
+            Some(clock),
+        );
+        assert!(module.enabled());
+        let spec = WindVolumeSpec {
+            shape: WindVolumeShape::Sphere,
+            center: [0.0, 0.0, 0.0],
+            radius: 4.0,
+            falloff_start: 0.5,
+            height: 0.0,
+            lifetime_seconds: 1.0,
+            velocity: [1.0, 0.0, 0.0],
+        };
+        assert_eq!(
+            module.wind_volumes().create(Uuid::from_u128(7), Uuid::nil(), &spec),
+            1
+        );
+        // The first frame is due: the volume is live and the wind goes out.
+        assert!(module.wind_update().is_some());
+        assert_eq!(module.wind_volumes().count(), 1);
+        assert_eq!(module.wind_volumes().retained_len(), 1);
+        // Past the one-second lifetime the next due frame finds the volume
+        // expired and the prune frees it; the wind still goes out.
+        cell.store(5000, Ordering::SeqCst);
+        assert!(module.wind_update().is_some());
+        assert_eq!(module.wind_volumes().count(), 0);
+        assert_eq!(module.wind_volumes().retained_len(), 0);
     }
 
     #[test]
