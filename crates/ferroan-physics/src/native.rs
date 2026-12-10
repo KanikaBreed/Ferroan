@@ -16381,4 +16381,438 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    /// Q192 (P3.72): one part of the `hull-fallback` recording — the scene
+    /// prim the replay places, and the facts Pin9 read off its live actor
+    /// after the add (`HullFallbackOracle.cs`): the `Build` verdict the
+    /// mesher's rings give, the mass bits, factor, hull count and kind the
+    /// actor carries, and the volume and created mass of the shape the
+    /// backend cooked.
+    struct FallbackPart {
+        prim: ScenePrim,
+        name: String,
+        build_success: bool,
+        build_cells: usize,
+        hulls: u32,
+        mass_volume_bits: u64,
+        factor_bits: u32,
+        kind: String,
+        cook_points: usize,
+        cook_volume_bits: u32,
+        cook_mass_bits: u32,
+    }
+
+    /// Q192 (P3.72): one recorded ray and the answer Pin9's backend gave it.
+    struct FallbackRay {
+        name: String,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        limit: usize,
+        want: usize,
+        /// Set when the recording answers the ray with a `span` line; a ray
+        /// without one would cast at limit 0 and pass vacuously.
+        span: bool,
+        hits: Vec<FallbackHit>,
+    }
+
+    /// Q192 (P3.72): one recorded hit, field for field as the recording
+    /// carries it.
+    struct FallbackHit {
+        body: u32,
+        user_data: u64,
+        child_user_data: u32,
+        distance_bits: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+    }
+
+    /// The `hull-fallback` recording's four parts and twenty-nine rays. The
+    /// parse refuses a part whose build, mass or cook line is missing and a
+    /// ray without a span line, so a truncated recording fails here instead
+    /// of comparing a shorter set vacuously.
+    fn hull_fallback_recording() -> (Vec<FallbackPart>, Vec<FallbackRay>) {
+        let recording = include_str!("../../../fixtures/jolt-record/hull-fallback.txt");
+        let hex = |text: &str| u32::from_str_radix(text, 16).expect("hex bits");
+        let mut parts: Vec<FallbackPart> = Vec::new();
+        let mut rays: Vec<FallbackRay> = Vec::new();
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let u8_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let u16_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let i8_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                let triple = |name: &str| {
+                    [
+                        f32::from_bits(hex(tokens[at(name)])),
+                        f32::from_bits(hex(tokens[at(name) + 1])),
+                        f32::from_bits(hex(tokens[at(name) + 2])),
+                    ]
+                };
+                let local: u32 = tokens[0].parse().expect("local");
+                assert_eq!(tokens[at("physical")], "1", "{local} is physical");
+                assert_eq!(tokens[at("buoyancy")], "1", "{local} holds its place");
+                assert_eq!(
+                    tokens[at("convex")],
+                    "0",
+                    "{local} is of shape type PRIM, the cells route"
+                );
+                parts.push(FallbackPart {
+                    prim: ScenePrim {
+                        local,
+                        shape: ScenePrimShape::Profile(ProfilePrim {
+                            profile_begin: u16_at("begin"),
+                            profile_end: u16_at("end"),
+                            path_begin: u16_at("path_begin"),
+                            path_end: u16_at("path_end"),
+                            profile_curve: u8_at("profile"),
+                            path_curve: u8_at("path"),
+                            profile_hollow: u16_at("hollow"),
+                            path_scale_x: u8_at("scale"),
+                            path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                            path_shear_x: u8_at("shear"),
+                            path_shear_y: tokens[at("shear") + 1].parse().expect("shear y"),
+                            path_twist: i8_at("twist"),
+                            path_twist_begin: tokens[at("twist") + 1].parse().expect("twist begin"),
+                            path_taper_x: i8_at("taper"),
+                            path_taper_y: tokens[at("taper") + 1].parse().expect("taper y"),
+                            path_skew: i8_at("skew"),
+                            path_radius_offset: i8_at("radius"),
+                            path_revolutions: u8_at("rev"),
+                            size: triple("size"),
+                        }),
+                        position: triple("pos"),
+                        rotation: [
+                            f32::from_bits(hex(tokens[at("rot")])),
+                            f32::from_bits(hex(tokens[at("rot") + 1])),
+                            f32::from_bits(hex(tokens[at("rot") + 2])),
+                            f32::from_bits(hex(tokens[at("rot") + 3])),
+                        ],
+                        sensor: false,
+                        phantom: false,
+                        physical: true,
+                        convex: false,
+                        // The material and the rotation the recording read
+                        // back from the harness's own actor after its add
+                        // (`JoltPrim.cs` 1292, 1382, 1392, 1436; the
+                        // Orientation property at 1066); buoyancy 1 is
+                        // asserted above.
+                        dynamics: Some(PrimDynamics {
+                            density: real("density"),
+                            gravity_modifier: real("gravity"),
+                            buoyancy: 1.0,
+                        }),
+                        link_root: local,
+                        friction: real("friction"),
+                        restitution: real("restitution"),
+                    },
+                    name: tokens[at("kind")].to_owned(),
+                    build_success: false,
+                    build_cells: 0,
+                    hulls: 0,
+                    mass_volume_bits: 0,
+                    factor_bits: 0,
+                    kind: String::new(),
+                    cook_points: 0,
+                    cook_volume_bits: 0,
+                    cook_mass_bits: 0,
+                });
+            } else if let Some(rest) = line.strip_prefix("build ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let part = parts
+                    .iter_mut()
+                    .find(|part| part.prim.local == local)
+                    .expect("a shape line precedes the build");
+                let success = tokens
+                    .iter()
+                    .position(|w| *w == "success")
+                    .expect("success")
+                    + 1;
+                part.build_success = tokens[success] == "1";
+                // The winning candidate's cells: the `cells` token after
+                // `winner`, not the `cells_volume` that follows it.
+                let winner = tokens.iter().position(|w| *w == "winner").expect("winner");
+                part.build_cells = tokens[winner..]
+                    .iter()
+                    .position(|w| *w == "cells")
+                    .map(|offset| tokens[winner + offset + 1].parse().expect("cells"))
+                    .expect("the winning candidate carries its cells");
+            } else if let Some(rest) = line.strip_prefix("mass ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let part = parts
+                    .iter_mut()
+                    .find(|part| part.prim.local == local)
+                    .expect("a shape line precedes the mass");
+                assert_eq!(tokens[1], "hulls");
+                assert_eq!(tokens[3], "volume");
+                assert_eq!(tokens[5], "factor");
+                assert_eq!(tokens[7], "kind");
+                part.hulls = tokens[2].parse().expect("hulls");
+                part.mass_volume_bits = u64::from_str_radix(tokens[4], 16).expect("volume bits");
+                part.factor_bits = hex(tokens[6]);
+                part.kind = tokens[8..].join(" ");
+            } else if let Some(rest) = line.strip_prefix("cook ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let part = parts
+                    .iter_mut()
+                    .find(|part| part.prim.local == local)
+                    .expect("a shape line precedes the cook");
+                assert_eq!(tokens[1], "points");
+                assert_eq!(tokens[3], "volume");
+                assert_eq!(tokens[5], "mass");
+                part.cook_points = tokens[2].parse().expect("points");
+                part.cook_volume_bits = hex(tokens[4]);
+                part.cook_mass_bits = hex(tokens[6]);
+            } else if let Some(rest) = line.strip_prefix("ray ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let triple = |at: usize| {
+                    [
+                        f32::from_bits(hex(tokens[at])),
+                        f32::from_bits(hex(tokens[at + 1])),
+                        f32::from_bits(hex(tokens[at + 2])),
+                    ]
+                };
+                // ray <name> origin <3 words> dir <3 words> len <word>
+                rays.push(FallbackRay {
+                    name: tokens[0].to_owned(),
+                    origin: triple(2),
+                    direction: triple(6),
+                    length: f32::from_bits(hex(tokens[10])),
+                    limit: 0,
+                    want: 0,
+                    span: false,
+                    hits: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("span ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let ray = rays.last_mut().expect("a span follows its ray");
+                ray.limit = tokens[0].parse().expect("span limit");
+                ray.want = tokens[1].parse().expect("span count");
+                ray.span = true;
+            } else if let Some(rest) = line.strip_prefix("hit ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let ray = rays.last_mut().expect("a hit follows its ray");
+                ray.hits.push(FallbackHit {
+                    body: tokens[0].parse().expect("body"),
+                    user_data: tokens[1].parse().expect("user data"),
+                    child_user_data: tokens[2].parse().expect("child user data"),
+                    distance_bits: hex(tokens[3]),
+                    point: [hex(tokens[4]), hex(tokens[5]), hex(tokens[6])],
+                    normal: [hex(tokens[7]), hex(tokens[8]), hex(tokens[9])],
+                });
+            }
+        }
+        assert_eq!(parts.len(), 4, "the recording has four parts");
+        assert_eq!(rays.len(), 29, "the recording has twenty-nine rays");
+        for part in &parts {
+            assert!(
+                part.build_success,
+                "{}: the recorded build succeeded",
+                part.name
+            );
+            assert!(part.build_cells > 0, "{}: the recorded cells", part.name);
+            assert!(!part.kind.is_empty(), "{}: the recorded kind", part.name);
+            assert!(part.cook_points > 0, "{}: the recorded points", part.name);
+        }
+        for ray in &rays {
+            assert!(ray.span, "{}: the recording carries a span line", ray.name);
+            assert_eq!(ray.hits.len(), ray.want, "{}: the recorded hits", ray.name);
+        }
+        (parts, rays)
+    }
+
+    /// Q192 (P3.72): the single hull a physical PRIM part keeps when its
+    /// cells cook fails, and the cells control beside it — the scene's own
+    /// cook, read back through the test-only [`RegionScene::prim_cook`]: the
+    /// cooked shape's volume and the body's created mass, the joltc subtype
+    /// and the hull count, the mirrors of `GetShapeVolume`, `GetBodyMass`,
+    /// `ShapeKind` and `HullCount`. The recording
+    /// (`HullFallbackOracle.cs`, hull-fallback.txt) places three one-metre
+    /// convex prims whose `Build` wins one cell — the prism, the path-scaled
+    /// box and the sheared box — and `CookPrimCells` refuses the one-cell
+    /// set (`JoltScene.cs` 1907–1908), so each falls to the single hull of
+    /// 1709–1712: kind "hull(mesher)", one hull, `_massVolume` 0; and the cut
+    /// box, whose two cells cook, beside them as the cells route's control.
+    /// The scene's cell counter moved once and no hull notice fired: the
+    /// refusal is silent, as the recording's `cooked` and `notices` lines
+    /// carry. A bounding-box fallback, a triangle mesh, an accepted one-cell
+    /// "compound" or a skipped cells attempt each answer different bits
+    /// here.
+    #[test]
+    fn the_fallback_hull_and_the_cells_control_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/hull-fallback.txt");
+        assert_eq!(fixture_word(recording, "scenario"), "hull-fallback");
+        assert_eq!(
+            fixture_word(recording, "physics_rate_hz"),
+            "0",
+            "the rate-0 harness the rays were cast on"
+        );
+        assert_eq!(fixture_word(recording, "lod"), "32", "the scene's MeshLod");
+        assert_eq!(
+            fixture_word(recording, "cooked"),
+            "1",
+            "only the cut box cooked cells"
+        );
+        assert_eq!(
+            fixture_word(recording, "notices"),
+            "0",
+            "the one-cell refusal is silent"
+        );
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        let (parts, _rays) = hull_fallback_recording();
+        // The recording's own tripwires: the three fallback parts are the
+        // refused one-cell route, the cut box the cells route beside them.
+        for part in &parts {
+            if part.name == "cut-box" {
+                assert_eq!(
+                    part.build_cells, 2,
+                    "{}: the control cooked cells",
+                    part.name
+                );
+                assert_eq!(part.kind, "hulls(prim x2)", "{}: the cells kind", part.name);
+                assert_eq!(part.hulls, 2, "{}: the hull count", part.name);
+                assert_ne!(
+                    part.mass_volume_bits, 0,
+                    "{}: the cells weigh their mesh",
+                    part.name
+                );
+            } else {
+                assert_eq!(part.build_cells, 1, "{}: the build won one cell", part.name);
+                assert_eq!(
+                    part.kind, "hull(mesher)",
+                    "{}: the fallback kind",
+                    part.name
+                );
+                assert_eq!(part.hulls, 1, "{}: the one hull", part.name);
+                assert_eq!(
+                    part.mass_volume_bits, 0,
+                    "{}: the fallback weighs nothing",
+                    part.name
+                );
+                assert_eq!(
+                    part.factor_bits, 0x3F800000,
+                    "{}: the factor a zero weight leaves",
+                    part.name
+                );
+            }
+        }
+        let prims: Vec<ScenePrim> = parts.iter().map(|part| part.prim).collect();
+        let cooked = run_scene(move |scene| {
+            scene.set_height_map(&level_map(terrain))?;
+            assert_eq!(
+                scene.sync_prims(&[], &prims),
+                prims.len(),
+                "every part is placed"
+            );
+            let mut out = Vec::new();
+            for part in &prims {
+                let cook = scene.prim_cook(part.local).expect("the placed part");
+                out.push((part.local, cook));
+            }
+            Ok(out)
+        });
+        for (local, cook) in cooked {
+            let part = parts
+                .iter()
+                .find(|part| part.prim.local == local)
+                .expect("a recorded part");
+            assert_eq!(
+                cook.volume.to_bits(),
+                part.cook_volume_bits,
+                "{}: the cooked shape's volume",
+                part.name
+            );
+            assert_eq!(
+                cook.mass.to_bits(),
+                part.cook_mass_bits,
+                "{}: the mass the body was created with",
+                part.name
+            );
+            assert_eq!(cook.hulls, part.hulls, "{}: the hull count", part.name);
+            let want = if part.build_cells > 1 {
+                oxijolt_sys::JPH_ShapeSubType_StaticCompound
+            } else {
+                oxijolt_sys::JPH_ShapeSubType_ConvexHull
+            };
+            assert_eq!(
+                cook.sub_type, want,
+                "{}: the shape Ferroan cooked",
+                part.name
+            );
+        }
+    }
+
+    /// Q192 (P3.72): the fallback hulls' rays through the production worker —
+    /// the same four parts placed through `Physics::sync_scene_prims` and
+    /// answered by `Physics::scene_rays` on the Static | Dynamic filter, the
+    /// worker's own production path, as P3.71's hole test does. The prism's
+    /// four corner rays miss its hull where its bounding box would answer:
+    /// the hull is the geometry the fallback cooked, not the part's box. The
+    /// cut box's notch ray misses its cells, the hole Q191 recorded. Every
+    /// span count and every hit field — the body handle included — is
+    /// compared bit for bit.
+    #[test]
+    fn the_fallback_rays_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/hull-fallback.txt");
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        let filter: u32 = fixture_word(recording, "filter").parse().expect("filter");
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+        let (parts, rays) = hull_fallback_recording();
+        let prims: Vec<ScenePrim> = parts.iter().map(|part| part.prim).collect();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            4
+        );
+        // The harness casts once the first step has run; buoyancy 1 leaves
+        // every body where it was placed.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        for ray in &rays {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            assert_eq!(hits.len(), ray.want, "{}: span", ray.name);
+            for (hit, want) in hits.iter().zip(&ray.hits) {
+                assert_eq!(hit.body, want.body, "{}: body handle", ray.name);
+                assert_eq!(hit.user_data, want.user_data, "{}: user data", ray.name);
+                assert_eq!(
+                    hit.child_user_data, want.child_user_data,
+                    "{}: child user data",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.distance.to_bits(),
+                    want.distance_bits,
+                    "{}: distance",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.point.map(f32::to_bits),
+                    want.point,
+                    "{}: point",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.normal.map(f32::to_bits),
+                    want.normal,
+                    "{}: normal",
+                    ray.name
+                );
+            }
+        }
+    }
 }

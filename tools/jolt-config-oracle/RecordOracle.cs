@@ -221,6 +221,7 @@ static partial class RecordOracle
         manifest.Append("resize-cells").Append('\n');
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
+        manifest.Append("hull-fallback").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -328,6 +329,9 @@ static partial class RecordOracle
         string rezRay = RezRayText();
         RejectMachinePaths(rezRay, reference);
         File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
+        string hullFallback = HullFallbackText();
+        RejectMachinePaths(hullFallback, reference);
+        File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
     }
 
 

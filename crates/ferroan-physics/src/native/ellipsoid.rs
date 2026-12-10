@@ -738,7 +738,10 @@ mod tests {
     use crate::prim_rings::{
         CircularPrim, PrimRings, StraightPrim, circular_rings, straight_rings,
     };
-    use oxijolt_sys::JPH_Shape_Destroy;
+    use oxijolt_sys::{
+        JPH_Shape_Destroy, JPH_Shape_GetSubType, JPH_Shape_GetVolume, JPH_ShapeSubType_ConvexHull,
+        JPH_ShapeSubType_StaticCompound,
+    };
 
     /// The C# recording of `PrimHullCells.Build`'s acceptance at Pin9: the
     /// five shapes' mesh and signed volumes, the winning candidate's identity,
@@ -755,6 +758,13 @@ mod tests {
     /// and the rays their compound answers
     /// (`tools/jolt-config-oracle/LinksetCellsOracle.cs`, Q143).
     const LINKSET_CELLS: &str = include_str!("../../../../fixtures/jolt-record/linkset-cells.txt");
+
+    /// The C# recording of the single-hull fallback after failed cells
+    /// (P3.72): three one-metre convex prims whose `Build` wins one cell and
+    /// `CookPrimCells` refuses, and the cut box whose two cells cook, with
+    /// the mass bits, kinds and rays each answers
+    /// (`tools/jolt-config-oracle/HullFallbackOracle.cs`).
+    const HULL_FALLBACK: &str = include_str!("../../../../fixtures/jolt-record/hull-fallback.txt");
 
     /// Held on the calling thread for a whole cook test, like the shapes and
     /// native tests' locks. The physics thread does not take it.
@@ -1805,6 +1815,220 @@ mod tests {
             // SAFETY: this scope owns the one reference the cook returned; the
             // owner thread destroys it here.
             unsafe { JPH_Shape_Destroy(unit) };
+        });
+    }
+
+    /// Q192 (P3.72): the refused one-cell winners and the fallback hulls
+    /// after them, through the scene's own cook. Each recorded part's unit
+    /// rings win the cells `Build` recorded — one cell for the prism, the
+    /// path-scaled box and the sheared box, two for the cut box — and
+    /// [`physical`] refuses the one-cell set exactly as `CookPrimCells` does
+    /// (`JoltScene.cs` 1907–1908), while the cut box cooks its cells and
+    /// weighs its mesh's signed volume. Then [`cook_profile`]'s cells arm:
+    /// the three fallback parts fall to its one hull of the mesher's points
+    /// and weigh nothing (`_massVolume` 0, factor 1), the cut box keeps its
+    /// cells compound. The cooked shape's own volume bits are the recording's
+    /// — the fallback hull's geometry is the mesher's, not a box's and not a
+    /// triangle mesh's — and its joltc subtype is the hull the fallback made,
+    /// or the compound the cells cooked. The recorded point counts are not
+    /// compared: the C# mesher welds the seam vertices away (six, eight,
+    /// eight) while the Rust rings keep the exact duplicates (eight, ten,
+    /// ten), and a hull's volume, mass and rays do not see the difference —
+    /// which is what the bits above and the ray test in `native` prove.
+    #[test]
+    fn the_refused_one_cell_wins_the_fallback_hull() {
+        let _hold = hold_cooks();
+        struct FallbackCase {
+            local: u32,
+            name: String,
+            profile: super::super::ProfilePrim,
+            cells: usize,
+            hulls: usize,
+            mass_volume_bits: u64,
+            factor_bits: u32,
+            kind: String,
+            cook_volume_bits: u32,
+        }
+        let mut cases: Vec<FallbackCase> = Vec::new();
+        for line in HULL_FALLBACK.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let u8_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let u16_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let i8_at = |name: &str| tokens[at(name)].parse().expect(name);
+                let triple = |name: &str| {
+                    [
+                        f32::from_bits(hex(tokens[at(name)])),
+                        f32::from_bits(hex(tokens[at(name) + 1])),
+                        f32::from_bits(hex(tokens[at(name) + 2])),
+                    ]
+                };
+                cases.push(FallbackCase {
+                    local: tokens[0].parse().expect("local"),
+                    name: tokens[at("kind")].to_owned(),
+                    profile: super::super::ProfilePrim {
+                        profile_begin: u16_at("begin"),
+                        profile_end: u16_at("end"),
+                        path_begin: u16_at("path_begin"),
+                        path_end: u16_at("path_end"),
+                        profile_curve: u8_at("profile"),
+                        path_curve: u8_at("path"),
+                        profile_hollow: u16_at("hollow"),
+                        path_scale_x: u8_at("scale"),
+                        path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                        path_shear_x: u8_at("shear"),
+                        path_shear_y: tokens[at("shear") + 1].parse().expect("shear y"),
+                        path_twist: i8_at("twist"),
+                        path_twist_begin: tokens[at("twist") + 1].parse().expect("twist begin"),
+                        path_taper_x: i8_at("taper"),
+                        path_taper_y: tokens[at("taper") + 1].parse().expect("taper y"),
+                        path_skew: i8_at("skew"),
+                        path_radius_offset: i8_at("radius"),
+                        path_revolutions: u8_at("rev"),
+                        size: triple("size"),
+                    },
+                    cells: 0,
+                    hulls: 0,
+                    mass_volume_bits: 0,
+                    factor_bits: 0,
+                    kind: String::new(),
+                    cook_volume_bits: 0,
+                });
+            } else if let Some(rest) = line.strip_prefix("build ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let case = cases
+                    .iter_mut()
+                    .find(|case| case.local == local)
+                    .expect("a shape line precedes the build");
+                // The winning candidate's cells: the `cells` token after
+                // `winner`, not the `cells_volume` that follows it.
+                let winner = tokens.iter().position(|w| *w == "winner").expect("winner");
+                case.cells = tokens[winner..]
+                    .iter()
+                    .position(|w| *w == "cells")
+                    .map(|offset| tokens[winner + offset + 1].parse().expect("cells"))
+                    .expect("the winning candidate carries its cells");
+            } else if let Some(rest) = line.strip_prefix("mass ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let case = cases
+                    .iter_mut()
+                    .find(|case| case.local == local)
+                    .expect("a shape line precedes the mass");
+                assert_eq!(tokens[1], "hulls");
+                assert_eq!(tokens[3], "volume");
+                assert_eq!(tokens[5], "factor");
+                assert_eq!(tokens[7], "kind");
+                case.hulls = tokens[2].parse().expect("hulls");
+                case.mass_volume_bits = hex64(tokens[4]);
+                case.factor_bits = hex(tokens[6]);
+                case.kind = tokens[8..].join(" ");
+            } else if let Some(rest) = line.strip_prefix("cook ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[0].parse().expect("local");
+                let case = cases
+                    .iter_mut()
+                    .find(|case| case.local == local)
+                    .expect("a shape line precedes the cook");
+                assert_eq!(tokens[1], "points");
+                assert_eq!(tokens[3], "volume");
+                assert_eq!(tokens[5], "mass");
+                case.cook_volume_bits = hex(tokens[4]);
+            }
+        }
+        assert_eq!(cases.len(), 4, "the recording has four parts");
+        on_physics(move || {
+            for case in cases {
+                let unit = profile_rings(&case.profile, [1.0; 3]).expect("unit rings");
+                let mesh = volume(&unit);
+                let build = accept(&unit, mesh);
+                assert!(
+                    build.success,
+                    "{}: Build failed with {}",
+                    case.name, build.failure
+                );
+                assert_eq!(
+                    build.winner.expect("winner").cells.len(),
+                    case.cells,
+                    "{}: the recorded winning cells",
+                    case.name
+                );
+                let cooked = physical(&unit, mesh, signed_volume(&unit), case.profile.size);
+                if case.cells > 1 {
+                    let (_shape, cost) = cooked.expect("the cells cook");
+                    assert_eq!(
+                        cost.count as usize, case.cells,
+                        "{}: the cost count",
+                        case.name
+                    );
+                    assert_eq!(
+                        cost.mass_volume.map(f64::to_bits),
+                        Some(case.mass_volume_bits),
+                        "{}: the weight is the signed mesh volume",
+                        case.name
+                    );
+                } else {
+                    assert!(
+                        cooked.is_none(),
+                        "{}: a one-cell winner is no cells cook",
+                        case.name
+                    );
+                }
+                let (shape, mass) = cook_profile(&case.profile, ProfileCook::Cells)
+                    .expect("the scene cook gives a shape");
+                assert_eq!(
+                    mass.map(f64::to_bits).unwrap_or(0),
+                    case.mass_volume_bits,
+                    "{}: _massVolume bits",
+                    case.name
+                );
+                // SAFETY: the owner thread calls this on the cook's live
+                // shape, which it owns and destroys below and no body holds
+                // yet; the call takes no reference and no indices.
+                let factor = unsafe { super::super::mass_factor(shape, mass.unwrap_or(0.0)) };
+                assert_eq!(
+                    factor.to_bits(),
+                    case.factor_bits,
+                    "{}: _massFactor bits",
+                    case.name
+                );
+                // SAFETY: the shape is the owner's live cook, read as a
+                // copied scalar; the call takes no reference and no indices.
+                let shape_volume = unsafe { JPH_Shape_GetVolume(shape) };
+                assert_eq!(
+                    shape_volume.to_bits(),
+                    case.cook_volume_bits,
+                    "{}: the cooked shape's volume",
+                    case.name
+                );
+                // SAFETY: as above — the subtype is the shape's own copied
+                // field.
+                let sub_type = unsafe { JPH_Shape_GetSubType(shape) };
+                let want = if case.cells > 1 {
+                    JPH_ShapeSubType_StaticCompound
+                } else {
+                    JPH_ShapeSubType_ConvexHull
+                };
+                assert_eq!(sub_type, want, "{}: the shape's subtype", case.name);
+                let want_kind = if case.cells > 1 {
+                    "hulls(prim x2)"
+                } else {
+                    "hull(mesher)"
+                };
+                assert_eq!(case.kind, want_kind, "{}: the recorded kind", case.name);
+                assert_eq!(
+                    case.hulls,
+                    if case.cells > 1 { 2 } else { 1 },
+                    "{}: the recorded hull count",
+                    case.name
+                );
+                // SAFETY: this wrapper owns the one native reference the cook
+                // returned and nothing else borrows it. The owner thread
+                // destroys it here, before this test returns.
+                unsafe { JPH_Shape_Destroy(shape) };
+            }
         });
     }
 }
