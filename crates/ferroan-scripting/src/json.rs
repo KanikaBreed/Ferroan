@@ -1664,6 +1664,13 @@ mod tests {
     fn the_json_getters_match_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/json.txt");
         let script = include_str!("../../../fixtures/script-oracle/json.lsl");
+        // The recording is the one the oracle digested beside it (Q432):
+        // `json.sha256` is the SHA-256 of `json.txt` alone.
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            include_str!("../../../fixtures/script-oracle/json.sha256").trim(),
+            "json.txt does not match json.sha256"
+        );
         let mut state = None;
         let mut says: Vec<String> = Vec::new();
         for line in text.lines() {
@@ -1803,7 +1810,9 @@ mod tests {
     /// The two lone-surrogate scripts against the Phlox recording: the marker
     /// say, the killed state, the terminated reason and the error shout
     /// `TerminateWithError` makes (PhloxExecutionScheduler.cs 3452-3476,
-    /// LSLSystemAPI.cs 658-662). The Rust calls must throw the same text.
+    /// LSLSystemAPI.cs 658-662). Each recording is matched against the digest
+    /// the oracle wrote beside it (Q432). The Rust calls must throw the same
+    /// text.
     #[test]
     fn the_lone_surrogate_scripts_match_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
@@ -1811,6 +1820,7 @@ mod tests {
         check_death(
             text,
             script,
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.sha256"),
             "00000000-0000-0000-0000-000000005151",
             "00000000-0000-0000-0000-000000005152",
         );
@@ -1823,6 +1833,7 @@ mod tests {
         check_death(
             text,
             script,
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.sha256"),
             "00000000-0000-0000-0000-000000005251",
             "00000000-0000-0000-0000-000000005252",
         );
@@ -1832,9 +1843,15 @@ mod tests {
         );
     }
 
-    /// One death recording: the pinned ids, the marker say, the killed state,
-    /// the terminated reason and the error shout.
-    fn check_death(text: &str, script: &str, asset: &str, item: &str) {
+    /// One death recording: the digest the oracle wrote beside it, the pinned
+    /// ids, the marker say, the killed state, the terminated reason and the
+    /// error shout.
+    fn check_death(text: &str, script: &str, digest: &str, asset: &str, item: &str) {
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "the death recording does not match the digest the oracle wrote beside it"
+        );
         let mut says: Vec<String> = Vec::new();
         let mut state = None;
         let mut terminated = None;
