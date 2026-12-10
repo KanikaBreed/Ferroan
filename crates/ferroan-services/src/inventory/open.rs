@@ -89,8 +89,9 @@ pub enum InventoryError {
 const SECTION: &str = "InventoryService";
 const STORE: &str = "XInventoryStore";
 
-/// `GridServer.ini.example` 110 of the pin names it, and
-/// `InventoryServiceInConnectorModule.cs` 96 loads it by the same string.
+/// The pin's `GridServer.ini.example` 110 names it under `[ServiceList]`,
+/// and `InventoryServiceInConnectorModule.cs` 96 loads a connector by the
+/// same string.
 const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:XInventoryInConnector";
 
 impl InventoryHttp {
@@ -107,7 +108,7 @@ impl InventoryHttp {
     /// (48) and only a list entry's `section@port` form replaces it (53-54),
     /// which it then looks up and throws on when it is absent (58-60).
     ///
-    /// The error is a [`InventoryError::Message`] and not an
+    /// The error is an [`InventoryError::Message`] and not an
     /// [`InventoryError::Config`], because both strings it can return name a
     /// port or a section from the ini; `Config` here holds the fixed text of
     /// this module's own refusals.

@@ -168,8 +168,11 @@ async fn post_xinventory(
         );
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    // The pin reads the stream with a `StreamReader`, which skips a leading
-    // byte order mark and replaces invalid UTF-8 with U+FFFD, as this does.
+    // The pin reads the stream with a `StreamReader`, which drops a leading
+    // UTF-8 byte order mark and replaces invalid UTF-8 with U+FFFD, as this
+    // does. The same reader takes a UTF-16 or UTF-32 mark as the encoding,
+    // which this does not: a body arriving in one of those keeps its mark's
+    // bytes here and reads as UTF-8 with U+FFFD in their place.
     let text = String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes));
     let reply = match parse_query_string(text.trim()) {
         Ok(fields) => dispatch(&http.service, &fields).await,
@@ -259,23 +262,23 @@ async fn get_folder_for_type(service: &InventoryService, request: &FieldMap) -> 
 /// (`XInventoryInConnector.cs` 302-303), as the value the service compares and
 /// queries.
 ///
-/// `FolderType` is declared over `sbyte`, measured on the assembly the pin
-/// resolves and on the runtime the oracle builds against (.NET 10.0.114): the
-/// package `UtopiaSkye.OpenMetaverse.Types` 1.2.9 that the pin's
-/// `Directory.Build.props` 31 adds to every project, whose `FolderType` has the
-/// underlying type `System.SByte` and `Root` = 8. So the cast truncates to 8
-/// bits, and `GetSystemFolderForType` sign-extends it again where it compares
-/// against `FolderType.Root` (415) and turns it back into text (420). The pin
-/// compiles unchecked — no `CheckForOverflowUnderflow` in its
+/// `FolderType` is declared over `sbyte`, and that is measured rather than
+/// read: the package `UtopiaSkye.OpenMetaverse.Types` 1.2.9, which the pin's
+/// `Directory.Build.props` 31 adds to every project, declares it with the
+/// underlying type `System.SByte` and `Root` = 8, on that assembly and on
+/// .NET 10.0.114, the runtime the oracle builds against. So the cast truncates
+/// to 8 bits, and `GetSystemFolderForType` sign-extends it again where it
+/// compares against `FolderType.Root` (415) and turns it back into text (420).
+/// The pin compiles unchecked — no `CheckForOverflowUnderflow` in its
 /// `Directory.Build.props` — so `TYPE=264` and `TYPE=-248` are
 /// `FolderType.Root` and answer the root folder without a query, while
 /// `TYPE=255` is `FolderType.None`, which the service queries as `-1`.
 ///
-/// Rust's `as` cast truncates and wraps the same way, and
-/// `-C overflow-checks=on` leaves it alone: an `as` cast is not an arithmetic
+/// Rust's `as` cast truncates and wraps the same way, and `-C
+/// overflow-checks=on` leaves it alone: an `as` cast is not an arithmetic
 /// operation, so no profile of this crate turns it into a panic.
-/// `fixtures/inventory/service.json` records the pin's answer for each of those
-/// three values and `tests/inventory_service.rs` replays it.
+/// `fixtures/inventory/service.json` records the pin's answer for each of
+/// those three values and `tests/inventory_service.rs` replays it.
 fn parse_folder_type(text: &str) -> i32 {
     i32::from(parse_i32(text).unwrap_or(0) as i8)
 }
@@ -352,7 +355,15 @@ async fn get_multiple_folders_content(
     // per-folder read is the one the C# service method loops.
     let mut result_set = FieldMap::new();
     // The rows each key's entry carries, so a repeated key's earlier entry is
-    // taken out of the running total when the later one overwrites it.
+    // taken out of the running total when the later one overwrites it. The
+    // subtraction saturates: when the later entry carries fewer rows the total
+    // keeps the earlier one's count instead of falling, so it is an upper bound
+    // on what the reply carries and `docs/LIMITS.md`'s row over-counts in that
+    // case. `kept >= old` does hold — inductively over the inserts, since a key
+    // whose rows fall leaves the total at or above the value it replaces — so
+    // the exact form is available; the saturating one only ever refuses earlier,
+    // and the two reads of one key are sequential in a single request, so the
+    // difference needs a write between them.
     let mut rows_by_key: HashMap<String, usize> = HashMap::new();
     let mut kept = 0usize;
     for (index, fid) in fids.iter().enumerate() {
