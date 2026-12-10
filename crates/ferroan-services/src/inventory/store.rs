@@ -87,17 +87,40 @@
 //! out call in the one-field override would have counted the first folder
 //! twice (`MySQLXInventoryData.cs` 142-143).
 //!
-//! A uuid cell that is not uuid text reads as the zero UUID on both. SQLite's
-//! converter seeds the zero UUID and parses into it; MySQL's `DBGuid.FromDB`
-//! returns the `out` parameter of the same `UUID.TryParse`, which the pin's
-//! package assigns the zero UUID on failure — probed twice: the cached
-//! `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assigns it, and the pin's own MySQL
-//! plugin answers the zero UUID for a `not-a-uuid` cell instead of failing the
-//! read. TB263 recorded a read failure for the same converter on the mute
-//! list; the inventory probes do not reproduce it here, and this store follows
-//! the probes. A NULL uuid cell reads as the zero UUID on both as well:
-//! SQLite's converter parses a NULL into its seed, and MySQL's converter skips
-//! the cell before the field keeps its struct default, which is the zero UUID.
+//! A uuid cell that is not uuid text reads as the zero UUID here on both
+//! backends, and the pin answers the same whenever its connection reads the
+//! columns as text: SQLite's converter seeds the zero UUID and parses into
+//! it, and MySQL's `DBGuid.FromDB` returns the `out` parameter of the same
+//! `UUID.TryParse`, which the pin's package assigns the zero UUID on failure
+//! (probed: the cached `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assigns it).
+//! On MySQL the pin's answer for the seven `char(36)` uuid columns — the
+//! item's `inventoryID`, `avatarID`, `parentFolderID` and `experienceID`, the
+//! folder's `folderID`, `agentID` and `parentFolderID` — also depends on the
+//! connection's Guid mode. Under the connector's default (`Old Guids` unset,
+//! GuidFormat Char36) MySqlConnector maps those columns to `Guid` and throws
+//! `FormatException: Could not parse CHAR(36) value as Guid` on text that is
+//! not dashed hex — `not-a-uuid`, `''` and the compact spelling this store
+//! parses included — so the pin's whole read fails (probed through the pin's
+//! own plugin; the pin states the rule itself at `MySQLSimulationData.cs` 470
+//! and `MySQLRegionLoadBadRowsTests.cs` 157). Under `Old Guids=true` the
+//! column comes back as text, `FromDB`'s `UUID.TryParse` branch runs, and the
+//! pin answers what this store answers. The two `varchar(36)` columns
+//! (`assetID`, `groupID`) read as text under either mode (probed: the
+//! cross-read's spelling phase passes on the default connection). This store
+//! reads every uuid column as text in either mode, so it keeps the pin's
+//! text-mode answer — the mode the shipped example configs carry
+//! (`GridServer.ini.example` 830, `GridCommon.ini.example` 19: `Old
+//! Guids=true`) — and diverges from the connector's default mode on a
+//! `char(36)` cell; whether the store should follow the key instead
+//! (`ferroan_db` accepts and ignores it,
+//! `crates/ferroan-db/src/connect.rs` 172) is a decision recorded for the
+//! manager in `docs/found/Q28b.md` with both probed answers. TB263's
+//! mute-list Failure is this connector rule and not a null `out` parameter:
+//! `MuteList.MuteID` is `char(36)` (`fixtures/db/mysql/schema.sql` 85). A
+//! NULL uuid cell reads as the zero UUID on both as well: SQLite's converter
+//! parses a NULL into its seed, MySQL's converter skips the cell before the
+//! field keeps its struct default, and the connector's Guid reader is not
+//! reached for a NULL (probed in both modes).
 //!
 //! One answer differs on a database error rather than on a row. The pin's
 //! MySQL writes run through `ExecuteNonQuery`, which catches every statement
@@ -1108,20 +1131,36 @@ where
     }
 }
 
-/// A UUID column of the MySQL tables, read the way its converter reads it:
-/// `DBGuid.FromDB(reader[name])` (`MySQLGenericTableHandler.cs` 240-242),
-/// which returns the `out` parameter of `UUID.TryParse` — the zero UUID for a
-/// cell that is not uuid text. Probed twice: the cached
-/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assigns the zero UUID on failure,
-/// and the pin's own MySQL plugin answers the zero UUID for a `not-a-uuid`
-/// cell rather than failing the read. A NULL cell never reaches `FromDB` —
-/// the converter skips it — and the field keeps the struct default, which is
-/// the zero UUID (probed). [`omv_uuid`] is the recorded rule of that
-/// `UUID.TryParse`: dashed or compact hex with ASCII space padding only. The
-/// braced, `urn:uuid:` and tab-padded spellings the SQLite cross-read seeds
-/// cannot be seeded here at all: they are 37 to 47 characters and the fixture
-/// schema's `varchar(36)` and `char(36)` columns refuse them under
-/// `STRICT_TRANS_TABLES`. The cell's bytes are counted by the row bound
+/// A UUID column of the MySQL tables, read as text: [`omv_uuid`] of the cell,
+/// the zero UUID for one that is not uuid text. The pin's converter reads the
+/// same cell as `DBGuid.FromDB(reader[name])`
+/// (`MySQLGenericTableHandler.cs` 240-242), and for the seven `char(36)`
+/// columns its answer depends on the connection's Guid mode. Under
+/// MySqlConnector's default (GuidFormat Char36, `Old Guids` unset) those
+/// columns are mapped to `Guid` and the read throws
+/// `FormatException: Could not parse CHAR(36) value as Guid` on text that is
+/// not dashed hex — `not-a-uuid`, `''` and the compact spelling this function
+/// parses included — failing the whole read (probed through the pin's own
+/// plugin; the pin states the rule itself at `MySQLSimulationData.cs` 470 and
+/// `MySQLRegionLoadBadRowsTests.cs` 157). Under `Old Guids=true` the column
+/// comes back as text and `FromDB` returns the `out` parameter of
+/// `UUID.TryParse`, which the pin's package assigns the zero UUID on failure
+/// (probed: the cached `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assigns it) —
+/// the answer this function gives in either mode, and the answer the two
+/// `varchar(36)` columns give in either mode, whose text the connector reads
+/// regardless (probed). The shipped example configs carry `Old Guids=true`
+/// (`GridServer.ini.example` 830, `GridCommon.ini.example` 19); whether this
+/// store should follow the key instead — `ferroan_db` accepts and ignores it
+/// (`crates/ferroan-db/src/connect.rs` 172) — is the manager's, recorded in
+/// `docs/found/Q28b.md` with both probed answers. A NULL cell never reaches
+/// `FromDB` — the converter skips it, and the connector's Guid reader is not
+/// reached for a NULL either (probed in both modes) — and the field keeps the
+/// struct default, which is the zero UUID. [`omv_uuid`] is the recorded rule
+/// of that `UUID.TryParse`: dashed or compact hex with ASCII space padding
+/// only. The braced, `urn:uuid:` and tab-padded spellings the SQLite
+/// cross-read seeds cannot be seeded here at all: they are 37 to 47 characters
+/// and the fixture schema's `varchar(36)` and `char(36)` columns refuse them
+/// under `STRICT_TRANS_TABLES`. The cell's bytes are counted by the row bound
 /// before this runs.
 fn cell_uuid_mysql(row: &MySqlRow, column: &str) -> Result<Uuid, StoreError> {
     match row.try_get::<Option<String>, _>(column) {
