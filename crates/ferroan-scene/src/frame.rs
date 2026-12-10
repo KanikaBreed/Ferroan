@@ -9724,6 +9724,25 @@ mod tests {
         assert!(feed.take_wind().is_none());
     }
 
+    /// The tick's own hook: the test above calls `send_wind` directly, and
+    /// this one runs `tick` the way the frame thread does, so the OnFrame
+    /// line inside `tick` — the hook the whole row depends on — is covered.
+    /// Removing that line turns this test red and leaves the one above green.
+    #[test]
+    fn the_frame_tick_runs_the_wind_hook_to_the_open_viewer() {
+        let mut scene = wind_scene("[Wind]\nenabled = true\nwind_update_rate = 1\n");
+        let agent = Uuid::from_u128(7);
+        let (feed, _) = open_viewer(&mut scene, agent, true);
+        // Rate 1: every tick is due, and the matrix changes each update.
+        let frames = tick(&mut scene, None, 0);
+        let first = feed.take_wind().expect("the tick's wind frame is due");
+        assert_eq!(first.kind, 0x37);
+        assert!(first.data.len() > 4);
+        tick(&mut scene, None, frames);
+        let second = feed.take_wind().expect("the next tick is due");
+        assert_ne!(second.data, first.data);
+    }
+
     /// One owned cube with a wind volume created for its UUID, in a scene
     /// whose `[Weather]` store is on. Every path that drops a group from the
     /// scene ends the volume with it, as `DeleteSceneObject`'s removal event
