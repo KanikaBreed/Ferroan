@@ -1,0 +1,43 @@
+# ferroan-modules
+
+The region modules [PHASE5-REGION-FEATURES.md](../../docs/plans/PHASE5-REGION-FEATURES.md) section 5 item 9 puts in one crate. It holds the legacy map tile generator: the two terrain renderers `TextureOnMapTile` chooses between, the five colour keys that give them their colours, and the JPEG 2000 decode of a terrain texture.
+
+## Overview
+
+`create_map_tile` is `MapImageModule.CreateMapTile`'s terrain half. It sizes a bitmap to the heightmap, reads the `TextureOnMapTile` key with the code default false, builds a new renderer per tile, and draws. False selects the shaded renderer, which paints land green by height and water with the `MapColorWater` key; true selects the textured one, which interpolates land in HSV between the average colours of the four terrain textures and paints water with the same key.
+
+A tile is a pre-encode RGBA bitmap. Drawing prims is P5.57a (Q673), and encoding the tile as a JPEG asset, deleting the previous asset and writing the new ids onto the region row are P5.58 (Q674). Neither is here.
+
+## Details
+
+`Bitmap` is a width, a height and `width * height * 4` bytes, RGBA, row major from the top left. `new` refuses a side that is not positive or is past `MAX_EDGE`, 4096, which is `Constants.MaximumRegionSize`; a heightmap cannot exceed it, so the refusal is a bound on the type and not on a caller. `set_pixel` ignores an index outside the map and `get_pixel` answers `None` for one.
+
+`Terrain` is the heightmap and the region settings a tile is drawn from. `cells` is `y * width + x`, the layout `ferroan_scene::Heightmap::cells` keeps and what `hm[x, y]` indexes, and `cell` answers 0 for an index outside it, which is the value the pin's own comparison height starts at. `start_heights` is Elevation1 and `height_ranges` is Elevation2, both in wire order SW, NW, SE, NE; Elevation2 is not Elevation1 minus Elevation1. `terrain_textures` is `TerrainTexture1` to `_4`, which the textured renderer fetches and the shaded one never reads.
+
+`MapColours` holds the five keys with the defaults section 1 of the plan records: `MapColorWater` `#1D475F` and `MapColor1` to `MapColor4` `#A58976`, `#455931`, `#A29A8D` and `#C8C8C8`. `html_to_rgba` is the pin's `HtmlToSKColor`, which both renderers carry a private copy of: a key that is not `#` plus six characters answers opaque black, and a key that is but whose pairs are not hex throws in the pin's `byte.Parse`, so `from_keys` reports it as `TileFailure::Colour` and the tile fails.
+
+`TileFailure` is why a tile was not drawn, and each variant is a point where the pin throws and `CreateMapTile`'s `catch` turns the throw into a null tile with one log line. `Fetch` reads one terrain texture's bytes: `Err` is `m_scene.AssetService.Get` throwing, which sits outside `fetchTexture`'s try and so leaves the renderer, and `Ok(None)` is a missing, empty or undecodable asset, which answers the default colour.
+
+The shaded renderer keeps four things the pin does that have no effect on the output, each recorded in `src/shaded.rs`: the `low` and `high` scan over the whole heightmap is never used; the highlight arm builds a lightened colour and never writes it back, so that term is dead; the water branch's depth is computed and never used; and `ShadowDebugContinue` is always true because the project is not compiled with `CheckForOverflowUnderflow`. What is left is land green by height, water with the key, and a cell higher than the one to its north-east blackening the neighbour one column left and one row below. The pin's own tests are kept as written, including `x - 1 > 0`, which leaves column 0 never darkened.
+
+The textured renderer keeps three quirks that decide almost every pixel. `columnRatio` and `rowRatio` are **integer** divisions cast to float, so each is 0 for every column but the last and 0 for every row but the last, where it is 1: almost the whole tile takes its elevation levels from the south-west corner alone. `interpolateHSV` takes `ref HSV c1` and shifts `c1`'s hue by 360 in place, which the pin's own comment above it describes as changing the parameters without changing the colour they represent; it does change the hue it returns, by `360 * (1 - ratio)`, and generally the `toColor` sector. It fires at most once per hue per tile — each of `hsv1` to `hsv3` is the first argument at exactly one of the three call sites and `hsv4` at none, and once a hue has moved by 360 neither test fires on it again — so carrying the four across cells is not observable. Only `textured-keys-16`'s palette reaches it: with the section 1 defaults the three hue differences are 65.7, 52.9 and 37.1 degrees. And `fetchTexture`'s `AssetService.Get` sits outside its try, so a service that throws fails the whole tile while a missing asset answers the default.
+
+`getHeight` averages a cell with its three north-east neighbours at weights .444, .222, .222 and .112. The products are `double`, because those literals are, but `(hm[x + 1, y] + hm[x, y + 1])` is a sum of two `float`s and rounds to `float` before the `.222` multiplies it; 26,562 of 200,000 pairs drawn from [-50, 250] and 23,616 of 200,000 from [0, 255] differ between the two orders, so about one pair in eight, and a `hmod` near a low or high threshold changes colour on it.
+
+The JPEG 2000 decode is `pnj2k` ([D159](../../docs/DECISIONS.md)) where the pin uses CoreJ2K. `decode_average_colour` probes the codestream for its declared size before allocating, refuses more than `maptile.texture-samples` samples, sets `pnj2k`'s limits to the same figure, decodes to RGB8 and takes the mean of the three channels in wrapping `int` arithmetic, as the pin's `computeAverageColor` does. `maptile.texture-samples` is 2048 × 2048, the largest power-of-two side whose per-channel sum stays inside a C# `int`: 4,194,304 samples sum to 1,069,547,520, under half the 8,421,504-sample wrap point. The largest square that stays inside is 2901 × 2901. The pin has no bound here, and past it its own average wraps, so there is no correct number to reproduce; [docs/LIMITS.md](../../docs/LIMITS.md) records the deviation.
+
+`noise` is `TerrainUtil.InterpolatedNoise`, the large-scale noise the textured renderer adds to a cell's height. The pin's integer arithmetic is unchecked, so every product and sum that can pass `i32`'s range is written with Rust's `wrapping_` form: the same bits, and no panic under `-C overflow-checks=on`. `PerlinNoise2D` is not ported; no map tile caller uses it.
+
+`colour::Hsv` is the pin's `HSV` struct, including `toColor`'s six hue arms and its `(int)` casts, which saturate to `i32::MIN` past the range and answer 0 for a NaN, as the pin's do. `f32_to_i32` is that cast.
+
+## Fixtures and checks
+
+[fixtures/maptile](../../fixtures/maptile/README.md) holds the recorded bitmaps. `tools/maptile-oracle` builds a real Pin10 `Scene`, sets the heightmap and the region settings, stores the case's terrain textures through the scene's asset service and calls `MapImageModule.CreateMapTile`, then records the SHA-256 of the pre-encode bitmap in logical RGBA order and of the heightmap it was drawn from. `cargo xtask maptile generate` writes them and `cargo xtask maptile verify` diffs them; the Linux live workflow runs `verify`. `cargo test -p ferroan-modules` parses the cases, rebuilds every input from the fixture rather than from a list of its own, and compares both digests. A second test renders each case through the *other* renderer as well: over land the two must differ, so a digest that ignored the `TextureOnMapTile` choice cannot pass, and where every cell is under water both must be uniform `MapColorWater`, which is what the pin writes beside its two dead depth computations.
+
+`fixtures/maptile/textures.txt` is an input in both modes, not a recording: the JPEG 2000 bytes the cases store, each line's SHA-256 checked. `pnj2k` encodes the two patterns and CoreJ2K decodes the same bytes inside the oracle, so the average colour the fixture pins is a two-way decoder cross-read. The third entry is 64 bytes that are not a codestream, and both decoders refuse it.
+
+The files `src/noise.rs`, `src/colour.rs`, `src/shaded.rs`, `src/textured.rs` and `src/map_tile.rs` are ported from Tranquillity at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` and keep their BSD-3-Clause notice. `src/bitmap.rs` is Ferroan's. [NOTICE.md](../../NOTICE.md) records the origin.
+
+## Still missing
+
+The prim pass (P5.57a, Q673), the encode and the asset store (P5.58, Q674), and the rest of the crate's purpose: land, estates, groups, inventory transfer and dynamic textures.
