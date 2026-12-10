@@ -635,11 +635,34 @@ fn assert_throttle_section(recorded: &Section, outcome: &IwFormatOutcome, over_l
 /// finishes with no sleep at all. The off case is the one that proves the
 /// wiring: a binding that never read the switch would still hold the pin's
 /// default and park.
+///
+/// The drive runs that section's shape with its two build loops replaced by
+/// literals ([`over_limit_source`]): 33 `{0}` holes against one 1023-unit
+/// value, the same 33 x 1023 = 33,759 units past the pin's 32,768 check
+/// (`LSLSystemAPI.cs` 15751-15754) and the same three says, at a fraction of
+/// the work. The fixture's own script cannot carry the observation on a
+/// loaded host. Its 1023 concatenations and 33 list copies
+/// (`formatstrings-iw-over.lsl` 6-15) all precede the call, so when the
+/// region start's slice cap (`REGION_START_SLICES`, 8 windows of 2.5 ms,
+/// `src/executor.rs` 181) ends a drive the binding has written nothing yet
+/// and the engine reports its own slowness punishment in its place — strictly
+/// over 10 x 0.0025 = 25 ms, `Script.cpp` 1042-1047 multiplying the overrun
+/// by 5 and 1071-1076 raising it only above 3 x quanta. That park reads the
+/// same for a binding that read the switch and one that did not, so no
+/// assertion shape separates them on a heavy drive: an inequality admits any
+/// larger sleep a wrong binding left, and driving the parked session to its
+/// end answers a wrong binding's finished record too. A light drive finishes
+/// inside one window, so the park it reports is the binding's and both
+/// halves' exact assertions stand. The recorded script keeps its own replay
+/// in `the_over_limit_section_matches_the_recording`, and
+/// `docs/found/Q348.md` carries the two required-gate runs that went red on
+/// the heavy one.
 #[test]
 fn the_engine_throttle_switch_reaches_the_binding() {
     let recording = recording();
     let section = section(&recording, "iw-over");
-    let source: &[u8] = include_bytes!("../../../fixtures/script-oracle/formatstrings-iw-over.lsl");
+    let source = over_limit_source();
+    let source: &[u8] = source.as_bytes();
     let item = Uuid::from_u128(0x3486);
     let asset = Uuid::from_u128(0x3487);
 
@@ -648,62 +671,31 @@ fn the_engine_throttle_switch_reaches_the_binding() {
     // exactly the chat pause. The walk's own 100 ms never enters it — the
     // over-limit path answers before the throttle block (15751-15756), and
     // the ChatSleep replaces what came before it.
-    //
-    // Both halves drive until the observation they need is the one they
-    // assert, because `REGION_START_SLICES` (8 windows of 2.5 ms,
-    // `src/executor.rs` 181) can stop a drive first and the engine then
-    // reports its slowness punishment in place of the script's own sleep:
-    // strictly over 10 x 0.0025 = 25 ms, `Script.cpp` 1042-1047 multiplying
-    // the overrun by 5 and 1071-1076 raising it only above 3 x quanta. That
-    // rules out loosening either assertion into an inequality instead — the
-    // punishment has no upper bound, so an inequality would admit any larger
-    // sleep a wrong binding left, which is the discrimination this test
-    // exists for — and it rules out driving a held session to its end, which
-    // discards the first drive's record, the only observable that separates a
-    // chat pause from a preemption. A host that cannot produce the observation
-    // in `DRIVE_ATTEMPTS` drives fails loudly rather than passing vacuously
-    // (docs/found/Q348.md). The bound is a count and not a duration: a
-    // preempted drive returns as soon as the cap stops it, so an attempt is
-    // cheap and the worst case is bounded by the count, not by the clock.
-    const DRIVE_ATTEMPTS: usize = 256;
-
-    // The on half takes the drive whose park is the chat pause: a preempted
-    // drive is not finished either, so `finished` alone does not tell the two
-    // apart, and only the sleep value does.
-    let mut attempt = 0;
-    let start = loop {
-        attempt += 1;
-        let mut worker = ScriptThread::start().unwrap();
-        worker
-            .set_engine_throttles(EngineThrottles::defaults())
-            .unwrap();
-        let driven = worker
-            .region_start(
-                item,
-                asset,
-                source,
-                CHANGED_REGION_START,
-                true,
-                Box::new(|_| {}),
-                routing(),
-            )
-            .unwrap();
-        worker.stop().unwrap();
-        if (driven.sleep - 0.015).abs() < 1e-6 {
-            break driven;
-        }
-        assert!(
-            attempt < DRIVE_ATTEMPTS,
-            "the chat-throttle-on start reported a park of {} s on {attempt} \
-             drives and never ChatSleep's 15 ms",
-            driven.sleep
-        );
-    };
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_engine_throttles(EngineThrottles::defaults())
+        .unwrap();
+    let start = worker
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            Box::new(|_| {}),
+            routing(),
+        )
+        .unwrap();
     assert!(
         !start.ran_state_entry,
         "the over-limit handler ran to its end with the chat throttle on"
     );
     assert!(!start.finished, "the parked start reported itself finished");
+    assert!(
+        (start.sleep - 0.015).abs() < 1e-6,
+        "the park is not ChatSleep's 15 ms: {}",
+        start.sleep
+    );
     let says: Vec<(i32, Vec<u8>)> = start
         .says
         .iter()
@@ -714,46 +706,32 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         section.says[..2],
         "the first drive does not carry the recording's first two says"
     );
+    worker.stop().unwrap();
 
     // ChatThrottle off (and the walk's throttle off, so the real clock's
     // movement cannot write the 100 ms): the ChatSleep does nothing, the
     // call writes no sleep, and the same script finishes with all three
     // recorded says. A binding that never read the switch holds the pin's
-    // default and parks instead, so it never finishes and this half fails on
-    // the attempt bound rather than on a sleep value it could not tell from a
-    // preemption.
-    attempt = 0;
-    let start = loop {
-        attempt += 1;
-        let mut worker = ScriptThread::start().unwrap();
-        worker
-            .set_engine_throttles(EngineThrottles {
-                format_string_throttle: false,
-                chat_throttle: false,
-            })
-            .unwrap();
-        let driven = worker
-            .region_start(
-                item,
-                asset,
-                source,
-                CHANGED_REGION_START,
-                true,
-                Box::new(|_| {}),
-                routing(),
-            )
-            .unwrap();
-        worker.stop().unwrap();
-        if driven.finished {
-            break driven;
-        }
-        assert!(
-            attempt < DRIVE_ATTEMPTS,
-            "the chat-throttle-off start was stopped before its end on \
-             {attempt} drives (sleep {} s) and never finished inside the slice cap",
-            driven.sleep
-        );
-    };
+    // default, writes the pause at the shout and is interrupted there, so it
+    // never finishes and this half fails on the park it did not write.
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_engine_throttles(EngineThrottles {
+            format_string_throttle: false,
+            chat_throttle: false,
+        })
+        .unwrap();
+    let start = worker
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            Box::new(|_| {}),
+            routing(),
+        )
+        .unwrap();
     assert_eq!(start.sleep, 0.0, "the chat-throttle-off start parked");
     assert!(
         start.ran_state_entry,
@@ -769,6 +747,32 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         says, section.says,
         "the region replay of iw-over does not match the recording"
     );
+    worker.stop().unwrap();
+}
+
+/// The light over-limit drive: the recorded `iw-over` section's shape with
+/// its two build loops replaced by literals. 33 `{0}` holes against one
+/// 1023-unit value is 33 x 1023 = 33,759 units, past the pin's 32,768
+/// (`LSLSystemAPI.cs` 15751-15754), and the over-limit path answers before
+/// the throttle block, so the drive's three says are the section's three:
+/// the line before the call, the port's constant on DEBUG_CHANNEL, and the
+/// line after it carrying the empty answer's length.
+fn over_limit_source() -> String {
+    let holes = "{0}".repeat(33);
+    let value = "a".repeat(1023);
+    let mut source = String::from("default\n{\n    state_entry()\n    {\n");
+    source.push_str("        llSay(0, \"over-before\");\n");
+    source.push_str("        string f = \"");
+    source.push_str(&holes);
+    source.push_str("\";\n");
+    source.push_str("        string v = \"");
+    source.push_str(&value);
+    source.push_str("\";\n");
+    source.push_str("        list vals = [v];\n");
+    source.push_str("        string r = iwFormatString(f, vals);\n");
+    source.push_str("        llSay(0, \"over-after|\" + (string)llStringLength(r));\n");
+    source.push_str("    }\n}\n");
+    source
 }
 
 /// The quanta session's entry: the scheduled and quanta runs build their
