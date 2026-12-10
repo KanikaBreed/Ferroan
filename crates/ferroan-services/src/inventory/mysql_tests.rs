@@ -1374,7 +1374,11 @@ async fn inventory_mysql_plugins_cross_read() {
         CHAR36_ITEMS.len(),
         "the store reads all five char(36) rows"
     );
-    assert_eq!(rust_char36_folders.len(), 1, "the store reads the folder row");
+    assert_eq!(
+        rust_char36_folders.len(),
+        1,
+        "the store reads the folder row"
+    );
     let mut rust_by_id: BTreeMap<String, &Item> = BTreeMap::new();
     for row in &rust_char36_items {
         let previous = rust_by_id.insert(row.inventory_id.to_string(), row);
@@ -1458,7 +1462,12 @@ async fn inventory_mysql_plugins_cross_read() {
         "get-items",
         &json!({"fields": ["avatarID"], "vals": [CHAR36_AGENT]}),
     );
-    assert_same_rows(&pin_text_items, &rust_char36_items, item_json, "inventoryID");
+    assert_same_rows(
+        &pin_text_items,
+        &rust_char36_items,
+        item_json,
+        "inventoryID",
+    );
     let pin_by_id = rows_by(&pin_text_items, "inventoryID");
     assert_eq!(
         pin_by_id[CHAR36_ITEMS[0]]["parentFolderID"],
