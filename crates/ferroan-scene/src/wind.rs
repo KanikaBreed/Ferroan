@@ -524,7 +524,11 @@ impl WindModule {
             plugin.initialise();
             if let Err(ConfigThrow) = plugin.wind_config(config) {
                 // A Nini throw here fails AddRegion before the hooks and
-                // before ready, leaving the module inert, as at the pin.
+                // before ready, leaving the module inert. At the pin nothing
+                // catches that throw, so it ends the region's startup instead
+                // of leaving a region to run without the module; the inert,
+                // console-answering module is the divergence docs/found/Q570.md
+                // records.
                 tracing::error!(
                     "ferroan-scene: [Wind] strength is not a number; the wind module stays off"
                 );
@@ -589,8 +593,11 @@ impl WindModule {
     /// `IWindModule.WindSpeedAt`: the same at a position that need not lie on
     /// the integer grid. The model sees the true position, so its own
     /// interpolation is not stepped, and so is the weather volumes' falloff.
-    /// Takes no lock and allocates nothing; a position that is not finite
-    /// gives zero.
+    /// Allocates nothing; a position that is not finite gives zero. It is not
+    /// lock-free: with the volumes enabled the sum reads the store, which takes
+    /// its own mutex per call where the pin reads a volatile snapshot — the
+    /// structural difference docs/found/Q570.md records. A caller that would
+    /// ask this per avatar per step is the one to weigh it against.
     pub fn wind_speed_at(&mut self, position: [f32; 3]) -> [f32; 3] {
         if !finite(position) {
             return [0.0; 3];
