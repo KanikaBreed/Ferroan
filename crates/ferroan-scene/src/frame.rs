@@ -7938,6 +7938,7 @@ mod tests {
             crate::PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             ferroan_config::Config::parse(ini).unwrap(),
         )
         .unwrap();
@@ -8031,6 +8032,7 @@ mod tests {
             crate::PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             config,
         );
         assert!(
