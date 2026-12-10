@@ -506,6 +506,21 @@ mod tests {
             iw_format_string_with("{1}", std::slice::from_ref(&a), &frozen, true, true).result,
             "{1}"
         );
+        // The break stops the walk even when a later index would still find
+        // its hole: `{1}` is missing, `{2}` and `{4}` are not, and the walk
+        // ends at the first — the holes past it stay in the answer.
+        let c = LslValue::Str("c".to_owned());
+        assert_eq!(
+            iw_format_string_with(
+                "{0}{2}{4}",
+                &[a.clone(), b.clone(), c.clone()],
+                &frozen,
+                true,
+                true
+            )
+            .result,
+            "a{2}{4}"
+        );
         // Values past the last hole are walked but find nothing to replace.
         assert_eq!(
             iw_format_string_with("{0}", &[a.clone(), b.clone()], &frozen, true, true).result,
