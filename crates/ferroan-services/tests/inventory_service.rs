@@ -89,6 +89,24 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The pin's own Failure document, read out of a recorded step and not taken
+/// from `FAILURE_XML`, the constant the handler under test also reads. An
+/// expectation the implementation supplies cannot fail when the implementation
+/// moves, and these are the bytes a bound's refusal is judged by; the fixture
+/// records what the compiled pin answers, and the replay compares the constant
+/// with it across all 28 of its Failure steps. The step is `METHOD=nope`, which
+/// the pin's switch does not reach (`XInventoryInConnector.cs` 173) and which
+/// therefore answers `FailureResult` at 180.
+fn pin_failure_document() -> Vec<u8> {
+    let recorded = fixture();
+    let steps = recorded["steps"].as_array().expect("the fixture's steps");
+    let step = steps
+        .iter()
+        .find(|step| step["label"].as_str() == Some("unknown method"))
+        .expect("the fixture's \"unknown method\" step");
+    unhex(step["reply"].as_str().expect("the recorded reply"))
+}
+
 /// Every recorded step, in order: the clears and seeds, then each POST with its
 /// reply, then the snapshot a step recorded. The last comparison is the rows the
 /// whole run leaves behind, which is also the proof that no read wrote.
@@ -250,7 +268,7 @@ async fn a_multi_id_read_past_the_bound_is_refused() {
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
     assert_eq!(
         body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "the COUNT bound answers the Failure document"
     );
     assert_eq!(
@@ -278,7 +296,7 @@ async fn a_multi_id_read_past_the_bound_is_refused() {
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
     assert_eq!(
         body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "the ITEMS bound answers the Failure document"
     );
     assert_eq!(
@@ -326,7 +344,7 @@ async fn a_multi_id_read_at_the_bound_is_served() {
         .unwrap();
     assert_ne!(
         body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "a COUNT at the bound is served, not refused"
     );
     let zero_slot: &[u8] = b"F_00000000-0000-0000-0000-000000000000";
@@ -358,7 +376,7 @@ async fn a_multi_id_read_at_the_bound_is_served() {
         .unwrap();
     assert_ne!(
         body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "an ITEMS list at the bound is served, not refused"
     );
     let last_slot: &[u8] = b"item_4095";
@@ -438,7 +456,7 @@ async fn a_reply_past_the_row_bound_is_refused() {
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
     assert_eq!(
         body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "the reply-row bound answers the Failure document"
     );
     assert_eq!(
@@ -530,7 +548,7 @@ async fn a_folder_content_reply_past_the_row_bound_is_refused() {
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
     assert_eq!(
         body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "the GETFOLDERCONTENT reply-row bound answers the Failure document"
     );
     assert_eq!(
@@ -648,7 +666,7 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
     );
     assert_ne!(
         plain_body,
-        ferroan_services::inventory::FAILURE_XML,
+        pin_failure_document(),
         "the seeded root was served, not a Failure"
     );
     // The recorded flag-true answer, under both sections the pin reads.
@@ -819,7 +837,7 @@ async fn a_trusted_grid_auth_type_is_served_as_the_pin_serves_it() {
             let text = String::from_utf8_lossy(&reply);
             assert_ne!(
                 reply,
-                ferroan_services::inventory::FAILURE_XML,
+                pin_failure_document(),
                 "{label} under {section}: the served root is a document, not the Failure"
             );
             assert!(
