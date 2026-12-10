@@ -1093,9 +1093,10 @@ mod tests {
     /// `LLClientView.cs` 2879–2907 is compared — the masks, the types, the
     /// flags through the packet's `& 0x2000ff`, the sale fields, and the name
     /// and description as the hex `Util.StringToBytes256` bytes. The item and
-    /// asset ids are the random version-4 ids the recording aliases, and the
-    /// CRC is not storable per case; the CRC-pins test below checks the
-    /// formula's two halves against the recorded library sums.
+    /// asset ids are the random version-4 ids the recording aliases, so a
+    /// per-case CRC is not storable over them; the two tests below pin the
+    /// formula against the recorded library sums, and the packet's own `crc`
+    /// field against the recorded sum over six distinct ids.
     fn assert_reply(name: &str, reply: &TakeCreateUpdate, bundle: &TakeBundle, folder: Uuid) {
         use crate::create_update::{CreateUpdateItem, create_update_packet};
         assert!(
@@ -1305,6 +1306,90 @@ mod tests {
             ),
             fixture.crc.all_distinct,
             "the CRC over six distinct uuid arguments"
+        );
+    }
+
+    /// The reply packet's own `crc` field, against the recorded sum.
+    ///
+    /// `assert_reply` above compares every other field of the built packet with
+    /// the recording and skips this one, because the worker stamps random
+    /// version-4 item and asset ids and a per-case sum over them is not
+    /// storable. `create_update_packet` is nevertheless the only place that
+    /// turns a [`CreateUpdateItem`] into the wire block, and its wiring is
+    /// pinned here rather than left to the formula test above, which calls
+    /// `inventory_crc` directly and so cannot see what the packet builder hands
+    /// it: which item field feeds which of the sixteen arguments, that the two
+    /// type bytes ride the sum, and that the sum reaches the packet at all.
+    ///
+    /// The item is built from the fixture's six distinct `byArgument` ids, so
+    /// the recorded `allDistinct` is exactly the sum it must carry. The sum is
+    /// symmetric in the six ids, so this cannot say which field feeds which
+    /// argument — no recording can, and `LLClientView.cs` 2909–2915 is
+    /// symmetric the same way — but it does say that all six ride it once each,
+    /// that none is doubled or replaced by zero, and that the field is written.
+    #[test]
+    fn the_packet_carries_the_recorded_crc_sum() {
+        use crate::create_update::{CreateUpdateItem, create_update_packet};
+        let fixture: TakeFixture =
+            serde_json::from_str(include_str!("../../../fixtures/take/cases.json"))
+                .expect("the take fixture parses");
+        let recorded = |argument: &str| -> Uuid {
+            let pinned = fixture
+                .crc
+                .by_argument
+                .iter()
+                .find(|pinned| pinned.argument == argument)
+                .unwrap_or_else(|| panic!("{argument}: the fixture records no sum for it"));
+            fixture_uuid(&pinned.id)
+        };
+        let item = CreateUpdateItem {
+            item_id: recorded("itemID"),
+            asset_id: recorded("assetID"),
+            folder: recorded("folderID"),
+            creator_id: recorded("creatorID"),
+            owner_id: recorded("ownerID"),
+            group_id: recorded("groupID"),
+            // None of these enter the sum. They are set to the values a copied
+            // object carries so the packet is a real one, and `assert_reply`
+            // compares the wire fields they produce against the recording.
+            group_owned: false,
+            base_mask: 0x8e00f,
+            owner_mask: 0x8e00f,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0x80000,
+            asset_type: ASSET_TYPE_OBJECT as i8,
+            inv_type: INV_TYPE_OBJECT as i8,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "box".to_owned(),
+            description: String::new(),
+            creation_date: 1_700_000_000,
+        };
+        let packet = create_update_packet(Uuid::nil(), &item);
+        assert_eq!(
+            packet.inventory_data.len(),
+            1,
+            "C# allocates one block, and the replay reads the first"
+        );
+        assert_eq!(
+            packet.inventory_data[0].crc, fixture.crc.all_distinct,
+            "the packet's crc is the sum the pinned module recorded over these six ids"
+        );
+        // A control that the assertion is not satisfied by a constant: zeroing
+        // one of the six moves the packet's crc, and it is not the zero-ids sum
+        // either, so the field carries these ids and not a fixed value.
+        let mut zeroed = item.clone();
+        zeroed.group_id = Uuid::nil();
+        let without = create_update_packet(Uuid::nil(), &zeroed);
+        assert_ne!(
+            without.inventory_data[0].crc, packet.inventory_data[0].crc,
+            "dropping one of the six ids moves the packet's crc"
+        );
+        assert_ne!(
+            without.inventory_data[0].crc, fixture.crc.zero_ids,
+            "and the sum is not the zero-ids constant"
         );
     }
 
