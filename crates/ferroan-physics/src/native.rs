@@ -2156,46 +2156,6 @@ impl RegionScene {
             root_part.linear = linear;
             root_part.angular = angular;
         }
-        // `MakeShapePrivate` for the root (`JoltPrim.cs` 2092), before the
-        // densities are written (2106). A root with children may share the
-        // shape it holds only while its mass factor is within `OwnDensityMargin`
-        // of one (378–380): a concave root that weighs less than its cells'
-        // volume is given a density of its own in the linkset, and a density has
-        // to land on hulls that carry it.
-        let root_shape = {
-            // SAFETY:
-            // Ownership: the re-cook destroys the root's own shape exactly once,
-            // after the cells compound replaces it, and the compound the weld builds
-            // takes its own reference to each hull. Nothing else holds the old one:
-            // the root's body is destroyed below, before any of this runs.
-            // Lifetime: `root_shape` is the pointer the entry held and `bodies`,
-            // `system` and `prims` live until `Drop`. Both borrows of `root_part`
-            // end with the call, before the two writes below.
-            // Threading: `_guard` holds `system_lock` on the physics thread, outside
-            // `Update2`, and no step runs against these shapes.
-            // Bounds: the re-cook's cells are bounded by `MAX_CELLS` and each cell's
-            // points by the ring generator, every one finite; the size is the part's
-            // own, checked finite and positive at placement.
-            let (shape, mass, scaled) = unsafe {
-                let may_share = !needs_own_density(root_shape, root_part.mass_volume);
-                make_shape_private(
-                    root_shape,
-                    root_part.mass_volume,
-                    root_part.scaled_base,
-                    may_share,
-                    root_part.profile.as_ref(),
-                )
-            };
-            root_part.mass_volume = mass;
-            root_part.scaled_base = scaled;
-            shape
-        };
-        // The root is in `prims` here: the lookup at the top of this function
-        // found it, and nothing between removes it — `link_prim` refuses a part
-        // as its own child, so the weld list below never names the root.
-        if let Some(held) = self.prims.get_mut(&root) {
-            held.shape = root_shape;
-        }
         let mut children = self
             .prims
             .get_mut(&root)
@@ -2276,6 +2236,67 @@ impl RegionScene {
                 offset,
                 relative,
             });
+        }
+        // `MakeShapePrivate` for the root (`JoltPrim.cs` 2092), before the
+        // densities are written (2106), and only when this weld has a child to
+        // carry: the pin's call sits inside the `else` of
+        // `children == null || children.Count == 0` (2081–2094), and
+        // `MayShareShape`'s root arm is `!NeedsOwnDensity || _linkChildren ==
+        // null || _linkChildren.Count == 0` (378–380), so a root the drain
+        // leaves without a child — the last one `delink`ed, or a `MarkLinksetDirty`
+        // over a part that turned out not to weld — is not re-cooked. The count is
+        // only known after the drain re-checks each part, which is why the re-cook
+        // is here and not before it: the pin's `_linkChildren` already holds the
+        // parts its rebuild will weld, and this one takes them out of `prims` as
+        // it goes. A root with children may share the shape it holds only while
+        // its mass factor is within `OwnDensityMargin` of one (378–380): a concave
+        // root that weighs less than its cells' volume is given a density of its
+        // own in the linkset, and a density has to land on hulls that carry it.
+        let root_shape = if children.is_empty() {
+            // No child, so no density has to land on hulls and the pin's 2092
+            // call is not made: the shape the part was placed with stays.
+            root_shape
+        } else {
+            // SAFETY:
+            // Ownership: the re-cook destroys the root's own shape exactly once,
+            // after the cells compound replaces it, and the compound the weld
+            // builds takes its own reference to each hull. The root's body is
+            // still live here — this function destroys it further down, at the
+            // `RemoveAndDestroyBody` below, as `RebuildCompoundNow` orders 2092
+            // before 2130 — but Jolt's body holds its shape by count
+            // (`Body::mShape` is a `RefConst<Shape>`,
+            // `Jolt/Physics/Body/Body.h` 451, counted by `Core/Reference.h`), so
+            // releasing the scene's reference leaves the shape alive until that
+            // destroy and frees nothing the body reads. Each child's body is
+            // already destroyed above, the order the pin's 2089 before 2094 gives.
+            // Lifetime: `root_shape` is the pointer the entry held and `bodies`,
+            // `system` and `prims` live until `Drop`. Both borrows of `root_part`
+            // end with the call, before the two writes below.
+            // Threading: `_guard` holds `system_lock` on the physics thread,
+            // outside `Update2`, and no step runs against these shapes.
+            // Bounds: the re-cook's cells are bounded by `MAX_CELLS` and each
+            // cell's points by the ring generator, every one finite; the size is
+            // the part's own, checked finite and positive at placement.
+            let (shape, mass, scaled) = unsafe {
+                let may_share = !needs_own_density(root_shape, root_part.mass_volume);
+                make_shape_private(
+                    root_shape,
+                    root_part.mass_volume,
+                    root_part.scaled_base,
+                    may_share,
+                    root_part.profile.as_ref(),
+                )
+            };
+            root_part.mass_volume = mass;
+            root_part.scaled_base = scaled;
+            shape
+        };
+        // The root is in `prims` here: the lookup at the top of this function
+        // found it, and nothing between removes it — `link_prim` refuses a part
+        // as its own child, so the weld list never names the root, and the drain
+        // above removes only the parts `linked` names.
+        if let Some(held) = self.prims.get_mut(&root) {
+            held.shape = root_shape;
         }
         // `MakeShapePrivate` for each child (`JoltPrim.cs` 2093–2095), in the
         // order the weld list holds them, before the densities are written
