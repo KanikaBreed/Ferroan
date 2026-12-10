@@ -1356,8 +1356,9 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         // 658-662, 11888-11889). `err` already carries the `Script error: `
         // text. There is no Rust-owned block here, so the say and the empty
         // push run unguarded, as `ossl_unported`'s shout does; at the
-        // script's absolute memory ceiling the say's own refusal stops the
-        // script, the one divergence docs/found/Q353.md records.
+        // script's absolute memory ceiling the say's own `ll.Say` call can
+        // refuse and stop the script instead of the empty answer, which is
+        // what that shout does there too.
         lua_settop(L, top);
         say_on_debug_channel(L, err);
         lua_pushlstring(L, "", 0);
