@@ -855,7 +855,14 @@ mod tests {
             assert!(fields.data.contains_key("last_seen"));
             assert_eq!(
                 fields.data.get("regionHandle").and_then(|c| c.as_deref()),
-                Some(uints_to_long(4352, 7680).to_string().as_str())
+                // The pin's own packing, spelled out rather than read
+                // through the code under test: `Util.UIntsToLong`
+                // (`Util.cs` 398-401) is `((ulong)X << 32) | (ulong)Y`.
+                Some(
+                    ((4352u32 as u64) << 32 | 7680u32 as u64)
+                        .to_string()
+                        .as_str()
+                )
             );
         }
         // The configured flags apply: a default plus a by-name line.
