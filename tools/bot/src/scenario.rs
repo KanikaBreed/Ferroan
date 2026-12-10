@@ -148,6 +148,9 @@ pub struct Harness {
     /// Visual-parameter bytes the avatar service stored before login.
     /// `None` only requires a non-empty parameter block.
     pub stored_visual_params: Option<Vec<u8>>,
+    /// The home region is Ferroan (`--region ferroan`). `object-cross` then
+    /// stops at the eastbound arrival: the crossing back is P2.10c.
+    pub home_ferroan: bool,
 }
 
 /// Region handle from map tiles, as `Util.RegionGridLocToHandle` packs it.

@@ -1,6 +1,6 @@
 # Phase 4 functions, stage 2
 
-Planning only. This file splits the 21 stage-2 placeholders that were still blocked into day-sized rows: P4.S4 through P4.S12, P4.S14 through P4.S23, P4.S26 and P4.S27 (queue Q298 to Q306, Q308 to Q317, Q320 and Q321). The new rows are P4.G4.1 through P4.G27.11, queue Q440 to Q567. The maintainer approved drafting this plan on 9 December 2026 (Q431). The rows themselves go to the maintainer for approval in the PR that adds this file.
+Planning only. This file splits the 21 stage-2 placeholders that were still blocked into day-sized rows: P4.S4 through P4.S12, P4.S14 through P4.S23, P4.S26 and P4.S27 (queue Q298 to Q306, Q308 to Q317, Q320 and Q321). The new rows are P4.G4.1 through P4.G27.11, queue Q440 to Q567. The maintainer approved drafting this plan on 9 December 2026 (Q431). The rows themselves go to the maintainer for approval in the PR that adds this file. Section 24's questions 1 to 6 were answered by the maintainer on 9 December 2026 (Q435); each answer is recorded under its question, and the rows the answers added — P4.36 (Q568), P5.80 (Q569), P5.81 (Q570), P2.13 (Q571), P5.82 (Q572) and P3.86 to P3.88 (Q573 to Q575) — are named where the questions pointed at them.
 
 The pin is Pin10, `7dbaf74dd6d4c520d31875b7e37a31fade29323a` ([REFERENCES.md](../REFERENCES.md)). [D124](../DECISIONS.md) is settled: Phlox is the reference for script results, the queue, the sleeps and the `iw*` functions. A YEngine difference is recorded and is not the pass rule. The pure-function plan ([PHASE4-FUNCTIONS-PURE.md](PHASE4-FUNCTIONS-PURE.md)) and the communication plan ([PHASE4-FUNCTIONS-COMMS.md](PHASE4-FUNCTIONS-COMMS.md)) were written at `c401bceecd`. `ISystemAPI.cs` and `LSLSystemAPI.cs` are byte for byte the same at that revision and at Pin10, so their line numbers still hold.
 
@@ -82,7 +82,7 @@ Every row waits on P4.1c (Q232), P4.19 (Q256) and the registration refactor Q432
 | Region features, Phase 5 | P5.1c through P5.73a, by row below | Land, estates, groups, give, money, sound, media, linkset data, experiences, dynamic textures, bots |
 | Services, Phase 1 | P1.8 (Q31), P1.11e (Q34e), P1.12 (Q35), P1.14 (Q37), P1.15 (Q38) | Friends, profiles, experiences, hypergrid URIs, money |
 
-No Phase 5 row is queued yet. A row that waits on one is `BLOCKED` in [WORK_QUEUE.md](../../WORK_QUEUE.md) with the Phase 5 ids, and says which queue items it is `READY` after once those are queued. Four region modules have no row anywhere (question 1). Health (question 2) and three physics overrides (question 3) have no row.
+The region-features plan's rows are proposals until accepted; P5.80 to P5.82 are accepted and queued (Q569, Q570 and Q572), and the rest are not. A row that waits on an unqueued Phase 5 row is `BLOCKED` in [WORK_QUEUE.md](../../WORK_QUEUE.md) with the Phase 5 ids, and says which queue items it is `READY` after once those are queued. Four region modules had no row anywhere (question 1); health (question 2) and the three physics overrides (question 3) had none either. The maintainer answered questions 1 to 3 on 9 December 2026 (Q435, section 24): the new rows are P4.36 (Q568), P5.80 (Q569), P5.81 (Q570), P2.13 (Q571), P5.82 (Q572) and P3.86 to P3.88 (Q573 to Q575), and the rows below name them.
 
 ### Rows that can start once Q432 merges
 
@@ -150,11 +150,11 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S5 (Q299) at the pin: 21 methods. Rows P4.G5.1 to P4.G5.4, queue Q443 to Q446.
 
-The HTTP eight are P4.F3.8 through P4.F3.10. What remains is the remote-data channel and the experience calls. The remote-data bodies ask for `IXMLRPC` (`Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs`), and `llSendRemoteData` goes out through `IXmlRpcRouter` and the outbound HTTP module P4.32 already ported. No Ferroan row ports `XMLRPCModule` (question 1). The experience calls reach the experience service through `PhloxExperienceAdapter` (`Source/Phlox.ScriptEngine/PhloxExperienceAdapter.cs`). Ferroan has the Robust side (P1.12, Q35). The region side is Phase 5: P5.51a (region experience connector), P5.52 (permission cache), P5.52a (revocation) and P5.53 (key-value from the region). Every experience call except `llGetExperienceErrorMessage` is `Defer`, so these rows also wait on the service-call lane (P4.21) and its recording (P4.19n).
+The HTTP eight are P4.F3.8 through P4.F3.10. What remains is the remote-data channel and the experience calls. The remote-data bodies ask for `IXMLRPC` (`Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs`), and `llSendRemoteData` goes out through `IXmlRpcRouter` and the outbound HTTP module P4.32 already ported. The Ferroan row that ports `XMLRPCModule` is P4.36 (Q568), in Phase 4 beside P4.30 through P4.33 (question 1, answered 9 December 2026). The experience calls reach the experience service through `PhloxExperienceAdapter` (`Source/Phlox.ScriptEngine/PhloxExperienceAdapter.cs`). Ferroan has the Robust side (P1.12, Q35). The region side is Phase 5: P5.51a (region experience connector), P5.52 (permission cache), P5.52a (revocation) and P5.53 (key-value from the region). Every experience call except `llGetExperienceErrorMessage` is `Defer`, so these rows also wait on the service-call lane (P4.21) and its recording (P4.19n).
 
 ### P4.G5.1 Remote-data channel
 
-Queue Q443. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.32 (Q333) and question 1.
+Queue Q443. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.32 (Q333) and the XML-RPC module row P4.36 (Q568).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -340,7 +340,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S7 (Q301) at the pin: 61 methods. Rows P4.G7.1 to P4.G7.11, queue Q453 to Q463. Of these, 2 stay on the stage-1 rows in the first table below.
 
-Parcels are loaded already (P2.6a, P2.6b). Ban and pass lists, eject, return, land buy and estate access are Phase 5 (P5.4, P5.4c, P5.8, P5.9, P5.10, P5.14 through P5.16b). Ground height and water come from the frame and the region settings P2.0e and P2.4c already load. Terrain edits are P5.18k. The sun, the moon, the day cycle and the environment calls ask for `IEnvironmentModule` (`Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs`), and wind asks for `IWindModule` (`Source/OpenSim.Region.CoreModules/World/Wind/WindModule.cs`). Ferroan writes environment settings (P2.0e4.w3, Q226) and has no row for either module (question 1). `llGetRegionFPS` and `llGetRegionTimeDilation` are P4.17.
+Parcels are loaded already (P2.6a, P2.6b). Ban and pass lists, eject, return, land buy and estate access are Phase 5 (P5.4, P5.4c, P5.8, P5.9, P5.10, P5.14 through P5.16b). Ground height and water come from the frame and the region settings P2.0e and P2.4c already load. Terrain edits are P5.18k. The sun, the moon, the day cycle and the environment calls ask for `IEnvironmentModule` (`Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs`), and wind asks for `IWindModule` (`Source/OpenSim.Region.CoreModules/World/Wind/WindModule.cs`). Ferroan writes environment settings (P2.0e4.w3, Q226); the module rows are P5.80 (Q569) and P5.81 (Q570) in the region-features plan (question 1, answered 9 December 2026). `llGetRegionFPS` and `llGetRegionTimeDilation` are P4.17.
 
 | Stage-1 function | Row | `ISystemAPI.cs` | Phlox body |
 | --- | --- | --- | --- |
@@ -490,7 +490,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G7.9 Sun, moon and day
 
-Queue Q461. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P2.0e4.w3 (Q226) and question 1.
+Queue Q461. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P2.0e4.w3 (Q226) and the environment module row P5.80 (Q569).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -518,7 +518,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G7.10 Get, set and replace the environment
 
-Queue Q462. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P2.0e4.w3 (Q226), P4.G7.9 (Q461) and question 1.
+Queue Q462. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P2.0e4.w3 (Q226), P4.G7.9 (Q461) and P5.80 (Q569).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -534,7 +534,7 @@ Live: the bot receives the environment update on both servers.
 
 ### P4.G7.11 Wind, cloud and agent environment
 
-Queue Q463. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.G7.10 (Q462) and question 1.
+Queue Q463. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.G7.10 (Q462), P5.80 (Q569) and P5.81 (Q570).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -747,7 +747,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G8.11 Damage and health
 
-Queue Q474. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.21 (Q273), P4.19n (Q270), P4.20 (Q272) and question 2.
+Queue Q474. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.21 (Q273), P4.19n (Q270), P4.20 (Q272) and the health and damage row P5.82 (Q572).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -767,7 +767,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S9 (Q303) at the pin: 70 methods. Rows P4.G9.1 to P4.G9.12, queue Q475 to Q486. Of these, 2 stay on the stage-1 rows in the first table below.
 
-The permission grant is P4.12 (done). Animations ride on P2.3b. Sit is Phase 3's sit target (P3.78, P3.79). Teleports ride on P2.0i. Friends are P1.8 (Q31). Money is Phase 5 (P5.36a, P5.36b) and the money server P1.15. Attachments have no Ferroan row (question 1). The `Defer` and `RunAsync` calls also wait on P4.21 and P4.19n. `llRequestPermissions` and `llGetPermissions` are P4.12.
+The permission grant is P4.12 (done). Animations ride on P2.3b. Sit is Phase 3's sit target (P3.78, P3.79). Teleports ride on P2.0i. Friends are P1.8 (Q31). Money is Phase 5 (P5.36a, P5.36b) and the money server P1.15. The attachments module row is P2.13 (Q571), a Phase 2 follow-on (question 1, answered 9 December 2026). The `Defer` and `RunAsync` calls also wait on P4.21 and P4.19n. `llRequestPermissions` and `llGetPermissions` are P4.12.
 
 | Stage-1 function | Row | `ISystemAPI.cs` | Phlox body |
 | --- | --- | --- | --- |
@@ -828,7 +828,7 @@ Live: the bot receives the `ObjectAnimation` packet on both servers.
 
 ### P4.G9.4 Attach and detach
 
-Queue Q478. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.12 (Q246) and question 1.
+Queue Q478. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.12 (Q246) and the attachments module row P2.13 (Q571).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1492,7 +1492,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S14 (Q308) at the pin: 39 methods. Rows P4.G14.1 to P4.G14.6, queue Q511 to Q516.
 
-Every row in the `os` groups waits on P4.16 (the gate, done) and Q418 (P4.16a, the routing patch, in review). Teleports ride on P2.0i, animation on P2.3b, sit on P3.78. Attachments have no Ferroan row (question 1). Groups are Phase 5 (P5.26, P5.27).
+Every row in the `os` groups waits on P4.16 (the gate, done) and Q418 (P4.16a, the routing patch, in review). Teleports ride on P2.0i, animation on P2.3b, sit on P3.78. The attachments module row is P2.13 (Q571), a Phase 2 follow-on (question 1, answered 9 December 2026). Groups are Phase 5 (P5.26, P5.27).
 
 ### P4.G14.1 Teleports
 
@@ -1516,7 +1516,7 @@ Live: the bot is teleported on both servers.
 
 ### P4.G14.2 Attachments
 
-Queue Q512. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.21 (Q273), P4.19n (Q270) and question 1.
+Queue Q512. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.21 (Q273), P4.19n (Q270) and P2.13 (Q571).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1615,7 +1615,7 @@ Live: the bot receives the invitation on both servers.
 
 P4.S15 (Q309) at the pin: 34 methods. Rows P4.G15.1 to P4.G15.5, queue Q517 to Q521.
 
-Parcels are loaded (P2.6a, P2.6b). Subdivide, join, dwell, restart, the region messages, water, terrain textures and the brush are Phase 5 (P5.2, P5.3, P5.12b, P5.13e, P5.18a, P5.18b, P5.18d, P5.18k, P5.19). The map texture is P5.55a. The sun calls ask for `IEnvironmentModule` and `ISunModule`; no class implements `ISunModule` at the pin, and Ferroan has no environment module row (question 1).
+Parcels are loaded (P2.6a, P2.6b). Subdivide, join, dwell, restart, the region messages, water, terrain textures and the brush are Phase 5 (P5.2, P5.3, P5.12b, P5.13e, P5.18a, P5.18b, P5.18d, P5.18k, P5.19). The map texture is P5.55a. The sun calls ask for `IEnvironmentModule` and `ISunModule`; no class implements `ISunModule` at the pin, so the sun calls read the environment module, and its Ferroan row is P5.80 (Q569) (question 1, answered 9 December 2026).
 
 ### P4.G15.1 Parcel details, join and subdivide
 
@@ -1682,7 +1682,7 @@ Live: the bot receives `LayerData` after a flush on both servers.
 
 ### P4.G15.4 Sun
 
-Queue Q520. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P5.13 (not queued) and question 1.
+Queue Q520. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P5.13 (not queued) and P5.80 (Q569).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1893,11 +1893,11 @@ Live: the bot hears the NPC's chat on both servers.
 
 P4.S18 (Q312) at the pin: 22 methods. Rows P4.G18.1 to P4.G18.5, queue Q530 to Q534.
 
-Volume detect is P3.40 (done). The engine name is a fixed string at the pin. Inertia overrides, avatar speed and float-on-water have no Phase 3 row (question 3). Health has no row (question 2). Wind has no row (question 1).
+Volume detect is P3.40 (done). The engine name is a fixed string at the pin. The inertia overrides, avatar speed and float-on-water are the Phase 3 rows P3.86 to P3.88 (Q573 to Q575), health and damage are P5.82 (Q572) and wind is the module row P5.81 (Q570); questions 1 to 3 were answered on 9 December 2026 (section 24).
 
 ### P4.G18.1 Inertia
 
-Queue Q530. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P3.5 (Q118) and question 3.
+Queue Q530. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P3.5 (Q118) and the inertia row P3.86 (Q573).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1933,7 +1933,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G18.3 Health and damage
 
-Queue Q532. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.21 (Q273), P4.19n (Q270), P4.G8.11 (Q474) and question 2.
+Queue Q532. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.21 (Q273), P4.19n (Q270), P4.G8.11 (Q474) and P5.82 (Q572).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1952,7 +1952,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G18.4 Speed and float on water
 
-Queue Q533. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P3.13b (Q145) and question 3.
+Queue Q533. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P3.13b (Q145), P3.87 (Q574) and P3.88 (Q575).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -1968,7 +1968,7 @@ Live: the bot walks faster after `osSetOwnerSpeed` on both servers.
 
 ### P4.G18.5 Wind parameters
 
-Queue Q534. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.G7.11 (Q463) and question 1.
+Queue Q534. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.G7.11 (Q463) and the wind module row P5.81 (Q570).
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -2092,7 +2092,7 @@ Live: the bot receives `SoundTrigger` on both servers.
 
 P4.S21 (Q315) at the pin: 36 methods. Rows P4.G21.1 to P4.G21.4, queue Q540 to Q543.
 
-These follow the `ll` rows they share bodies with: prim params (P4.G12.7a through P4.G12.7d), link (P4.G12.10), sit (P3.78, P3.79), particles (P4.G12.9), die (P4.G12.11) and rez (P4.G6.4). The engine name and switch are question 4.
+These follow the `ll` rows they share bodies with: prim params (P4.G12.7a through P4.G12.7d), link (P4.G12.10), sit (P3.78, P3.79), particles (P4.G12.9), die (P4.G12.11) and rez (P4.G6.4). The engine name and switch follow question 4's answer (section 24, answered 9 December 2026): the pin's Phlox answer.
 
 ### P4.G21.1 Prim params and projection
 
@@ -2161,7 +2161,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G21.4 Particles, die, teleport object and script engine
 
-Queue Q543. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.11 (Q245), P4.G12.9 (Q506), P4.G12.11 (Q508), P4.G6.4 (Q450), P4.G9.3 (Q477) and question 4.
+Queue Q543. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.11 (Q245), P4.G12.9 (Q506), P4.G12.11 (Q508), P4.G6.4 (Q450) and P4.G9.3 (Q477). Question 4 is answered (section 24): the row follows the pin's Phlox answer.
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -2186,7 +2186,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S22 (Q316) at the pin: 11 methods. Rows P4.G22.1 to P4.G22.2, queue Q544 to Q545.
 
-Grid names and URIs come from the region's `[GridInfo]` and hypergrid settings. Stats are P4.17. The version string is question 5.
+Grid names and URIs come from the region's `[GridInfo]` and hypergrid settings. Stats are P4.17. The version string follows question 5's answer (section 24, answered 9 December 2026): Ferroan's own version in the pin's layout.
 
 ### P4.G22.1 Grid names and URIs
 
@@ -2209,7 +2209,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ### P4.G22.2 Simulator version, memory, stats and console
 
-Queue Q545. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review), P4.17 (Q254) and question 5.
+Queue Q545. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q253), Q418 (P4.16a, in review) and P4.17 (Q254). Question 5 is answered (section 24): Ferroan's own version string in the pin's layout.
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |
@@ -2229,7 +2229,7 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 P4.S23 (Q317) at the pin: 8 methods. Rows P4.G23.1 to P4.G23.2, queue Q546 to Q547.
 
-The creation stamps are the region settings P2.4c loads and the OAR load writes (P2.0e4.7). The apparent-time calls ask for `IEnvironmentModule` (question 1).
+The creation stamps are the region settings P2.4c loads and the OAR load writes (P2.0e4.7). The apparent-time calls ask for `IEnvironmentModule`, and its Ferroan row is P5.80 (Q569) (question 1, answered 9 December 2026).
 
 ### P4.G23.1 Creation stamps and Pacific wall clock
 
@@ -2651,15 +2651,29 @@ Live: none. Nothing on this row reaches a viewer or another server.
 
 ## 24. Open questions
 
-The questions in [PHASE4-SCRIPTING.md](PHASE4-SCRIPTING.md) section 6 and in the two earlier function plans stay as they are. These are new. The rows that wait on a question are `BLOCKED` in [WORK_QUEUE.md](../../WORK_QUEUE.md) and name it.
+The questions in [PHASE4-SCRIPTING.md](PHASE4-SCRIPTING.md) section 6 and in the two earlier function plans stay as they are. These are new. The rows that wait on a question are `BLOCKED` in [WORK_QUEUE.md](../../WORK_QUEUE.md) and name it. Questions 1 to 6 were answered by the maintainer on 9 December 2026 (Q435); each answer is recorded under its question, with the rows it added or unblocked.
 
 1. **Four region modules have no row.** `XMLRPCModule` (`Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs`) serves P4.G5.1. `EnvironmentModule` (`Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs`) serves P4.G7.9, P4.G7.10, P4.G7.11 and P4.G15.4, and P4.G23.2 through P4.G7.9. `WindModule` (`Source/OpenSim.Region.CoreModules/World/Wind/WindModule.cs`) serves P4.G7.11, P4.G18.5 and P4.G27.10; Phase 3 left wind to a later phase (question 10 of [PHASE3-PHYSICS.md](PHASE3-PHYSICS.md)). `AttachmentsModule` (`Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs`) serves P4.G9.4 and P4.G14.2; [TASKS.md](../../TASKS.md) leaves attachments to later scene work. `ISunModule` has no class at the pin, so the sun calls read the environment module. Proposal: an XML-RPC module row in Phase 4 beside P4.30 through P4.33, the environment and wind modules in the Phase 5 region-features plan, and attachments as a Phase 2 follow-on, since a viewer that logs in wearing attachments needs them before any script does. Until then those rows stay blocked.
+
+   **Answered 9 Dec 2026 (Q435): add new rows in their own phases.** The proposal's placements are the rows: `XMLRPCModule` is **P4.36 (Q568)** in Phase 4 beside P4.30 through P4.33 (its TASKS.md row), `EnvironmentModule` is **P5.80 (Q569)** and `WindModule` is **P5.81 (Q570)** in [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) section 4, and `AttachmentsModule` is **P2.13 (Q571)**, the Phase 2 follow-on. Each is about a day, cites its C# files and lines at Pin10, and carries a `READY after` list on real dependencies; the queue numbers run from Q568 because Q440 to Q567 are this plan's rows. The rows that waited name them now: Q443 waits on P4.36; Q461, Q462 and Q520 wait on P5.80, Q463 on P5.80 and P5.81, and Q534 on P5.81; Q478 and Q512 wait on P2.13. `ISunModule` still has no class at the pin, so the sun rows read P5.80.
 2. **Health and damage have no row.** `llDamage`, `llAdjustDamage`, `llSetDamage`, `llGetHealth`, `llSetHealth`, the six `os*` health calls, and the `PRIM_DAMAGE` and `PRIM_HEALTH` rules read and write state on the presence and the region's damage setting, and post `on_damage` and `final_damage`. P4.G8.11, P4.G18.3 and P4.G12.7d wait. Should a Phase 3 row or a Phase 5 row own that state, or should P4.G8.11 add it?
+
+   **Answered 9 Dec 2026 (Q435): add a new row, in the region-features plan.** The state is not physics, so of the two phases offered it takes Phase 5: **P5.82 (Q572)** in [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) section 4 owns the presence's health and heal-rate state, the region's `AllowDamage` as the script rows read it, and the `on_damage` / `final_damage` door, including the collision damage batch that consumes the Phase 3 collision contacts. It waits on Q432 because it posts the two script events. P4.G8.11 (Q474) and P4.G18.3 (Q532) name it, and P4.G12.7d (Q504) follows through Q474. The script bodies stay on those rows; the `AllowDamage` write path stays with the estates plan's region-options row.
 3. **Three physics overrides have no Phase 3 row.** Inertia overrides (the six `osSetInertia*`, `osGetInertiaData` and `osClearInertia`), avatar speed (`osSetSpeed`, `osSetOwnerSpeed`) and float on water (`osSetPrimFloatOnWater`). P4.G18.1 and P4.G18.4 wait. Add Phase 3 rows, or let those two rows own the Jolt side?
+
+   **Answered 9 Dec 2026 (Q435): add Phase 3 rows.** The Jolt side gets its own rows in [PHASE3-PHYSICS.md](PHASE3-PHYSICS.md) section 4: the inertia overrides **P3.86 (Q573)**, avatar speed **P3.87 (Q574)** and float on water **P3.88 (Q575)**, each about a day. P4.G18.1 (Q530) names P3.86, and P4.G18.4 (Q533) names P3.87 and P3.88; neither script row owns the Jolt side. At the pin the Jolt module implements neither inertia override nor float-on-water — the base `PhysicsActor` virtuals stand — so those rows record the stored-override and no-op behaviour the pin shows, measured against the body, rather than invent an override.
 4. **Which engine Ferroan names.** Ferroan runs one engine ([D10](../DECISIONS.md)). `osGetScriptEngineName`, `osSetScriptEngine` and the `llGetEnv` keys that name an engine answer from the pin's two-engine host. Recommendation: return the pin's Phlox answer, so a script that branches on it takes the branch it takes at the pin, and answer a switch to another engine the way the pin answers one to an engine that is not loaded: the result `World.SetScriptEngine` gives, shouted as `osSetScriptEngine: {result} for '{name}'`, and 0 (`LSLSystemAPI.cs` 12989–13005). P4.G21.4 and P4.G7.8 follow the answer.
+
+   **Answered 9 Dec 2026 (Q435): return the pin's Phlox answer, as recommended.** P4.G21.4 (Q543) and P4.G7.8 (Q460) follow it; Q543 is no longer blocked.
 5. **Which version Ferroan reports.** `osGetSimulatorVersion` and the version keys of `llGetEnv`. Recommendation: Ferroan's own version string, with the layout the pin uses. P4.G22.2 compares the layout and not the value.
+
+   **Answered 9 Dec 2026 (Q435): Ferroan's own version string in the pin's layout, as recommended.** P4.G22.2 (Q545) compares the layout and not the value; it is no longer blocked.
 6. **Every row waits on Q432.** This plan makes every row wait on the registration refactor, so that no row edits the shared files Q432 removes from the recipe. The other choice is to start rows that touch only their own files now and fold them into the new layout afterwards. Recommendation: wait. Q432 is in progress, and the cost it removes is the merge rounds of 8 December.
+
+   **Answered 9 Dec 2026 (Q435): wait, as recommended.** Every row keeps waiting on Q432, and the new rows that post or register script events (P5.82) wait on it too.
 7. **The `bot` table.** Q418 left `bot*` out. P4.G26.0 extends Q418's generated declarations to the 58 `bot*` names. The upstream proposal Q418 names, a hook for extra builtin tables offered to Linden, stays where Q418 left it.
 8. **Display names.** `llGetDisplayName` returns the presence name when `IDisplayNameModule` is absent (`LSLSystemAPI.cs` 4880–4887). No Ferroan row ports `DisplayNameModule`. P4.G9.10 records both branches, and Ferroan answers the module-absent branch until a row ports the module.
 9. **Phase 5 order.** Fifty-eight rows are `BLOCKED`. Forty-four wait only on Phase 5 rows that are not queued, thirteen wait on questions 1 to 5, and P4.G15.4 waits on both. When the Phase 5 rows are queued and the questions answered, each blocked row's `READY after` list becomes its status.
+
+   Updated 9 December 2026 (Q435): questions 1 to 5 are answered and the rows the answers added are queued (Q568 to Q575). The rows that waited on those questions now carry the new rows or the answers in their `READY after` lists, and no row waits on a question any more; the `BLOCKED` rows that remain wait on Phase 5 rows that are not queued. The current counts are in [WORK_QUEUE.md](../../WORK_QUEUE.md).
 10. **YEngine-only names.** Twelve `os*` names are on `IOSSL_Api` and not on `ISystemAPI` (the Q418 finding). They are not in this plan. A script that calls one does not compile on Phlox or on Ferroan.

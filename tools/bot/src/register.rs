@@ -31,6 +31,10 @@ pub enum Flags {
     /// `grid --physics basicphysics`, and not `--region ferroan`.
     /// Home stays C#. The neighbour is Ferroan.
     ChildMirror,
+    /// `grid --physics basicphysics`, with or without `--region ferroan`.
+    /// The neighbour stays C#. `object-cross` uses this: the Pin8 capture, or
+    /// a Ferroan home that sends the linkset to the C# neighbour.
+    CrossOut,
 }
 
 /// Whether `grid --region ferroan` may run this scenario.
@@ -383,6 +387,7 @@ impl Scenario {
 
 const HELP_OBJECT_CROSS: &str = concat!(
     "       cargo xtask live run object-cross grid --physics basicphysics\n",
+    "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
     "       cargo xtask live object-cross-fixtures <capture-dir>\n",
 );
 
@@ -848,8 +853,8 @@ pub const SCENARIOS: &[Scenario] = &[
     .help(109, HELP_REZ_RAY),
     row(
         "object-cross",
-        Flags::Pin8,
-        Ferroan::Deny,
+        Flags::CrossOut,
+        Ferroan::Allow(33),
         Bot::ObjectCross,
         Compare::ObjectCross,
     )
@@ -1180,7 +1185,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, child-teleport and perm-deny scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport and perm-deny scenarios"
         );
     }
 }

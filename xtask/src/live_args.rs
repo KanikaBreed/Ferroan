@@ -618,6 +618,16 @@ fn enforce_flags(
         }
         return Ok(());
     }
+    // Object cross: the Pin8 capture, or a Ferroan home that sends the linkset
+    // to the C# neighbour (Q77). The neighbour stays C# with basicphysics.
+    if matches!(policy, Policy::CrossOut) {
+        if !grid || !flags.basic_physics {
+            return Err(ParseFail::Message(format!(
+                "use live run {scenario} grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan"
+            )));
+        }
+        return Ok(());
+    }
     // Child mirror compares the Ferroan neighbour with the Pin8 capture.
     // The home region stays C#. This form does not make that capture.
     if matches!(policy, Policy::ChildMirror) {
@@ -997,6 +1007,7 @@ mod tests {
                         | "prim-compressed"
                         | "object-properties"
                         | "child-view"
+                        | "object-cross"
                         | "object-culling"
                         | "object-culling-edge"
                         | "rez-prim"
@@ -1350,6 +1361,20 @@ mod tests {
                 }
                 return;
             }
+        } else if scenario == "object-cross" {
+            if !grid || !physics {
+                match parsed {
+                    Err(ParseFail::Message(text)) => assert_eq!(
+                        text,
+                        "use live run object-cross grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan",
+                        "{label}"
+                    ),
+                    other => {
+                        panic!("{label} should require the object-cross grid form, got {other:?}")
+                    }
+                }
+                return;
+            }
         } else if scenario == "child-mirror" {
             if !grid || !physics || region {
                 match parsed {
@@ -1382,7 +1407,7 @@ mod tests {
             }
         } else if (matches!(
             scenario,
-            "prim-capture" | "object-cross" | "seated-cross" | "store-handoff" | "prim-load"
+            "prim-capture" | "seated-cross" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
             "prim-arrival"

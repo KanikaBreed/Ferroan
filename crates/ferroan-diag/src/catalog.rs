@@ -123,6 +123,8 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
+pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
+pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -337,3 +339,14 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
+/// Regions held by the Null regions provider per process.
+pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
+
+/// Rows one regions lookup may return.
+pub const REGIONS_RESULTS: &str = "regions.results";
+
+/// Additional fields on one regions row.
+pub const REGIONS_FIELDS: &str = "regions.fields";
+
+/// Bytes in one regions row: its name, ids, field keys and field values.
+pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
