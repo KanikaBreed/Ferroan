@@ -494,8 +494,9 @@ Already filed, and not reopened here: TB152 (parcel properties read deny bits fr
 [WORK_QUEUE.md](../../WORK_QUEUE.md) and a row in [TASKS.md](../../TASKS.md). The
 questions below are what that pass found. None of them changes a row's scope, and none
 blocks the queue: every row is queued as this plan writes it.
-The maintainer decided every one on 10 December 2026 and each carries that
-decision. The heading keeps its name because [WORK_QUEUE.md](../../WORK_QUEUE.md)
+The maintainer decided questions 1 to 5 on 10 December 2026 and each of those
+carries the decision. Question 6 is a record Q582 left unchanged and carries no
+mark, because it states no question. The heading keeps its name because [WORK_QUEUE.md](../../WORK_QUEUE.md)
 and [Q582](../found/Q582.md) cite it.
 
 1. **The line numbers in this plan are Pin9; the TASKS.md rows are now Pin10.** Section 1 of this plan states that its line numbers are the file as it is at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. [REFERENCES.md](../REFERENCES.md) names Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` for everything but the Jolt oracles, and Q582 was asked to put the C# files and lines at Pin10 on each row. Measured across the 101 distinct files the two Phase 5 plans cite: 89 are byte-identical at the two pins, so their numbers are already Pin10 numbers, and 12 differ. Of the 130 cited ranges in those 12, 75 move. Q582 re-based every moved number through a line mapping and then checked that the Pin10 line holds the same text as the Pin9 line the plan cited; 115 of 115 moves agree, so the cited code is unchanged and only its line number moved. The per-file deltas and the full method are in [Q582](../found/Q582.md). **Question:** should this plan and [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) be re-based to Pin10 as well, or stay at Pin9 as they declare? Q582 left both plans at Pin9 and re-based only the TASKS.md rows, so a reader who compares a row with its plan sees two different numbers for the same citation. Decided by the maintainer on 10 December 2026: the recommendation. Both plans stay at Pin9 as they
