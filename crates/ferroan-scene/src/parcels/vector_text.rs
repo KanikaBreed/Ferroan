@@ -53,9 +53,17 @@ pub(crate) fn parse_f32(component: &str) -> Option<f32> {
     number(component)
 }
 
+/// .NET's `NaN`, whose sign bit is set: `float.NaN` and `float.Parse("NaN")`
+/// both answer `0xffc00000` in the 1.2.9 assemblies the pin ships, where Rust's
+/// `f32::NAN` is `0x7fc00000`. Measured, not assumed — `Quaternion.Parse` on
+/// `<nan, 0, 0, 0>` answers `0xffc00000` for `X` in all four casts, and a
+/// positive `NaN` there is the one bit the port got wrong.
+const NET_NAN_BITS: u32 = 0xffc0_0000;
+
 pub(super) fn number(component: &str) -> Option<f32> {
     // NumberStyles.Float uses the en-US infinity symbol and NaN. The special
     // symbols accept Unicode whitespace, ordinary numbers use ASCII space.
+    // The `NaN` it answers carries .NET's sign bit, above.
     let symbol = component.trim();
     let unsigned = symbol.strip_prefix(['+', '-']).unwrap_or(symbol);
     if unsigned == "∞" {
@@ -66,7 +74,7 @@ pub(super) fn number(component: &str) -> Option<f32> {
         });
     }
     if unsigned.eq_ignore_ascii_case("nan") {
-        return Some(f32::NAN);
+        return Some(f32::from_bits(NET_NAN_BITS));
     }
     let value = component
         .trim_end_matches('\0')
@@ -78,7 +86,12 @@ pub(super) fn number(component: &str) -> Option<f32> {
 }
 
 pub(super) fn accepts(text: &str, kind: Components) -> bool {
-    components(text, kind).is_some()
+    match kind {
+        Components::Quad => quad(text).is_some(),
+        Components::Pair | Components::Triple | Components::Rotation => {
+            components(text, kind).is_some()
+        }
+    }
 }
 
 /// `Vector3.Parse`. `None` is the `FormatException`.
@@ -94,11 +107,10 @@ pub(crate) fn vector2(text: &str) -> Option<[f32; 2]> {
 }
 
 /// `Vector4.Parse`. `None` is the `FormatException`. Measured against the
-/// 1.2.9 assembly: it takes exactly four components, needs the same seven
-/// `UTF-16` units `Quaternion.Parse` needs, and stops its last component at a
-/// `>` or an ASCII space exactly as `Vector3.Parse` does.
+/// 1.2.9 assembly over 2,015 texts, [`quad`] answers every one of them; it is
+/// not `Vector3.Parse` with a fourth component.
 pub(crate) fn vector4(text: &str) -> Option<[f32; 4]> {
-    components(text, Components::Quad)
+    quad(text)
 }
 
 /// `Quaternion.Parse`. `None` is the `FormatException`.
@@ -127,9 +139,52 @@ fn derived_w(x: f32, y: f32, z: f32) -> f32 {
     }
 }
 
-/// The components `Parse` reads, in order. A pair fills two, a triple three,
-/// a quad and a rotation four; a rotation reads at most three and derives the
-/// fourth when the third is closed by a `>`.
+/// `Vector4.Parse`, measured against the pinned OpenMetaverse 1.2.9 over 2,015
+/// texts and answering every one of them. It is a different rule from the three
+/// [`components`] reads, not a fourth width of the same one: the text after the
+/// first `<` loses everything from the first `>` on, the remainder is split on
+/// `,` and has to be **exactly** four parts, and each part is a trimmed .NET
+/// float. Two consequences the shared rule got wrong and the measurement shows:
+/// the last component is not stopped at an ASCII space, so `<1,  2,  3,  4>` is
+/// that vector where `Vector3.Parse`'s rule refuses it, and a fifth component is
+/// refused rather than dropped, so `<1 , 2 , 3 , 4 , 5>` throws. The seven
+/// `UTF-16` units are the shortest text that can carry four parts, so the split
+/// implies the guard; it is kept because the pin has it.
+fn quad(text: &str) -> Option<[f32; 4]> {
+    if text.encode_utf16().take(7).count() < 7 {
+        return None;
+    }
+    // The first opening bracket can be preceded by arbitrary text. Without a
+    // bracket, parsing starts at the beginning of the string.
+    let mut rest = match text.find(['<', ',']) {
+        Some(i) if text.as_bytes()[i] == b'<' => &text[i + 1..],
+        Some(_) => text,
+        None => return None,
+    };
+    if let Some(end) = rest.find('>') {
+        rest = &rest[..end];
+    }
+    let mut parts = rest.split(',');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    let third = parts.next()?;
+    let fourth = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some([
+        number(first)?,
+        number(second)?,
+        number(third)?,
+        number(fourth)?,
+    ])
+}
+
+/// The components `Parse` reads, in order. A pair fills two, a triple three and
+/// a rotation four; a rotation reads at most three and derives the fourth when
+/// the third is closed by a `>`. A quad is not read here: it is a different
+/// rule, [`quad`], and the `Components::Quad` arms below are there for
+/// exhaustiveness and nothing reaches them.
 fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
     let minimum = match kind {
         Components::Pair => 3,
@@ -186,7 +241,7 @@ fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::quaternion;
+    use super::{NET_NAN_BITS, derived_w, quaternion, vector2, vector3, vector4};
 
     /// A text, the four bit patterns the pinned OpenMetaverse 1.2.9 returned
     /// for it, and what the row pins.
@@ -254,5 +309,180 @@ mod tests {
                 "{label}: {text}"
             );
         }
+    }
+
+    /// A four-component rotation text whose `W` is not the one the derived rule
+    /// answers, so the recording decides the question instead of the port:
+    /// `derived_w(0.5, 0.5, 0.5)` is `sqrt(0.25)` = `0.5` = `0x3f000000`, and
+    /// the text supplies `0.25` = `0x3e800000`. The pin keeps the `0.25`. Every
+    /// value here was measured against the 1.2.9 assemblies, as were 4,000
+    /// random four-component rotations, every one of which kept its own `W`; the
+    /// two recorded reads `sun-rotation-four-supplied-w` and
+    /// `moon-rotation-four-supplied-w` say the same thing through `ViewerSky.cs`
+    /// 437 and 411. The closing loop is what keeps the rows from going vacuous:
+    /// it fails if a row's supplied `W` ever equals the derived one, which is
+    /// how `<0, 0, 0, 1>` and `<1, 0, 0, 0>` — Q222's two — would pass a parser
+    /// that overwrote a `W` it was given.
+    #[test]
+    fn a_four_component_rotation_keeps_the_w_the_text_supplies() {
+        let rows: [(&str, [u32; 4]); 6] = [
+            (
+                "<0.5, 0.5, 0.5, 0.25>",
+                [0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0x3e80_0000],
+            ),
+            (
+                "<0.5,0.5,0.5,0.25>",
+                [0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0x3e80_0000],
+            ),
+            (
+                "<0.5, 0.5, 0.5, -0.25>",
+                [0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0xbe80_0000],
+            ),
+            (
+                "<0.5, 0.5, 0.5, 0>",
+                [0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0x0000_0000],
+            ),
+            (
+                "<0.5, 0.5, 0.5, 1>",
+                [0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0x3f80_0000],
+            ),
+            (
+                "<0, 0, 0, 0.25>",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3e80_0000],
+            ),
+        ];
+        for (text, want) in rows {
+            assert_eq!(
+                quaternion(text).map(|v| v.map(f32::to_bits)),
+                Some(want),
+                "{text}"
+            );
+            let derived = derived_w(
+                f32::from_bits(want[0]),
+                f32::from_bits(want[1]),
+                f32::from_bits(want[2]),
+            )
+            .to_bits();
+            assert_ne!(
+                derived, want[3],
+                "{text}: the derived W equals the supplied one"
+            );
+        }
+        // The same three components without the fourth still derive, and derive
+        // the 0.5 the four-component rows refuse to write over.
+        assert_eq!(
+            quaternion("<0.5, 0.5, 0.5>").map(|v| v.map(f32::to_bits)),
+            Some([0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0x3f00_0000])
+        );
+    }
+
+    /// `Vector4.Parse` is not `Vector3.Parse` with a fourth component. Measured
+    /// against the 1.2.9 assemblies over 2,015 texts, of which the port answered
+    /// every one: the text after the first `<` loses everything from the first
+    /// `>` on, the remainder has to split on `,` into exactly four parts, and
+    /// each part is a trimmed float. So the last component is **not** stopped at
+    /// an ASCII space, which is what `<1,  2,  3,  4>` measures, and a fifth
+    /// component is refused rather than dropped, which is what
+    /// `<1 , 2 , 3 , 4 , 5>` measures. The three `Vector3` rows at the end are
+    /// the control: that cast does stop at a space and does refuse a fourth
+    /// component, and the recording's `glow-spaced` and `cloud-pos-density2-four`
+    /// pin it. `cloud-color-four-spaced` and `sunlight-color-five-string` are
+    /// the recorded reads.
+    #[test]
+    fn the_vector4_rule_is_exactly_four_parts_and_stops_nowhere() {
+        let four = [0x3f80_0000, 0x4000_0000, 0x4040_0000, 0x4080_0000];
+        for text in [
+            "<1, 2, 3, 4>",
+            "<1,2,3,4>",
+            "1, 2, 3, 4",
+            "<1,  2,  3,  4>",
+            "<1, 2, 3,  4>",
+            "<  1  ,  2  ,  3  ,  4  >",
+            "<1, 2, 3, 4> tail",
+            "<1, 2, 3, 4>5>",
+            "<1, 2, 3, 4>>",
+        ] {
+            assert_eq!(
+                vector4(text).map(|v| v.map(f32::to_bits)),
+                Some(four),
+                "{text}"
+            );
+        }
+        for text in [
+            "<1, 2, 3, 4, 5>",
+            "<1 , 2 , 3 , 4 , 5>",
+            "<1, 2, 3, 4 , 5>",
+            "<1, 2, 3, 4 5>",
+            "<1, 2, 3>",
+            "<1, 2>",
+        ] {
+            assert_eq!(vector4(text), None, "{text}");
+        }
+        assert_eq!(
+            vector4("<0.5, 0.5, 0.5, 0.25>").map(|v| v.map(f32::to_bits)),
+            Some([0x3f00_0000, 0x3f00_0000, 0x3f00_0000, 0x3e80_0000])
+        );
+        assert_eq!(
+            vector4("<1,000, 2,000>").map(|v| v.map(f32::to_bits)),
+            Some([0x3f80_0000, 0x0000_0000, 0x4000_0000, 0x0000_0000])
+        );
+        // The control, measured on the same runs.
+        assert_eq!(
+            vector3("<1, 2, 3 4>").map(|v| v.map(f32::to_bits)),
+            Some([0x3f80_0000, 0x4000_0000, 0x4040_0000])
+        );
+        assert_eq!(vector3("<1,  2,  3>"), None);
+        assert_eq!(vector3("<1, 2, 3, 4>"), None);
+    }
+
+    /// .NET's `NaN` carries its sign bit. Measured against the 1.2.9 assemblies:
+    /// `Quaternion.Parse("<nan, 0, 0, 0>")` answers `X` `0xffc00000`, and so do
+    /// `<NaN, …>`, `<-nan, …>`, `<-NaN, …>` and `<NAN, …>`, as does
+    /// `Vector4.Parse`, `Vector3.Parse` and `Vector2.Parse` on the texts that
+    /// reach them. Rust's `f32::NAN` is `0x7fc00000`, so the port had one bit
+    /// wrong in all four casts. The last assertion is what makes the rows say
+    /// something: it fails if Rust's own `NaN` ever becomes the pin's.
+    #[test]
+    fn a_nan_component_carries_the_sign_bit_the_pin_sets() {
+        assert_eq!(
+            quaternion("<nan, 0, 0, 0>").map(|v| v.map(f32::to_bits)),
+            Some([0xffc0_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000])
+        );
+        for text in [
+            "<NaN, 0, 0, 0>",
+            "<-nan, 0, 0, 0>",
+            "<-NaN, 0, 0, 0>",
+            "<NAN, 0, 0, 0>",
+        ] {
+            assert_eq!(
+                quaternion(text).map(|v| v[0].to_bits()),
+                Some(NET_NAN_BITS),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            vector4("<0.5, nan, 0.5, 0.25>").map(|v| v.map(f32::to_bits)),
+            Some([0x3f00_0000, 0xffc0_0000, 0x3f00_0000, 0x3e80_0000])
+        );
+        assert_eq!(
+            vector3("<0, 0, nan>").map(|v| v.map(f32::to_bits)),
+            Some([0x0000_0000, 0x0000_0000, 0xffc0_0000])
+        );
+        assert_eq!(
+            vector2("<nan, 0>").map(|v| v.map(f32::to_bits)),
+            Some([0xffc0_0000, 0x0000_0000])
+        );
+        // A `NaN` in the third component makes `t` a `NaN`, the clamp is strict,
+        // so the derived arm is not reached and the three-component form answers
+        // the `0` the pin answers rather than a `NaN` of its own.
+        assert_eq!(
+            quaternion("<0.5, 0.5, nan>").map(|v| v.map(f32::to_bits)),
+            Some([0x3f00_0000, 0x3f00_0000, 0xffc0_0000, 0x0000_0000])
+        );
+        assert_ne!(
+            f32::NAN.to_bits(),
+            NET_NAN_BITS,
+            "this row only says something while Rust's NaN differs from .NET's"
+        );
     }
 }
