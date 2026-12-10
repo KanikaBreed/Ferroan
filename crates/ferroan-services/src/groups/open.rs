@@ -155,14 +155,16 @@ fn setting(config: &Config, section: &str, key: &str, default: &str) -> String {
     }
 }
 
-/// The groups store is SQLite only until P1.10b and P1.10c (Q33b, Q33c) land
-/// their own stores; `GroupsStore::new` refuses another backend.
+/// The service reads over the concrete SQLite `GroupsStore`, so this maps
+/// SQLite only. `PgGroupsStore` (Q33c, P1.10c) exists with its own oracle
+/// and cross-read, but mounting it needs a store abstraction; the MySQL
+/// store is P1.10b. `GroupsStore::new` refuses another backend.
 fn groups_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
     if provider.contains("SQLite") {
         Ok(Backend::Sqlite)
     } else {
         Err(GroupsOpenError::Config(
-            "this groups service opens a SQLite store; MySQL and PostgreSQL are P1.10b and P1.10c"
+            "this groups service opens a SQLite store; MySQL is P1.10b and PostgreSQL needs a store abstraction"
                 .to_string(),
         ))
     }
