@@ -578,6 +578,46 @@ fn the_double_grammar_matches_the_recording() {
     assert_eq!(deviations, 7, "the recorded comma-grouped thousands");
 }
 
+/// The string rows against the recording: each recorded body text through
+/// Ferroan's own `parse_call`, the member compared byte for byte with the
+/// hex the pinned deserializer produced - or the `null` a whitespace-only
+/// member maps to, which `request-types.json` already recorded for the
+/// empty and space-only members and this extends to a CR between them.
+/// The literal CR and CRLF rows are the parity claim
+/// `fixtures/login/request-strings.json` backs: the pinned reader performs
+/// no end-of-line normalisation, so neither does this one.
+#[test]
+fn the_string_members_match_the_recording() {
+    let recorded = recording("request-strings.json");
+    let cases = recorded["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 8, "the recording's own case count");
+    for case in cases {
+        let input = case["input"].as_str().expect("input");
+        let xml = case["xml"].as_str().expect("xml");
+        let body = format!(
+            "<methodCall><methodName>m</methodName><params><param><value><struct><member><name>k</name><value><string>{xml}</string></value></member></struct></value></param></params></methodCall>"
+        );
+        let call = parse_call(body.as_bytes()).unwrap_or_else(|error| panic!("{input:?}: {error}"));
+        let member = call
+            .params
+            .first()
+            .and_then(|value| value.member("k"))
+            .unwrap_or_else(|| panic!("{input:?}: no member k"));
+        match case["type"].as_str().expect("type") {
+            "null" => assert_eq!(*member, XmlValue::Nil, "{input:?}: the pinned null"),
+            "System.String" => {
+                let want = case["value"].as_str().expect("value");
+                let got = match member {
+                    XmlValue::Text(text) => hex(text.as_bytes()),
+                    other => panic!("{input:?}: decoded to {}", other.clr_type()),
+                };
+                assert_eq!(got, want, "{input:?}: the bytes the pin produced");
+            }
+            other => panic!("{input:?}: the recording named {other}"),
+        }
+    }
+}
+
 /// The deserializer's CLR mapping, member for member: `request-types.xml`
 /// parsed and compared with `request-types.json`. The empty, space-only and
 /// bare-empty members are the `null`s; the padded one keeps its text; the

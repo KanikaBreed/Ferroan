@@ -912,9 +912,9 @@ mod tests {
     }
 
     /// The pinned reader keeps a literal carriage return and CRLF as
-    /// written and decodes the references (`A\rb` arriving as 41-0D-62 and
-    /// `A&#13;B&#11;` as 41-0D-42 and 41-0B-42); this decoder must do the
-    /// same or a quoted level differs by a byte.
+    /// written and decodes the references; `request-strings.json` records
+    /// both halves byte for byte (`A\rb` arriving as 41-0D-62); this
+    /// decoder must do the same or a quoted level differs by a byte.
     #[test]
     fn string_members_keep_carriage_returns_and_references() {
         let body = b"<methodCall><methodName>m</methodName><params><param><value><struct><member><name>a</name><value><string>A\rb</string></value></member><member><name>b</name><value><string>C\r\nD</string></value></member><member><name>c</name><value><string>E&#13;F&#11;G</string></value></member></struct></value></param></params></methodCall>";

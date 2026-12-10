@@ -31,8 +31,8 @@ using OpenSim.Services.LLLoginService;
 /// serializers, the two handler failures (XML-RPC and LLSD), the
 /// <c>set_login_level</c> parse faults, the cast and missing-parameter
 /// faults, the not-found fault with the assembly's own error code, a type
-/// probe of the deserializer's CLR mapping, the double grammar and the
-/// double spellings, the forwarded-for address
+/// probe of the deserializer's CLR mapping, the double grammar, the double
+/// spellings and the string rows, the forwarded-for address
 /// cases, the credential-rule cases, and the LLSD login form (input bytes,
 /// arguments, reply bytes, and the missing-key exception).
 /// </summary>
@@ -310,6 +310,14 @@ static class Program
         outputs["request-doubles.json"] =
             Encoding.UTF8.GetBytes(DoubleGrammar(revision) + "\n");
 
+        // The deserializer's string rows, text by text: the CLR string
+        // each <string> member produced as the hex of its UTF-8 bytes, or
+        // the null a whitespace-only member maps to. The literal CR and
+        // CRLF rows are the parity claim: the pinned reader performs no
+        // end-of-line normalisation.
+        outputs["request-strings.json"] =
+            Encoding.UTF8.GetBytes(StringGrammar(revision) + "\n");
+
         // The forwarded-for and classification rules (59-71).
         outputs["request-addresses.json"] =
             Encoding.UTF8.GetBytes(AddressCases(revision) + "\n");
@@ -496,6 +504,83 @@ static class Program
             else if (c == '<') sb.Append("&lt;");
             else if (c == '>') sb.Append("&gt;");
             else if (c < 0x20) sb.Append("&#" + ((int)c) + ";");
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>The deserializer's string rows, text by text: the CLR
+    /// string each <c>&lt;string&gt;</c> member produced, as the hex of its
+    /// UTF-8 bytes, or the null a whitespace-only member maps to. The
+    /// literal CR and CRLF rows are the parity claim
+    /// <c>request-strings.json</c> backs: the pinned reader performs no
+    /// end-of-line normalisation, and a character reference arrives as the
+    /// character it names.</summary>
+    static string StringGrammar(string revision)
+    {
+        char tab = (char)0x09, cr = (char)0x0D, lf = (char)0x0A, nbsp = (char)0xA0;
+        string[] inputs =
+        {
+            "A" + cr + "b",
+            "C" + cr + lf + "D",
+            "L" + lf + "in",
+            "a" + tab + "b",
+            "E&#13;F&#11;G",
+            " " + cr + " ",
+            "caf\u00E9 \u2028x",
+            nbsp + "x" + nbsp,
+        };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The value XmlRpcRequestDeserializer produced for each <string> member, as the hex of its UTF-8 bytes, or the null a whitespace-only member maps to, and the character references the body carried. The literal CR and CRLF rows are the parity claim: the pinned reader performs no end-of-line normalisation.");
+            json.WriteStartArray("cases");
+            foreach (var input in inputs)
+            {
+                var xml = EncodeStringCase(input);
+                var body = "<methodCall><methodName>m</methodName><params><param><value><struct>"
+                    + "<member><name>k</name><value><string>" + xml + "</string></value></member>"
+                    + "</struct></value></param></params></methodCall>";
+                json.WriteStartObject();
+                json.WriteString("input", input);
+                json.WriteString("xml", xml);
+                using var ms = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                var request = (XmlRpcRequest)new XmlRpcRequestDeserializer()
+                    .Deserialize(new StreamReader(ms, Encoding.UTF8));
+                var value = request.Params.Count > 0 ? request.Params[0] : null;
+                var member = value as Hashtable != null ? ((Hashtable)value)["k"] : value;
+                if (member is string str)
+                {
+                    json.WriteString("type", "System.String");
+                    json.WriteString("value", Convert.ToHexString(Encoding.UTF8.GetBytes(str)));
+                }
+                else
+                {
+                    json.WriteString("type", member?.GetType().FullName ?? "null");
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>The body text a string row carries: the structural
+    /// characters escaped, everything else - the literal CR, LF and TAB the
+    /// rows are about - as written. The recorded inputs carry no bare
+    /// ampersand: the character-reference row means its ampersands raw,
+    /// and an escaped one would decode to the literal text.</summary>
+    static string EncodeStringCase(string text)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in text)
+        {
+            if (c == '<') sb.Append("&lt;");
+            else if (c == '>') sb.Append("&gt;");
             else sb.Append(c);
         }
         return sb.ToString();

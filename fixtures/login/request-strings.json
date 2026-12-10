@@ -1,0 +1,53 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The value XmlRpcRequestDeserializer produced for each \u003Cstring\u003E member, as the hex of its UTF-8 bytes, or the null a whitespace-only member maps to, and the character references the body carried. The literal CR and CRLF rows are the parity claim: the pinned reader performs no end-of-line normalisation.",
+  "cases": [
+    {
+      "input": "A\rb",
+      "xml": "A\rb",
+      "type": "System.String",
+      "value": "410D62"
+    },
+    {
+      "input": "C\r\nD",
+      "xml": "C\r\nD",
+      "type": "System.String",
+      "value": "430D0A44"
+    },
+    {
+      "input": "L\nin",
+      "xml": "L\nin",
+      "type": "System.String",
+      "value": "4C0A696E"
+    },
+    {
+      "input": "a\tb",
+      "xml": "a\tb",
+      "type": "System.String",
+      "value": "610962"
+    },
+    {
+      "input": "E\u0026#13;F\u0026#11;G",
+      "xml": "E\u0026#13;F\u0026#11;G",
+      "type": "System.String",
+      "value": "450D460B47"
+    },
+    {
+      "input": " \r ",
+      "xml": " \r ",
+      "type": "null"
+    },
+    {
+      "input": "caf\u00E9 \u2028x",
+      "xml": "caf\u00E9 \u2028x",
+      "type": "System.String",
+      "value": "636166C3A920E280A878"
+    },
+    {
+      "input": "\u00A0x\u00A0",
+      "xml": "\u00A0x\u00A0",
+      "type": "System.String",
+      "value": "C2A078C2A0"
+    }
+  ]
+}
