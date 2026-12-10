@@ -389,8 +389,9 @@ queued P5.55b on P5.55 (Q645) alone and recorded the P6.47 gap here.
 3. **Four rows depend on a question this plan has not answered.** P5.57 (Q672), P5.61
 (Q602), P5.61a (Q603) and P5.60a (Q605) each name "Section 5 item 1" as a dependency.
 Item 1 is "Image tolerance, and the encoders", which section 5 lists as undecided with a
-recommendation. Each of the four is queued `READY` with no `after`, because the dependency
-is a question and not a row. **Question:** are those four held until item 1 is answered,
+recommendation. None of the four is gated on that question in the queue, because a
+question is not a row: Q672 reads a plain `READY`, and Q602, Q603 and Q605 each carry
+an `after` list from dependencies that do resolve (Q333, Q602 and Q604). **Question:** are those four held until item 1 is answered,
 or worked with the recommendation as section 5 states it?
 
 4. **Sixteen rows state a prerequisite in prose, with no queue id.** P5.40 (Q627) "The
