@@ -680,18 +680,8 @@ fn a_padded_i4_is_trimmed_with_the_pins_whitespace_set_and_no_wider() {
     // check so this module does see the text, and the trim does not cover it, so
     // the member is unreadable. Both refuse.
     for pad in [
-        "\u{000b}",
-        "\u{0085}",
-        "\u{00a0}",
-        "\u{1680}",
-        "\u{2000}",
-        "\u{2007}",
-        "\u{200a}",
-        "\u{2028}",
-        "\u{2029}",
-        "\u{202f}",
-        "\u{205f}",
-        "\u{3000}",
+        "\u{000b}", "\u{0085}", "\u{00a0}", "\u{1680}", "\u{2000}", "\u{2007}", "\u{200a}",
+        "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}",
     ] {
         for ty in ["i4", "int"] {
             let module = module_at(9100);
@@ -738,7 +728,8 @@ fn a_padded_i4_is_trimmed_with_the_pins_whitespace_set_and_no_wider() {
                 .next_completed_request()
                 .expect("an ASCII pad queues the request");
             assert_eq!(
-                drained.int_value, 5,
+                drained.int_value,
+                5,
                 "an {ty} padded with U+{:04X} converts to 5",
                 pad.chars().next().unwrap() as u32
             );
@@ -777,7 +768,10 @@ fn an_unknown_channel_faults_before_the_module_reads_the_two_members() {
          </struct></value></param></params></methodCall>"
     );
     for (label, body) in [
-        ("an unreadable IntValue", call_body(unlisted, "string", "abc", "ping")),
+        (
+            "an unreadable IntValue",
+            call_body(unlisted, "string", "abc", "ping"),
+        ),
         ("a numeric StringValue", numeric_string_value),
     ] {
         let module = module_at(9100);
