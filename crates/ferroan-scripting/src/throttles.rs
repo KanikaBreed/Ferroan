@@ -155,7 +155,11 @@ mod tests {
             let config =
                 Config::parse(&format!("[InWorldz.Phlox]\n{key} = yes\n")).expect("parses");
             match EngineThrottles::from_config(&config) {
-                Err(EngineThrottleError::Boolean { section, key: k, value }) => {
+                Err(EngineThrottleError::Boolean {
+                    section,
+                    key: k,
+                    value,
+                }) => {
                     assert_eq!(section, "InWorldz.Phlox");
                     assert_eq!(k, key);
                     assert_eq!(value, "yes");

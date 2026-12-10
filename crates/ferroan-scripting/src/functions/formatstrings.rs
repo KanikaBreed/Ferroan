@@ -187,7 +187,10 @@ pub struct IwFormatOutcome {
 /// `FormatException.Message` verbatim — the text the kill shout reads — and
 /// [`FormatError::Limit`] a Ferroan bound the pin does not have. A null
 /// format cannot reach this entry: an LSL string is never null.
-pub fn os_format_string(format: &str, members: &[LslValue]) -> Result<String, format_crate::FormatError> {
+pub fn os_format_string(
+    format: &str,
+    members: &[LslValue],
+) -> Result<String, format_crate::FormatError> {
     let values: Vec<Value> = members
         .iter()
         .map(member_value)
@@ -248,7 +251,6 @@ pub fn iw_format_string_with(
             last_sleep_ms: None,
         };
     }
-    let len = values.len();
     // `bool throttle = m_ScriptEngine != null && m_ScriptEngine.FormatStringThrottle;`
     // (15738): the engine is always present in a run.
     let throttle = format_string_throttle;
@@ -256,10 +258,10 @@ pub fn iw_format_string_with(
     let mut work = String::with_capacity(format.len());
     work.push_str(format);
     let mut last_sleep_ms = None;
-    for index in 0..len {
+    for (index, entry) in values.iter().enumerate() {
         let pattern = format!("{{{index}}}");
         // `values.GetLSLStringItem(i)` (15743) then the cut (15744).
-        let mut value = lsl_string_item(&values[index]);
+        let mut value = lsl_string_item(entry);
         if utf16_len(&value) > VALUE_CUT_UNITS {
             value = cut_units(&value, VALUE_CUT_TO);
         }
@@ -350,7 +352,7 @@ fn cut_units(text: &str, units: usize) -> String {
     let mut units_iter = text.encode_utf16();
     while taken < units {
         let Some(unit) = units_iter.next() else { break };
-        if unit >= 0xD800 && unit <= 0xDBFF {
+        if (0xD800..=0xDBFF).contains(&unit) {
             if taken + 2 > units {
                 // The cut falls inside the pair: `Substring(0, units)` keeps
                 // the orphan high half, and the VM's UTF-8 encoding of the
@@ -358,12 +360,16 @@ fn cut_units(text: &str, units: usize) -> String {
                 // the same place (the module doc's divergence note).
                 out.push('\u{FFFD}');
                 taken += 1;
-            } else if let Some(low) = units_iter.next().filter(|low| (0xDC00..=0xDFFF).contains(low))
+            } else if let Some(low) = units_iter
+                .next()
+                .filter(|low| (0xDC00..=0xDFFF).contains(low))
             {
                 // The pair fits inside the cut: take its low half with it.
                 out.push(
-                    char::from_u32(0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00))
-                        .unwrap_or('\u{FFFD}'),
+                    char::from_u32(
+                        0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00),
+                    )
+                    .unwrap_or('\u{FFFD}'),
                 );
                 taken += 2;
             } else {
@@ -409,20 +415,21 @@ impl std::fmt::Display for FormatTranscodeError {
 /// stays the count the pin's bounds read — and any other invalid byte is
 /// [`FormatTranscodeError`], the JSON boundary's safe reading for a string
 /// the engine should not hand out.
-pub(crate) fn transcode_text(text: &[u8]) -> Result<std::borrow::Cow<'_, str>, FormatTranscodeError> {
+pub(crate) fn transcode_text(
+    text: &[u8],
+) -> Result<std::borrow::Cow<'_, str>, FormatTranscodeError> {
     if let Ok(valid) = std::str::from_utf8(text) {
         return Ok(std::borrow::Cow::Borrowed(valid));
     }
     let mut units: Vec<u16> = Vec::with_capacity(text.len());
     let mut index = 0;
     while index < text.len() {
-        let (width, surrogate) = crate::json::sequence_at(text, index).map_err(|_| FormatTranscodeError)?;
+        let (width, surrogate) =
+            crate::json::sequence_at(text, index).map_err(|_| FormatTranscodeError)?;
         match surrogate {
             Some(unit) => units.push(unit),
             None => {
-                let slice = text
-                    .get(index..index + width)
-                    .ok_or(FormatTranscodeError)?;
+                let slice = text.get(index..index + width).ok_or(FormatTranscodeError)?;
                 let chunk = std::str::from_utf8(slice).map_err(|_| FormatTranscodeError)?;
                 let mut buffer = [0u16; 2];
                 for ch in chunk.chars() {
@@ -485,7 +492,7 @@ mod tests {
         );
         // Replace runs over every occurrence.
         assert_eq!(
-            iw_format_string_with("{0}-{0}", &[a.clone()], &frozen, true, true).result,
+            iw_format_string_with("{0}-{0}", std::slice::from_ref(&a), &frozen, true, true).result,
             "a-a"
         );
         // An empty value leaves {i} in place (15747-15748).
@@ -496,7 +503,7 @@ mod tests {
         // The loop breaks only when that {i} is missing (15750): the first
         // missing index ends the walk and the format returns as it is.
         assert_eq!(
-            iw_format_string_with("{1}", &[a.clone()], &frozen, true, true).result,
+            iw_format_string_with("{1}", std::slice::from_ref(&a), &frozen, true, true).result,
             "{1}"
         );
         // Values past the last hole are walked but find nothing to replace.
@@ -506,12 +513,12 @@ mod tests {
         );
         // A missing {0} breaks before the first replacement.
         assert_eq!(
-            iw_format_string_with("text", &[a.clone()], &frozen, true, true).result,
+            iw_format_string_with("text", std::slice::from_ref(&a), &frozen, true, true).result,
             "text"
         );
         // A null or empty format returns as it is, with no sleep (15735).
         assert_eq!(
-            iw_format_string_with("", &[a.clone()], &frozen, true, true).result,
+            iw_format_string_with("", std::slice::from_ref(&a), &frozen, true, true).result,
             ""
         );
         // An empty value list walks zero times.
@@ -636,17 +643,20 @@ mod tests {
     fn the_throttle_sleeps_only_when_the_clock_moves() {
         let value = LslValue::Str("a".to_owned());
         // The clock frozen: time2 == time1 on every iteration, no sleep.
-        let outcome = iw_format_string_with("{0}", &[value.clone()], &frozen, true, true);
+        let outcome =
+            iw_format_string_with("{0}", std::slice::from_ref(&value), &frozen, true, true);
         assert_eq!(outcome.last_sleep_ms, None);
         // The clock advancing: the replacement moved it, the call writes the
         // pin's 100 ms, and the result stands.
         let ticks = std::sync::atomic::AtomicU64::new(0);
         let advancing = || 2_000_000 + ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let outcome = iw_format_string_with("{0}", &[value.clone()], &advancing, true, true);
+        let outcome =
+            iw_format_string_with("{0}", std::slice::from_ref(&value), &advancing, true, true);
         assert_eq!(outcome.last_sleep_ms, Some(THROTTLE_SLEEP_MS));
         assert_eq!(outcome.result, "a");
         // The throttle off: no read of the clock's movement, no sleep.
-        let outcome = iw_format_string_with("{0}", &[value.clone()], &advancing, false, true);
+        let outcome =
+            iw_format_string_with("{0}", std::slice::from_ref(&value), &advancing, false, true);
         assert_eq!(outcome.last_sleep_ms, None);
         // An empty format returns before the clock is read: even a clock
         // that would advance answers no sleep.
@@ -666,7 +676,11 @@ mod tests {
         // A plain hole, the en-US float text (not six LSL digits), and the
         // alignment and specifier subset question 10 names.
         let cases: Vec<(Vec<LslValue>, &str, &str)> = vec![
-            (vec![LslValue::Str("hello".to_owned())], "value: {0}", "value: hello"),
+            (
+                vec![LslValue::Str("hello".to_owned())],
+                "value: {0}",
+                "value: hello",
+            ),
             (vec![LslValue::Int(42)], "{0}", "42"),
             (vec![LslValue::Int(-7)], "n{0}", "n-7"),
             (vec![LslValue::Float(0.1)], "{0}", "0.1"),
@@ -714,7 +728,10 @@ mod tests {
             os_format_string("{{literal}} {0}", &[LslValue::Str("x".to_owned())]).unwrap(),
             "{literal} x"
         );
-        assert_eq!(os_format_string("plain", &[LslValue::Int(1)]).unwrap(), "plain");
+        assert_eq!(
+            os_format_string("plain", &[LslValue::Int(1)]).unwrap(),
+            "plain"
+        );
         assert_eq!(os_format_string("", &[]).unwrap(), "");
         // The two kills: an index past the list and an unclosed item, with
         // the pin's messages.

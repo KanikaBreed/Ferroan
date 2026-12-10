@@ -33,8 +33,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::Cell;
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_config::Config;
@@ -109,7 +109,10 @@ fn recording() -> Recording {
             .unwrap_or_else(|| panic!("a recording line has no value: {line}"));
         match key {
             "pin" => {
-                assert_eq!(rest, PIN, "formatstrings.txt is not the recording at the pin");
+                assert_eq!(
+                    rest, PIN,
+                    "formatstrings.txt is not the recording at the pin"
+                );
                 assert!(!seen_header, "the pin line is not the header");
                 seen_header = true;
             }
@@ -157,13 +160,15 @@ fn recording() -> Recording {
                     }
                     "run-state" => section.run_state = Some(rest.to_owned()),
                     "result" => section.result = Some(hex_decode(rest)),
-                    "wake" => section.wake = Some(if rest == "none" {
-                        None
-                    } else {
-                        Some(rest.parse().unwrap_or_else(|error| {
-                            panic!("the wake line is not a number: {line} ({error})")
-                        }))
-                    }),
+                    "wake" => {
+                        section.wake = Some(if rest == "none" {
+                            None
+                        } else {
+                            Some(rest.parse().unwrap_or_else(|error| {
+                                panic!("the wake line is not a number: {line} ({error})")
+                            }))
+                        })
+                    }
                     "queue" => section.queue = Some(rest.parse().unwrap()),
                     "on-run-queue" => {
                         // The pin's per-script run queue after the kill: the
@@ -177,7 +182,10 @@ fn recording() -> Recording {
             }
         }
     }
-    assert!(seen_header, "the recording does not open with the pin and engine");
+    assert!(
+        seen_header,
+        "the recording does not open with the pin and engine"
+    );
     Recording { sections }
 }
 
@@ -200,16 +208,11 @@ fn routing() -> StartRouting {
 /// Collect the notes until the kill note or a quiet window.
 fn collect_notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
     let mut out = Vec::new();
-    loop {
-        match rx.recv_timeout(SETTLE) {
-            Ok(note) => {
-                let terminal = matches!(note, RegionNote::Killed { .. } | RegionNote::Fault(_));
-                out.push(note);
-                if terminal {
-                    break;
-                }
-            }
-            Err(_) => break,
+    while let Ok(note) = rx.recv_timeout(SETTLE) {
+        let terminal = matches!(note, RegionNote::Killed { .. } | RegionNote::Fault(_));
+        out.push(note);
+        if terminal {
+            break;
         }
     }
     out
@@ -219,7 +222,10 @@ fn flatten_says(notes: &[RegionNote]) -> Vec<(i32, Vec<u8>)> {
     notes
         .iter()
         .flat_map(|note| match note {
-            RegionNote::Says(says) => says.iter().map(|say| (say.channel, say.message.clone())).collect::<Vec<_>>(),
+            RegionNote::Says(says) => says
+                .iter()
+                .map(|say| (say.channel, say.message.clone()))
+                .collect::<Vec<_>>(),
             _ => Vec::new(),
         })
         .collect()
@@ -284,8 +290,13 @@ fn replay_kill_section(
         Some(0),
         "the {name} recording left events in the queue"
     );
-    let asset = Uuid::parse_str(recorded.asset.as_deref().expect("the section names an asset"))
-        .expect("the recording's asset is a UUID");
+    let asset = Uuid::parse_str(
+        recorded
+            .asset
+            .as_deref()
+            .expect("the section names an asset"),
+    )
+    .expect("the recording's asset is a UUID");
     let terminated = recorded
         .terminated
         .as_deref()
@@ -304,7 +315,15 @@ fn replay_kill_section(
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink, routing());
+    let result = worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+    );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
             message, terminated,
@@ -315,7 +334,10 @@ fn replay_kill_section(
     }
     let notes = collect_notes(&rx);
     let says = flatten_says(&notes);
-    assert_eq!(says, recorded.says, "the {name} section does not match the recording");
+    assert_eq!(
+        says, recorded.says,
+        "the {name} section does not match the recording"
+    );
     assert!(
         matches!(notes.last(), Some(RegionNote::Killed { message }) if message == terminated),
         "the {name} kill did not end in the kill note: {notes:?}"
@@ -330,11 +352,7 @@ fn assert_shout_constant(recorded: &Section, index: usize) {
         .says
         .get(index)
         .unwrap_or_else(|| panic!("the section has no said line {index}"));
-    assert_eq!(
-        *channel,
-        DEBUG_CHANNEL,
-        "the shout is not on DEBUG_CHANNEL"
-    );
+    assert_eq!(*channel, DEBUG_CHANNEL, "the shout is not on DEBUG_CHANNEL");
     assert_eq!(
         bytes,
         IW_FORMAT_OVER_LIMIT_SHOUT.as_bytes(),
@@ -358,7 +376,11 @@ fn the_os_result_section_matches_the_recording() {
         Some("Waiting"),
         "the pin's section did not settle"
     );
-    assert_eq!(section.says.len(), 20, "the recording does not carry twenty lines");
+    assert_eq!(
+        section.says.len(),
+        20,
+        "the recording does not carry twenty lines"
+    );
     replay_result_section(source, "os-result", section);
 }
 
@@ -417,13 +439,7 @@ fn the_bad_index_kill_matches_the_recording() {
         Some(sha256_hex(source).as_str()),
         "the recording is not of formatstrings-os-bad.lsl"
     );
-    replay_kill_section(
-        source,
-        Uuid::from_u128(0x3481),
-        "os-bad",
-        section,
-        None,
-    );
+    replay_kill_section(source, Uuid::from_u128(0x3481), "os-bad", section, None);
 }
 
 /// `os-bad2`: the unclosed format item, the other parse failure.
@@ -431,20 +447,13 @@ fn the_bad_index_kill_matches_the_recording() {
 fn the_unclosed_item_kill_matches_the_recording() {
     let recording = recording();
     let section = section(&recording, "os-bad2");
-    let source: &[u8] =
-        include_bytes!("../../../fixtures/script-oracle/formatstrings-os-bad2.lsl");
+    let source: &[u8] = include_bytes!("../../../fixtures/script-oracle/formatstrings-os-bad2.lsl");
     assert_eq!(
         section.script.as_deref(),
         Some(sha256_hex(source).as_str()),
         "the recording is not of formatstrings-os-bad2.lsl"
     );
-    replay_kill_section(
-        source,
-        Uuid::from_u128(0x3482),
-        "os-bad2",
-        section,
-        None,
-    );
+    replay_kill_section(source, Uuid::from_u128(0x3482), "os-bad2", section, None);
 }
 
 /// `os-disabled`: the gate's per-function refusal. The recording's config
@@ -533,7 +542,11 @@ fn the_throttle_sections_match_the_recording() {
     // the shout's 15 ms replaces the 100 ms already written, the result is
     // the empty string, and the recording's said line is the port's shout.
     let over = section(&recording, "iw-throttle-over");
-    assert_eq!(over.says.len(), 1, "the over-limit call shouted more than one line");
+    assert_eq!(
+        over.says.len(),
+        1,
+        "the over-limit call shouted more than one line"
+    );
     assert_shout_constant(over, 0);
     let format: String = "p".repeat(32000) + "{0}{1}";
     let values = [
@@ -557,11 +570,7 @@ fn the_throttle_sections_match_the_recording() {
 
 /// One direct-call section against one port outcome: the result bytes, the
 /// settled state the sleep flag agrees with, and the wake.
-fn assert_throttle_section(
-    recorded: &Section,
-    outcome: &IwFormatOutcome,
-    over_limit: bool,
-) {
+fn assert_throttle_section(recorded: &Section, outcome: &IwFormatOutcome, over_limit: bool) {
     assert_eq!(
         recorded.queue,
         Some(0),
@@ -574,7 +583,11 @@ fn assert_throttle_section(
         "the {} result is not the port's",
         recorded.name
     );
-    assert_eq!(outcome.over_limit, over_limit, "the {} over-limit flag", recorded.name);
+    assert_eq!(
+        outcome.over_limit, over_limit,
+        "the {} over-limit flag",
+        recorded.name
+    );
     let state = recorded
         .run_state
         .as_deref()
@@ -598,7 +611,8 @@ fn assert_throttle_section(
     match (wake, outcome.last_sleep_ms) {
         (None, None) => {}
         (Some(ms), Some(sleep)) => assert_eq!(
-            u64::from(sleep), ms,
+            u64::from(sleep),
+            ms,
             "the {} wake is not the port's sleep",
             recorded.name
         ),
@@ -639,16 +653,21 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         .set_engine_throttles(EngineThrottles::defaults())
         .unwrap();
     let start = worker
-        .region_start(item, asset, source, CHANGED_REGION_START, true, Box::new(|_| {}), routing())
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            Box::new(|_| {}),
+            routing(),
+        )
         .unwrap();
     assert!(
         !start.ran_state_entry,
         "the over-limit handler ran to its end with the chat throttle on"
     );
-    assert!(
-        !start.finished,
-        "the parked start reported itself finished"
-    );
+    assert!(!start.finished, "the parked start reported itself finished");
     assert!(
         (start.sleep - 0.015).abs() < 1e-6,
         "the park is not ChatSleep's 15 ms: {}",
@@ -678,17 +697,22 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         })
         .unwrap();
     let start = worker
-        .region_start(item, asset, source, CHANGED_REGION_START, true, Box::new(|_| {}), routing())
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            Box::new(|_| {}),
+            routing(),
+        )
         .unwrap();
     assert_eq!(start.sleep, 0.0, "the chat-throttle-off start parked");
     assert!(
         start.ran_state_entry,
         "the chat-throttle-off handler did not run to its end"
     );
-    assert!(
-        start.finished,
-        "the chat-throttle-off start did not finish"
-    );
+    assert!(start.finished, "the chat-throttle-off start did not finish");
     let says: Vec<(i32, Vec<u8>)> = start
         .says
         .iter()
@@ -700,4 +724,3 @@ fn the_engine_throttle_switch_reaches_the_binding() {
     );
     worker.stop().unwrap();
 }
-

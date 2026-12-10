@@ -277,7 +277,10 @@ impl std::error::Error for TranscodeError {}
 /// range strict UTF-8 refuses for a well-formed sequence, and the only invalid
 /// UTF-8 the engine's own string conversions produce — comes back as its unit
 /// instead of its bytes.
-pub(crate) fn sequence_at(text: &[u8], index: usize) -> Result<(usize, Option<u16>), TranscodeError> {
+pub(crate) fn sequence_at(
+    text: &[u8],
+    index: usize,
+) -> Result<(usize, Option<u16>), TranscodeError> {
     let rest = text.get(index..).ok_or(TranscodeError)?;
     let byte = rest[0];
     // The width and the second byte's allowed range per lead-byte class.

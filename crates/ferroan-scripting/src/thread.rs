@@ -122,10 +122,10 @@ use crate::executor::{
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceRun, run_conformance};
 use crate::ossl_gate::{OsslError, OsslGate};
-use crate::throttles::EngineThrottles;
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
+use crate::throttles::EngineThrottles;
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -1867,10 +1867,7 @@ impl ScriptThread {
     /// on, the pin's defaults (`PhloxEngine.cs` 185, 203-204). Commands run
     /// in order, so a script started after this returns sees them. The
     /// region frame calls this beside [`Self::set_ossl_gate`].
-    pub fn set_engine_throttles(
-        &self,
-        throttles: EngineThrottles,
-    ) -> Result<(), ScheduleError> {
+    pub fn set_engine_throttles(&self, throttles: EngineThrottles) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
         match self.send_reserved(Command::Throttles { throttles, reply }, Slot::Command) {
             Ok(()) => {}

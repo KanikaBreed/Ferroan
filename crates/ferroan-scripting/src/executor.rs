@@ -33,6 +33,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::ossl_gate::OsslGate;
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
@@ -43,7 +44,6 @@ use ferroan_diag::{
     SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
     SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
 };
-use crate::ossl_gate::OsslGate;
 
 /// Bytes one chunk may contain.
 ///
@@ -4289,7 +4289,11 @@ pub unsafe extern "C" fn ferroan_format_call(
         }
     };
     if members.is_null() && count > 0 {
-        write_err(err, err_cap, "format call names members with a null pointer");
+        write_err(
+            err,
+            err_cap,
+            "format call names members with a null pointer",
+        );
         return FORMAT_INTERNAL;
     }
     let name = match func {
@@ -4317,13 +4321,14 @@ pub unsafe extern "C" fn ferroan_format_call(
     }
     let mut text_charge = u64::try_from(format_len).unwrap_or(u64::MAX);
     if !members.is_null() {
-        // SAFETY: the caller guarantees `members` names `member_count` filled
-        // blocks that outlive the call, and the count passed the block
-        // ceiling above, so every block's `str_len` reads inside the budget
-        // arithmetic.
         for index in 0..count {
+            // SAFETY: the caller guarantees `members` names `member_count` filled
+            // blocks that outlive the call, and the count passed the block
+            // ceiling above, so every block's `str_len` reads inside the budget
+            // arithmetic.
             let member = unsafe { &*members.add(usize::try_from(index).unwrap_or(0)) };
-            text_charge = text_charge.saturating_add(u64::try_from(member.str_len).unwrap_or(u64::MAX));
+            text_charge =
+                text_charge.saturating_add(u64::try_from(member.str_len).unwrap_or(u64::MAX));
         }
     }
     if format_entries_charge(count, text_charge).is_none() {
@@ -4344,7 +4349,11 @@ pub unsafe extern "C" fn ferroan_format_call(
     }
 
     if format.is_null() && format_len > 0 {
-        write_err(err, err_cap, "format call names format bytes with a null pointer");
+        write_err(
+            err,
+            err_cap,
+            "format call names format bytes with a null pointer",
+        );
         return FORMAT_INTERNAL;
     }
     let format_bytes: &[u8] = if format.is_null() {
@@ -4361,10 +4370,11 @@ pub unsafe extern "C" fn ferroan_format_call(
             return FORMAT_THROW;
         }
     };
-    let mut values: Vec<crate::functions::LslValue> = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+    let mut values: Vec<crate::functions::LslValue> =
+        Vec::with_capacity(usize::try_from(count).unwrap_or(0));
     if !members.is_null() {
-        // SAFETY: the same `member_count` blocks, read again.
         for index in 0..count {
+            // SAFETY: the same `member_count` blocks, read again.
             let member = unsafe { &*members.add(usize::try_from(index).unwrap_or(0)) };
             match format_member_value(member) {
                 Ok(value) => values.push(value),
