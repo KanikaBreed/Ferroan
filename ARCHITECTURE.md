@@ -23,7 +23,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide), including estates and Experiences (off unless listed, as in the shipped grid ini); the inventory service, grid and login planned |
 | [`ferroan-robust`](crates/ferroan-robust/README.md) | The grid-services process | 1 | Serves the implemented services beside C# Robust |
 | [`ferroan-client`](crates/ferroan-client/README.md) | Region side of one LLUDP circuit, the seed capability and the event queue | 2 | In progress |
-| [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
+| [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust: the region simulator beyond grid login and one circuit, and the XML-RPC remote-data module, which is a decision core and binds no port until a transport row mounts it | 2 | In progress; gate pending |
 | [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, parcels, estates and OAR loads | 2 | In progress; gate pending |
 | [`ferroan-physics`](crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
 | [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua, YEngine state and the engine routing that refuses a script only YEngine can compile (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
