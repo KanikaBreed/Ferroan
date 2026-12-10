@@ -43,9 +43,10 @@
 //! feeds both to `Int32.Parse` — a `<boolean>` whose integer is neither 0
 //! nor 1 lands in the parameter as its own text (`"02"` is the String
 //! `"02"`), and word-bools like `true` are decode failures. `<double>`
-//! keeps Rust's `trim().parse()` and deviates from the pinned grammar on
-//! the comma-grouped thousands and the Unicode padding its comment and
-//! `docs/found/Q36a.md` record; no login call carries a `Real`.
+//! trims with the parsers' own white and NUL tail, and the pinned grammar
+//! agrees everywhere but the comma-grouped thousands its comment and
+//! `docs/found/Q36a.md` record; the writer spells a `Real` the way the
+//! probe and `reply-doubles.xml` recorded. No login call carries a `Real`.
 //!
 //! A whitespace-only `<string>` — or a bare empty `<value>` — is the CLR
 //! `null`: `request-types.json` records `empty`, `sp` and `bareempty` as
@@ -96,6 +97,18 @@ pub enum Int32Error {
 /// (`inventory::pgsql`) carries the same set.
 const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 
+/// The trim both pinned parses run: [`PIN_WHITE`] from the front, NULs
+/// from the back, then [`PIN_WHITE`] from the back again. The NUL step
+/// runs before the closing white because the runtime's rule is a NUL
+/// before white refuses. The recorded rows are [`parse_int32`]'s doc and
+/// matrix test for `Int32.Parse`, and
+/// `fixtures/login/request-doubles.json` for `Double.Parse`.
+fn pin_trim(text: &str) -> &str {
+    text.trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE)
+}
+
 /// `Int32.Parse` under the default `NumberStyles.Integer`: leading and
 /// trailing white from [`PIN_WHITE`], one optional sign, ASCII digits — no
 /// group separator (`fixtures/login/fault-set-login-level-groups.xml`
@@ -113,10 +126,7 @@ const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 /// `FormatException`, which is what makes the tail rule observable beyond
 /// a unit test.
 pub fn parse_int32(text: &str) -> Result<i32, Int32Error> {
-    let trimmed = text
-        .trim_start_matches(PIN_WHITE)
-        .trim_end_matches('\0')
-        .trim_end_matches(PIN_WHITE);
+    let trimmed = pin_trim(text);
     let (negative, digits) = match trimmed.as_bytes().first() {
         Some(b'+') => (false, &trimmed[1..]),
         Some(b'-') => (true, &trimmed[1..]),
@@ -189,21 +199,15 @@ impl XmlValue {
     }
 
     /// What `.ToString()` returns for this value. A `Nil` never reaches it:
-    /// the handlers null-check before they stringify. `Real` agrees with
-    /// the pin's spelling for the in-range doubles a login call carries
-    /// (`1.5`, not `1.500000`); past that the pin's `.NET 10` text switches
-    /// to the exponent form (`1E+20`, `1E-05`, `-2.5E-07`) and writes
-    /// `Infinity`, `-Infinity`, `NaN` and `-0`, where Rust's `Display`
-    /// expands and writes `inf`. The probe that recorded the pin's spelling
-    /// is in `docs/found/Q36a.md`; no login reply carries a `Real`, and the
-    /// stringified members the credential and scope rules compare are not
-    /// quoted in any reply, so the first surface that puts a `Real` on the
-    /// wire matches the pinned spelling then.
+    /// the handlers null-check before they stringify. `Real` spells as the
+    /// pinned `.NET 10` text does — [`double_text`] carries the recorded
+    /// rule and `fixtures/login/reply-doubles.xml` the recorded bytes — so
+    /// a stringified member a reply quotes is the pin's own text.
     pub fn clr_string(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
             Self::Int(number) => number.to_string(),
-            Self::Real(number) => number.to_string(),
+            Self::Real(number) => double_text(*number),
             Self::Bool(flag) => {
                 if *flag {
                     "True".to_string()
@@ -328,7 +332,7 @@ fn write_value(out: &mut String, value: &XmlValue) {
         }
         XmlValue::Real(number) => {
             out.push_str("<double>");
-            out.push_str(&number.to_string());
+            out.push_str(&double_text(*number));
             out.push_str("</double>");
         }
         XmlValue::Bool(flag) => {
@@ -373,6 +377,91 @@ fn write_value(out: &mut String, value: &XmlValue) {
             }
             out.push_str("</struct>");
         }
+    }
+}
+
+/// The pinned `.NET 10` `System.Double` spelling, the serializer's and
+/// `ToString()`'s alike, recorded row for row by the probe and byte for
+/// byte by `fixtures/login/reply-doubles.xml`: `NaN`, `Infinity`,
+/// `-Infinity` and the signed zeros as words; otherwise the shortest
+/// round-trip digits — the digits Rust's `{:e}` produces — in the fixed
+/// form while the exponent runs from -4 to 16 and in the `E±NN` form
+/// outside it, the exponent two digits at least and no dot for a single
+/// mantissa digit. The probe recorded both halves of the boundary:
+/// `1000000000000000` and `10000000000000000` fixed, `1E+17` past it,
+/// `0.0001` fixed and `1E-05` below. One divergence the fixture cannot
+/// carry: when two equally short spellings are equidistant from the true
+/// value — the double at `1000000000000000.25` — .NET's digit algorithm
+/// and Rust's pick different last digits; both round-trip to the same
+/// double, and `docs/found/Q36a.md` records the row.
+fn double_text(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
+    }
+    // `format!("{:e}")` always carries the separator and an integer
+    // exponent for a finite non-zero value; the fallback exists because
+    // the workspace denies the panicking combinators, and it degrades to
+    // `Display` rather than panic on a reply path.
+    let expanded = format!("{:e}", value);
+    let split = expanded.split_once('e').and_then(|(mantissa, exponent)| {
+        exponent
+            .parse::<i32>()
+            .ok()
+            .map(|exponent| (mantissa, exponent))
+    });
+    let Some((mantissa, exponent)) = split else {
+        return value.to_string();
+    };
+    let negative = mantissa.starts_with('-');
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    if (-4..17).contains(&exponent) {
+        let mut out = String::new();
+        if negative {
+            out.push('-');
+        }
+        if exponent >= 0 {
+            let whole = exponent as usize + 1;
+            if digits.len() > whole {
+                out.push_str(&digits[..whole]);
+                out.push('.');
+                out.push_str(&digits[whole..]);
+            } else {
+                out.push_str(&digits);
+                for _ in digits.len()..whole {
+                    out.push('0');
+                }
+            }
+        } else {
+            out.push_str("0.");
+            for _ in 0..(-exponent as usize) - 1 {
+                out.push('0');
+            }
+            out.push_str(&digits);
+        }
+        out
+    } else {
+        let mut out = String::new();
+        if negative {
+            out.push('-');
+        }
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        let magnitude = exponent.unsigned_abs();
+        if magnitude < 10 {
+            let _ = write!(out, "E{}0{magnitude}", if exponent < 0 { '-' } else { '+' });
+        } else {
+            let _ = write!(out, "E{}{magnitude}", if exponent < 0 { '-' } else { '+' });
+        }
+        out
     }
 }
 
@@ -518,18 +607,19 @@ fn parse_value(value: &Element) -> Result<XmlValue, XmlRpcError> {
             Ok(_) => XmlValue::Text(text),
             Err(_) => return Err(XmlRpcError::Bad("a boolean that is not an integer")),
         },
-        // The deviation the round-two probe recorded: the pinned double
-        // parse trims only the parser's own white, so it refuses the
-        // NBSP-padded text this arm's Unicode trim reads, and it accepts
-        // the comma-grouped thousands ("1,5" is 15) this arm refuses.
-        // Everywhere else the two agree — overflow answers infinity,
-        // underflow zero, the Infinity and NaN words parse, hex and
-        // currency refuse. No login call carries a Real; the first surface
-        // that puts one on the wire matches the pinned grammar then, and
-        // `the_double_arm_keeps_its_recorded_deviation` below says which
-        // side moved if it ever does.
+        // The grammar the recording carries: [`pin_trim`]'s white and NUL
+        // tail, then Rust's float parse, which agrees with `Double.Parse`
+        // on the overflow to infinity, the underflow to zero, the Infinity
+        // and NaN words, the dot forms, the sign and the hex, currency,
+        // space-grouped and empty refusals. The one divergence is the
+        // recorded one: the pinned parse reads the comma-grouped thousands
+        // ("1,5" is 15) and this arm refuses them.
+        // `fixtures/login/request-doubles.json` carries every row and
+        // `the_double_grammar_matches_the_recording` replays it. No login
+        // call carries a Real; the first surface that puts one on the wire
+        // matches the pinned grammar then.
         "double" => XmlValue::Real(
-            text.trim()
+            pin_trim(&text)
                 .parse()
                 .map_err(|_| XmlRpcError::Bad("a double that is not a number"))?,
         ),
@@ -844,10 +934,14 @@ mod tests {
         );
     }
 
-    /// The arm's recorded deviation, each half asserted so the day the pin
-    /// moves or the arm changes this test says which side moved.
+    /// The arm against the recorded grammar: the pin's own white and
+    /// NUL tail - the NBSP padding it refuses, this arm refuses now -
+    /// the agreed edges, and the comma-grouped thousands, the one
+    /// divergence `fixtures/login/request-doubles.json` records and
+    /// this arm keeps. `the_double_grammar_matches_the_recording` in
+    /// the services tests replays every recorded row.
     #[test]
-    fn the_double_arm_keeps_its_recorded_deviation() {
+    fn the_double_arm_reads_the_recorded_grammar() {
         let body = |text: &str| {
             format!(
                 "<methodCall><methodName>m</methodName><params><param><value><double>{text}</double></value></param></params></methodCall>"
@@ -856,16 +950,12 @@ mod tests {
         let decode = |text: &str| parse_call(body(text).as_bytes());
         // The pin reads "1,5" as 15; this arm refuses the comma.
         assert!(decode("1,5").is_err());
-        // The pin refuses the NBSP-padded text; this arm's Unicode trim
-        // reads 1.5.
-        assert_eq!(
-            decode("\u{A0}1.5")
-                .expect("the Unicode trim reads it")
-                .params[0],
-            XmlValue::Real(1.5)
-        );
-        // The agreed edges: overflow to infinity, underflow to zero, the
-        // words, and the refusals both sides share.
+        // The pin refuses the NBSP-padded text, and so does this arm
+        // now: the Unicode trim that read it was the divergence.
+        assert!(decode("\u{A0}1.5").is_err());
+        assert!(decode("1.5\u{A0}").is_err());
+        // The agreed edges: overflow to infinity, underflow to zero,
+        // the words, the dot forms, the sign, and the shared refusals.
         assert_eq!(
             decode("1e400").unwrap().params[0],
             XmlValue::Real(f64::INFINITY)
@@ -880,9 +970,71 @@ mod tests {
             XmlValue::Real(f64::NEG_INFINITY)
         );
         assert!(matches!(decode("nAn").unwrap().params[0], XmlValue::Real(v) if v.is_nan()));
+        assert_eq!(decode(".5").unwrap().params[0], XmlValue::Real(0.5));
+        assert_eq!(decode("5.").unwrap().params[0], XmlValue::Real(5.0));
+        assert_eq!(decode("+1.5").unwrap().params[0], XmlValue::Real(1.5));
+        assert_eq!(decode(" 1.5 ").unwrap().params[0], XmlValue::Real(1.5));
+        // The NUL tail the probe recorded for both parsers: NULs after
+        // the digits swallow, and white after a NUL refuses.
+        assert_eq!(decode("1.5&#0;").unwrap().params[0], XmlValue::Real(1.5));
+        assert!(decode("1.5&#0;&#32;").is_err());
         assert!(decode("$5").is_err());
         assert!(decode("0x10").is_err());
         assert!(decode("").is_err());
+    }
+
+    /// The writer's spelling, row for row from the probe of the pinned
+    /// serializer: the boundary (fixed through 1e16, exponent past it
+    /// and below -5), the forms, the specials and the range's ends. The
+    /// fixture `reply-doubles.xml` carries the same rows through the
+    /// whole serializer; this is the formatter alone.
+    #[test]
+    fn the_double_spelling_matches_the_probe_rows() {
+        let rows = [
+            (1.5, "1.5"),
+            (3.0, "3"),
+            (0.1, "0.1"),
+            (0.0, "0"),
+            (-0.0, "-0"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (123456789.12345679, "123456789.12345679"),
+            (1e14, "100000000000000"),
+            (1e15, "1000000000000000"),
+            (1e16, "10000000000000000"),
+            (1e17, "1E+17"),
+            (1e18, "1E+18"),
+            (1e20, "1E+20"),
+            (9.999999999999999e14, "999999999999999.9"),
+            (1.2345678901234567e15, "1234567890123456.8"),
+            (123456789012345.6, "123456789012345.6"),
+            (9007199254740992.0, "9007199254740992"),
+            (18014398509481984.0, "18014398509481984"),
+            (1e-4, "0.0001"),
+            (1e-5, "1E-05"),
+            (5e-5, "5E-05"),
+            (1.5e-5, "1.5E-05"),
+            (9.99e-5, "9.99E-05"),
+            (1e-6, "1E-06"),
+            (-2.5e-7, "-2.5E-07"),
+            (-1e-5, "-1E-05"),
+            (0.000123, "0.000123"),
+            (1234.5678, "1234.5678"),
+            (1e100, "1E+100"),
+            (-1e100, "-1E+100"),
+            (1e-100, "1E-100"),
+            (1e308, "1E+308"),
+            (-1e308, "-1E+308"),
+            (1e-323, "1E-323"),
+            (5e-324, "5E-324"),
+            (f64::MIN, "-1.7976931348623157E+308"),
+            (f64::MAX, "1.7976931348623157E+308"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (f64::NAN, "NaN"),
+        ];
+        for (value, want) in rows {
+            assert_eq!(double_text(value), want, "the spelling of {value}");
+        }
     }
 
     /// The recorded matrix the login level parse and the Nini reads share:

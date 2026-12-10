@@ -31,7 +31,8 @@ using OpenSim.Services.LLLoginService;
 /// serializers, the two handler failures (XML-RPC and LLSD), the
 /// <c>set_login_level</c> parse faults, the cast and missing-parameter
 /// faults, the not-found fault with the assembly's own error code, a type
-/// probe of the deserializer's CLR mapping, the forwarded-for address
+/// probe of the deserializer's CLR mapping, the double grammar and the
+/// double spellings, the forwarded-for address
 /// cases, the credential-rule cases, and the LLSD login form (input bytes,
 /// arguments, reply bytes, and the missing-key exception).
 /// </summary>
@@ -254,6 +255,12 @@ static class Program
         // the probe recorded: the entities, raw CR/TAB/LF and &#xB; for
         // the control.
         outputs["fault-set-login-level-escapes.xml"] = SetLoginLevelFault("&amp;\t&lt;&gt;\r\n&#11;");
+        // The remaining forbidden controls and DEL, recorded whole: NUL,
+        // backspace, form feed and unit separator become the uppercase hex
+        // references, and DEL, legal in XML 1.0 content, goes raw, as the
+        // serializer probe recorded both halves.
+        outputs["fault-set-login-level-escapes-controls.xml"] =
+            SetLoginLevelFault("&#0;&#8;&#12;&#31;" + (char)0x7F);
         // A whitespace-only level deserializes to null (request-types.json's
         // sp member), so the handler's null check answers the failure hash
         // instead of any fault.
@@ -267,6 +274,14 @@ static class Program
                 Str("first", "Fixture") + Str("last", "Resident") +
                 Str("passwd", "pw") + Str("level", "2"))),
             new RecordingLoginService(), false, null, "set_login_level");
+
+        // The serializer's double spellings, byte for byte: the probe's
+        // boundary rows (fixed through 1e16, exponent past it and below
+        // -5), the range's ends, the subnormals, the repeated fraction
+        // and the three specials, in the ordinal order that pins them.
+        // The one double whose two shortest spellings tie is left out;
+        // docs/found/Q36a.md records it.
+        outputs["reply-doubles.xml"] = Serialize(new XmlRpcResponse { Value = DoublesTable() });
 
         // The (Hashtable) cast at 57 and the Params[0] index at 57: both
         // throw to the same fault.
@@ -287,6 +302,13 @@ static class Program
         var (typesXml, typesJson) = TypeProbe(revision);
         outputs["request-types.xml"] = typesXml;
         outputs["request-types.json"] = Encoding.UTF8.GetBytes(typesJson + "\n");
+
+        // The deserializer's double grammar, text by text: the value the
+        // pinned deserializer produced or the exception it threw, with
+        // the character references the body carried. The comma-grouped
+        // thousands are the deviation Ferroan's arm records, not matches.
+        outputs["request-doubles.json"] =
+            Encoding.UTF8.GetBytes(DoubleGrammar(revision) + "\n");
 
         // The forwarded-for and classification rules (59-71).
         outputs["request-addresses.json"] =
@@ -356,6 +378,128 @@ static class Program
             Str("passwd", "pw") + Str("level", level))),
         new RecordingLoginService(), false, null, "set_login_level");
 
+    /// <summary>
+    /// The doubles the write-side recording carries: the round-one
+    /// probe's spellings, the boundary the round-four probe settled,
+    /// the range's ends, the subnormals, the repeated fraction and the
+    /// three specials.
+    /// </summary>
+    static Hashtable DoublesTable()
+    {
+        double[] values =
+        {
+            1.5, 3.0, 0.0, -0.0, 0.1, 1.0 / 3.0, 123456789.123456789,
+            1e14, 1e15, 1e16, 1e17, 1e18, 1e20,
+            9.999999999999999e14, 1.2345678901234567e15,
+            123456789012345.6, 1234567890123456.75, 9007199254740992.0, 18014398509481984.0,
+            1e-4, 1e-5, 5e-5, 1.5e-5, 9.99e-5, 1e-6, -2.5e-7, -1e-5,
+            1e-100, 1e100, -1e100, 1e308, -1e308,
+            1e-323, 5e-324, 0.000123, 1234.5678,
+            double.MinValue, double.MaxValue,
+            double.PositiveInfinity, double.NegativeInfinity, double.NaN,
+        };
+        var table = new Hashtable();
+        for (var i = 0; i < values.Length; i++)
+            table["d" + i.ToString("00")] = values[i];
+        return table;
+    }
+
+    /// <summary>
+    /// Q36a round four's grammar recording: every double text through
+    /// the pinned deserializer, the value or the exception each
+    /// answers, and the character references the body carried. The rows
+    /// are the probes' own: the parser's white and its NUL tail, the
+    /// comma-grouped thousands, the overflow and underflow, the words,
+    /// the forms and the refusals.
+    /// </summary>
+    static string DoubleGrammar(string revision)
+    {
+        char tab = (char)0x09, cr = (char)0x0D, nul = (char)0x00, nbsp = (char)0xA0;
+        string[] inputs =
+        {
+            "1.5",
+            " 1.5 ",
+            "" + tab + "1.5" + cr,
+            "" + nbsp + "1.5",
+            "1.5" + nbsp,
+            "1,5",
+            "1,000.5",
+            "1,55",
+            "12,345",
+            "1,23,45",
+            "-1,5",
+            "1,5e2",
+            "1e400",
+            "1e-400",
+            "Infinity",
+            "-Infinity",
+            "infinity",
+            "nAn",
+            ".5",
+            "5.",
+            "+1.5",
+            "1.5" + cr,
+            "0x10",
+            "$5",
+            "1 000.5",
+            "",
+            "1.5" + nul,
+            "1.5" + nul + " ",
+            "1.5" + nul + nul,
+            "1.5" + nul + "7",
+        };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The value XmlRpcRequestDeserializer produced for each <double> text, or the exception it threw, and the character references the body carried. The comma-grouped thousands the pinned parse reads are the deviation Ferroan's arm records, not matches.");
+            json.WriteStartArray("cases");
+            foreach (var input in inputs)
+            {
+                var xml = EncodeDoubleCase(input);
+                var body = "<methodCall><methodName>m</methodName><params><param><value><double>"
+                    + xml + "</double></value></param></params></methodCall>";
+                json.WriteStartObject();
+                json.WriteString("input", input);
+                json.WriteString("xml", xml);
+                try
+                {
+                    using var ms = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                    var request = (XmlRpcRequest)new XmlRpcRequestDeserializer()
+                        .Deserialize(new StreamReader(ms, Encoding.UTF8));
+                    var value = request.Params.Count > 0 ? request.Params[0] : null;
+                    json.WriteString("value", Convert.ToString(value, CultureInfo.InvariantCulture));
+                }
+                catch (Exception e)
+                {
+                    json.WriteString("exception", e.GetType().Name + ": " + e.Message);
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>The character references a double text needs in the
+    /// body: the controls the reader refuses raw and the structural
+    /// characters, everything else as written.</summary>
+    static string EncodeDoubleCase(string text)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in text)
+        {
+            if (c == '&') sb.Append("&amp;");
+            else if (c == '<') sb.Append("&lt;");
+            else if (c == '>') sb.Append("&gt;");
+            else if (c < 0x20) sb.Append("&#" + ((int)c) + ";");
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
     /// <summary>The failed LLSD credentials reply, from the real handler.</summary>
     static byte[] LlsdFailedCredentials()
     {

@@ -339,8 +339,10 @@ fn the_faults_are_the_recorded_bytes() {
 /// `set_login_level`'s `Int32.Parse` (171) on every recorded input: junk,
 /// overflow, the group separator, the padded text whose quote settles, the
 /// NBSP level the parser's own white set refuses, the escapes level whose
-/// references decode to a message the writer's own rules escape, and the
-/// whitespace-only level the deserializer answers with null. A parser that
+/// references decode to a message the writer's own rules escape, the
+/// controls level whose references and raw DEL fault the same writer's
+/// hex references and raw byte, and the whitespace-only level the
+/// deserializer answers with null. A parser that
 /// trims differently, accepts separators, trims Unicode white or quotes the
 /// trimmed text differs by a byte from these files.
 #[test]
@@ -357,6 +359,10 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
         (
             "&amp;\t&lt;&gt;\r\n&#11;",
             "fault-set-login-level-escapes.xml",
+        ),
+        (
+            "&#0;&#8;&#12;&#31;\u{7F}",
+            "fault-set-login-level-escapes-controls.xml",
         ),
     ] {
         let body = call(
@@ -446,6 +452,130 @@ fn a_parsed_level_reaches_the_service() {
             client_ip: peer(),
         }]
     );
+}
+
+/// The serializer's `<double>` spelling, byte for byte against the
+/// oracle's recording of the pinned serializer: the probe's boundary
+/// rows, the range's ends, the subnormals, the repeated fraction and the
+/// three specials, in the recording's own order. The formatter's rows
+/// alone live in the http crate's spelling test. Two literals are
+/// written in their shortest round-trip form — the same doubles the
+/// oracle sends as `123456789.123456789` and `1234567890123456.75`,
+/// which `clippy::excessive_precision` refuses as literal text.
+#[test]
+fn the_double_spelling_matches_the_recording() {
+    let values = [
+        1.5,
+        3.0,
+        0.0,
+        -0.0,
+        0.1,
+        1.0 / 3.0,
+        123456789.12345679,
+        1e14,
+        1e15,
+        1e16,
+        1e17,
+        1e18,
+        1e20,
+        9.999999999999999e14,
+        1.2345678901234567e15,
+        123456789012345.6,
+        1234567890123456.8,
+        9007199254740992.0,
+        18014398509481984.0,
+        1e-4,
+        1e-5,
+        5e-5,
+        1.5e-5,
+        9.99e-5,
+        1e-6,
+        -2.5e-7,
+        -1e-5,
+        1e-100,
+        1e100,
+        -1e100,
+        1e308,
+        -1e308,
+        1e-323,
+        5e-324,
+        0.000123,
+        1234.5678,
+        f64::MIN,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    let members: Vec<(String, XmlValue)> = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| (format!("d{index:02}"), XmlValue::Real(*value)))
+        .collect();
+    assert_eq!(
+        serialize_reply(&ReplyBody::Param(XmlValue::struct_of(members))),
+        fixture("reply-doubles.xml")
+    );
+}
+
+/// The deserializer's recorded `<double>` grammar: every text the oracle
+/// drove through the pinned deserializer, rebuilt from the recording's own
+/// character references and run through this decoder. The aligned cases
+/// answer the recorded value bit for bit; the comma-grouped thousands the
+/// pinned parse reads are the deviation Ferroan's arm records, and this
+/// decoder refuses them, so the counter at the end proves that branch ran.
+#[test]
+fn the_double_grammar_matches_the_recording() {
+    let recorded = recording("request-doubles.json");
+    let cases = recorded["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 30, "the recording's own case count");
+    let mut deviations = 0;
+    for case in cases {
+        let input = case["input"].as_str().expect("input");
+        let xml = case["xml"].as_str().expect("xml");
+        let body = format!(
+            "<methodCall><methodName>m</methodName><params><param><value><double>{xml}</double></value></param></params></methodCall>"
+        );
+        let parsed = parse_call(body.as_bytes());
+        match case.get("value").and_then(|value| value.as_str()) {
+            Some(want) => {
+                let comma = input.contains(',');
+                match parsed {
+                    Ok(call) => {
+                        assert!(
+                            !comma,
+                            "{input:?}: the pinned thousands are the recorded deviation, and this arm reads them"
+                        );
+                        let got = match &call.params[0] {
+                            XmlValue::Real(number) => *number,
+                            other => panic!("{input:?}: decoded to {}", other.clr_type()),
+                        };
+                        let expected = want.parse::<f64>().expect("the recording's own text");
+                        assert_eq!(
+                            got.to_bits(),
+                            expected.to_bits(),
+                            "{input:?}: the value the pin produced"
+                        );
+                    }
+                    Err(error) => {
+                        assert!(
+                            comma,
+                            "{input:?}: the pin read {want} and this arm refused it outside the recorded comma deviation: {error:?}"
+                        );
+                        deviations += 1;
+                    }
+                }
+            }
+            None => {
+                let exception = case["exception"].as_str().expect("the recorded exception");
+                assert!(
+                    parsed.is_err(),
+                    "{input:?}: the pin threw {exception} and this arm read it"
+                );
+            }
+        }
+    }
+    assert_eq!(deviations, 7, "the recorded comma-grouped thousands");
 }
 
 /// The deserializer's CLR mapping, member for member: `request-types.xml`
@@ -1230,6 +1360,10 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
         (
             "&amp;\t&lt;&gt;\r\n&#11;",
             "fault-set-login-level-escapes.xml",
+        ),
+        (
+            "&#0;&#8;&#12;&#31;\u{7F}",
+            "fault-set-login-level-escapes-controls.xml",
         ),
     ] {
         let body = call(
