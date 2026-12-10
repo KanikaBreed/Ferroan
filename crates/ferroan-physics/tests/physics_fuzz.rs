@@ -744,11 +744,13 @@ const SETTER_LOCAL: u32 = 7201;
 /// covers that a create descriptor does not carry.
 ///
 /// All three refused a prim input the pin's `NonFiniteGuard` refuses and left no
-/// readout: `sync_prims` skips the prim on `place_prim(prim).is_ok()` with no
-/// else branch and `recook_prims` does the same in its rebuild branch, so the
-/// only trace was the frame's aggregate "N of M prims are in the physics scene"
-/// warning, which carries no id and cannot be told apart from a
-/// `physics.scene-bodies` stop. Pin9 logs every one of those refusals through
+/// readout under an id: `sync_prims` skips the prim on `place_prim(prim).is_ok()`
+/// with no else branch and `recook_prims` does the same in its rebuild branch, so
+/// the only trace there was the frame's aggregate "N of M prims are in the physics
+/// scene" warning, which carries no id and cannot be told apart from a
+/// `physics.scene-bodies` stop; `recook_prim`'s own refusal is noted as
+/// `RecookRejected` and each setter's as a line naming the property and the
+/// value's bits, and neither note carries an id. Pin9 logs every one of those refusals through
 /// `NonFiniteGuard.Rejected`, naming the actor and the property (`JoltPrim.cs`
 /// 1051 Position, 1071 Orientation, 1146 Size, 1441 GravModifier), so the
 /// expectation is `physics.prim-finite` moving by one per refusal and the part
