@@ -12,6 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ferroan_region::script_http::HttpConfig;
 use ferroan_region::xmlrpc::{
     BODY_BYTE_CAP, Bound, CHANNEL_CAP, FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT,
     NOT_FOUND_WARNING, OUTBOUND_CAP, OutboundCall, OutboundResult, PENDING_CAP,
@@ -1880,6 +1881,10 @@ fn the_outbound_list_is_bounded() {
 
 #[test]
 fn a_refused_destination_answers_the_zero_uuid() {
+    // The four recorded refusals, and the ftp one whatever the scheme:
+    // `Uri.TryCreate` accepts every absolute URI and `CheckAllowed` judges
+    // `url.Host` for all of them, so `ftp://127.0.0.1/x` answers `UUID.Zero`
+    // like an http one (`send-refused-ftp-loopback`).
     for (case, dest) in [
         ("send-refused-private", "http://10.0.0.1/rpc"),
         ("send-refused-loopback", "http://127.0.0.1:9/rpc"),
@@ -1887,6 +1892,7 @@ fn a_refused_destination_answers_the_zero_uuid() {
             "send-refused-metadata",
             "http://169.254.169.254/latest/meta-data/",
         ),
+        ("send-refused-ftp-loopback", "ftp://127.0.0.1/x"),
     ] {
         let module = module_at(9100);
         let mut sent = 0usize;
@@ -2035,6 +2041,186 @@ fn the_outbound_lifecycle_matches_the_pin() {
     assert!(recorded.contains("finished=True"), "{recorded}");
     assert!(recorded.contains("sdata-nonempty=True"), "{recorded}");
     assert!(recorded.contains("idata=3"), "{recorded}");
+}
+
+/// The reply the pin's own handler writes for an answered request — an
+/// `ArrayList` of one struct, serialized as `<array><data><value><struct>` —
+/// fed back through `SendRemoteData`. `SendRequest` takes the struct from
+/// either reply shape (753-762), so the script sees `pong` and 7. Before the
+/// array shape was read, a peer answering the way the pin's handler answers
+/// left the send `Failed`: the script saw error text in `Sdata` and kept its
+/// own `Idata`. The bytes are the ones `reply-by-message-id.xml` records from
+/// the handler's own run, and the recorded line is the pin's `SendRequest`
+/// reading them.
+#[test]
+fn the_array_shaped_reply_is_read_as_the_pin_reads_it() {
+    let recorded_reply = file("reply-by-message-id.xml");
+    let members = parse_reply_members(&recorded_reply).expect("the recorded reply parses");
+    assert_eq!(
+        members,
+        vec![
+            ("IntValue".to_owned(), XmlValue::Number(7)),
+            ("StringValue".to_owned(), XmlValue::Text("pong".to_owned())),
+        ],
+        "the array shape reads the struct its one element carries"
+    );
+    let module = module_at(9100);
+    let id = module
+        .send_remote_data(
+            1,
+            uuid_str(ITEM),
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            &mut |_| match parse_reply_members(&recorded_reply) {
+                Ok(members) => OutboundResult::Members(members),
+                Err(error) => OutboundResult::Failed(error.to_string()),
+            },
+        )
+        .unwrap();
+    assert_ne!(id, Uuid::nil());
+    let done = module.next_completed_send().expect("the send finished");
+    assert_eq!(done.id, id);
+    assert!(done.finished);
+    assert_eq!(done.sdata, "pong");
+    assert_eq!(done.idata, 7);
+    let recorded = line_of("send-array-reply");
+    assert!(recorded.contains("sdata=pong"), "{recorded}");
+    assert!(recorded.contains("idata=7"), "{recorded}");
+    assert!(recorded.contains("finished=True"), "{recorded}");
+}
+
+/// The standard `<fault>` element a specification-following peer answers with.
+/// Measured, not reasoned: `send-fault-element` records the pin's own
+/// `SendRequest` answering `Sdata="boom"` and `Idata=-1` from it, because
+/// `XmlRpcResponseDeserializer` delivers the two members as the `Hashtable`
+/// value the 753-755 branch reads. The pin's own serializer never writes a
+/// `<fault>` element (TB257 records it writes an ordinary struct), so the
+/// shape arrives from a peer that follows the specification, and the bytes
+/// fed are on disk beside the line.
+#[test]
+fn the_fault_element_reply_is_read_as_the_pin_reads_it() {
+    let recorded_reply = file("reply-fault-element.xml");
+    let members = parse_reply_members(&recorded_reply).expect("the recorded reply parses");
+    assert_eq!(
+        members,
+        vec![
+            ("faultCode".to_owned(), XmlValue::Number(-1)),
+            ("faultString".to_owned(), XmlValue::Text("boom".to_owned())),
+        ],
+        "the fault element reads the struct its value carries"
+    );
+    let module = module_at(9100);
+    let id = module
+        .send_remote_data(
+            1,
+            uuid_str(ITEM),
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            &mut |_| match parse_reply_members(&recorded_reply) {
+                Ok(members) => OutboundResult::Members(members),
+                Err(error) => OutboundResult::Failed(error.to_string()),
+            },
+        )
+        .unwrap();
+    assert_ne!(id, Uuid::nil());
+    let done = module.next_completed_send().expect("the send finished");
+    assert_eq!(done.id, id);
+    assert!(done.finished);
+    assert_eq!(done.sdata, "boom");
+    assert_eq!(done.idata, -1);
+    let recorded = line_of("send-fault-element");
+    assert!(recorded.contains("sdata-is-boom=True"), "{recorded}");
+    assert!(recorded.contains("idata=-1"), "{recorded}");
+    assert!(recorded.contains("finished=True"), "{recorded}");
+}
+
+/// The port the gate judges an ftp destination at. `send-ftp-exception-port`
+/// records the pin letting `ftp://127.0.0.1/x` through on the endpoint
+/// exception `127.0.0.1:21`, which matches only if `Uri.Port` answers ftp's
+/// registered default, 21; the send then fails on a scheme the `HttpClient`
+/// does not speak, and the gate is what the case measures. Ferroan reads the
+/// same default port, so the same exception lets the same destination through
+/// here — and an exception at any other port leaves the refusal standing,
+/// which is the negative control on the port itself.
+#[test]
+fn the_ftp_gate_judges_the_default_port() {
+    let mut outbound = HttpConfig::pin_defaults(0);
+    outbound.except = "127.0.0.1:21".to_owned();
+    let module = XmlRpcModule::new(
+        XmlRpcConfig {
+            port: 9100,
+            outbound,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let mut sent = 0usize;
+    let id = module
+        .send_remote_data(
+            1,
+            uuid_str(ITEM),
+            CHANNEL,
+            "ftp://127.0.0.1/x",
+            3,
+            "ping",
+            &Default::default(),
+            &mut |_| {
+                sent += 1;
+                OutboundResult::Failed("the transport does not speak ftp".to_owned())
+            },
+        )
+        .unwrap();
+    assert_ne!(
+        id,
+        Uuid::nil(),
+        "the exception at ftp's default port must let the destination through"
+    );
+    assert_eq!(sent, 1);
+    let done = module.next_completed_send().expect("the send finished");
+    assert_eq!(done.id, id);
+    assert!(done.finished);
+    let recorded = line_of("send-ftp-exception-port");
+    assert!(recorded.contains("id-zero=False"), "{recorded}");
+    assert!(recorded.contains("drained=True"), "{recorded}");
+
+    // The negative control: the same destination against an exception at
+    // port 22 is still refused, so the match is on the port and not on the
+    // host alone.
+    let mut outbound = HttpConfig::pin_defaults(0);
+    outbound.except = "127.0.0.1:22".to_owned();
+    let module = XmlRpcModule::new(
+        XmlRpcConfig {
+            port: 9100,
+            outbound,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let mut sent = 0usize;
+    let id = module
+        .send_remote_data(
+            1,
+            uuid_str(ITEM),
+            CHANNEL,
+            "ftp://127.0.0.1/x",
+            3,
+            "ping",
+            &Default::default(),
+            &mut |_| {
+                sent += 1;
+                OutboundResult::Failed("must not be sent".to_owned())
+            },
+        )
+        .unwrap();
+    assert_eq!(id, Uuid::nil(), "port 22 is not ftp's default");
+    assert_eq!(sent, 0);
+    assert_eq!(module.next_completed_send(), None);
 }
 
 /// A reply carrying both a value member and a fault member. `SendRequest`'s four
@@ -2328,12 +2514,16 @@ const COVERED: &[&str] = &[
     "reply-garbage-keys",
     "reply-not-found",
     "send-allowed",
+    "send-array-reply",
     "send-channel-as-method",
     "send-connection-refused",
     "send-duplicate-fault-string",
     "send-empty-channel",
     "send-escaped",
+    "send-fault-element",
     "send-fault-reply",
+    "send-ftp-exception-port",
+    "send-refused-ftp-loopback",
     "send-refused-loopback",
     "send-refused-metadata",
     "send-refused-private",

@@ -486,11 +486,18 @@ static class Program
         // request goes direct to the listener.
         WebUtil.SetupHTTPClients(false, false, null, 4);
 
+        // The three http refusals and the ftp one. `SendRemoteData` (385-389)
+        // filters every destination `Uri.TryCreate(dest, UriKind.Absolute)`
+        // accepts, whatever the scheme, and `CheckAllowed`
+        // (OutboundUrlFilter.cs 432-463) resolves `url.Host` against the
+        // blacklist whose default includes `127.0.0.0/8` (136), so
+        // `ftp://127.0.0.1/x` answers `UUID.Zero` like an http one.
         foreach (var (name, dest) in new[]
                  {
                      ("private", "http://10.0.0.1/rpc"),
                      ("loopback", "http://127.0.0.1:9/rpc"),
                      ("metadata", "http://169.254.169.254/latest/meta-data/"),
+                     ("ftp-loopback", "ftp://127.0.0.1/x"),
                  })
         {
             var module = Module("9100");
@@ -500,6 +507,24 @@ static class Program
             Line("send-refused-" + name,
                 $"id-zero={id == UUID.Zero} sent={listener.Requests.Count} "
                 + $"drained={module.GetNextCompletedSRDRequest() != null}");
+        }
+
+        // The port `CheckAllowed` judges an ftp destination at. `Uri.TryCreate`
+        // accepts the scheme and `CheckAllowed` resolves `url.Host` and judges
+        // `url.Port` (OutboundUrlFilter.cs 432-463), so the endpoint exception
+        // `127.0.0.1:21` below matches an authority that carries no port only
+        // if `Uri.Port` answers ftp's registered default, 21. The gate then
+        // lets the destination through; `XmlRpcRequest.Send` fails on a scheme
+        // the `HttpClient` does not speak and the catch at 783-788 leaves the
+        // message in `Sdata`. A default port of anything but 21 would not match
+        // the exception and would answer `UUID.Zero` like the refusals above.
+        {
+            var module = Module("9100", "127.0.0.1:21");
+            var id = module.SendRemoteData(1, item, channel.ToString(), "ftp://127.0.0.1/x", 3, "ping");
+            var done = Drain(module);
+            Line("send-ftp-exception-port",
+                $"id-zero={id == UUID.Zero} drained={done != null} finished={done?.Finished} "
+                + $"sdata-nonempty={!string.IsNullOrEmpty(done?.Sdata)}");
         }
 
         // An allowed destination: the listener records what went out.
@@ -579,6 +604,62 @@ static class Program
             module.SendRemoteData(1, item, channel.ToString(), $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
             var done = Drain(module);
             Line("send-fault-reply", $"sdata={done?.Sdata} idata={done?.Idata} finished={done?.Finished}");
+        }
+
+        // The reply the pin's own `llRemoteData` handler writes for an answered
+        // request is the array shape: `response.Value = parameters`, an
+        // `ArrayList` of one struct (492-499), serialized as
+        // `<array><data><value><struct>`. `SendRequest` takes the struct from
+        // either reply shape (753-762), so this feeds the handler's own bytes —
+        // the same run of `Handler` the `reply-by-message-id` case records, and
+        // the same bytes that fixture holds — back through `SendRemoteData`, and
+        // measures what the script then sees in `Sdata` and `Idata`.
+        byte[] arrayReply;
+        {
+            var inbound = Module("9100");
+            inbound.OpenXMLRPCChannel(11, item, channel);
+            var answered = Handler(inbound, Request(channel, "5", "ping"),
+                (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(),
+                    info.GetMessageID().ToString(), "pong", 7));
+            arrayReply = answered.Bytes;
+        }
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml", arrayReply);
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, channel.ToString(),
+                $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var done = Drain(module);
+            Line("send-array-reply", $"sdata={done?.Sdata} idata={done?.Idata} finished={done?.Finished}");
+        }
+
+        // A standard XML-RPC `<fault>` reply: the shape a peer that follows the
+        // specification answers with, and the one the pin's own serializer never
+        // writes, because `SetFault` puts a `Hashtable` in `Value` and the
+        // serializer writes that as an ordinary struct (TB257). What
+        // `XmlRpcResponseDeserializer` — which ships in the pin's
+        // `Library/xmlrpc.dll` and is not in its source — delivers for a
+        // `<fault>` element is therefore measured here: a `Hashtable` of the two
+        // members would take the `respParms = (Hashtable) resp.Value` branch at
+        // 753-755 and answer `Sdata` and `Idata` from `faultString` and
+        // `faultCode`, while a throw would leave the catch at 783-788 to put its
+        // message in `Sdata` and leave `Idata` at the caller's 3. Only which
+        // member arrived is recorded, never the message text.
+        const string FaultElement =
+            "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>"
+            + "<member><name>faultCode</name><value><int>-1</int></value></member>"
+            + "<member><name>faultString</name><value><string>boom</string></value></member>"
+            + "</struct></value></fault></methodResponse>";
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(FaultElement));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, channel.ToString(), $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var done = Drain(module);
+            Line("send-fault-element",
+                $"sdata-is-boom={done?.Sdata == "boom"} idata={done?.Idata} finished={done?.Finished}");
+            Files["reply-fault-element.xml"] = Encoding.UTF8.GetBytes(FaultElement);
         }
 
         // A reply carrying both a value member and a fault member, with the fault

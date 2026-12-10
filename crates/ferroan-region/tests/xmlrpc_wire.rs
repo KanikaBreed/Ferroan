@@ -272,11 +272,15 @@ fn a_post_at_the_module_port_becomes_the_queued_request() {
 
 /// The row's outbound evidence over a socket: the body the module assembled
 /// reaches a test listener, and the reply it reads back becomes `Sdata` and
-/// `Idata`. The same destination is refused before the filter's exception list
-/// allows it, which is the P4.32 port doing the work.
+/// `Idata`. The listener answers the way a C# region's `llRemoteData` endpoint
+/// answers — the array shape, the bytes the pin's handler recorded — and
+/// `SendRequest` takes the struct from either reply shape (753-762). The same
+/// destination is refused before the filter's exception list allows it, which
+/// is the P4.32 port doing the work.
 #[test]
 fn the_outbound_send_carries_the_body_to_the_test_listener() {
-    // The endpoint that records what went out and answers `pong` / 7.
+    // The endpoint that records what went out and answers `pong` / 7 with the
+    // handler's own recorded array-shape bytes.
     let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint_port = endpoint.local_addr().unwrap().port();
     let (tx, rx) = mpsc::channel();
@@ -291,10 +295,11 @@ fn the_outbound_send_carries_the_body_to_the_test_listener() {
             .and_then(|(_, rest)| rest.split_once("</methodName>"))
             .map_or_else(String::new, |(name, _)| name.to_owned());
         let _ = tx.send((target, method, body));
-        let answer = "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>\
-                      <member><name>StringValue</name><value><string>pong</string></value></member>\
-                      <member><name>IntValue</name><value><i4>7</i4></value></member>\
-                      </struct></value></param></params></methodResponse>";
+        // The reply the pin's own handler writes for an answered request: an
+        // `ArrayList` of one struct, serialized as `<array><data><value>
+        // <struct>`. The recorded bytes are the fixture, so what comes back
+        // over the socket is the shape a C# peer answers with.
+        let answer = fixture_text("reply-by-message-id.xml");
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\
              Connection: close\r\n\r\n",

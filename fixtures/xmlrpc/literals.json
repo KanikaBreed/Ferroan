@@ -112,6 +112,10 @@
     "line": "send-allowed | id-not-zero=True id-matches=True finished=True sdata=pong idata=7 http=POST xml-rpc=llRemoteData"
   },
   {
+    "id": "send-array-reply",
+    "line": "send-array-reply | sdata=pong idata=7 finished=True"
+  },
+  {
     "id": "send-channel-as-method",
     "line": "send-channel-as-method | xml-rpc=myRemoteMethod"
   },
@@ -132,8 +136,20 @@
     "line": "send-escaped | xml-rpc=llRemoteData"
   },
   {
+    "id": "send-fault-element",
+    "line": "send-fault-element | sdata-is-boom=True idata=-1 finished=True"
+  },
+  {
     "id": "send-fault-reply",
     "line": "send-fault-reply | sdata=boom idata=-1 finished=True"
+  },
+  {
+    "id": "send-ftp-exception-port",
+    "line": "send-ftp-exception-port | id-zero=False drained=True finished=True sdata-nonempty=True"
+  },
+  {
+    "id": "send-refused-ftp-loopback",
+    "line": "send-refused-ftp-loopback | id-zero=True sent=0 drained=False"
   },
   {
     "id": "send-refused-loopback",
