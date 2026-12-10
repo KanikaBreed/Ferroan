@@ -1,0 +1,80 @@
+{
+  "events": [
+    {
+      "step": "refused-copy",
+      "circuit": "owner",
+      "event": "full at [128, 130, 22.25]"
+    },
+    {
+      "step": "refused-copy",
+      "circuit": "requester",
+      "event": "AlertMessage \"No permission to take copy object Object\""
+    },
+    {
+      "step": "refused-copy",
+      "circuit": "requester",
+      "event": "full at [128, 130, 22.25]"
+    },
+    {
+      "step": "owner-copy",
+      "circuit": "owner",
+      "event": "full at [128, 130, 22.25]"
+    },
+    {
+      "step": "owner-copy",
+      "circuit": "requester",
+      "event": "full at [128, 130, 22.25]"
+    },
+    {
+      "step": "owner-move",
+      "circuit": "owner",
+      "event": "terse at [140, 130, 22.25]"
+    },
+    {
+      "step": "owner-move",
+      "circuit": "requester",
+      "event": "terse at [140, 130, 22.25]"
+    }
+  ],
+  "inventory": [
+    {
+      "step": "before",
+      "circuit": "requester",
+      "items": []
+    },
+    {
+      "step": "before",
+      "circuit": "owner",
+      "items": []
+    },
+    {
+      "step": "refused-copy",
+      "circuit": "requester",
+      "items": []
+    },
+    {
+      "step": "refused-copy",
+      "circuit": "owner",
+      "items": []
+    },
+    {
+      "step": "owner-copy",
+      "circuit": "requester",
+      "items": []
+    },
+    {
+      "step": "owner-copy",
+      "circuit": "owner",
+      "items": [
+        "Object"
+      ]
+    }
+  ],
+  "alert": {
+    "reliable": true,
+    "zerocoded": false,
+    "text": "No permission to take copy object Object",
+    "info": 0,
+    "body": "294e6f207065726d697373696f6e20746f2074616b6520636f7079206f626a656374204f626a6563740000"
+  }
+}

@@ -20,6 +20,7 @@ hover-ground-east
 toggle
 resize
 pose
+keyframed
 camera-cast
 camera-shapes
 camera-fall
@@ -29,3 +30,14 @@ camera-tip
 camera-unlink
 hull-cells
 scene-contacts
+linkset
+linkset-cyl
+prim-cells
+linkset-cells
+cut-ray
+convex
+materials
+resize-cells
+landing-ray
+rez-ray
+hull-fallback

@@ -729,9 +729,26 @@ mod tests {
     }
 
     /// The recording `fixtures/script-oracle/listmatch.txt`, written by
-    /// `tools/script-oracle` on the real Phlox engine at the pin.
+    /// `tools/script-oracle` on the real Phlox engine at the pin and checked
+    /// against the digest the tool writes beside it (`listmatch.sha256`,
+    /// Q432), as every recording set's replay test checks its own.
     fn recording() -> &'static str {
-        include_str!("../../../../fixtures/script-oracle/listmatch.txt")
+        let text = include_str!("../../../../fixtures/script-oracle/listmatch.txt");
+        let digest = include_str!("../../../../fixtures/script-oracle/listmatch.sha256");
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "listmatch.txt does not match listmatch.sha256"
+        );
+        text
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     /// The value cases, in the order the tool ran them.

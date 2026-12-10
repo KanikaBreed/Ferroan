@@ -51,7 +51,7 @@
 // LLClientView.SendLayerData and OpenMetaverse.BitPack at
 // KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Read-only region terrain, the prim load, region settings, object XML and
 //! the frame thread. The frame ticks at the shipped `FrameTime`,
@@ -76,6 +76,9 @@
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
 //! Region environment settings load, store and remove are [`environment`].
 //! Startup applies a stored document and does not write one.
+//! Region settings load is [`open_region_settings`] and the writer is
+//! [`store_region_settings`]. Startup does not call that writer; the OAR load
+//! rows do, where `RegionSettings.Save()` calls it.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -86,6 +89,8 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+pub mod create_update;
+pub mod crossing;
 mod culling;
 pub mod entity_queue;
 mod environment;
@@ -121,7 +126,9 @@ mod sim_stats;
 mod store;
 mod stored_scene;
 mod viewer_cache;
+mod viewer_environment;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub mod take;
 pub mod terse;
 #[cfg(test)]
 mod test_store;
@@ -134,14 +141,17 @@ pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS,
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
+pub use create_update::{CreateUpdateItem, create_update_packet};
+pub use crossing::{CROSS_JOBS, CrossInbox, CrossJob};
 pub use entity_queue::{
     ANIMATIONS, CANCEL_KILL, ClassifiedUpdate, EntityUpdateQueue, FULL_UPDATE,
     FULL_UPDATE_WITH_ANIM, FieldPacket, KILL, MATERIAL_OVR, MAX_ENTITY_UPDATES, POSITION,
     QueuedUpdate, ROTATION, SCALE, SEND_IN_TRANSIT, TERSE_UPDATE, UPDATE_PROBE, VELOCITY, classify,
 };
 pub use environment::{
-    AppliedRegionEnvironment, EnvironmentError, apply_region_environment, load_region_environment,
-    open_region_environment, remove_region_environment, store_region_environment,
+    AppliedRegionEnvironment, EnvironmentError, StoreOnRegionOutcome, apply_region_environment,
+    load_region_environment, open_region_environment, remove_region_environment, store_on_region,
+    store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
@@ -149,8 +159,10 @@ pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_
 pub use ferroan_physics::CameraReply;
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
-// the engine stays linked through the scene alone (P4.17, D123).
-pub use ferroan_scripting::{HostSay, RegionNote, RegionSink};
+// the engine stays linked through the scene alone (P4.17, D123). The frame's
+// rez path carries the routing types too: the script-start refusal names the
+// owning object and reads the region's engine layout (D125, Q294).
+pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
@@ -161,9 +173,10 @@ pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarReport, OarSource,
-    OarTerrain, SimulatorRegion, load_oar, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
-    parse_load_oar,
+    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarEstateWrite,
+    OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource,
+    OarTerrain, SimulatorRegion, load_oar, load_oar_settings, load_oar_terrain,
+    load_oar_terrain_baked, load_oar_with, parse_load_oar,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -187,14 +200,21 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
-pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
+pub use settings::{
+    RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
 };
+pub use take::{
+    ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
+    FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
+};
+pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
-    to_original_xml, to_xml2,
+    to_original_xml, to_xml2, to_xml2_in_region,
 };

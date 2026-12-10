@@ -42,7 +42,7 @@
 // Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Child view settings follow Source/OpenSim.Region.Framework/Scenes/Scene.cs
 // and ScenePresence.cs at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
@@ -55,13 +55,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use ferroan_client::{
     CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CapGrantSet, CircuitThrottle, CircuitTiming,
     HandshakeConfig, SCENE_MAX_BPS,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_diag::{self, Kind, TIMER_MILLISECONDS, TIMER_SECONDS};
+use ferroan_http::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +142,11 @@ pub struct RegionConfig {
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     pub staff_permissions: StaffPermissions,
+    /// The region's `Permissions.PropagatePermissions()` for a copy to
+    /// inventory: the `propagate_permissions` key (code default true) under
+    /// enforcement, false under bypass, and true without the permissions
+    /// module (`Scene.Permissions.cs` 236–248 has no handler then).
+    pub propagate_permissions: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -150,6 +155,14 @@ pub struct RegionConfig {
     pub region_owner_is_god: bool,
     /// `region_manager_is_god`. Forced off when `force_grid_gods_only` is set.
     pub region_manager_is_god: bool,
+    /// `automatic_gods`: the GodController fills the initial `viewergodlevel`
+    /// with the rights level, so a god account is `IsViewerUIGod` from
+    /// creation. Code default is false.
+    pub automatic_gods: bool,
+    /// `implicit_gods`: god actions without god mode. The constructor's
+    /// `implicit_gods` branch suppresses `automatic_gods`' viewer level, so
+    /// this reads false for the viewer-god flag. Code default is false.
+    pub implicit_gods: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
     /// This grid's gatekeeper, which tells a GridUser visitor's name from a
@@ -212,6 +225,20 @@ pub struct RegionConfig {
     /// `[Startup] physical_prim`, default true: whether a flag edit can make
     /// an actor physical (`Scene.PhysicalPrims`).
     pub physical_prims: bool,
+    /// The engine layout the pin's `ResolveScriptEngine` reads at each
+    /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
+    /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
+    /// (false when absent, as each engine reads it). A value other than true
+    /// or false stops startup, as Nini's `GetBoolean` throws at the pin. The
+    /// region start routes each loaded item with it, and a compile refusal on
+    /// a YEngine route is the `script.yengine-only` refusal (D125).
+    pub script_engines: ferroan_scene::EngineLayout,
+    /// `[Startup] UseTrashOnDelete`, default true: a Delete copies the group
+    /// to the owner's Trash folder (or Lost and Found for another owner's
+    /// object) instead of removing it without a copy (`Scene.m_useTrashOnDelete`,
+    /// `Scene.Inventory.cs` 2962). The region passes this to the frame
+    /// (`TerrainFrame::set_use_trash_on_delete`) before logins.
+    pub use_trash_on_delete: bool,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -239,11 +266,14 @@ pub struct RegionConfig {
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
-    /// Applied when true and the viewer object cache is off.
+    /// Applied when true; the viewer object cache no longer turns it off
+    /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
+    /// (`LLClientView.cs` 5962–5967).
     pub objects_culling_by_distance: bool,
     /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent is true,
-    /// as `LLUDPServer` starts. While this is on, distance culling stays off
-    /// and startup warns when culling was requested. Re-entry probes are later.
+    /// as `LLUDPServer` starts. `HandlerRegionHandshakeReply` stores the
+    /// agent's flags here (`LLClientView.cs` 9311–9323), and the empty-cache
+    /// bit decides whether a re-entry probes the group or sends it in full.
     pub support_viewer_objects_cache: bool,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
@@ -437,17 +467,33 @@ impl RegionConfig {
         // RegionSettings is not an INI section. The handshake owner stays the
         // INI estate owner. Admission may replace it from the estate tables.
         let staff_permissions = StaffPermissions::read(server)?;
+        let propagate_permissions = match staff_permissions {
+            // No module: `ScenePermissions.PropagatePermissions` finds no
+            // handler and answers true.
+            StaffPermissions::NoModule => true,
+            // `PermissionsModule.PropagatePermissions` answers false while
+            // server-side object permissions are off.
+            StaffPermissions::Bypass => false,
+            StaffPermissions::Enforce => permission_flag(server, "propagate_permissions", true)?,
+        };
+        // The GodController reads the god keys itself at every presence,
+        // with or without a permissions module (`GodController.cs` 74–112),
+        // so Ferroan reads them unconditionally; the module decides only the
+        // admission handlers. Under `NoModule` the rights fold's manager
+        // check answers true for every agent, because
+        // `Scene.Permissions.IsEstateManager` finds no handler and returns
+        // true (`Scene.Permissions.cs` 926–938); `StaffGate` models that.
         let (allow_grid_gods, region_owner_is_god, region_manager_is_god) =
-            if staff_permissions == StaffPermissions::NoModule {
-                (false, false, false)
-            } else {
-                crate::staff::fold_god_flags(
-                    permission_flag(server, "allow_grid_gods", false)?,
-                    permission_flag(server, "region_owner_is_god", false)?,
-                    permission_flag(server, "region_manager_is_god", false)?,
-                    permission_flag(server, "force_grid_gods_only", false)?,
-                )
-            };
+            crate::staff::fold_god_flags(
+                permission_flag(server, "allow_grid_gods", false)?,
+                permission_flag(server, "region_owner_is_god", false)?,
+                permission_flag(server, "region_manager_is_god", false)?,
+                permission_flag(server, "force_grid_gods_only", false)?,
+            );
+        let (automatic_gods, implicit_gods) = (
+            permission_flag(server, "automatic_gods", false)?,
+            permission_flag(server, "implicit_gods", false)?,
+        );
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
         let grid_home = crate::names::GridHome::from_config(server, &server_uri);
@@ -473,9 +519,12 @@ impl RegionConfig {
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
             staff_permissions,
+            propagate_permissions,
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
+            automatic_gods,
+            implicit_gods,
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
@@ -514,6 +563,8 @@ impl RegionConfig {
             physics_scale_limits: scales.physics,
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
+            script_engines: script_engines(server)?,
+            use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1340,6 +1391,25 @@ fn persist_ticks(
         })
 }
 
+/// The region's engine layout for the script start's routing (see
+/// [`RegionConfig::script_engines`]). Each engine reads `Enabled` only from
+/// its own section, and an absent section or key leaves it unloaded
+/// (`XMREngine.cs` 196-204, `PhloxEngine.cs` 251-258).
+pub(crate) fn script_engines(
+    server: &Config,
+) -> Result<ferroan_scene::EngineLayout, RegionConfigError> {
+    let default_engine = server
+        .get("Startup", "DefaultScriptEngine")
+        .unwrap_or("YEngine");
+    let yengine = boolean(server, "YEngine", "Enabled")?;
+    let phlox = boolean(server, "InWorldz.Phlox", "Enabled")?;
+    Ok(ferroan_scene::EngineLayout::from_region(
+        default_engine,
+        yengine,
+        phlox,
+    ))
+}
+
 fn boolean_or(
     config: &Config,
     section: &str,
@@ -1684,6 +1754,37 @@ mod tests {
         );
     }
 
+    /// The engine layout follows the pin's keys and defaults: `YEngine` is
+    /// the default engine when `DefaultScriptEngine` is absent, and an engine
+    /// is loaded only when its own section says `Enabled = true`.
+    #[test]
+    fn script_engines_follow_the_pin_keys_and_defaults() {
+        let mut server = server();
+        let regions = regions();
+        let read = |server: &Config| {
+            RegionConfig::from_configs(server, &regions)
+                .unwrap()
+                .script_engines
+        };
+        let absent = read(&server);
+        assert_eq!(absent.default_engine, "YEngine");
+        assert!(!absent.yengine_loaded);
+        assert!(!absent.phlox_loaded);
+        assert!(absent.module_order.is_empty());
+
+        server.set("Startup", "DefaultScriptEngine", "InWorldz.Phlox");
+        server.set("YEngine", "Enabled", "true");
+        server.set("InWorldz.Phlox", "Enabled", "True");
+        let shipped = read(&server);
+        assert_eq!(shipped.default_engine, "InWorldz.Phlox");
+        assert!(shipped.yengine_loaded);
+        assert!(shipped.phlox_loaded);
+        assert!(!shipped.yengine_state && !shipped.phlox_state);
+
+        server.set("YEngine", "Enabled", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
+    }
+
     #[test]
     fn physical_prims_follow_startup_and_default_to_enabled() {
         let mut server = server();
@@ -1700,6 +1801,25 @@ mod tests {
                 .physical_prims
         );
         server.set("Startup", "physical_prim", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
+    }
+
+    #[test]
+    fn use_trash_on_delete_follows_startup_and_defaults_to_enabled() {
+        let mut server = server();
+        let regions = regions();
+        assert!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .use_trash_on_delete
+        );
+        server.set("Startup", "UseTrashOnDelete", "false");
+        assert!(
+            !RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .use_trash_on_delete
+        );
+        server.set("Startup", "UseTrashOnDelete", "nope");
         assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
@@ -2070,8 +2190,58 @@ mod tests {
         assert_eq!(mode(&server), StaffPermissions::Enforce);
         server.set("Permissions", "permissionmodules", "PrimLimitsModule");
         server.set("Permissions", "serverside_object_permissions", "unused");
-        server.set("Permissions", "allow_grid_gods", "unused");
         assert_eq!(mode(&server), StaffPermissions::NoModule);
+        // The GodController reads the god keys with or without the module
+        // (`GodController.cs` 74–112), so a value that is neither true nor
+        // false stops startup under NoModule too, as it does under the
+        // module. `serverside_object_permissions` stays unread: the module
+        // list decides the mode before it is read.
+        server.set("Permissions", "allow_grid_gods", "unused");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// Whether a copy widens the item's permissions to its next owner is the
+    /// region's `PropagatePermissions()` answer. With no permissions module no
+    /// handler answers and the region propagates (`Scene.Permissions.cs`
+    /// 236–248); `PermissionsModule` answers false while server-side object
+    /// permissions are off (159, 684–690) and otherwise reads the
+    /// `propagate_permissions` key, whose code default is true (159).
+    #[test]
+    fn the_propagate_answer_follows_the_module_and_the_key() {
+        let propagate = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .propagate_permissions
+        };
+        // A value that is neither true nor false is an error, not a default.
+        let mut broken = server();
+        broken.set("Permissions", "propagate_permissions", "perhaps");
+        assert!(RegionConfig::from_configs(&broken, &regions()).is_err());
+        let mut server = server();
+        // No key anywhere: the code default is true.
+        assert!(propagate(&server));
+        // `[Permissions]` overwrites `[Startup]`, and an empty value is not a
+        // value: it falls through as `GetConfigVarFromSections` does.
+        server.set("Permissions", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "propagate_permissions", "");
+        server.set("Startup", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Startup", "propagate_permissions", "true");
+        assert!(propagate(&server));
+        // Server-side object permissions off: the module answers false whatever
+        // the key says.
+        server.set("Permissions", "propagate_permissions", "true");
+        server.set("Startup", "serverside_object_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "serverside_object_permissions", "true");
+        assert!(propagate(&server));
+        // No permissions module: no handler answers, and the region propagates
+        // whatever the key says.
+        server.set("Permissions", "propagate_permissions", "false");
+        server.set("Permissions", "serverside_object_permissions", "unused");
+        server.set("Startup", "permissionmodules", "PrimLimitsModule");
+        assert!(propagate(&server));
     }
 
     #[test]
@@ -2172,6 +2342,50 @@ mod tests {
         assert!(!config.region_manager_is_god);
 
         server.set("Permissions", "allow_grid_gods", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// `automatic_gods` and `implicit_gods` read like the other god keys. The
+    /// GodController reads them itself, with or without the permissions
+    /// module (`GodController.cs` 74–112), so a region without the module
+    /// reads them the same way and the folded flags follow
+    /// `force_grid_gods_only` exactly as with the module.
+    #[test]
+    fn automatic_and_implicit_gods_follow_the_god_keys() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(!config.automatic_gods);
+        assert!(!config.implicit_gods);
+
+        // No module: the keys still read, and the fold still applies.
+        let mut no_module = server();
+        no_module.set("Startup", "permissionmodules", "PrimLimitsModule");
+        no_module.set("Startup", "automatic_gods", "true");
+        no_module.set("Startup", "region_manager_is_god", "true");
+        no_module.set("Permissions", "force_grid_gods_only", "true");
+        no_module.set("Permissions", "region_owner_is_god", "true");
+        let config = RegionConfig::from_configs(&no_module, &regions()).unwrap();
+        assert_eq!(config.staff_permissions, StaffPermissions::NoModule);
+        assert!(config.automatic_gods);
+        assert!(!config.implicit_gods);
+        // `force_grid_gods_only` forces the grid flag on and both estate
+        // flags off, as with the module (`GodController.cs` 84–98).
+        assert!(config.allow_grid_gods);
+        assert!(!config.region_owner_is_god);
+        assert!(!config.region_manager_is_god);
+
+        let mut server = server();
+        server.set("Startup", "automatic_gods", "true");
+        server.set("Permissions", "implicit_gods", "true");
+        let config = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert!(config.automatic_gods);
+        assert!(config.implicit_gods);
+
+        server.set("Permissions", "automatic_gods", "false");
+        let config = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert!(!config.automatic_gods);
+        assert!(config.implicit_gods);
+
+        server.set("Permissions", "automatic_gods", "maybe");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 

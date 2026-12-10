@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use thiserror::Error;
 
@@ -27,6 +27,11 @@ pub enum TerrainError {
     SayInFlight,
     #[error("RAW32 terrain could not be decoded")]
     Raw32,
+    /// The region ini's OSSL gate could not be read: `AllowOSFunctions` or
+    /// `PermissionErrorToOwner` is neither `true` nor `false`. The pin's
+    /// `PhloxEngine.Initialise` throws there, and the region does not start.
+    #[error("OSSL configuration: {0}")]
+    Ossl(#[from] ferroan_scripting::OsslConfigError),
 }
 
 #[derive(Debug, Error)]

@@ -34,7 +34,7 @@
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // CameraConstraint follows LLClientView.cs 6965–6974 at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One viewer's entity updates, as the circuit sees them. The region fills
 //! the feed. When Task asks for more, the circuit takes full prim updates and
@@ -106,6 +106,11 @@ pub enum AvatarPacket {
     /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
     /// not zero-coded (`LLClientView.cs` 6126–6170).
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
+    /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, the
+    /// packet class reliable and zero-coded. C# writes it on the `Asset`
+    /// throttle category; Ferroan's circuit carries it with the other avatar
+    /// packets on the task outbox (docs/found/Q213.md).
+    CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Obtains the pinned SLua sources and builds them under `OUT_DIR` (D151).
 //!
@@ -15,6 +15,17 @@
 //! `Luau.Bytecode`, `Luau.Compiler`, `Luau.VM`, `Luau.LSLBuiltins` and
 //! `Luau.Executor`, the `libtailslide` sources (including the checked-in
 //! scanner and parser), `builtins.txt` and `LSLBuiltins/src/builtins_embedded.h.in`.
+//!
+//! Ferroan patches that pinned tree (D167, Q418). The engine is built from a
+//! copy, `slua-patched`, never from the pristine `slua-src` the sources
+//! fingerprint checks. The copy takes `slua-patch/ossl-routing.patch`, a
+//! unified diff applied strictly (every context and removed line must match
+//! at the hunk's own line, with no fuzz), and `slua-patch/ossl-builtins.txt`,
+//! the generated `os*` and `iw*` declarations, appended to `builtins.txt`.
+//! The patch fingerprint is SHA-256 over those two files in the same
+//! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
+//! fingerprint not matching stops the build. The build also writes
+//! `ferroan_ossl_forms.inc` from the declarations for the shim.
 
 use std::env;
 use std::fs;
@@ -31,6 +42,16 @@ const PIN: &str = "a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1";
 /// SHA-256 of the compiled sources at `PIN`. Moving the pin changes this.
 const SOURCES_FINGERPRINT: &str =
     "bc0f0eb932ea37ae6c5f37ef6b488fbcf6c5a1264386d6bdbc4533f2dd727f22";
+
+/// The patch files, under `slua-patch/` in this crate, in fingerprint order.
+const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ossl-routing.patch"];
+
+/// SHA-256 of [`PATCH_FILES`]. Changing either file changes this.
+const PATCH_FINGERPRINT: &str = "5b77164b0bce20e210450e51d99703b1532b6186bc8e4f797f186f3ec751fd01";
+
+/// The most parameters one OSSL or `iw*` form may declare. Keep equal to
+/// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
+const OSSL_MAX_PARAMS: usize = 12;
 
 const TARGETS: &[&str] = &[
     "Luau.Common",
@@ -58,6 +79,9 @@ fn main() -> Result<(), Fail> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/executor.cpp");
     println!("cargo:rerun-if-changed=src/ferroan_executor.h");
+    for name in PATCH_FILES {
+        println!("cargo:rerun-if-changed=slua-patch/{name}");
+    }
 
     let out = env_path("OUT_DIR")?;
     let manifest = env_path("CARGO_MANIFEST_DIR")?;
@@ -74,8 +98,21 @@ fn main() -> Result<(), Fail> {
         )));
     }
 
+    let patch_fingerprint = patch_fingerprint(&manifest)?;
+    if patch_fingerprint != PATCH_FINGERPRINT {
+        eprintln!("slua patch fingerprint mismatch");
+        eprintln!("expected: {PATCH_FINGERPRINT}");
+        eprintln!("actual: {patch_fingerprint}");
+        return Err(Fail(format!(
+            "slua patch fingerprint mismatch\nexpected: {PATCH_FINGERPRINT}\nactual: {patch_fingerprint}"
+        )));
+    }
+    let patched = out.join("slua-patched");
+    prepare_patched(&src, &patched, &manifest, &fingerprint)?;
+    write_ossl_forms(&manifest, &out)?;
+
     let stamp_path = out.join("slua-stamp");
-    let mut stamp = format!("{PIN}\n{fingerprint}\n{source_tag}\n");
+    let mut stamp = format!("{PIN}\n{fingerprint}\n{source_tag}\npatch {patch_fingerprint}\n");
     let os = env::var("CARGO_CFG_TARGET_OS")
         .map_err(|_| Fail("CARGO_CFG_TARGET_OS is unset".to_owned()))?;
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -87,12 +124,12 @@ fn main() -> Result<(), Fail> {
         && lib_present(&build, layout.vm)
         && lib_present(&build, layout.executor);
     if !libs_ready {
-        compile_engine(&src, &build, &layout)?;
+        compile_engine(&patched, &build, &layout)?;
         fs::write(&stamp_path, &stamp)
             .map_err(|error| Fail(format!("could not write stamp: {error}")))?;
     }
     let conformance = env::var_os("CARGO_FEATURE_CONFORMANCE").is_some();
-    compile_shim(&layout, &manifest, &src, &out, conformance)?;
+    compile_shim(&layout, &manifest, &patched, &out, conformance)?;
     link_static(&layout, &build, &out)?;
     Ok(())
 }
@@ -318,6 +355,258 @@ fn fingerprint(src: &Path) -> Result<String, Fail> {
         hasher.update(bytes);
     }
     Ok(hex(&hasher.finalize()))
+}
+
+fn patch_fingerprint(manifest: &Path) -> Result<String, Fail> {
+    let mut hasher = Sha256::new();
+    for name in PATCH_FILES {
+        let relative = format!("slua-patch/{name}");
+        let bytes = fs::read(manifest.join(&relative))
+            .map_err(|error| Fail(format!("could not read {relative}: {error}")))?;
+        hasher.update(relative.as_bytes());
+        hasher.update([0]);
+        hasher.update(bytes);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// The patched copy the engine is built from. A marker records the pin, the
+/// sources fingerprint and the patch fingerprint it was made with; any other
+/// value rebuilds the copy from the pristine tree.
+fn prepare_patched(
+    src: &Path,
+    patched: &Path,
+    manifest: &Path,
+    fingerprint: &str,
+) -> Result<(), Fail> {
+    let marker = format!("{PIN}\n{fingerprint}\n{PATCH_FINGERPRINT}\n");
+    let marker_path = patched.join(".ferroan-patched");
+    if fs::read_to_string(&marker_path).ok().as_deref() == Some(marker.as_str()) {
+        return Ok(());
+    }
+    if patched.exists() {
+        fs::remove_dir_all(patched)
+            .map_err(|error| Fail(format!("could not remove the old patched copy: {error}")))?;
+    }
+    copy_tree(src, patched)?;
+    let diff = fs::read_to_string(manifest.join("slua-patch/ossl-routing.patch"))
+        .map_err(|error| Fail(format!("could not read ossl-routing.patch: {error}")))?;
+    apply_patch(patched, &diff)?;
+    let declarations = fs::read_to_string(manifest.join("slua-patch/ossl-builtins.txt"))
+        .map_err(|error| Fail(format!("could not read ossl-builtins.txt: {error}")))?;
+    let builtins_path = patched.join("builtins.txt");
+    let mut builtins = fs::read_to_string(&builtins_path)
+        .map_err(|error| Fail(format!("could not read builtins.txt: {error}")))?;
+    if !builtins.ends_with('\n') {
+        builtins.push('\n');
+    }
+    builtins.push_str(&declarations);
+    fs::write(&builtins_path, builtins)
+        .map_err(|error| Fail(format!("could not write builtins.txt: {error}")))?;
+    fs::write(&marker_path, marker)
+        .map_err(|error| Fail(format!("could not write the patch marker: {error}")))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), Fail> {
+    fs::create_dir_all(to)
+        .map_err(|error| Fail(format!("could not create {}: {error}", to.display())))?;
+    for entry in fs::read_dir(from)
+        .map_err(|error| Fail(format!("could not read {}: {error}", from.display())))?
+    {
+        let entry =
+            entry.map_err(|error| Fail(format!("could not read a source file: {error}")))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| Fail(format!("could not read a source file: {error}")))?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target).map_err(|error| {
+                Fail(format!(
+                    "could not copy {}: {error}",
+                    entry.path().display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies a unified diff with no fuzz: each hunk's context and removed
+/// lines must sit exactly at the hunk's old line number, shifted only by the
+/// lines earlier hunks of the same file added or removed.
+fn apply_patch(root: &Path, diff: &str) -> Result<(), Fail> {
+    let mut lines = diff.lines().peekable();
+    let mut files = 0usize;
+    while let Some(line) = lines.next() {
+        let Some(old_path) = line.strip_prefix("--- a/") else {
+            continue;
+        };
+        let Some(new_line) = lines.next() else {
+            return Err(Fail("the patch ends after a --- line".to_owned()));
+        };
+        if new_line.strip_prefix("+++ b/") != Some(old_path) {
+            return Err(Fail(format!("the patch renames or garbles {old_path}")));
+        }
+        let path = root.join(old_path);
+        let text = fs::read_to_string(&path)
+            .map_err(|error| Fail(format!("could not read {old_path} to patch it: {error}")))?;
+        let had_newline = text.ends_with('\n');
+        let mut body: Vec<String> = text.lines().map(str::to_owned).collect();
+        let mut shift: isize = 0;
+        while let Some(header) = lines.peek().copied() {
+            if !header.starts_with("@@ ") {
+                break;
+            }
+            lines.next();
+            let (start, old_count, new_count) = hunk_counts(header)?;
+            let mut old = Vec::new();
+            let mut new = Vec::new();
+            while old.len() < old_count || new.len() < new_count {
+                let Some(row) = lines.next() else {
+                    return Err(Fail(format!(
+                        "{old_path}: the hunk at line {start} is cut short"
+                    )));
+                };
+                if let Some(rest) = row.strip_prefix(' ') {
+                    old.push(rest.to_owned());
+                    new.push(rest.to_owned());
+                } else if let Some(rest) = row.strip_prefix('-') {
+                    old.push(rest.to_owned());
+                } else if let Some(rest) = row.strip_prefix('+') {
+                    new.push(rest.to_owned());
+                } else if row.is_empty() {
+                    old.push(String::new());
+                    new.push(String::new());
+                } else {
+                    return Err(Fail(format!("{old_path}: bad hunk line {row}")));
+                }
+            }
+            if old.len() != old_count || new.len() != new_count {
+                return Err(Fail(format!(
+                    "{old_path}: the hunk at line {start} miscounts"
+                )));
+            }
+            if lines.peek().is_some_and(|row| row.starts_with('\\')) {
+                // "\ No newline at end of file": the patch never changes a
+                // final newline.
+                return Err(Fail(format!(
+                    "{old_path}: the patch changes a final newline"
+                )));
+            }
+            // A hunk that only inserts (old count 0) is numbered from the
+            // line before the insertion; every other hunk from its first line.
+            let first = if old_count == 0 {
+                start as isize
+            } else {
+                start as isize - 1
+            };
+            let at = (first + shift).max(0) as usize;
+            if body.get(at..at + old.len()) != Some(&old[..]) {
+                return Err(Fail(format!(
+                    "{old_path}: the hunk at line {start} does not match the pinned file"
+                )));
+            }
+            body.splice(at..at + old.len(), new.iter().cloned());
+            shift += new.len() as isize - old.len() as isize;
+        }
+        let mut joined = body.join("\n");
+        if had_newline {
+            joined.push('\n');
+        }
+        fs::write(&path, joined)
+            .map_err(|error| Fail(format!("could not write {old_path}: {error}")))?;
+        files += 1;
+    }
+    if files == 0 {
+        return Err(Fail("the patch names no file".to_owned()));
+    }
+    Ok(())
+}
+
+/// `@@ -start,count +start,count @@`: the old start and both line counts.
+/// A count left out is 1, as `diff` writes it.
+fn hunk_counts(header: &str) -> Result<(usize, usize, usize), Fail> {
+    let bad = || Fail(format!("bad hunk header: {header}"));
+    let rest = header.strip_prefix("@@ -").ok_or_else(bad)?;
+    let (ranges, _) = rest.split_once(" @@").ok_or_else(bad)?;
+    let (old, new) = ranges.split_once(" +").ok_or_else(bad)?;
+    let range = |text: &str| -> Result<(usize, usize), Fail> {
+        let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+        Ok((
+            start.parse().map_err(|_| bad())?,
+            count.parse().map_err(|_| bad())?,
+        ))
+    };
+    let (start, old_count) = range(old)?;
+    let (_, new_count) = range(new)?;
+    Ok((start, old_count, new_count))
+}
+
+/// The forms table the shim's unported `ossl` and `iw` entries read. One row
+/// per declaration line: the table, the name, the return type and the
+/// parameter types, as the engine's `LSLIType` numbers.
+fn write_ossl_forms(manifest: &Path, out: &Path) -> Result<(), Fail> {
+    let text = fs::read_to_string(manifest.join("slua-patch/ossl-builtins.txt"))
+        .map_err(|error| Fail(format!("could not read ossl-builtins.txt: {error}")))?;
+    let mut rows =
+        String::from("// Generated by build.rs from slua-patch/ossl-builtins.txt (D167).\n");
+    for line in text.lines() {
+        if line.starts_with("//") || line.trim().is_empty() {
+            continue;
+        }
+        let bad = || Fail(format!("ossl-builtins.txt: bad line {line}"));
+        let (head, rest) = line.split_once('(').ok_or_else(bad)?;
+        let mut head = head.split_whitespace();
+        let ret = lsl_itype(head.next().ok_or_else(bad)?).ok_or_else(bad)?;
+        let name = head.next().ok_or_else(bad)?;
+        let table = if name.starts_with("os") {
+            "ossl"
+        } else if name.starts_with("iw") {
+            "iw"
+        } else {
+            return Err(bad());
+        };
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(bad());
+        }
+        let inner = rest.strip_suffix(')').ok_or_else(bad)?;
+        let mut params = Vec::new();
+        for param in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let ty = param.split_whitespace().next().ok_or_else(bad)?;
+            params.push(lsl_itype(ty).filter(|&code| code != 0).ok_or_else(bad)?);
+        }
+        if params.len() > OSSL_MAX_PARAMS {
+            return Err(Fail(format!(
+                "{name} declares {} parameters; the shim holds {OSSL_MAX_PARAMS}",
+                params.len()
+            )));
+        }
+        let list: Vec<String> = params.iter().map(u8::to_string).collect();
+        rows.push_str(&format!(
+            "{{\"{table}\", \"{name}\", {ret}, {}, {{{}}}}},\n",
+            params.len(),
+            list.join(", ")
+        ));
+    }
+    fs::write(out.join("ferroan_ossl_forms.inc"), rows)
+        .map_err(|error| Fail(format!("could not write ferroan_ossl_forms.inc: {error}")))
+}
+
+/// The engine's `LSLIType` number for a `builtins.txt` type word.
+fn lsl_itype(word: &str) -> Option<u8> {
+    Some(match word {
+        "void" => 0,
+        "integer" => 1,
+        "float" => 2,
+        "string" => 3,
+        "key" => 4,
+        "vector" => 5,
+        "rotation" => 6,
+        "list" => 7,
+        _ => return None,
+    })
 }
 
 fn compiled_files(src: &Path) -> Result<Vec<String>, Fail> {
@@ -596,8 +885,14 @@ fn compile_unix(
     let object = out.join("executor.o");
     let archive = out.join(shim);
     let mut cmd = Command::new(compiler);
+    // The pure-function bodies in the shim (F1.3, Q337) reproduce the pin's
+    // float and double rounding step by step. Clang contracts `a * b + c`
+    // into an FMA by default and GCC does so across statements, on any
+    // target that has one (arm64), so contraction is off for the shim.
+    // MSVC does not contract without `/fp:contract`.
     cmd.arg("-std=c++17")
         .arg("-O2")
+        .arg("-ffp-contract=off")
         .arg("-fPIC")
         .arg("-DNDEBUG");
     if conformance {
@@ -611,6 +906,7 @@ fn compile_unix(
         cmd.arg("-I").arg(src.join(include));
     }
     cmd.arg("-I").arg(manifest.join("src"));
+    cmd.arg("-I").arg(out);
     run(&mut cmd)?;
     replace(&archive)?;
     run(Command::new("ar").arg("crs").arg(&archive).arg(&object))
@@ -644,6 +940,7 @@ fn compile_msvc(
         cmd.arg(format!("/I{}", src.join(include).display()));
     }
     cmd.arg(format!("/I{}", manifest.join("src").display()));
+    cmd.arg(format!("/I{}", out.display()));
     run(&mut cmd)?;
     replace(&archive)?;
     run(Command::new("lib")

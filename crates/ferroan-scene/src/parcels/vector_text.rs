@@ -26,10 +26,11 @@
 // Ported from OpenMetaverse.Types/{Vector2,Vector3,Quaternion}.cs at
 // OpenSim-NGC/libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Acceptance and values of the string components consumed by the parcel
-//! environment and by the OAR parcel reader (`Vector3.Parse`).
+//! environment, the OAR parcel reader (`Vector3.Parse`) and the viewer
+//! environment conversions (`Vector2`/`Quaternion` `Parse`, Q222).
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Components {
@@ -76,6 +77,17 @@ pub(super) fn accepts(text: &str, kind: Components) -> bool {
 pub(crate) fn vector3(text: &str) -> Option<[f32; 3]> {
     let [x, y, z, _] = components(text, Components::Triple)?;
     Some([x, y, z])
+}
+
+/// `Vector2.Parse`. `None` is the `FormatException`.
+pub(crate) fn vector2(text: &str) -> Option<[f32; 2]> {
+    let [x, y, ..] = components(text, Components::Pair)?;
+    Some([x, y])
+}
+
+/// `Quaternion.Parse`. `None` is the `FormatException`.
+pub(crate) fn quaternion(text: &str) -> Option<[f32; 4]> {
+    components(text, Components::Rotation)
 }
 
 /// The components `Parse` reads, in order. A pair fills two, a triple three.

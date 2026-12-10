@@ -37,7 +37,7 @@
 // UpdateCameraCollisionPlane, RayCastCameraCallback) at Pin9
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! What one viewer is told about the other avatars, outside the entity
 //! queue. C# writes these straight onto the viewer's task category:
@@ -134,6 +134,11 @@ pub enum AvatarPacket {
     Alert(String),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
+    /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
+    /// for the resolved recipient. C# writes it on the `Asset` throttle
+    /// category; Ferroan's circuit carries it with the other avatar packets
+    /// on the task outbox (docs/found/Q213.md).
+    CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

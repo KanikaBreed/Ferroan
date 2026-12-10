@@ -247,7 +247,7 @@ A pay-avatar or pay-object `MoneyTransferRequest` reaches `MoneyTransferAction` 
 | World-map tiles | Part 2, P5.55 to P5.59 | P5.18f is the estate command that asks for a new tile. The drawing stays there. |
 | Money server | P1.15 | The shipped free module, the upload price, and the currency endpoints are this file. The stock money module stays here. The real-money region connector stays P1.15. |
 | Region instant-message sender | P4.30 | P5.32 to P5.34 do not list it. P5.35 (a recipient outside the region), P5.26b (the group invite message), P5.27c (dialog 210), P5.28b (notices to members outside this process) and P5.23h (group chat to a member on another region) depend on it. |
-| Script give, land, money, groups | P4.S6, P4.S7, P4.S9, P4.S14, P4.S15, P4.S19 | Callers, once those rows start. `llInstantMessage` (P4.F3.5) is a chat call, not one of these. |
+| Script give, land, money, groups | The P4.G6, P4.G7, P4.G9, P4.G14, P4.G15 and P4.G19 rows of [the stage-2 plan](PHASE4-FUNCTIONS-STAGE2.md), split from P4.S6, P4.S7, P4.S9, P4.S14, P4.S15 and P4.S19 | Callers, once those rows start. `llInstantMessage` (P4.F3.5) is a chat call, not one of these. |
 | Take and delete, including the trash folder | P2.8d1, P2.8d2 | A land return uses that path. P5.8 and P5.8b do not add a deleter. |
 | Hide by `SeeAVs`, and the edit denial that goes with it | P2.3e, P2.3g | The flag is stored and echoed here. The hide is those rows. |
 

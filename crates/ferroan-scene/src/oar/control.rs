@@ -56,7 +56,7 @@
 //   OpenMetaverse.Types/Vector3.cs (TryParse)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Control file and the region map.
 //!
@@ -387,7 +387,10 @@ impl Scenes {
     }
 }
 
-fn ascii_bytes(data: &[u8]) -> Vec<u8> {
+/// `Encoding.ASCII.GetString`: every byte at or above 0x80 becomes `?`.
+/// The settings member parser reads its bytes through the same decode
+/// (`RegionSettingsSerializer.Deserialize` applies it to the member body).
+pub(super) fn ascii_bytes(data: &[u8]) -> Vec<u8> {
     data.iter()
         .map(|byte| if *byte >= 128 { b'?' } else { *byte })
         .collect()

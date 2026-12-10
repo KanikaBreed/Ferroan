@@ -68,11 +68,19 @@
 // Child throttle scale follows ScenePresence.UpdateChildAgent(AgentPosition)
 // 5170–5187 and CopyFrom 5332–5333 at
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The hop's seed dictionary follows RequestClientInfo (LLClientView.cs
+// 1985–1992), the seed merge in EnableChildAgents
+// (EntityTransferModule.cs 2202–2228), the in-range hop's GetChildSeed read
+// (EntityTransferModule.cs 1060, CapabilitiesModule.cs 249–261), and
+// Scene.CreateAgent's SetAgentCapsSeeds and AdjustKnownSeeds for an existing
+// child (Scene.cs 4543–4563), rechecked at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a; the same code is at
+// 41f18f983bb2bfc82e033fed410d361ba57d5aa4, Scene.cs 4424–4445.
 // At pin 1d7abb8337,
 // Scene.CheckLandPositionAccess admits a god or an estate manager before the
 // root-agent count. Those extra roots share region.root-bypass.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The simulation service calls made by C# Robust during a local grid login.
 //! The source hop's release DELETE is implemented. A child `CreateAgent` that
@@ -92,10 +100,9 @@ use std::{
 };
 
 use crate::config::RegionConfig;
-use crate::control_plane::ControlPlaneAccess;
 use crate::grid::PresenceClient;
 use crate::simulation_client::{
-    Appearance, ChildIdentity, RegionEnd, agent_animations, appearance_from_json,
+    Appearance, ChildIdentity, ChildSeed, RegionEnd, agent_animations, appearance_from_json,
 };
 use crate::staff::{ROOT_BYPASS_LIMIT, StaffGate};
 use crate::status::RegionMeters;
@@ -112,6 +119,7 @@ use ferroan_client::{
     ROOT_WAIT, ReturnPose, ReturnSlot,
 };
 use ferroan_diag::{self, HTTP_POST_BODY, Kind, REGION_CHILD_ADMISSIONS, ROOT_AGENTS, ROOT_BYPASS};
+use ferroan_http::control_plane::ControlPlaneAccess;
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -1542,6 +1550,38 @@ impl SimulationState {
         self.children.seed(agent, region)
     }
 
+    /// `RequestClientInfo`'s `ChildrenCapSeeds` (`LLClientView.cs` 1985–1992):
+    /// the agent's seed store as the wire packs it. A `CreateAgent` replaces
+    /// the store with what the sender packed (`Scene.cs` 4543–4563); an
+    /// enable pass merges this region's own circuit path and its claims into
+    /// it (`EntityTransferModule.cs` 2202–2228). The caller passes this
+    /// region's wire handle and the session's circuit path.
+    pub fn seed_dictionary(
+        &self,
+        agent: Uuid,
+        circuit_path: &str,
+        own_handle: u64,
+    ) -> Vec<ChildSeed> {
+        let base: Vec<(u64, String)> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map(|session| session.known_seeds.clone())
+            .unwrap_or_default();
+        let claimed = self.children.claimed_seeds(agent);
+        merge_seed_dictionary(
+            &base,
+            self.children.enabled(agent),
+            &claimed,
+            circuit_path,
+            own_handle,
+        )
+        .into_iter()
+        .map(|(handle, seed)| ChildSeed { handle, seed })
+        .collect()
+    }
+
     /// The in-view hop now owns this destination. Logout does not close it
     /// until this generation is root again. A later admission completion
     /// announces once.
@@ -2067,6 +2107,46 @@ fn replace_known_seeds(state: &SimulationState, agent: Uuid, seeds: Vec<(u64, St
     {
         row.known_seeds = seeds;
     }
+}
+
+/// The merge an enable pass leaves behind: the received store less any handle
+/// a claim of this generation holds, then this region's own circuit path when
+/// an enable pass ran and the store does not hold the handle yet, then the
+/// claims in handle order. The pass removes the destination from the store
+/// copy before it stores the claim
+/// (`EntityTransferModule.cs` 2204–2224), so the claim's seed stands for its
+/// handle and a stale received entry for it drops out.
+pub(crate) fn merge_seed_dictionary(
+    base: &[(u64, String)],
+    enabled: bool,
+    claimed: &[(u64, String)],
+    circuit_path: &str,
+    own_handle: u64,
+) -> Vec<(u64, String)> {
+    let mut seeds: Vec<(u64, String)> = base
+        .iter()
+        .filter(|(handle, _)| !claimed.iter().any(|(seen, _)| seen == handle))
+        .cloned()
+        .collect();
+    if enabled && !seeds.iter().any(|(handle, _)| *handle == own_handle) {
+        seeds.push((own_handle, circuit_path.to_owned()));
+    }
+    for (handle, seed) in claimed {
+        seeds.push((*handle, seed.clone()));
+    }
+    seeds
+}
+
+/// `GetChildSeed`'s read of the store (`CapabilitiesModule.cs` 249–261): the
+/// seed held for one wire handle, or nothing. The in-range hop takes this for
+/// the destination's handle when this region holds no claim of its own
+/// (`EntityTransferModule.cs` 1060), so a seed received from upstream carries
+/// a traveller home.
+pub(crate) fn stored_seed(store: &[(u64, String)], handle: u64) -> Option<String> {
+    store
+        .iter()
+        .find(|(seen, _)| *seen == handle)
+        .map(|(_, seed)| seed.clone())
 }
 
 enum ChildGate {
@@ -5099,6 +5179,118 @@ mod tests {
         drop(again);
     }
 
+    /// `RequestClientInfo` packs the seed store (`LLClientView.cs` 1985–1992):
+    /// the received entries less any claimed handle, then the own circuit path
+    /// an enable pass added (`EntityTransferModule.cs` 2207–2208), then the
+    /// claims, which drop a stale received entry for their handle as the
+    /// enable pass removes the destination before it stores the claim
+    /// (2204–2224). A refusal leaves the own entry stored, as the pin's store
+    /// keeps it.
+    #[tokio::test]
+    async fn the_seed_dictionary_merges_the_store_like_request_client_info_does() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8007").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state = SimulationState::new(
+            &test_config("http://127.0.0.1:9", Uuid::from_u128(5)),
+            caps,
+            sender,
+        );
+        state.region_location = [1000, 1000];
+        state.accept(synthetic_agent()).unwrap();
+        let root = receiver.recv().await.unwrap();
+        root.mark_root();
+        let agent = root.expect.agent_id;
+        // The own and claimed handles are the literals
+        // (1000 << 40) | (1000 << 8) and (1001 << 40) | (1000 << 8), not
+        // wire_handle calls: the production claim derives its handle through
+        // wire_handle (children.rs 1027), so a wrong shift or mask there
+        // moves a computed expectation with the output. The literals stand on
+        // their own, as the source-hop tests' handles do.
+        let own = (1000u64 << 40) | (1000u64 << 8);
+        let neighbour = RegionEnd {
+            server_uri: "http://neighbour/".to_string(),
+            region_id: Uuid::from_u128(11),
+            name: "Neighbour".to_string(),
+            loc_x: 1001 * 256,
+            loc_y: 1000 * 256,
+        };
+        let claimed = (1001u64 << 40) | (1000u64 << 8);
+
+        // No enable pass ran: the store holds nothing, so a hop sends nothing.
+        assert!(state.seed_dictionary(agent, "circuit-path", own).is_empty());
+
+        let generation = state.root_generation(agent).unwrap();
+        let crate::children::Claim::New { seed } =
+            state.claim_child(agent, generation, neighbour.clone())
+        else {
+            panic!("claim");
+        };
+        assert_eq!(
+            state.seed_dictionary(agent, "circuit-path", own),
+            vec![
+                ChildSeed {
+                    handle: own,
+                    seed: "circuit-path".to_string(),
+                },
+                ChildSeed {
+                    handle: claimed,
+                    seed: seed.clone(),
+                },
+            ]
+        );
+
+        // The refusal drops the claim. The enable pass already stored the own
+        // circuit path, and the pin leaves that entry in the store.
+        state.refuse_child(agent, generation, neighbour.region_id);
+        assert_eq!(
+            state.seed_dictionary(agent, "circuit-path", own),
+            vec![ChildSeed {
+                handle: own,
+                seed: "circuit-path".to_string(),
+            }]
+        );
+
+        // A received entry for the own handle is kept as received and not
+        // added twice; the enable pass removes a claimed handle from the
+        // store copy before it stores the claim, so the stale received entry
+        // drops out and the claim joins after the own entry. The second claim
+        // sits at the refused neighbour's cell, so its handle is the one the
+        // received store carries as stale.
+        let second = RegionEnd {
+            server_uri: "http://second/".to_string(),
+            region_id: Uuid::from_u128(12),
+            name: "Second".to_string(),
+            loc_x: 1001 * 256,
+            loc_y: 1000 * 256,
+        };
+        let crate::children::Claim::New { seed: seed2 } =
+            state.claim_child(agent, generation, second)
+        else {
+            panic!("second claim");
+        };
+        replace_known_seeds(
+            &state,
+            agent,
+            vec![
+                (claimed, "stale".to_string()),
+                (own, "received".to_string()),
+            ],
+        );
+        assert_eq!(
+            state.seed_dictionary(agent, "circuit-path", own),
+            vec![
+                ChildSeed {
+                    handle: own,
+                    seed: "received".to_string(),
+                },
+                ChildSeed {
+                    handle: claimed,
+                    seed: seed2,
+                },
+            ]
+        );
+    }
+
     /// Production far hop: `close_departed` stages only the child outside the
     /// destination's view, with this session. Dropping the lease afterwards
     /// stages nothing more.
@@ -5187,6 +5379,7 @@ mod tests {
                 }),
                 teleport_flags: 1 << 7,
                 rights: ferroan_scene::DeleteRights::default(),
+                viewer_god: false,
             };
             let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
             let pose = ferroan_scene::Presence {
@@ -5262,6 +5455,7 @@ mod tests {
         let feed = frame.new_feed();
         let link = ferroan_scene::ViewerLink {
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
             feed: std::sync::Arc::clone(&feed),
             seeds_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),

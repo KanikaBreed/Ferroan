@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls VehicleController type, preset and parameter mutation on a body that
 // does not step. The stored floats, vectors, reference frame and flags are
