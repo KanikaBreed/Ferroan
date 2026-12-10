@@ -105,7 +105,16 @@ const MUTELIST_COLUMNS: [&str; 6] = [
 fn cell_bytes(backend: Backend, column: &str) -> String {
     match backend {
         Backend::Sqlite => format!("length(CAST({column} AS BLOB))"),
-        Backend::Mysql | Backend::Postgres => format!("octet_length({column})"),
+        Backend::Mysql => format!("octet_length({column})"),
+        // PostgreSQL has no `octet_length(integer)` and no implicit
+        // integer-to-text cast, and the pin's `MuteList` declares `MuteType`,
+        // `MuteFlags` and `Stamp` as `int4` (`MuteListStore.migrations`
+        // VERSION 1), so every column is cast to its text spelling before the
+        // measurement: `::text` of a varchar answers the same octet length
+        // `octet_length` already gave, and of an integer the octet length of
+        // the decimal text C#'s reader materialises with `Convert.ToString`,
+        // which is the text the read keeps.
+        Backend::Postgres => format!("octet_length({column}::text)"),
     }
 }
 
