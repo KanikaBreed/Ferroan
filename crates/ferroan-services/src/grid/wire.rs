@@ -606,10 +606,13 @@ pub fn handle_to_position(handle: u64) -> (i32, i32) {
 
 /// `GridService.ParseFlags` (`GridService.cs` 1074–1112) over the
 /// `RegionFlags` names. A part gains a `+`, clears with a `-`, or assigns with
-/// the bare name, which the pin parses case-sensitively; a part that is not a
-/// name or a number is refused, and the pin writes the refusal to the console
-/// and keeps going. Ferroan logs it (the console text is not on the wire, and
-/// the oracle process has no console for the pin to write to).
+/// the bare form, which the pin parses case-sensitively; `parse_flag_name`
+/// carries the probed `Enum.Parse` edges of each part — the leading-whitespace
+/// skip, the signed number path and the name path's trailing-whitespace skip.
+/// A part that is not a name or a number is refused, and the pin writes the
+/// refusal to the console and keeps going. Ferroan logs it (the console text
+/// is not on the wire, and the oracle process has no console for the pin to
+/// write to).
 pub fn parse_flags(previous: i32, spec: &str, warn: &mut dyn FnMut(&str)) -> i32 {
     let mut flags = previous;
     if spec.is_empty() {
@@ -636,13 +639,37 @@ pub fn parse_flags(previous: i32, spec: &str, warn: &mut dyn FnMut(&str)) -> i32
     flags
 }
 
-/// `Enum.Parse(typeof(RegionFlags), name)`: a member name, case-sensitively
-/// for the bare form and case-insensitively for the `+`/`-` forms, or a
-/// number. The values are `RegionFlags.cs` 40–50.
+/// `Enum.Parse(typeof(RegionFlags), name)`, measured on the .NET the pin
+/// ships (the round-five probes, `docs/found/Q29c.md`): leading Unicode
+/// whitespace skips, then either a signed number or a member name. The number
+/// path takes ASCII digits within `i32` — leading zeros fine, an overflow
+/// refuses — and skips trailing ASCII whitespace (U+0009-U+000D and U+0020,
+/// the classes measured); NBSP and NEL after digits refuse. The name path
+/// skips trailing Unicode whitespace of every measured class before the case
+/// rule applies. A sign before a name, a sign with a space before its digits
+/// and every junk form refuse. The values are `RegionFlags.cs` 40–50.
 fn parse_flag_name(name: &str, ignore_case: bool) -> Option<i32> {
-    if let Ok(value) = name.parse::<i32>() {
-        return Some(value);
+    let trimmed = name.trim_start_matches(char::is_whitespace);
+    let (sign, rest) = match trimmed.strip_prefix('+') {
+        Some(rest) => (1, rest),
+        None => match trimmed.strip_prefix('-') {
+            Some(rest) => (-1, rest),
+            None => (1, trimmed),
+        },
+    };
+    let body =
+        rest.trim_end_matches(|c: char| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' '));
+    if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
+        // A digit string is the number path's: an i32 overflow refuses here
+        // and never reaches the name table.
+        return body.parse::<i32>().ok().map(|value| sign * value);
     }
+    if sign != 1 {
+        // A sign is only valid before a number: "- 5" refuses with the space
+        // and "+DefaultRegion" refuses with the name.
+        return None;
+    }
+    let name = trimmed.trim_end_matches(char::is_whitespace);
     let names: [(&str, i32); 11] = [
         ("DefaultRegion", 1),
         ("FallbackRegion", 2),
@@ -1008,6 +1035,63 @@ mod tests {
             let mut warn = |part: &str| errors.push(part.to_owned());
             assert_eq!(parse_flags(4, "", &mut warn), 4);
         }
+    }
+
+    #[test]
+    fn the_flag_parser_mirrors_the_probed_enum_parse_edges() {
+        // The round-five probes on the .NET the pin ships (the table is
+        // recorded in docs/found/Q29c.md): every accepted and refused form
+        // below is the pin's measured answer for that part, split on ',' and
+        // ' ' as GridService.cs 1082 does.
+        let mut errors = Vec::new();
+        {
+            let mut warn = |part: &str| errors.push(part.to_owned());
+            // Leading Unicode whitespace skips before a number, a name and a
+            // sign — the bare form keeps its case rule behind the prefix.
+            assert_eq!(parse_flags(0, "\t5", &mut warn), 5);
+            assert_eq!(parse_flags(0, "\tDefaultRegion", &mut warn), 1);
+            assert_eq!(parse_flags(0, "\u{a0}5", &mut warn), 5);
+            // Trailing ASCII whitespace skips after digits; trailing Unicode
+            // whitespace skips after a name.
+            assert_eq!(parse_flags(0, "5\t", &mut warn), 5);
+            assert_eq!(parse_flags(0, "5\u{b}", &mut warn), 5);
+            assert_eq!(parse_flags(0, "DefaultRegion\u{a0}", &mut warn), 1);
+            assert_eq!(parse_flags(0, "DefaultRegion\u{2028}", &mut warn), 1);
+            // A sign behind whitespace in the bare form answers the signed
+            // number, and the stacked sign the caller's routing leaves behind
+            // answers it too: the pin ORs -5, and ~(-5) keeps only bit 2.
+            assert_eq!(parse_flags(0, "\t-5", &mut warn), -5);
+            assert_eq!(parse_flags(7, "--5", &mut warn), 4);
+            // Leading zeros parse.
+            assert_eq!(parse_flags(0, "007", &mut warn), 7);
+        }
+        assert_eq!(errors, Vec::<String>::new());
+        errors.clear();
+        {
+            let mut warn = |part: &str| errors.push(part.to_owned());
+            // Refused, each with the pin's own answer: the case rule behind a
+            // skipped prefix, NBSP and NEL after digits, the i32 overflow with
+            // and without a sign, and the junk forms.
+            assert_eq!(parse_flags(0, "\tdefaultregion", &mut warn), 0);
+            assert_eq!(parse_flags(0, "5\u{a0}", &mut warn), 0);
+            assert_eq!(parse_flags(0, "5\u{85}", &mut warn), 0);
+            assert_eq!(parse_flags(0, "2147483648", &mut warn), 0);
+            assert_eq!(parse_flags(0, "-9999999999", &mut warn), 0);
+            assert_eq!(parse_flags(0, "0x5", &mut warn), 0);
+            assert_eq!(parse_flags(0, "5.0", &mut warn), 0);
+        }
+        assert_eq!(
+            errors,
+            [
+                "\tdefaultregion",
+                "5\u{a0}",
+                "5\u{85}",
+                "2147483648",
+                "-9999999999",
+                "0x5",
+                "5.0"
+            ]
+        );
     }
 
     #[test]
