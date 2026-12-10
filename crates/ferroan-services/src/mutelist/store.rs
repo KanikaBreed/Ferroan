@@ -472,3 +472,96 @@ impl MuteListStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The measurement SQL each dialect builds, without a live server. The
+    //! PostgreSQL arm answers `octet_length(col::text)` because the pin's
+    //! `MuteList` declares `MuteType`, `MuteFlags` and `Stamp` as `int4` and
+    //! PostgreSQL has no `octet_length(integer)` — the review round's fix,
+    //! recorded in `docs/found/Q579.md`. A regression to the bare form fails
+    //! here; the pin-migrated replay stays `postgres_mutelist_http_matches_the_pin`.
+
+    use super::*;
+
+    /// One column measured each way, exactly as the three dialects spell it.
+    #[test]
+    fn each_backend_measures_a_column_its_own_way() {
+        let quoted = double_quote("MuteType");
+        assert_eq!(
+            cell_bytes(Backend::Sqlite, &quoted),
+            "length(CAST(\"MuteType\" AS BLOB))"
+        );
+        assert_eq!(
+            cell_bytes(Backend::Mysql, &backtick("MuteType")),
+            "octet_length(`MuteType`)"
+        );
+        assert_eq!(
+            cell_bytes(Backend::Postgres, &quoted),
+            "octet_length(\"MuteType\"::text)"
+        );
+    }
+
+    /// The PostgreSQL total casts all six columns to text, and the bare form
+    /// PostgreSQL rejects is refused too: `octet_length("MuteType")` without
+    /// the cast answers `function octet_length(integer) does not exist` for
+    /// the three int4 columns of the pin's schema.
+    #[test]
+    fn the_postgres_total_casts_every_column_to_text() {
+        let total = measured_total(Backend::Postgres, double_quote);
+        for column in MUTELIST_COLUMNS {
+            let quoted = double_quote(column);
+            assert!(
+                total.contains(&format!("coalesce(octet_length({quoted}::text), 0)")),
+                "the PostgreSQL total does not measure {column} as text: {total}"
+            );
+            assert!(
+                !total.contains(&format!("octet_length({quoted})")),
+                "the PostgreSQL total measures {column} without its text cast: {total}"
+            );
+        }
+        // The pin's three int4 columns by name: the defect was theirs.
+        for column in ["MuteType", "MuteFlags", "Stamp"] {
+            assert!(
+                total.contains(&format!("\"{column}\"::text")),
+                "the PostgreSQL total lost the int4 column's text cast: {total}"
+            );
+        }
+    }
+
+    /// The whole PostgreSQL total, summed in the row converter's column order.
+    #[test]
+    fn the_postgres_total_is_the_six_cast_columns_summed() {
+        let expected = [
+            "coalesce(octet_length(\"AgentID\"::text), 0)",
+            "coalesce(octet_length(\"MuteID\"::text), 0)",
+            "coalesce(octet_length(\"MuteName\"::text), 0)",
+            "coalesce(octet_length(\"MuteType\"::text), 0)",
+            "coalesce(octet_length(\"MuteFlags\"::text), 0)",
+            "coalesce(octet_length(\"Stamp\"::text), 0)",
+        ]
+        .join(" + ");
+        assert_eq!(measured_total(Backend::Postgres, double_quote), expected);
+    }
+
+    /// The projection wraps every column in the bound and answers the measured
+    /// total once more under its own name, PostgreSQL identifiers quoted.
+    #[test]
+    fn the_projection_wraps_every_column_and_answers_the_total() {
+        let total = measured_total(Backend::Postgres, double_quote);
+        let projected = projection(&total, double_quote);
+        for column in MUTELIST_COLUMNS {
+            let quoted = double_quote(column);
+            assert!(
+                projected.contains(&format!(
+                    "case when ({total}) <= {MAX_ROW_BYTES} then {quoted} end as {quoted}"
+                )),
+                "the projection lost the bound for {column}: {projected}"
+            );
+        }
+        assert!(
+            projected.ends_with(&format!("({total}) as {TEXT_BYTES}")),
+            "the projection lost the measured total: {projected}"
+        );
+    }
+}
