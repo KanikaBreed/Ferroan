@@ -495,11 +495,19 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
 
     /// The bound refuses a key past `RSA_KEY_MAX_BYTES`, and the refusal is
     /// visible: `ferroan_diag::metrics` counts every hit by id, so the test
-    /// asserts the counter for this id appears and that the answer is the type's
-    /// zero, which is what the pin's catch answers for a PEM it refuses. Without
-    /// the bound the counter never appears, so the assertion cannot pass by
-    /// accident. The body is base64 that is not a key, so the answer would be
-    /// the zero with or without the bound; the counter is what tells them apart.
+    /// asserts the answer is the type's zero - which is what the pin's catch
+    /// answers for a PEM it refuses - and that the counter for this id climbs
+    /// once on the sign call and once on the verify call.
+    ///
+    /// The per-call counts are what make this test mean anything. The body is
+    /// base64 that is not a key, so both answers are the zero with or without
+    /// the bound, and asserting only that the counter *appears* lets the sign
+    /// call answer for the verify one: deleting `key_within_bound` from
+    /// `verify_rsa` and not from `sign_rsa` leaves an "appears" assertion green.
+    /// Snapshotting between the two calls does not. The counts are absolute and
+    /// therefore sound only because the first assertion below requires this id
+    /// to be absent beforehand and the bit-bound test raises a different id, so
+    /// no parallel neighbour in this binary can move either.
     #[test]
     fn a_key_past_the_bound_is_refused_and_reported() {
         let before = ferroan_diag::metrics();
@@ -507,17 +515,29 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
             !before.contains("script.rsa-key-bytes"),
             "the counter is process-global and another test raised it"
         );
+        let hits = |text: &str| -> Option<u64> {
+            text.lines()
+                .find(|l| l.starts_with("ferroan_limit_hits_total{limit=\"script.rsa-key-bytes\""))
+                .and_then(|l| l.rsplit(' ').next()?.parse().ok())
+        };
         let over = format!(
             "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
             "A".repeat(RSA_KEY_MAX_BYTES)
         );
         assert!(over.len() > RSA_KEY_MAX_BYTES, "the trip case is not over");
         assert!(sign_rsa(b"data", over.as_bytes(), b"SHA256").is_empty());
+        let after_sign = ferroan_diag::metrics();
+        assert_eq!(
+            hits(&after_sign),
+            Some(1),
+            "the sign call did not report the byte bound"
+        );
         assert_eq!(verify_rsa(b"data", b"", over.as_bytes(), b"SHA256"), 0);
-        let after = ferroan_diag::metrics();
-        assert!(
-            after.contains("limit=\"script.rsa-key-bytes\""),
-            "the bound reported nothing: {after}"
+        let after_verify = ferroan_diag::metrics();
+        assert_eq!(
+            hits(&after_verify),
+            Some(2),
+            "the verify call did not report the byte bound"
         );
         // Just inside the cap the bound does not fire, so the counter does not
         // climb again for the same call: one over-cap key, one hit.
@@ -527,18 +547,18 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
         );
         assert!(under.len() <= RSA_KEY_MAX_BYTES, "the control is over");
         assert!(sign_rsa(b"data", under.as_bytes(), b"SHA256").is_empty());
-        let hits = |text: &str| -> Option<u64> {
-            text.lines()
-                .find(|l| l.starts_with("ferroan_limit_hits_total{limit=\"script.rsa-key-bytes\""))
-                .and_then(|l| l.rsplit(' ').next()?.parse().ok())
-        };
-        assert_eq!(hits(&after), hits(&ferroan_diag::metrics()));
+        assert_eq!(hits(&after_verify), hits(&ferroan_diag::metrics()));
     }
 
     /// A key past [`RSA_KEY_MAX_BITS`] and inside [`RSA_KEY_MAX_BYTES`], so the
     /// bit bound and not the byte bound is what refuses it, and the refusal is
-    /// reported: the counter for `script.rsa-key-bits` appears and both answers
-    /// are the type's zero.
+    /// reported: both answers are the type's zero and the counter for
+    /// `script.rsa-key-bits` climbs once on the sign call and once on the verify
+    /// call, for the reason spelled out in the byte-bound test above. The verify
+    /// call does reach the bound rather than stopping earlier: `decode_base64`
+    /// of an empty signature is `Some` of nothing, and `import_public` falls
+    /// back to `import_private` and takes the public half, so the 6,144-bit
+    /// fixture is parsed and `key_bits_within_bound` is what fires.
     ///
     /// The byte-cap assertion is what makes this non-vacuous about *which* bound
     /// fired. Without it a key past both caps would let the byte bound answer for
@@ -563,12 +583,24 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
             !before.contains("script.rsa-key-bits"),
             "the counter is process-global and another test raised it"
         );
+        let hits = |text: &str| -> Option<u64> {
+            text.lines()
+                .find(|l| l.starts_with("ferroan_limit_hits_total{limit=\"script.rsa-key-bits\""))
+                .and_then(|l| l.rsplit(' ').next()?.parse().ok())
+        };
         assert!(sign_rsa(b"data", pem, b"SHA256").is_empty());
+        let after_sign = ferroan_diag::metrics();
+        assert_eq!(
+            hits(&after_sign),
+            Some(1),
+            "the sign call did not report the bit bound"
+        );
         assert_eq!(verify_rsa(b"data", b"", pem, b"SHA256"), 0);
-        let after = ferroan_diag::metrics();
-        assert!(
-            after.contains("limit=\"script.rsa-key-bits\""),
-            "the bit bound reported nothing: {after}"
+        let after_verify = ferroan_diag::metrics();
+        assert_eq!(
+            hits(&after_verify),
+            Some(2),
+            "the verify call did not report the bit bound"
         );
         // The parse happened and the modulus is the width it is measured to be.
         // A PEM that failed to import would answer the zero without ever reaching
