@@ -20,8 +20,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
@@ -68,9 +68,7 @@ impl Section {
             .says
             .iter()
             .find(|say| {
-                say.channel == 0
-                    && String::from_utf8_lossy(&say.message)
-                        .starts_with(&prefix)
+                say.channel == 0 && String::from_utf8_lossy(&say.message).starts_with(&prefix)
             })
             .unwrap_or_else(|| panic!("the recording holds no {label} say"));
         String::from_utf8_lossy(&found.message[prefix.len()..]).into_owned()
@@ -146,7 +144,10 @@ fn recording() -> Vec<(String, Section)> {
                 pin_seen = true;
             }
             "engine" => {
-                assert_eq!(rest, "InWorldz.Phlox", "regex-calls.txt is not Phlox's recording");
+                assert_eq!(
+                    rest, "InWorldz.Phlox",
+                    "regex-calls.txt is not Phlox's recording"
+                );
                 engine_seen = true;
             }
             "section" => {
@@ -189,7 +190,10 @@ fn recording() -> Vec<(String, Section)> {
             }
         }
     }
-    assert!(pin_seen && engine_seen, "the recording names no pin or engine");
+    assert!(
+        pin_seen && engine_seen,
+        "the recording names no pin or engine"
+    );
     assert_eq!(sections.len(), 8, "the recording holds eight sections");
     sections
 }
@@ -204,7 +208,8 @@ fn section(name: &str) -> Section {
 
 fn gate(ini: &str) -> Arc<OsslGate> {
     Arc::new(
-        OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses")).expect("the gate reads"),
+        OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses"))
+            .expect("the gate reads"),
     )
 }
 
@@ -292,9 +297,7 @@ fn assert_survived(name: &str, held: &Section, worker: &ScriptThread, item: u128
     result.unwrap_or_else(|error| panic!("the {name} section stopped: {error}"));
     assert_eq!(says(&notes), held.says, "the {name} says are not the pin's");
     assert!(
-        notes
-            .iter()
-            .all(|note| matches!(note, RegionNote::Says(_))),
+        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
         "the {name} start left a note other than says: {notes:?}"
     );
     assert_eq!(held.run_state.as_deref(), Some("Waiting"));
@@ -308,9 +311,7 @@ fn assert_survived(name: &str, held: &Section, worker: &ScriptThread, item: u128
 fn the_answers_match_the_phlox_recording() {
     let held = section("answers");
     let mut worker = ScriptThread::start().unwrap();
-    worker
-        .set_ossl_gate(&gate(SHIPPED))
-        .unwrap();
+    worker.set_ossl_gate(&gate(SHIPPED)).unwrap();
     assert_survived("answers", &held, &worker, 0x4347_0001);
     // The recording is not a wall of one answer: the two ignorable positions
     // and the two culture comparisons each answer differently, so a walk that
@@ -329,7 +330,11 @@ fn the_answers_match_the_phlox_recording() {
     assert_eq!(held.answer("outside"), "");
     assert_eq!(held.answer("replace"), "aXcaXc");
     assert_eq!(held.answer("replace-outside"), "abcabc");
-    assert!(held.says.len() >= 30, "the recording holds {} says", held.says.len());
+    assert!(
+        held.says.len() >= 30,
+        "the recording holds {} says",
+        held.says.len()
+    );
     worker.stop().unwrap();
 }
 
@@ -346,7 +351,11 @@ fn the_allowed_low_call_matches_the_phlox_recording() {
     let source = script_of("is-match");
     let (result, notes) = replay(&worker, 0x4347_0002, Uuid::nil(), source, None);
     result.unwrap_or_else(|error| panic!("the is-match section stopped: {error}"));
-    assert_eq!(says(&notes), held.says, "the is-match says are not the pin's");
+    assert_eq!(
+        says(&notes),
+        held.says,
+        "the is-match says are not the pin's"
+    );
     assert_eq!(held.answer("is-match"), "1");
     assert_eq!(held.answer("is-match-miss"), "0");
     assert_eq!(held.answer("is-match-bad"), "0");
@@ -360,7 +369,10 @@ fn the_allowed_low_call_matches_the_phlox_recording() {
         shouts.len(),
         2,
         "the two unparseable patterns shout once each: {:?}",
-        shouts.iter().map(|say| String::from_utf8_lossy(&say.message)).collect::<Vec<_>>()
+        shouts
+            .iter()
+            .map(|say| String::from_utf8_lossy(&say.message))
+            .collect::<Vec<_>>()
     );
     for shout in shouts {
         assert_eq!(
@@ -392,7 +404,10 @@ fn the_denied_low_call_stops_the_script() {
     );
     assert_eq!(held.on_run_queue.as_deref(), Some("false"));
     assert!(
-        worker.region_state(Uuid::from_u128(0x4347_0003)).unwrap().is_none(),
+        worker
+            .region_state(Uuid::from_u128(0x4347_0003))
+            .unwrap()
+            .is_none(),
         "the stopped script is still held"
     );
     assert_eq!(held.says.len(), 2, "the script said the two recorded lines");
@@ -418,7 +433,11 @@ fn the_disabled_call_stops_with_the_configuration_text() {
     let terminated = held.terminated();
     let (result, notes) = replay(&worker, 0x4347_0004, asset, source, None);
     assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
-    assert_eq!(says(&notes), held.says, "the disabled says are not the pin's");
+    assert_eq!(
+        says(&notes),
+        held.says,
+        "the disabled says are not the pin's"
+    );
     assert!(
         terminated.contains("disabled in region configuration"),
         "the stop is {terminated}"
@@ -445,7 +464,11 @@ fn the_uncaught_pattern_stops_the_script() {
     let terminated = held.terminated();
     let (result, notes) = replay(&worker, 0x4347_0005, asset, source, None);
     assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
-    assert_eq!(says(&notes), held.says, "the match-kill says are not the pin's");
+    assert_eq!(
+        says(&notes),
+        held.says,
+        "the match-kill says are not the pin's"
+    );
     assert!(
         terminated.contains("Invalid pattern '(a' at offset 2."),
         "the stop carries the engine's wording: {terminated}"
@@ -471,7 +494,11 @@ fn the_count_refusal_stops_the_script() {
     let terminated = held.terminated();
     let (result, notes) = replay(&worker, 0x4347_0006, asset, source, None);
     assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
-    assert_eq!(says(&notes), held.says, "the replace-kill says are not the pin's");
+    assert_eq!(
+        says(&notes),
+        held.says,
+        "the replace-kill says are not the pin's"
+    );
     assert!(
         terminated.contains("Count cannot be less than -1."),
         "the stop carries the engine's wording: {terminated}"
@@ -495,7 +522,11 @@ fn the_iw_pattern_stops_the_script() {
     let terminated = held.terminated();
     let (result, notes) = replay(&worker, 0x4347_0007, asset, source, None);
     assert_eq!(result, Err(ScheduleError::Engine(terminated.clone())));
-    assert_eq!(says(&notes), held.says, "the iw-kill says are not the pin's");
+    assert_eq!(
+        says(&notes),
+        held.says,
+        "the iw-kill says are not the pin's"
+    );
     assert!(
         terminated.contains("Invalid pattern '(a' at offset 2."),
         "the stop carries the engine's wording: {terminated}"
@@ -504,7 +535,10 @@ fn the_iw_pattern_stops_the_script() {
     // spoke: an `iw*` call is not OSSL.
     let shout = String::from_utf8_lossy(&held.says.get(1).expect("a shout").message);
     assert!(shout.contains(&asset.to_string()), "the shout is {shout}");
-    assert!(!shout.contains("OSSL Permission Error"), "the shout is {shout}");
+    assert!(
+        !shout.contains("OSSL Permission Error"),
+        "the shout is {shout}"
+    );
     worker.stop().unwrap();
 }
 
@@ -522,7 +556,11 @@ fn the_timeouts_match_the_phlox_recording() {
     let source = script_of("timeouts");
     let (result, notes) = replay(&worker, 0x4347_0008, Uuid::nil(), source, None);
     result.unwrap_or_else(|error| panic!("the timeouts section stopped: {error}"));
-    assert_eq!(says(&notes), held.says, "the timeout says are not the pin's");
+    assert_eq!(
+        says(&notes),
+        held.says,
+        "the timeout says are not the pin's"
+    );
     assert_eq!(held.run_state.as_deref(), Some("Waiting"));
     let shouts: Vec<String> = held
         .says
@@ -539,7 +577,11 @@ fn the_timeouts_match_the_phlox_recording() {
     assert_eq!(held.answer("is-match"), "0");
     assert_eq!(held.answer("replace"), "a".repeat(40));
     assert_eq!(held.answer("iw"), "0");
-    assert_eq!(held.answer("iw-escaped"), "0", "the escaped pattern cannot backtrack");
+    assert_eq!(
+        held.answer("iw-escaped"),
+        "0",
+        "the escaped pattern cannot backtrack"
+    );
     worker.stop().unwrap();
 }
 

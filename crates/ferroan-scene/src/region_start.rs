@@ -244,6 +244,9 @@ impl RegionScriptOutcome {
 ///
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts`], Q347), which the script thread holds for every drive.
+/// Eight arguments: the gate facts are the eighth, and every one of them
+/// names a different part of the frame's view of one item's start.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide(
     thread: &ScriptThread,
     item: RegionScriptItem,

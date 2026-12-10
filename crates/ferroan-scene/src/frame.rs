@@ -104,9 +104,7 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{
-    RegionScriptItem, RegionScriptOutcome, decide, gate_facts, stored_item,
-};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, gate_facts, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,

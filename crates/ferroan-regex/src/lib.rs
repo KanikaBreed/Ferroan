@@ -50,8 +50,8 @@ mod tree;
 
 use parse::Parser;
 
-pub use parse::escape;
 pub use r#match::{Capture, MatchError, captures, captures_timeout, is_match_timeout, match_count};
+pub use parse::escape;
 pub use replace::{replace, replace_timeout};
 pub use tree::Node;
 

@@ -231,12 +231,12 @@ fn capture_list(captures: &[Capture]) -> Vec<RegexListEntry> {
 /// either way, and the tables carry no surrogates to compare.
 fn decode_before(text: &[u16], at: usize) -> (u32, usize) {
     let end = text[at - 1];
-    if at >= 2
-        && (0xDC00..=0xDFFF).contains(&end)
-        && (0xD800..=0xDBFF).contains(&text[at - 2])
-    {
+    if at >= 2 && (0xDC00..=0xDFFF).contains(&end) && (0xD800..=0xDBFF).contains(&text[at - 2]) {
         let hi = text[at - 2];
-        (0x10000 + ((hi as u32 - 0xD800) << 10) + (end as u32 - 0xDC00), 2)
+        (
+            0x10000 + ((hi as u32 - 0xD800) << 10) + (end as u32 - 0xDC00),
+            2,
+        )
     } else {
         (end as u32, 1)
     }
@@ -352,12 +352,7 @@ pub(crate) fn culture_starts_with(
 ///   the match (`"e\u{301}ab".EndsWith("ab")` is true).
 ///
 /// `steps` and `cap` are [`culture_starts_with`]'s work-bound protocol.
-pub(crate) fn culture_ends_with(
-    source: &[u16],
-    target: &[u32],
-    steps: &mut u64,
-    cap: u64,
-) -> bool {
+pub(crate) fn culture_ends_with(source: &[u16], target: &[u32], steps: &mut u64, cap: u64) -> bool {
     if target.is_empty() {
         return true;
     }
@@ -765,14 +760,18 @@ mod tests {
     fn the_group_walk_answers_every_groups_value_and_index() {
         let call = os_match_string(b"abcabc", b"b", 0);
         assert_eq!(call.shout, None);
-        assert_eq!(
-            list(call),
-            vec![entry("b"), index(1), entry("b"), index(4)]
-        );
+        assert_eq!(list(call), vec![entry("b"), index(1), entry("b"), index(4)]);
         let call = os_match_string(b"abc", b"(b)(c)", 0);
         assert_eq!(
             list(call),
-            vec![entry("bc"), index(1), entry("b"), index(1), entry("c"), index(2)],
+            vec![
+                entry("bc"),
+                index(1),
+                entry("b"),
+                index(1),
+                entry("c"),
+                index(2)
+            ],
             "the groups of one match, in number order"
         );
         // A group that does not participate is not pushed (the pin's
@@ -798,7 +797,11 @@ mod tests {
     #[test]
     fn the_start_clamps_and_the_outside_answers_empty() {
         let call = os_match_string(b"abcabc", b"b", -3);
-        assert_eq!(list(call), vec![entry("b"), index(4)], "the start lands at unit 3");
+        assert_eq!(
+            list(call),
+            vec![entry("b"), index(4)],
+            "the start lands at unit 3"
+        );
         for start in [6, 99, i32::MIN, -100] {
             let call = os_match_string(b"abcabc", b"b", start);
             assert_eq!(call.shout, None);
@@ -807,7 +810,10 @@ mod tests {
         // An empty source: every start is outside (12386 against length 0).
         assert!(list(os_match_string(b"", b"a", 0)).is_empty());
         // A start at the last unit still searches from it.
-        assert_eq!(list(os_match_string(b"ab", b"b", 1)), vec![entry("b"), index(1)]);
+        assert_eq!(
+            list(os_match_string(b"ab", b"b", 1)),
+            vec![entry("b"), index(1)]
+        );
     }
 
     /// A pattern that does not parse is not caught (12387-12396 take only
@@ -823,7 +829,10 @@ mod tests {
             "the .NET 10 RegexParseException text"
         );
         let call = os_match_string(b"abc", b"[", 0);
-        assert_eq!(die(call), "Invalid pattern '[' at offset 1. Unterminated [] set.");
+        assert_eq!(
+            die(call),
+            "Invalid pattern '[' at offset 1. Unterminated [] set."
+        );
     }
 
     /// The timeout shouts and answers the empty list the catch builds — the
@@ -836,7 +845,10 @@ mod tests {
         let run = "a".repeat(40);
         let call = os_match_string(run.as_bytes(), &slow, 0);
         assert_eq!(call.shout, Some(Shout::Timeout));
-        assert!(list(call).is_empty(), "a timeout answers the new empty list");
+        assert!(
+            list(call).is_empty(),
+            "a timeout answers the new empty list"
+        );
         let partial = format!("x{}", "a".repeat(40));
         let call = os_match_string(partial.as_bytes(), &slow, 0);
         assert_eq!(call.shout, Some(Shout::Timeout));
@@ -854,7 +866,11 @@ mod tests {
         assert_eq!(answer(os_regex_is_match(b"abc", b"b")), 1);
         assert_eq!(answer(os_regex_is_match(b"abc", b"z")), 0);
         assert_eq!(answer(os_regex_is_match(b"", b"a")), 0);
-        assert_eq!(answer(os_regex_is_match(b"", b"")), 1, "the empty pattern matches");
+        assert_eq!(
+            answer(os_regex_is_match(b"", b"")),
+            1,
+            "the empty pattern matches"
+        );
         assert_eq!(answer(os_regex_is_match(b"a\n", b"a")), 1);
     }
 
@@ -925,7 +941,10 @@ mod tests {
         assert_eq!(call.shout, Some(Shout::Timeout));
         assert_eq!(text(call), run.into_bytes());
         let call = os_replace_string(b"abc", b"(a", b"y", 1, 0);
-        assert_eq!(die(call), "Invalid pattern '(a' at offset 2. Not enough )'s.");
+        assert_eq!(
+            die(call),
+            "Invalid pattern '(a' at offset 2. Not enough )'s."
+        );
         let call = os_replace_string(b"abc", b"a", b"y", -2, 0);
         assert_eq!(
             die(call),
@@ -936,7 +955,10 @@ mod tests {
         // pattern that does not parse stops even with a count under -1
         // (probed: both failures at once answer the parse text).
         let call = os_replace_string(b"abc", b"(a", b"y", -2, 0);
-        assert_eq!(die(call), "Invalid pattern '(a' at offset 2. Not enough )'s.");
+        assert_eq!(
+            die(call),
+            "Invalid pattern '(a' at offset 2. Not enough )'s."
+        );
     }
 
     // ── iwMatchString ─────────────────────────────────────────────────────
@@ -997,7 +1019,10 @@ mod tests {
         );
         assert_eq!(answer(iw_match_string(ZW.as_bytes(), ZW.as_bytes(), -2)), 1);
         let leading = format!("{ZW}abc");
-        assert_eq!(answer(iw_match_string(leading.as_bytes(), ZW.as_bytes(), -2)), 1);
+        assert_eq!(
+            answer(iw_match_string(leading.as_bytes(), ZW.as_bytes(), -2)),
+            1
+        );
         assert_eq!(answer(iw_match_string(b"abc", ZW.as_bytes(), -2)), 1);
         // The rest of the search's shapes, every one a probe: an ignorable
         // in the pattern, an all-ignorable source against a real pattern, and
@@ -1110,8 +1135,16 @@ mod tests {
     #[test]
     fn type_two_anchors_and_reads_the_first_length() {
         assert_eq!(answer(iw_match_string(b"abc", b"abc", 2)), 1);
-        assert_eq!(answer(iw_match_string(b"aaa", b"a*", 2)), 1, "the whole match");
-        assert_eq!(answer(iw_match_string(b"abc", b"b", 2)), 0, "not anchored whole");
+        assert_eq!(
+            answer(iw_match_string(b"aaa", b"a*", 2)),
+            1,
+            "the whole match"
+        );
+        assert_eq!(
+            answer(iw_match_string(b"abc", b"b", 2)),
+            0,
+            "not anchored whole"
+        );
         assert_eq!(answer(iw_match_string(b"a\n", b"a*", 2)), 1);
         assert_eq!(
             answer(iw_match_string(b"\n", b"a*", 2)),
@@ -1134,10 +1167,18 @@ mod tests {
     fn types_three_and_four_count_the_matches() {
         assert_eq!(answer(iw_match_string(b"aaa", b"a", 4)), 3);
         assert_eq!(answer(iw_match_string(b"aaa", b"aa", 4)), 1, "no overlap");
-        assert_eq!(answer(iw_match_string(b"bbb", b"a*", 4)), 4, "the empty walk");
+        assert_eq!(
+            answer(iw_match_string(b"bbb", b"a*", 4)),
+            4,
+            "the empty walk"
+        );
         assert_eq!(answer(iw_match_string(b"abc", b"z", 4)), 0);
         assert_eq!(answer(iw_match_string(b"aaa", b"a", 3)), 3);
-        assert_eq!(answer(iw_match_string(b"a.c xac", b"a.c", 3)), 1, "the escaped literal");
+        assert_eq!(
+            answer(iw_match_string(b"a.c xac", b"a.c", 3)),
+            1,
+            "the escaped literal"
+        );
         assert_eq!(answer(iw_match_string(b"x*y", b"*y", 3)), 1);
         assert_eq!(
             answer(iw_match_string(b"abc", b"(a", 3)),
@@ -1153,7 +1194,11 @@ mod tests {
         for type_ in [-3, 5, 99, i32::MAX] {
             assert_eq!(answer(iw_match_string(b"abc", b"b", type_)), 0);
         }
-        assert_eq!(answer(iw_match_string(b"", b"", -3)), 1, "the empty rule first");
+        assert_eq!(
+            answer(iw_match_string(b"", b"", -3)),
+            1,
+            "the empty rule first"
+        );
     }
 
     /// The timeout shouts and answers 0 for every regex type (15649-15653),
@@ -1171,7 +1216,10 @@ mod tests {
         assert_eq!(call.shout, None, "the escaped literal cannot backtrack");
         assert_eq!(answer(call), 0);
         let call = iw_match_string(b"abc", b"(a", 4);
-        assert_eq!(die(call), "Invalid pattern '(a' at offset 2. Not enough )'s.");
+        assert_eq!(
+            die(call),
+            "Invalid pattern '(a' at offset 2. Not enough )'s."
+        );
     }
 
     // ── The walkers directly ──────────────────────────────────────────────
@@ -1289,7 +1337,12 @@ mod tests {
         // An uncapped walk of the same inputs answers, and the steps stay
         // far below the bound the body carries.
         let mut steps = 0u64;
-        assert!(culture_starts_with(&source_units, &target, &mut steps, u64::MAX));
+        assert!(culture_starts_with(
+            &source_units,
+            &target,
+            &mut steps,
+            u64::MAX
+        ));
         assert!(steps <= MATCH_SEARCH_STEPS);
     }
 
@@ -1306,6 +1359,10 @@ mod tests {
         assert_eq!(units(src), vec![0x61, 0xD800, 0x62]);
         let call = os_match_string(src, b"a.b", 0);
         let captured = list(call);
-        assert_eq!(captured, vec![entry("a\u{FFFD}b"), index(0)], "one U+FFFD for the lone surrogate, not one per byte");
+        assert_eq!(
+            captured,
+            vec![entry("a\u{FFFD}b"), index(0)],
+            "one U+FFFD for the lone surrogate, not one per byte"
+        );
     }
 }

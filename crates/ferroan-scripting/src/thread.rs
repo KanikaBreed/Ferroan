@@ -2568,7 +2568,11 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
                 publish(account.report(per_frame_factor, update_time_factor));
             }
-            Command::Ossl { denial, gate, reply } => {
+            Command::Ossl {
+                denial,
+                gate,
+                reply,
+            } => {
                 note(&ran);
                 // The gate itself for the per-function checks the `os*` rows
                 // make (Q347), then the master switch's text for the
@@ -3632,14 +3636,9 @@ mod tests {
             time_dilation: account.region_time_dilation(),
         };
         let open = |source: &[u8]| {
-            let (session, state) = executor::region_open(
-                source,
-                executor::CHANGED_REGION_START,
-                true,
-                clock,
-                None,
-            )
-            .unwrap();
+            let (session, state) =
+                executor::region_open(source, executor::CHANGED_REGION_START, true, clock, None)
+                    .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };

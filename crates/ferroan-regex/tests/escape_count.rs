@@ -50,8 +50,33 @@ fn every_metacharacter_gains_its_backslash() {
 #[test]
 fn only_the_metacharacters_change() {
     for plain in [
-        "", "a", "abc", "}", "]", "-", "/", "!", "\"", "%", "&", "'", ",", ":", ";", "<", "=",
-        ">", "@", "_", "`", "~", "0", "Z", "é", "中", "\u{1f98a}",
+        "",
+        "a",
+        "abc",
+        "}",
+        "]",
+        "-",
+        "/",
+        "!",
+        "\"",
+        "%",
+        "&",
+        "'",
+        ",",
+        ":",
+        ";",
+        "<",
+        "=",
+        ">",
+        "@",
+        "_",
+        "`",
+        "~",
+        "0",
+        "Z",
+        "é",
+        "中",
+        "\u{1f98a}",
     ] {
         assert_eq!(escape(plain), plain, "escape of {plain:?}");
     }
@@ -78,10 +103,11 @@ fn the_escaped_pattern_is_the_literal_input() {
     assert_eq!(parsed.group_numbers(), [0], "no capture group survives");
     // The escaped text matches exactly the input, and nothing else.
     assert!(
-        ferroan_regex::captures(&escaped, pattern, 0)
-            .is_ok_and(|found| found.first().is_some_and(|first| {
+        ferroan_regex::captures(&escaped, pattern, 0).is_ok_and(|found| found.first().is_some_and(
+            |first| {
                 first.index == 0 && first.units == pattern.encode_utf16().collect::<Vec<u16>>()
-            })),
+            }
+        )),
         "the escaped pattern matches the input at 0"
     );
     assert!(
@@ -101,7 +127,11 @@ fn the_count_walks_the_matches() {
     assert_eq!(match_count("z", "abc").unwrap(), 0, "a miss");
     assert_eq!(match_count("a", "").unwrap(), 0, "an empty subject");
     let escaped = escape("a.c");
-    assert_eq!(match_count(&escaped, "abc a.c xac").unwrap(), 1, "the escaped literal");
+    assert_eq!(
+        match_count(&escaped, "abc a.c xac").unwrap(),
+        1,
+        "the escaped literal"
+    );
     assert_eq!(
         match_count(&escaped, "a.c").unwrap(),
         1,
@@ -130,7 +160,8 @@ fn the_count_raises_what_the_other_calls_raise() {
         }
         other => panic!("expected the parse error, got {other:?}"),
     }
-    let long = "x".repeat(usize::try_from(ferroan_regex::SUBJECT_CHAR_LIMIT).expect("a u32 cap") + 1);
+    let long =
+        "x".repeat(usize::try_from(ferroan_regex::SUBJECT_CHAR_LIMIT).expect("a u32 cap") + 1);
     match match_count("a", &long) {
         Err(MatchError::Limit { id }) => assert_eq!(id, ferroan_diag::REGEX_SUBJECT_CHARS),
         other => panic!("expected the subject bound, got {other:?}"),
@@ -147,7 +178,10 @@ fn one_slow_match_times_out_the_count() {
     let subject = "a".repeat(40);
     match match_count("(a+)+b", &subject) {
         Err(MatchError::Timeout { message }) => {
-            assert!(message.starts_with("The Regex engine has timed out"), "{message}");
+            assert!(
+                message.starts_with("The Regex engine has timed out"),
+                "{message}"
+            );
         }
         other => panic!("expected the timeout, got {other:?}"),
     }

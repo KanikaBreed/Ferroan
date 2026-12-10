@@ -3164,12 +3164,9 @@ pub unsafe extern "C" fn ferroan_regex_call(
         REGEX_OS_MATCH_STRING => {
             checked(2, 1).map(|()| os_match_string(str_at(0), str_at(1), int_at(0)))
         }
-        REGEX_OS_REGEX_IS_MATCH => {
-            checked(2, 0).map(|()| os_regex_is_match(str_at(0), str_at(1)))
-        }
-        REGEX_OS_REPLACE_STRING => checked(3, 2).map(|()| {
-            os_replace_string(str_at(0), str_at(1), str_at(2), int_at(0), int_at(1))
-        }),
+        REGEX_OS_REGEX_IS_MATCH => checked(2, 0).map(|()| os_regex_is_match(str_at(0), str_at(1))),
+        REGEX_OS_REPLACE_STRING => checked(3, 2)
+            .map(|()| os_replace_string(str_at(0), str_at(1), str_at(2), int_at(0), int_at(1))),
         REGEX_IW_MATCH_STRING => {
             checked(2, 1).map(|()| iw_match_string(str_at(0), str_at(1), int_at(0)))
         }
