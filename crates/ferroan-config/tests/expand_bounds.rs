@@ -77,10 +77,10 @@ fn the_work_bound_stops_a_substitution_that_never_closes() {
 /// The readout is asserted here, and this binary raises `config.expand-steps`
 /// nowhere else. The work-bound test is charged each step's bytes before the
 /// 4,096 steps are spent, so it refuses on the work bound first, and the
-/// control substitutes 1,536 times in three-step chains and is not refused at
-/// all. The counter assertion below can therefore only be satisfied by this
-/// test's own refusal, and deleting the report in `expansion_steps` turns it
-/// red rather than leaving the suite green.
+/// control performs 512 substitutions over 1,536 charged steps and is not
+/// refused at all. The counter assertion below can therefore only be satisfied
+/// by this test's own refusal, and deleting the report in `expansion_steps`
+/// turns it red rather than leaving the suite green.
 #[test]
 fn the_step_bound_stops_a_substitution_that_stays_small() {
     let text = "[Startup]\nkey=${T1|a}\n[T1]\na=${T2|a}\n[T2]\na=${T1|a}\n";
@@ -111,11 +111,15 @@ fn the_step_bound_stops_a_substitution_that_stays_small() {
 /// Nini's single pass produces. Without this, a bound that refused everything
 /// would pass the two tests above.
 ///
-/// 512 keys, each a three-step chain through two sections, is 1,536
-/// substitutions and a few tens of kilobytes of work — three orders of
-/// magnitude inside `config.expand-work`. The expected text is what the same
-/// chain produces when it is written out by hand, not a value read back from
-/// the implementation.
+/// Each of the 512 `[Chain]` keys holds one `${A|vN}` token and each of the
+/// 512 `[A]` keys holds none, so the pass performs 512 substitutions. Those
+/// figures are measured rather than read off the shape: the pass was
+/// instrumented to count its own steps, substitutions and charges under a trap
+/// that restores the source, and it reports 512 substitutions over 1,536
+/// charged steps, 2,048 charges and 11,848 bytes against `config.expand-work`'s
+/// 67,108,864 — a factor of 5,664. The expected text is what the same chain
+/// produces when it is written out by hand, not a value read back from the
+/// implementation.
 #[test]
 fn a_configuration_that_substitutes_a_lot_is_not_refused() {
     let mut text = String::from("[Chain]\n");
