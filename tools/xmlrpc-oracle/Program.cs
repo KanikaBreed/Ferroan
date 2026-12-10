@@ -486,18 +486,23 @@ static class Program
         // request goes direct to the listener.
         WebUtil.SetupHTTPClients(false, false, null, 4);
 
-        // The three http refusals and the ftp one. `SendRemoteData` (385-389)
-        // filters every destination `Uri.TryCreate(dest, UriKind.Absolute)`
-        // accepts, whatever the scheme, and `CheckAllowed`
-        // (OutboundUrlFilter.cs 432-463) resolves `url.Host` against the
-        // blacklist whose default includes `127.0.0.0/8` (136), so
-        // `ftp://127.0.0.1/x` answers `UUID.Zero` like an http one.
+        // The three http refusals, the ftp one and the unregistered-scheme
+        // one. `SendRemoteData` (385-389) filters every destination
+        // `Uri.TryCreate(dest, UriKind.Absolute)` accepts, whatever the
+        // scheme, and `CheckAllowed` (OutboundUrlFilter.cs 432-463) resolves
+        // `url.Host` against the blacklist whose default includes
+        // `127.0.0.0/8` (136), so `ftp://127.0.0.1/x` answers `UUID.Zero`
+        // like an http one. The last case is an unregistered scheme carrying
+        // RFC 3986's other permitted characters — `+`, `-` and `.` after the
+        // first alpha — at a blacklisted host: a gate that answered a
+        // narrower scheme grammar would let it through unfiltered.
         foreach (var (name, dest) in new[]
                  {
                      ("private", "http://10.0.0.1/rpc"),
                      ("loopback", "http://127.0.0.1:9/rpc"),
                      ("metadata", "http://169.254.169.254/latest/meta-data/"),
                      ("ftp-loopback", "ftp://127.0.0.1/x"),
+                     ("unregistered-scheme", "x+y-z.w://127.0.0.1/x"),
                  })
         {
             var module = Module("9100");

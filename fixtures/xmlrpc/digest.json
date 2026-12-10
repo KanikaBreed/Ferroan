@@ -3,6 +3,6 @@
   "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "culture": "en-US",
   "module": "Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs",
-  "cases": 44,
-  "digest": "8a3e28b8c0bf4a5ef04de49cee164c5080e5ed0b1f95e3fd2c63e873868ffb4a"
+  "cases": 45,
+  "digest": "7160e21f2a027af5c8fb834fd72036b29360f5211f27428474eb1c626633f1f7"
 }

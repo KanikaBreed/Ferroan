@@ -1881,10 +1881,14 @@ fn the_outbound_list_is_bounded() {
 
 #[test]
 fn a_refused_destination_answers_the_zero_uuid() {
-    // The four recorded refusals, and the ftp one whatever the scheme:
-    // `Uri.TryCreate` accepts every absolute URI and `CheckAllowed` judges
-    // `url.Host` for all of them, so `ftp://127.0.0.1/x` answers `UUID.Zero`
-    // like an http one (`send-refused-ftp-loopback`).
+    // The five recorded refusals, and the ftp and unregistered-scheme ones
+    // whatever the scheme: `Uri.TryCreate` accepts every absolute URI and
+    // `CheckAllowed` judges `url.Host` for all of them, so `ftp://127.0.0.1/x`
+    // answers `UUID.Zero` like an http one
+    // (`send-refused-ftp-loopback`), and so does `x+y-z.w://127.0.0.1/x`,
+    // whose scheme carries the other characters RFC 3986 permits
+    // (`send-refused-unregistered-scheme`, measured: a narrower grammar would
+    // answer `None` here and the send would go out unfiltered).
     for (case, dest) in [
         ("send-refused-private", "http://10.0.0.1/rpc"),
         ("send-refused-loopback", "http://127.0.0.1:9/rpc"),
@@ -1893,6 +1897,7 @@ fn a_refused_destination_answers_the_zero_uuid() {
             "http://169.254.169.254/latest/meta-data/",
         ),
         ("send-refused-ftp-loopback", "ftp://127.0.0.1/x"),
+        ("send-refused-unregistered-scheme", "x+y-z.w://127.0.0.1/x"),
     ] {
         let module = module_at(9100);
         let mut sent = 0usize;
@@ -2527,6 +2532,7 @@ const COVERED: &[&str] = &[
     "send-refused-loopback",
     "send-refused-metadata",
     "send-refused-private",
+    "send-refused-unregistered-scheme",
     "send-value-and-fault",
     "srd-cancel-and-remove",
     "uuid-constructor-spellings",
