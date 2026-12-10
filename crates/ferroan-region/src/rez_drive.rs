@@ -686,6 +686,28 @@ mod tests {
             fields.get("PRINCIPAL"),
             Some(&ferroan_http::Field::Str(AGENT.to_string()))
         );
+        // The raw spelling, pinned against the connector rather than
+        // round-tripped through Ferroan's own parser: at Pin10
+        // 7dbaf74dd6d4c520d31875b7e37a31fade29323a the connector's
+        // GetItem request string is `METHOD=GETITEM&ID={itemID}&PRINCIPAL=
+        // {principalID}` (XInventoryServicesConnector.cs 544). The parse
+        // above would pass any encoder Ferroan's parser agreed with; these
+        // substrings pin the wire form a real XInventory reads.
+        assert!(
+            gets[0].contains("METHOD=GETITEM"),
+            "the pin's method spelling: {}",
+            gets[0]
+        );
+        assert!(
+            gets[0].contains(&format!("ID={ITEM_ID}")),
+            "the pin's id key and value: {}",
+            gets[0]
+        );
+        assert!(
+            gets[0].contains(&format!("PRINCIPAL={AGENT}")),
+            "the pin's principal key and value: {}",
+            gets[0]
+        );
         assert_eq!(
             services.paths(),
             vec!["/xinventory".to_owned(), format!("/assets/{ASSET_ID}")]
@@ -735,6 +757,31 @@ mod tests {
         assert_eq!(
             fields.get("ITEMS"),
             Some(&ferroan_http::Field::List(vec![ITEM_ID.to_string()]))
+        );
+        // The raw spelling, pinned against the connector rather than
+        // round-tripped through Ferroan's own parser: at Pin10
+        // 7dbaf74dd6d4c520d31875b7e37a31fade29323a DeleteItems
+        // (XInventoryServicesConnector.cs 516-534) sends the dictionary
+        // {METHOD, PRINCIPAL, ITEMS as List<string>} through MakeRequest's
+        // BuildQueryString call (700), and ServerUtils.BuildQueryString
+        // (ServerUtils.cs 355-376) writes each List<string> element as
+        // `key[]=value` (365-375). The bracket pair is the wire form a real
+        // XInventory parses; the parse above alone would pass any Ferroan
+        // encoder that agreed with Ferroan's parser.
+        assert!(
+            deletes[0].contains("METHOD=DELETEITEMS"),
+            "the pin's method spelling: {}",
+            deletes[0]
+        );
+        assert!(
+            deletes[0].contains(&format!("PRINCIPAL={AGENT}")),
+            "the pin's principal key and value: {}",
+            deletes[0]
+        );
+        assert!(
+            deletes[0].contains(&format!("ITEMS[]={ITEM_ID}")),
+            "the pin's bracket pair, ServerUtils.cs 365-375: {}",
+            deletes[0]
         );
         // The second prim reaches the viewer as its own full block. The drain
         // is destructive, so this pass carries only what arrived since the
