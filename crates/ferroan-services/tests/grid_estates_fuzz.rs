@@ -1345,7 +1345,11 @@ async fn the_estate_http_survives_fuzzed_requests() {
 // ---------------------------------------------------------------------------
 
 /// The Experience handler's failure document, which every store refusal
-/// answers with. The same bytes the grid-user wire module publishes.
+/// answers with. The pin builds it in `FailureResult()`
+/// (`ExperienceServerPostHandler.cs` 428-445) and writes it with
+/// `Util.DocToBytes` (`Util.cs` 791-799, indented formatting), the spelling
+/// `fixtures/griduser/service.json` captured at that pin and the one this
+/// crate's grid-user wire module publishes.
 const EXPERIENCE_FAILURE: &[u8] =
     b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>";
 
@@ -1500,6 +1504,8 @@ async fn the_experience_http_survives_fuzzed_bodies() {
 #[test]
 fn the_estate_form_parser_survives_fuzzed_fields() {
     let mut rng = Rng::new(0x0578_0000_0000_1abc);
+    let mut parsed = 0;
+    let mut refused = 0;
     for _ in 0..FORM_ITERATIONS {
         let mut form = FieldMap::new();
         let count = rng.small(ESTATE_KEYS.len());
@@ -1516,6 +1522,7 @@ fn the_estate_form_parser_survives_fuzzed_fields() {
         }
         match EstateSettings::from_form(&form) {
             Ok(es) => {
+                parsed += 1;
                 // The bounds the store enforces are the ones the map may hold.
                 for list in [
                     &es.managers,
@@ -1534,17 +1541,24 @@ fn the_estate_form_parser_survives_fuzzed_fields() {
                 let _ = build_xml_response(&map);
             }
             Err(error) => {
+                refused += 1;
                 // A refusal names the field it refused.
                 assert!(!error.0.is_empty());
             }
         }
     }
+    eprintln!("estate form fuzz: {parsed} parsed, {refused} refused");
+    // Both branches must run, or one of the two paths above is untested.
+    assert!(parsed > 0, "no fuzzed estate form ever parsed");
+    assert!(refused > 0, "no fuzzed estate form was ever refused");
 }
 
 /// `ExperienceInfo(Dictionary)` under fuzzed fields, and the map it builds.
 #[test]
 fn the_experience_form_parser_survives_fuzzed_fields() {
     let mut rng = Rng::new(0x0578_0000_0000_def0);
+    let mut parsed = 0;
+    let mut refused = 0;
     for _ in 0..FORM_ITERATIONS {
         let mut form = FieldMap::new();
         let count = rng.small(EXPERIENCE_KEYS.len());
@@ -1559,8 +1573,20 @@ fn the_experience_form_parser_survives_fuzzed_fields() {
             };
             form.insert(key, value);
         }
-        if let Ok(info) = ExperienceInfo::from_form(&form) {
-            let _ = build_xml_response(&info.to_map());
+        match ExperienceInfo::from_form(&form) {
+            Ok(info) => {
+                parsed += 1;
+                let _ = build_xml_response(&info.to_map());
+            }
+            Err(error) => {
+                refused += 1;
+                // A refusal names the field it refused.
+                assert!(!error.0.is_empty());
+            }
         }
     }
+    eprintln!("experience form fuzz: {parsed} parsed, {refused} refused");
+    // Both branches must run, or one of the two paths above is untested.
+    assert!(parsed > 0, "no fuzzed Experience form ever parsed");
+    assert!(refused > 0, "no fuzzed Experience form was ever refused");
 }
