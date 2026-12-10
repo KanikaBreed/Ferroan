@@ -1700,11 +1700,7 @@ mod tests {
             (f32::from_bits(0x7FC0_0000), "NaN"),
         ];
         for (value, want) in cases {
-            assert_eq!(
-                alert_coord(*value),
-                *want,
-                "the probe's F3 for {value:?}"
-            );
+            assert_eq!(alert_coord(*value), *want, "the probe's F3 for {value:?}");
         }
     }
 
@@ -1806,7 +1802,9 @@ mod tests {
         let plan = plan_rez(&rez, &mut scene);
         assert_eq!(
             plan.alert.as_deref(),
-            Some("Can't rez object 'Box' at <0.062, 0.062, 0.062> on parcel 'Home' in region Ferroan."),
+            Some(
+                "Can't rez object 'Box' at <0.062, 0.062, 0.062> on parcel 'Home' in region Ferroan."
+            ),
             "the probe's tie alert"
         );
 
@@ -1819,7 +1817,9 @@ mod tests {
         let plan = plan_rez(&rez, &mut scene);
         assert_eq!(
             plan.alert.as_deref(),
-            Some("Can't rez object 'Box' at <\u{221E}, -\u{221E}, NaN> on parcel 'Home' in region Ferroan."),
+            Some(
+                "Can't rez object 'Box' at <\u{221E}, -\u{221E}, NaN> on parcel 'Home' in region Ferroan."
+            ),
             "the probe's non-finite alert"
         );
     }
