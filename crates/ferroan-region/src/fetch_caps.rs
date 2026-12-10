@@ -2957,13 +2957,28 @@ mod caps_fuzz {
         }
         walk(&dir, &mut paths);
         paths.sort();
+        let mut oracle_read = 0usize;
         for path in paths {
             if let Ok(bytes) = std::fs::read(&path) {
                 if bytes.len() <= FUZZ_MAX_BYTES {
                     seeds.push(bytes);
+                    oracle_read += 1;
                 }
             }
         }
+        // The module doc and docs/found/Q584.md say the run drives the
+        // handlers with the oracle XML captures. `walk` returns silently
+        // when the directory is missing and unreadable files are skipped,
+        // and the synthetic bodies below are pushed unconditionally, so
+        // without this count a missing fixture tree would shrink the corpus
+        // to the synthetic bodies and the run would report a pass over less
+        // coverage than it claims.
+        assert!(
+            oracle_read > 0,
+            "no oracle LLSD XML captures could be read from {}; the run must \
+             not silently continue with only the synthetic bodies",
+            dir.display()
+        );
         seeds.push(folders_body(1, 0x21));
         seeds.push(folders_body(70, 0x21));
         seeds.push(folders_body(1, u128::MAX));
@@ -3040,9 +3055,11 @@ mod caps_fuzz {
     /// after-the-fact `elapsed` only measure a call that returns, so a
     /// handler that never returns would hang the suite instead of failing
     /// it. The worker reports its outcome and its measured time; when the
-    /// wait times out at `FUZZ_PER_CALL` the test fails naming the input,
-    /// and the stuck worker dies with the test process. The threads are
-    /// test-only, one per call.
+    /// wait times out at `FUZZ_PER_CALL` the test prints the input for
+    /// replay and aborts the process, because the worker cannot be
+    /// cancelled and would otherwise keep running — holding the runtime
+    /// handle alive through the remaining tests — after the failure. The
+    /// threads are test-only, one per call.
     fn guarded_call(
         label: &str,
         name: &str,
@@ -3055,14 +3072,24 @@ mod caps_fuzz {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
             let _ = tx.send((outcome, started.elapsed()));
         });
-        let (outcome, elapsed) = rx.recv_timeout(FUZZ_PER_CALL).unwrap_or_else(|error| {
-            panic!(
-                "{label} {name}: one call did not finish within {FUZZ_PER_CALL:?} ({error}); \
-                 an unbounded loop or allocation. Body: {} bytes, {}",
-                body.len(),
-                hex_of(body)
-            )
-        });
+        let (outcome, elapsed) = match rx.recv_timeout(FUZZ_PER_CALL) {
+            Ok(pair) => pair,
+            Err(error) => {
+                // The worker cannot be cancelled: it is inside the loop
+                // that failed to end. Print the replay input, then abort so
+                // a stuck worker cannot outlive the failure — left running
+                // it would burn a core through the rest of the lib test
+                // binary and hold the runtime handle alive past the failed
+                // test's unwind.
+                eprintln!(
+                    "{label} {name}: one call did not finish within {FUZZ_PER_CALL:?} ({error}); \
+                     an unbounded loop or allocation. Body: {} bytes, {}",
+                    body.len(),
+                    hex_of(body)
+                );
+                std::process::abort()
+            }
+        };
         assert!(
             elapsed < FUZZ_PER_CALL,
             "{label} {name}: one call took {elapsed:?}, past the {:?} limit. Body: {} bytes, {}",
@@ -3144,8 +3171,10 @@ mod caps_fuzz {
                 .expect("each fuzz agent registers");
         }
 
+        // corpus() fails the test itself when the oracle XML fixture tree
+        // is missing or empty, so a pass always includes the oracle
+        // captures alongside the synthetic bodies.
         let seeds = corpus();
-        assert!(!seeds.is_empty(), "the CAPS fuzz corpus is empty");
         let queries = query_corpus();
         let ranges = range_corpus();
 

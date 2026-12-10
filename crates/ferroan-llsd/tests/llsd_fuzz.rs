@@ -101,9 +101,10 @@ fn hex_of(bytes: &[u8]) -> String {
 /// after-the-fact `elapsed` only measure a call that returns, so a decoder
 /// that never returns would hang the suite instead of failing it. The
 /// worker reports its outcome and its measured time; when the wait times
-/// out at `PER_CALL_LIMIT` the test fails naming the input, and the stuck
-/// worker dies with the test process. The threads are test-only, one per
-/// call.
+/// out at `PER_CALL_LIMIT` the test prints the input for replay and aborts
+/// the process, because the worker cannot be cancelled and would otherwise
+/// keep running — burning a core through the remaining tests — after the
+/// failure. The threads are test-only, one per call.
 fn guarded<T: Send + 'static>(
     label: &str,
     format: &str,
@@ -118,14 +119,24 @@ fn guarded<T: Send + 'static>(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || call(&worker_input)));
         let _ = tx.send((outcome, started.elapsed()));
     });
-    let (outcome, elapsed) = rx.recv_timeout(PER_CALL_LIMIT).unwrap_or_else(|error| {
-        panic!(
-            "{label} {format}: one call did not finish within {PER_CALL_LIMIT:?} ({error}); \
-             an unbounded loop or allocation. Input: {} bytes, {}",
-            input.len(),
-            hex_of(input)
-        )
-    });
+    let (outcome, elapsed) = match rx.recv_timeout(PER_CALL_LIMIT) {
+        Ok(pair) => pair,
+        Err(error) => {
+            // The worker cannot be cancelled: it is inside the loop that
+            // failed to end. Print the replay input, then abort so a stuck
+            // worker cannot outlive the failure — left running it would
+            // burn a core through the rest of the suite, and in the CAPS
+            // harness would also hold the runtime handle alive past the
+            // failed test's unwind.
+            eprintln!(
+                "{label} {format}: one call did not finish within {PER_CALL_LIMIT:?} ({error}); \
+                 an unbounded loop or allocation. Input: {} bytes, {}",
+                input.len(),
+                hex_of(input)
+            );
+            std::process::abort()
+        }
+    };
     assert!(
         elapsed < PER_CALL_LIMIT,
         "{label} {format}: one call took {elapsed:?}, past the {PER_CALL_LIMIT:?} limit \
@@ -600,6 +611,7 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
     }
     walk(&dir, &mut paths);
     paths.sort();
+    let mut oracle_read = 0usize;
     for path in paths {
         let Ok(bytes) = fs::read(&path) else {
             continue;
@@ -614,7 +626,20 @@ fn corpus() -> Vec<(&'static str, Vec<u8>)> {
             path.strip_prefix(&dir).unwrap_or(&path).display()
         )));
         seeds.push((label, bytes));
+        oracle_read += 1;
     }
+    // The module doc and docs/found/Q584.md say the run feeds every oracle
+    // capture. `walk` returns silently when the directory is missing and
+    // unreadable files are skipped, so without this count a missing or
+    // empty fixture tree would shrink the corpus to the hand-built edge
+    // cases and the run would report a pass over less coverage than it
+    // claims.
+    assert!(
+        oracle_read > 0,
+        "no oracle LLSD captures could be read from {}; the run must not \
+         silently continue with only the hand-built edge cases",
+        dir.display()
+    );
     seeds.extend(edge_cases());
     seeds
 }
@@ -712,8 +737,9 @@ fn mutate(rng: &mut Rng, base: &[u8], all: &[Vec<u8>]) -> Vec<u8> {
 /// The seeded run: every corpus document as it is, then `ITERS` mutations.
 #[test]
 fn the_llsd_decoders_survive_seeded_fuzzing() {
+    // corpus() fails the test itself when the oracle fixture tree is
+    // missing or empty, so a pass always includes the oracle captures.
     let seeds = corpus();
-    assert!(!seeds.is_empty(), "the oracle fixture corpus is missing");
     for (name, doc) in &seeds {
         decode_all(name, doc);
     }
