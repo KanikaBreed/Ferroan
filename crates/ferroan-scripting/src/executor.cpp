@@ -2983,6 +2983,25 @@ struct StartRecord {
     int count = 0;
     size_t bytes = 0;
     std::vector<uint8_t> packed;
+    // The llSetTimerEvent request this drive recorded (P4.6): the raw LSL
+    // seconds of its last request, and whether the drive made one. SetTimer
+    // is a full reset per call (PhloxExecutionScheduler.cs 1231-1256: it
+    // stores the interval, removes the timer handle and the queued timer
+    // event, and arms only above zero), so the drive's last request leaves
+    // the same observable state as applying every call in order, and the
+    // host applies this one after the drive.
+    bool timer_requested = false;
+    double timer_seconds = 0.0;
+    // The handles llListen has handed out in this session. The pin's listen
+    // manager hands the lowest free handle (PhloxListenManager Add); without
+    // removal this counter is that handle. The filters, caps and rate are
+    // the listen row's (P4.7's manager, P4.F3.3's builtins); this binding
+    // records the registration only, so the recording's script runs.
+    int32_t listen_handles = 0;
+    // The events this drive ran to completion, as ran-event codes, in order:
+    // the recording's event trace. At most one per slice, so at most
+    // FERROAN_EXECUTOR_RAN_EVENTS.
+    std::vector<int> ran;
 
     // Empty the outbox for the next drive. The caller took the last one.
     void begin_drive() {
@@ -2993,8 +3012,22 @@ struct StartRecord {
         count = 0;
         bytes = 0;
         packed.clear();
+        timer_requested = false;
+        ran.clear();
     }
 };
+
+// The ran-event codes of ferroan_executor.h, from the engine's event index.
+int ran_code(int event) {
+    switch (event) {
+    case Luau::LSLEvent::StateEntry: return FERROAN_RAN_STATE_ENTRY;
+    case Luau::LSLEvent::StateExit: return FERROAN_RAN_STATE_EXIT;
+    case Luau::LSLEvent::Changed: return FERROAN_RAN_CHANGED;
+    case Luau::LSLEvent::Timer: return FERROAN_RAN_TIMER;
+    case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
+    default: return 0;
+    }
+}
 
 void put_i32(uint8_t *out, int32_t value) {
     uint32_t wide = static_cast<uint32_t>(value);
@@ -3112,6 +3145,62 @@ int ll_start_sleep(lua_State *L) {
     return 0;
 }
 
+// llSetTimerEvent (P4.6): the request is recorded here and the host applies
+// it after the drive, as the pin's llSetTimerEvent hands the applied value to
+// the scheduler's SetTimer (LSLSystemAPI.cs 2802-2819,
+// PhloxExecutionScheduler.cs 1231-1256). The floor clamp at the API entry is
+// the host's, with the engine's floor constant; the raw request is never read
+// back, so the read-back interval is the applied value either way. A duration
+// the LSL type system did not hand over reads as 0.0 and stops the timer, the
+// same leniency as the sleep binding above.
+int ll_set_timer_event(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        return 0;
+    }
+    record->timer_seconds = lua_tonumberx(L, 1, nullptr);
+    record->timer_requested = true;
+    return 0;
+}
+
+// llListen (P4.6's seam for the recording's script): the registration, the
+// handle, and nothing else. The pin's llListen hands the registration to the
+// listen manager and returns the lowest free handle
+// (LSLSystemAPI.cs, PhloxListenManager Add); the filters, the caps, the rate
+// and the self-mute are P4.7's (Q241's manager, Q366's builtins). This
+// binding exists so `timers.lsl` runs: the recording's drives are posted to
+// the session the way the region's chat delivery would post them once the
+// wiring rows land.
+int ll_listen(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        return 0;
+    }
+    int32_t handle = record->listen_handles;
+    if (handle < std::numeric_limits<int32_t>::max()) {
+        record->listen_handles = handle + 1;
+        handle += 1;
+    }
+    luaSL_pushnativeinteger(L, handle);
+    return 1;
+}
+
 void register_start_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -3127,19 +3216,34 @@ void register_start_say(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// The timer row's two bindings, in the region-start environment: the
+// llSetTimerEvent request the host applies after the drive, and the llListen
+// registration seam (P4.6, Q240).
+void register_start_timer(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_set_timer_event, "SetTimerEvent");
+        lua_rawsetfield(L, -2, "SetTimerEvent");
+        lua_pushcfunction(L, ll_listen, "Listen");
+        lua_rawsetfield(L, -2, "Listen");
+    }
+    lua_pop(L, 1);
+}
+
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
 // F1.3 and F1.5 families, the five JSON functions of P4.F2.6 and P4.F2.7
-// and the scene-call bindings of Q432c — the same bindings the default-script
-// run installs beside the sleep, and the scene calls the only ones this
-// environment answers from the region frame: the start's session carries its
-// part (D39), so a `state_entry` that reads or writes scene state is
-// answered here. The region start is the production path for a loaded prim's
-// scripts (ferroan_executor_region_open), and a script there calls the
-// same functions the default run does: the review's fault was a region
-// start calling llStringLength or iwReverseString faulting with "runtime
-// error" where the default run returned the pin's values, because this
-// environment omitted the registrations the other two carry.
+// and the scene-call bindings of Q432c — the same bindings the
+// default-script run installs beside the sleep — plus the timer row's two
+// bindings the region-start environment adds. The scene calls are the only
+// ones this environment answers from the region frame: the start's session
+// carries its part (D39), so a `state_entry` that reads or writes scene
+// state is answered here. The region start is the production path for a
+// loaded prim's scripts (ferroan_executor_region_open), and a script there
+// calls the same functions the default run does: the review's fault was a
+// region start calling llStringLength or iwReverseString faulting with
+// "runtime error" where the default run returned the pin's values, because
+// this environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -3147,6 +3251,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_start_timer(L, "ll");
+    register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
@@ -3210,6 +3316,31 @@ struct ExecutingGuard {
     ExecutingGuard &operator=(const ExecutingGuard &) = delete;
 };
 
+// The posted event one drive is handed to deliver: the front of the session's
+// posted queue (P4.6), as the ferroan_executor.h codes. The payload pointers
+// stay valid for the call only; the pusher reads them while the engine sets
+// up the handler's arguments, and the engine does not keep them.
+struct HeadEvent {
+    int kind = FERROAN_HEAD_NONE;
+    int32_t channel = 0;
+    const uint8_t *name = nullptr;
+    size_t name_len = 0;
+    const uint8_t *key = nullptr; // 16 bytes
+    const uint8_t *message = nullptr;
+    size_t message_len = 0;
+};
+
+// The `listen()` handler's four arguments (integer channel, string name, key
+// id, string message), pushed from the head the drive was handed. The bounds
+// are the caps ferroan_executor_region_continue refuses a longer event at.
+void push_listen_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->channel);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->name), head->name_len);
+    luaSL_pushuuidbytes(handler, head->key);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->message), head->message_len);
+}
+
 // Why a drive stopped.
 struct DriveOutcome {
     // The start sequence ran to its end: no pending event, no active
@@ -3220,6 +3351,10 @@ struct DriveOutcome {
     float sleep = 0.0f;
     // Work is left and the slice cap stopped the drive.
     bool more = false;
+    // What the drive did with the posted head (FERROAN_HEAD_*): it stays
+    // queued, it was delivered, the state has no handler and it dropped, or
+    // a timer request recorded during this drive removed it.
+    int head_outcome = FERROAN_HEAD_STAYS;
 };
 
 // The slices one drive runs. A drive is one scheduler pass's work for this
@@ -3248,7 +3383,8 @@ constexpr double kRegionStartQuanta = 0.0025;
 // sleeping scripts on its sleep heap (PhloxExecutionScheduler.cs
 // CheckSleepingScripts, 1564). Returns 0 when the drive ran, 1 on a fault
 // or an engine refusal (text in err).
-int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, size_t err_cap) {
+int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOutcome &out,
+                       char *err, size_t err_cap) {
     // The drive is an execute call: the session refuses a save until it
     // returns (P4.27a, the shim's half of "not inside an execute call").
     ExecutingGuard guard(session);
@@ -3256,6 +3392,11 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
     out.finished = false;
     out.sleep = 0.0f;
     out.more = false;
+    out.head_outcome = FERROAN_HEAD_STAYS;
+    // The head this drive still may deliver. Clearing it after the delivery
+    // point takes it keeps a later slice from delivering it twice; the host
+    // pops or removes it from its queue on the reported outcome.
+    HeadEvent head = head_in;
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -3281,11 +3422,36 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                 event = Luau::LSLEvent::StateEntry;
             } else if (session.changed_owed && session.has_changed) {
                 event = Luau::LSLEvent::Changed;
+            } else if (head.kind != FERROAN_HEAD_NONE) {
+                // The posted event: the fired timer's TIMER or the region's
+                // LISTEN (P4.6). A timer request recorded during this drive
+                // already removed it — SetTimer's RemovePendingTimerEvent
+                // (PhloxExecutionScheduler.cs 1248) runs while the handler
+                // is in flight, before this delivery point — and a state
+                // without the handler drops it, as the pin's delivery does
+                // (ProcessEventQueue's FindEventHandler null, 1811).
+                if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
+                    out.head_outcome = FERROAN_HEAD_REPLACED;
+                    out.finished = true;
+                    return 0;
+                }
+                const uint64_t bit = head.kind == FERROAN_HEAD_TIMER
+                                         ? Luau::LSLEventBit::Timer
+                                         : Luau::LSLEventBit::Listen;
+                if ((script->getEventHandlers() & bit) == 0) {
+                    out.head_outcome = FERROAN_HEAD_DROPPED;
+                    out.finished = true;
+                    return 0;
+                }
+                event = head.kind == FERROAN_HEAD_TIMER ? Luau::LSLEvent::Timer
+                                                        : Luau::LSLEvent::Listen;
+                out.head_outcome = FERROAN_HEAD_DELIVERED;
+                head.kind = FERROAN_HEAD_NONE;
             } else {
                 out.finished = true;
                 return 0;
             }
-            if (event != Luau::LSLEvent::Changed) {
+            if (event == Luau::LSLEvent::StateExit || event == Luau::LSLEvent::StateEntry) {
                 const uint64_t bit = Luau::lslEventBit(event);
                 if ((script->getEventHandlers() & bit) == 0) {
                     script->setCurrentEvents(current & ~bit);
@@ -3300,6 +3466,8 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
         RunResult result;
         if (event == Luau::LSLEvent::Changed) {
             result = script->callEventHandler(event, push_start_change, &session.change);
+        } else if (event == Luau::LSLEvent::Listen) {
+            result = script->callEventHandler(event, push_listen_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -3329,6 +3497,11 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                 session.ran_changed = true;
                 session.changed_owed = false;
             }
+            // The completed event joins this drive's ran list, in order, as
+            // the recording's event trace. A resumed handler keeps the event
+            // it started, so its completion lands on the drive that finished
+            // it (Phlox's completion callback, ProcessEventQueue).
+            session.record.ran.push_back(ran_code(session.last_event));
             session.last_event = Luau::LSLEvent::None;
         }
         if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok &&
@@ -3344,7 +3517,7 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
     out.more = script->isHandlerActive() || script->isStateChangePending() ||
                (script->getCurrentEvents() &
                    (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) != 0 ||
-               (session.changed_owed && session.has_changed);
+               (session.changed_owed && session.has_changed) || head.kind != FERROAN_HEAD_NONE;
     out.finished = !out.more;
     return 0;
 }
@@ -3399,6 +3572,29 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 
 } // namespace
 
+// Copies a drive's ran list into the caller's array, at the array's cap.
+// *ran_count arrives as the caller's array length — the capacity crosses the
+// boundary the way says_cap and err_cap do — and leaves as the number of
+// entries written, clamped to it and to FERROAN_EXECUTOR_RAN_EVENTS. A
+// drive completes at most one event per slice, so the list never passes
+// FERROAN_EXECUTOR_RAN_EVENTS; the caller's cap keeps the write inside the
+// array even if the two constants ever diverge.
+void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
+    const int cap = *ran_count;
+    *ran_count = 0;
+    if (ran_kinds == nullptr || cap <= 0) {
+        return;
+    }
+    size_t limit = ran.size() < FERROAN_EXECUTOR_RAN_EVENTS
+                       ? ran.size()
+                       : FERROAN_EXECUTOR_RAN_EVENTS;
+    size_t count = static_cast<size_t>(cap) < limit ? static_cast<size_t>(cap) : limit;
+    for (size_t at = 0; at < count; at += 1) {
+        ran_kinds[at] = ran[at];
+    }
+    *ran_count = static_cast<int>(count);
+}
+
 extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                                        int run, float sim_fps, float time_dilation,
                                                        uint8_t *says, size_t says_cap, size_t *says_len,
@@ -3406,11 +3602,15 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        size_t *trunc_observed, int *queued_state_entry,
                                                        int *queued_changed, int *ran_state_entry,
                                                        int *ran_changed, float *sleep, int *finished,
-                                                       int *killed, int *compile_refused, char *err, size_t err_cap) {
+                                                       int *killed, int *timer_requested,
+                                                       double *timer_seconds, int *ran_count,
+                                                       int *ran_kinds, int *compile_refused,
+                                                       char *err, size_t err_cap) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
         trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
         ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
-        killed == nullptr || compile_refused == nullptr) {
+        killed == nullptr || timer_requested == nullptr || timer_seconds == nullptr ||
+        ran_count == nullptr || ran_kinds == nullptr || compile_refused == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return nullptr;
     }
@@ -3427,6 +3627,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *sleep = 0.0f;
     *finished = 0;
     *killed = 0;
+    *timer_requested = 0;
+    *timer_seconds = 0.0;
+    // *ran_count is not zeroed here: it arrives as the caller's array
+    // capacity, and copy_ran writes the count written back over it.
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
         return nullptr;
@@ -3504,7 +3708,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         if (run != 0) {
             DriveOutcome out;
             session->record.begin_drive();
-            int code = drive_region_start(*session, out, err, err_cap);
+            // The open drive is handed no posted head: a fresh start's queue
+            // is the engine's own pending bits.
+            HeadEvent head;
+            int code = drive_region_start(*session, head, out, err, err_cap);
             if (code != 0) {
                 // The says the drive made before the fault leave the shim
                 // with it, as the pin's llSay has already published them
@@ -3536,6 +3743,9 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         }
         *ran_state_entry = session->ran_state_entry ? 1 : 0;
         *ran_changed = session->ran_changed ? 1 : 0;
+        *timer_requested = session->record.timer_requested ? 1 : 0;
+        *timer_seconds = session->record.timer_seconds;
+        copy_ran(session->record.ran, ran_count, ran_kinds);
         if (copy_region_record(*session, says, says_cap, says_len, truncated, trunc_says, trunc_bytes,
                                trunc_observed, err, err_cap) != 0) {
             delete session;
@@ -3554,16 +3764,24 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 }
 
 extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim_fps, float time_dilation,
+                                                int head_kind, int32_t head_channel,
+                                                const uint8_t *head_name, size_t head_name_len,
+                                                const uint8_t *head_key, const uint8_t *head_message,
+                                                size_t head_message_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
                                                 int *queued_changed, int *ran_state_entry,
                                                 int *ran_changed, float *sleep, int *finished,
-                                                char *err, size_t err_cap) {
+                                                int *head_outcome, int *timer_requested,
+                                                double *timer_seconds, int *ran_count,
+                                                int *ran_kinds, char *err, size_t err_cap) {
     if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
         trunc_bytes == nullptr || trunc_observed == nullptr || queued_state_entry == nullptr ||
         queued_changed == nullptr || ran_state_entry == nullptr || ran_changed == nullptr ||
-        sleep == nullptr || finished == nullptr) {
+        sleep == nullptr || finished == nullptr || head_outcome == nullptr ||
+        timer_requested == nullptr || timer_seconds == nullptr || ran_count == nullptr ||
+        ran_kinds == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return 1;
     }
@@ -3578,6 +3796,36 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     *ran_changed = 0;
     *sleep = 0.0f;
     *finished = 0;
+    *head_outcome = FERROAN_HEAD_STAYS;
+    *timer_requested = 0;
+    *timer_seconds = 0.0;
+    // *ran_count is not zeroed here: it arrives as the caller's array
+    // capacity, and copy_ran writes the count written back over it.
+    // The posted head is the boundary's input: its kind and lengths are
+    // checked here, before anything copies or keeps them. The Rust side has
+    // already refused a longer name or message and reported it under
+    // script.chat-name / script.chat-bytes; these are the same caps at the
+    // C boundary.
+    HeadEvent head;
+    head.kind = head_kind;
+    head.channel = head_channel;
+    head.name = head_name;
+    head.name_len = head_name_len;
+    head.key = head_key;
+    head.message = head_message;
+    head.message_len = head_message_len;
+    if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
+        head_kind != FERROAN_HEAD_LISTEN) {
+        write_cstr(err, err_cap, "unknown posted event kind");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_LISTEN &&
+        (head_name == nullptr || head_key == nullptr || head_message == nullptr ||
+         head_name_len > FERROAN_EXECUTOR_POST_NAME_BYTES ||
+         head_message_len > FERROAN_EXECUTOR_POST_MESSAGE_BYTES)) {
+        write_cstr(err, err_cap, "posted listen event is not valid");
+        return 1;
+    }
     auto *session = reinterpret_cast<RegionSession *>(handle);
     try {
         // The scheduler served the sleep: clear it before the window, the
@@ -3589,9 +3837,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         session->record.time_dilation = time_dilation;
         session->record.begin_drive();
         DriveOutcome out;
-        int code = drive_region_start(*session, out, err, err_cap);
+        int code = drive_region_start(*session, head, out, err, err_cap);
         session->finished = out.finished;
         session->more = out.more;
+        *head_outcome = out.head_outcome;
         if (code != 0) {
             // The says the drive made before the fault leave the shim with
             // it, as the pin's llSay has already published them
@@ -3613,6 +3862,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         *queued_changed = session->has_changed ? 1 : 0;
         *ran_state_entry = session->ran_state_entry ? 1 : 0;
         *ran_changed = session->ran_changed ? 1 : 0;
+        *timer_requested = session->record.timer_requested ? 1 : 0;
+        *timer_seconds = session->record.timer_seconds;
+        copy_ran(session->record.ran, ran_count, ran_kinds);
         *sleep = out.sleep;
         *finished = out.finished ? 1 : 0;
         return copy_region_record(*session, says, says_cap, says_len, truncated, trunc_says,
