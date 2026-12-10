@@ -893,6 +893,11 @@ mod tests {
         );
     }
 
+    /// The rule the pin's `UInt64.Parse` answers, case by case. The last three
+    /// blocks were measured rather than assumed (Q577): .NET 10.0.15 on this
+    /// host, `ulong.TryParse` under `NumberStyles.Integer`, invariant culture
+    /// and under en-US, ar-SA, hi-IN, th-TH, fa-IR and de-DE, which refused the
+    /// same shapes in every one of them.
     #[test]
     fn power_text_follows_uint64_try_parse() {
         assert_eq!(parse_powers(" 8 "), Some(8));
@@ -905,6 +910,24 @@ mod tests {
         assert_eq!(parse_powers("+ 8"), None);
         assert_eq!(parse_powers("nope"), None);
         assert_eq!(parse_powers(""), None);
+        // The digits are ASCII only: no culture's Unicode digit shapes parse.
+        assert_eq!(parse_powers("\u{661}\u{662}\u{663}"), None);
+        assert_eq!(parse_powers("\u{6f5}"), None);
+        assert_eq!(parse_powers("\u{967}\u{968}\u{969}"), None);
+        assert_eq!(parse_powers("\u{ff11}\u{ff12}\u{ff13}"), None);
+        // The trim is ASCII whitespace and nothing else, so a digit behind
+        // NBSP or FIGURE SPACE is not read.
+        assert_eq!(parse_powers("\u{b}8"), Some(8));
+        assert_eq!(parse_powers("8\u{c}"), Some(8));
+        assert_eq!(parse_powers("\u{a0}8"), None);
+        assert_eq!(parse_powers("\u{2007}8"), None);
+        // A run past `u64::MAX` refuses; the parse does not saturate.
+        assert_eq!(parse_powers("18446744073709551615"), Some(u64::MAX));
+        assert_eq!(parse_powers("18446744073709551616"), None);
+        assert_eq!(parse_powers("99999999999999999999"), None);
+        // Leading zeros are no shape of their own; an inner space is not read.
+        assert_eq!(parse_powers("000000000000000000008"), Some(8));
+        assert_eq!(parse_powers("8 8"), None);
     }
 
     struct Scratch {
@@ -1915,31 +1938,120 @@ mod tests {
         }
     }
 
-    /// The powers parser never panics on seeded text: signs, digits, spaces,
-    /// Unicode digits and corpus junk all answer `Some` or `None`.
+    /// The powers parser never panics on seeded text, and answers what a decimal
+    /// parse of the same text answers wherever the pin's rule adds nothing to
+    /// one: signs, digits, spaces, Unicode digits and corpus junk all give
+    /// `Some` or `None`.
+    ///
+    /// The value expectation is std's decimal parse, never `parse_powers`'s own
+    /// answer: a text of the decimal alphabet whose trimmed form carries no
+    /// minus sign must answer exactly what trimming it and parsing it as `u64`
+    /// answers, `None` included past `u64::MAX`, so a parser that invented,
+    /// transposed or saturated a digit fails here. The minus sign is where the
+    /// two rules part company — the pin answers `Some(0)` for `-0`, which a
+    /// decimal parse refuses — and the trim, the sign and the Unicode digits are
+    /// pinned case by case by `power_text_follows_uint64_try_parse`.
     #[test]
     fn the_powers_parser_never_panics_on_seeded_text() {
         let mut rng = FuzzRng(0x0577_0000_0000_0002);
+        let mut compared = 0usize;
         for _ in 0..PURE_FUZZ_ROUNDS {
-            let mut text = String::new();
-            let len = rng.below(24);
-            for _ in 0..len {
-                text.push(match rng.below(5) {
-                    0 => (b'0' + (rng.next() as u8 % 10)) as char,
-                    1 => ['+', '-', ' '][(rng.next() as usize) % 3],
-                    2 => ['\t', '\r', '\n'][(rng.next() as usize) % 3],
-                    3 => rng.pick_corpus().chars().next().unwrap_or('x'),
-                    _ => char::from_u32(0x660 + rng.below(10) as u32).unwrap_or('0'),
-                });
-            }
-            if let Some(value) = parse_powers(&text) {
-                // A parsed mask is a real u64 the text's digits carry; the
-                // rule itself is pinned by `power_text_follows_uint64_try_parse`.
-                assert!(text.contains(&value.to_string()[..1]));
+            let text = seeded_powers_text(&mut rng);
+            if decimal_alphabet(&text) {
+                assert_decimal_parse(&text);
+                compared += 1;
             }
         }
+        // The floor is a coverage guard, not a value: the fixed seed compares
+        // 618 of the 4,096 texts, and a corpus change that cut that in half
+        // would leave the sweep comparing almost nothing.
+        assert!(
+            compared >= 512,
+            "the seeded sweep compared {compared} texts against a decimal parse"
+        );
+
+        // The decimal alphabet on its own, and long enough to pass `u64::MAX`:
+        // the seeded sweep reaches a twenty-digit run almost never, and the
+        // overflow answer is the one a saturating parser gets wrong.
+        let mut digits = FuzzRng(0x0577_0000_0000_0003);
+        for _ in 0..DIGIT_FUZZ_ROUNDS {
+            let mut text = String::new();
+            let len = 1 + digits.below(25);
+            for _ in 0..len {
+                text.push(match digits.below(8) {
+                    0..=5 => (b'0' + (digits.next() as u8 % 10)) as char,
+                    6 => ' ',
+                    _ => ['+', '-', '\t'][(digits.next() as usize) % 3],
+                });
+            }
+            assert_decimal_parse(&text);
+        }
+
+        // The boundary itself, spelled out.
+        for (text, expected) in [
+            ("18446744073709551615", Some(u64::MAX)),
+            (" 18446744073709551615 ", Some(u64::MAX)),
+            ("+18446744073709551615", Some(u64::MAX)),
+            ("18446744073709551616", None),
+            (" 18446744073709551616 ", None),
+            ("-18446744073709551616", None),
+        ] {
+            assert_eq!(parse_powers(text), expected, "the boundary {text:?}");
+        }
+    }
+
+    /// One seeded powers text: digits, the two signs, the spaces and the
+    /// whitespace XML 1.0 allows, a corpus character and an Arabic-Indic digit.
+    fn seeded_powers_text(rng: &mut FuzzRng) -> String {
+        let mut text = String::new();
+        let len = rng.below(24);
+        for _ in 0..len {
+            text.push(match rng.below(5) {
+                0 => (b'0' + (rng.next() as u8 % 10)) as char,
+                1 => ['+', '-', ' '][(rng.next() as usize) % 3],
+                2 => ['\t', '\r', '\n'][(rng.next() as usize) % 3],
+                3 => rng.pick_corpus().chars().next().unwrap_or('x'),
+                _ => char::from_u32(0x660 + rng.below(10) as u32).unwrap_or('0'),
+            });
+        }
+        text
+    }
+
+    /// The alphabet both sides of the comparison share: ASCII digits, the two
+    /// signs and the whitespace the parser trims. A text outside it carries a
+    /// character whose answer is the pin's rule rather than a decimal parse's,
+    /// so the comparison skips it and the sweep asks only that it not panic.
+    fn decimal_alphabet(text: &str) -> bool {
+        text.bytes().all(|byte| {
+            matches!(
+                byte,
+                b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t' | b'\r' | b'\n'
+            )
+        })
+    }
+
+    /// One half of the comparison: a text of the decimal alphabet whose trimmed
+    /// form carries no minus sign answers what std's decimal parse of it
+    /// answers, `None` included. `str::trim` is std's and not the parser's, so
+    /// the two normalisations agree only on that alphabet, which is why the
+    /// sweep filters on it; the minus sign is skipped because the two rules part
+    /// company there.
+    fn assert_decimal_parse(text: &str) {
+        let trimmed = text.trim();
+        if trimmed.starts_with('-') {
+            return;
+        }
+        assert_eq!(
+            parse_powers(text),
+            trimmed.parse::<u64>().ok(),
+            "parse_powers({text:?}) disagrees with a decimal parse of it"
+        );
     }
 
     /// The pure-function round count of this module's fuzzes.
     const PURE_FUZZ_ROUNDS: usize = 4096;
+
+    /// The decimal-alphabet round count, which is what reaches the overflow
+    /// boundary the seeded sweep almost never does.
+    const DIGIT_FUZZ_ROUNDS: usize = 512;
 }
