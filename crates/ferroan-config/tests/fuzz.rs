@@ -105,8 +105,9 @@ const WIDE: &[char] = &[
     '\u{e9}', '\u{fc}', '\u{4e2d}', '\u{200b}', '\u{feff}', '\u{1}', '\u{7f}', '\u{a0}',
 ];
 
-/// Characters a file name may hold: the wide ones above without a slash, which
-/// no file system accepts in a name, and without NUL.
+/// Characters a generated file name is built from. Not all of them survive
+/// [`generated_name`]'s filter, which is what the fuzz's input set is: a name a
+/// file system will not hold never reaches `list_ini`.
 const NAME_ALPHABET: &[char] = &[
     'a', 'b', 'x', 'Z', '0', '1', '9', '_', '-', '.', ' ', '\t', '=', ';', '#', '[', ']', '"', '$',
     '{', '}', '|', '\\', '*', '?',
@@ -568,8 +569,18 @@ fn generated_name(rng: &mut Rng) -> String {
     }
     name.push_str(if rng.chance(40) { ".ini" } else { ".txt" });
     // A name the file system will not hold is not this fuzz's input: it never
-    // reaches `list_ini`. Drop the separators and the control characters.
-    name.retain(|ch| ch != '/' && ch != '\\' && (ch as u32) >= 0x20 && ch != '\u{7f}');
+    // reaches `list_ini`. Drop the separators, the control characters and DEL,
+    // and the four Win32 rejects — `"`, `*`, `?` and `|` — that Unix holds in a
+    // name and Windows does not. `cargo xtask check` runs the whole suite on
+    // windows-latest, where `std::fs::write` fails on those four and this test
+    // would panic there while passing here. Filtering on every platform keeps
+    // the generated set, and so the run, the same everywhere. A name always
+    // ends in `.ini` or `.txt`, so the trailing dot and space Win32 also strips
+    // cannot occur, and no reserved device name (`CON`, `AUX`, `NUL`, `COM1`,
+    // `LPT9`) can be spelled: the alphabet's only upper-case letter is `Z`.
+    name.retain(|ch| {
+        !matches!(ch, '/' | '\\' | '"' | '*' | '?' | '|') && (ch as u32) >= 0x20 && ch != '\u{7f}'
+    });
     if name.is_empty() {
         name.push('n');
     }
