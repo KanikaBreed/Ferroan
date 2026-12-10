@@ -9132,6 +9132,118 @@ mod tests {
         assert!(held.body && held.body_mass > 0.0, "{held:?}");
     }
 
+    /// P3.61 (Q181), the review's frame-level witness: a shape edit a resident
+    /// makes on a physical part, which the frame routes to the re-cook, runs
+    /// the check the pin's `Shape` setter runs after `Rebuild`
+    /// (`JoltPrim.cs` 1155–1163), and the carry-out tells the owner and clears
+    /// the flag. Before the fix that route ran no check and kept the
+    /// placement's hull count, so a physical box reshaped into the recorded
+    /// torus stayed physical over the limit and told nobody, where C# makes the
+    /// object non-physical (`JoltPrim.cs` 318–332). The recording's
+    /// `shape-and-type-change` case is the same edit — `step shape 43015 torus`
+    /// on a physical box at a limit of ten — and `heard 43015 (12 of 10 convex
+    /// hulls)` is the detail below.
+    ///
+    /// The edit enters where the frame's own handler enters. `Frame::
+    /// apply_appearances` checks `CanEditObject` and then calls
+    /// `StoredObjects::apply_appearance`, which writes the part's shape fields
+    /// (`prim_appearance.rs` 542–551) and stamps the root physics-dirty
+    /// (`stored_scene.rs`, `stamp_changed`). The packet decode and the offer
+    /// queues are other rows', so the test calls that one method; the hand-off
+    /// after it is the frame's own. `sync_prim_bodies` finds the root dirty,
+    /// `shape_only` holds because every `ScenePrim` field but the shape is
+    /// equal, and the batch goes to `Physics::recook_scene_prims` and not to a
+    /// remove and a place — which is what the worker-level test above cannot
+    /// show, since it drives `sync_prims`.
+    ///
+    /// The box starts under the limit and the torus over it, so the single
+    /// alert can only come from the re-cook: a placement batch would have
+    /// raised nothing, and the group's flag is still set when the hand-off
+    /// runs.
+    #[test]
+    fn a_shape_edit_routed_to_the_recook_alerts_the_owner_and_clears_physics() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 10\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let owner = Uuid::from_u128(0x61B0);
+        // `box_group` is the one-metre uncut box: the square profile on the
+        // Curve1 path, which the analytic fast path cooks as one hull.
+        let mut group = box_group(0x61B1, owner, [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let feed = open_stored_viewer(&mut scene, owner);
+        sync_prim_bodies(&physics, &mut scene, true);
+        hand_to_physics(&physics, &mut scene);
+        assert!(
+            agent_alert_texts(&feed).is_empty(),
+            "the one-hull box is under the limit of ten"
+        );
+        let root = root_of_uuid(&scene, 0x61B1);
+        assert_eq!(physics_flag(&scene, root), 1, "the group starts physical");
+        let local = scene.objects.physics_prims(root)[0].local;
+        // The recorded torus, `profile 0 path 32 ... scale 100 175`: twelve
+        // cells against the limit of ten, at the part's own one-metre size.
+        let edit = crate::AppearanceEdit::Shape {
+            local_id: local,
+            fields: crate::prim_appearance::ShapeFields {
+                path_begin: 0,
+                path_end: 0,
+                path_scale_x: 100,
+                path_scale_y: 175,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_skew: 0,
+                profile_begin: 0,
+                profile_end: 0,
+                path_curve: 32,
+                profile_curve: 0,
+                profile_hollow: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+            },
+        };
+        assert!(
+            scene.objects.apply_appearance(local, &edit).stored,
+            "the shape edit was not stored"
+        );
+        // The frame's hand-off: the re-cook raises the refusal, then the
+        // carry-out tells the owner, clears the flag and re-places the parts.
+        hand_to_physics(&physics, &mut scene);
+        let alerts = agent_alert_texts(&feed);
+        assert_eq!(
+            alerts.len(),
+            1,
+            "the crossing is told exactly once: {alerts:?}"
+        );
+        assert_eq!(
+            alerts[0],
+            "Object was too complex to be made physical: (12 of 10 convex hulls)"
+        );
+        assert_eq!(
+            physics_flag(&scene, root),
+            0,
+            "the group stayed physical over the limit"
+        );
+    }
+
     /// P3.61 (Q181): the `PhysicsTooComplex` guard on the carry-out
     /// (`SceneObjectGroup.cs` 3462–3465). The refusal target answers the
     /// owner only for a live group that holds the physics flag; one clear

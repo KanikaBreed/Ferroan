@@ -2174,41 +2174,13 @@ impl RegionScene {
         // mesh arriving, the end of building. A re-place is this scene's
         // analog of all of them, so every root the batch touched is checked
         // once, after the marks, as `LinkChild` marks and then checks
-        // (2040–2041). A shape-only edit is the one route that is not a
-        // re-place: the frame hands it to the re-cook
+        // (2040–2041). A shape-only edit is no longer the one route that is
+        // not a re-place: the frame hands it to [`Self::recook_prims`]
         // (`recook_scene_prims`, Q137's port of `JoltPrim.Size`/`Shape`,
-        // 1141–1168), which runs no check here, so a crossing that arrives
-        // by re-cook is refused only when something next syncs the root.
-        // The gap is recorded, with its lateness and the two resolutions the
-        // manager holds, in [docs/found/Q181.md](../../../docs/found/Q181.md)'s
-        // merge-round section. The count reads the placed state before the
-        // weld: a part that is still in `prims` and one already in `children`
-        // both count (`ObjectComplexity`, 294–304).
-        //
-        // With a limit set and more than one root to check, the linked
-        // members are bucketed in one pass over `prims` so the checks read
-        // every held entry once per batch instead of once per root: a full
-        // startup placement would otherwise visit the whole body table for
-        // every distinct root. A single root pays the walk either way, and
-        // with no limit there is nothing to check, so neither builds.
-        let members = if self.settings.max_physical_complexity > 0 && roots.len() > 1 {
-            let mut members: std::collections::BTreeMap<u32, Vec<u32>> =
-                std::collections::BTreeMap::new();
-            for (local, held) in &self.prims {
-                if held.link_root != *local {
-                    members
-                        .entry(held.link_root)
-                        .or_default()
-                        .push(held.complexity_count());
-                }
-            }
-            Some(members)
-        } else {
-            None
-        };
-        for root in roots {
-            self.check_complexity_with(root, members.as_ref());
-        }
+        // 1141–1168), which checks the roots its batch touched through the
+        // same [`Self::check_touched_roots`], so a crossing that arrives by
+        // re-cook is refused where it happens and not at the next sync.
+        self.check_touched_roots(&roots);
         placed
     }
 
@@ -3022,10 +2994,23 @@ impl RegionScene {
     /// steps.
     pub(crate) fn recook_prims(&mut self, place: &[ScenePrim]) -> usize {
         let mut dirty: Vec<u32> = Vec::new();
+        // The roots the batch touched, in first-touched order and deduped
+        // through `touched` exactly as [`Self::sync_prims`] dedups them: every
+        // part re-cooked or re-placed names its group root, itself for a part
+        // that stands alone. A refused part is not in it — the pin's `Size`
+        // setter returns before the assignment, so it runs neither `Rebuild`
+        // nor `CheckComplexity` (`JoltPrim.cs` 1141–1153).
+        let mut roots: Vec<u32> = Vec::new();
+        let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut applied = 0;
         for prim in place {
             match self.recook_prim(prim, &mut dirty) {
-                Ok(true) => applied += 1,
+                Ok(true) => {
+                    applied += 1;
+                    if touched.insert(prim.link_root) {
+                        roots.push(prim.link_root);
+                    }
+                }
                 // `NonFiniteGuard.Rejected` returns before the assignment, so a
                 // refused part keeps its body, its shape and its pose. The
                 // refusal is noted as the placement refusals are and left out of
@@ -3047,6 +3032,9 @@ impl RegionScene {
                     if self.admit_body().is_ok() && self.place_prim(prim).is_ok() {
                         applied += 1;
                         let root = prim.link_root;
+                        if touched.insert(root) {
+                            roots.push(root);
+                        }
                         // `SceneObjectPart.AddToPhysics` links a physical
                         // child's new actor to its root's
                         // (`SceneObjectPart.cs` 5123–5133).
@@ -3065,7 +3053,55 @@ impl RegionScene {
             }
         }
         self.mark_dirty_links(&dirty, place);
+        // `CheckComplexity` where a count can grow (`JoltPrim.cs` 306–309),
+        // which names "a shape or size changed" among its moments, and this is
+        // the route a shape or size change takes: the frame hands it here
+        // through `recook_scene_prims` instead of a remove and a place. The
+        // pin's `Size` and `Shape` setters run `Rebuild` and then
+        // `CheckComplexity` when the part is physical (1141–1168), so the
+        // check runs after the marks here as it does after [`Self::sync_prims`]'s,
+        // through the same call. The counts it reads are the ones the re-cook
+        // just wrote: every branch's `_hullCount` follows the cook (422) before
+        // this runs.
+        self.check_touched_roots(&roots);
         applied
+    }
+
+    /// `CheckComplexity` once per root a batch touched, in first-touched order,
+    /// after the marks — [`Self::sync_prims`] for a re-place and
+    /// [`Self::recook_prims`] for a resize or reshape, the two routes the frame
+    /// takes. One source for both, so the bucketing below cannot drift from the
+    /// walk it stands in for.
+    ///
+    /// The count reads the placed state before the weld: a part that is still in
+    /// `prims` and one already in `children` both count (`ObjectComplexity`,
+    /// 294–304).
+    ///
+    /// With a limit set and more than one root to check, the linked members are
+    /// bucketed in one pass over `prims` so the checks read every held entry
+    /// once per batch instead of once per root: a full startup placement would
+    /// otherwise visit the whole body table for every distinct root. A single
+    /// root pays the walk either way, and with no limit there is nothing to
+    /// check, so neither builds.
+    fn check_touched_roots(&mut self, roots: &[u32]) {
+        let members = if self.settings.max_physical_complexity > 0 && roots.len() > 1 {
+            let mut members: std::collections::BTreeMap<u32, Vec<u32>> =
+                std::collections::BTreeMap::new();
+            for (local, held) in &self.prims {
+                if held.link_root != *local {
+                    members
+                        .entry(held.link_root)
+                        .or_default()
+                        .push(held.complexity_count());
+                }
+            }
+            Some(members)
+        } else {
+            None
+        };
+        for root in roots {
+            self.check_complexity_with(*root, members.as_ref());
+        }
     }
 
     /// `JoltPrim.Size` and `Shape` on one part the scene holds
@@ -3213,6 +3249,15 @@ impl RegionScene {
                 // The wake box a delink carries onto the part's new entry
                 // follows the new size too.
                 child.place.half = half;
+                // `_hullCount` follows the cook, as it does on the pin's actor:
+                // `RecookLinkedShape` (494–509) runs `CookOwnShape`, which
+                // writes `_hullCount = hullCount` (422) whatever the cook
+                // produced. `ObjectComplexity` sums the child's
+                // `ComplexityCount` off this pair (294–304), so a re-cook that
+                // kept the placement's count would have the next check — and
+                // the next `delink`, which carries it back to the part's own
+                // entry — read the old shape's cells.
+                child.hull_count = hulls;
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
                 }
@@ -3237,6 +3282,11 @@ impl RegionScene {
                 // `BodyOrientationOf(_orientation)` (572).
                 held.axis = axis_correction;
                 held.place.half = half;
+                // `_hullCount` follows the cook, as in the welded child's
+                // branch: the root's own `ComplexityCount` is what
+                // `ObjectComplexity` sums first (294–304), and the pin's
+                // `RecookLinkedShape` rewrites it inside `CookOwnShape` (422).
+                held.hull_count = hulls;
                 if let Some(part) = held.weld.as_mut() {
                     part.axis = axis_correction;
                     part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
@@ -3292,6 +3342,14 @@ impl RegionScene {
             // the prim rotation back with.
             held.axis = axis_correction;
             held.place.half = half;
+            // `_hullCount` follows the cook, as in the other two branches. A
+            // lone part's own count is the whole of `ObjectComplexity` when it
+            // stands alone, and the pin's `Rebuild` (960–984) runs
+            // `CookOwnShape`, which rewrites it (422), so a resize that left
+            // the placement's count would have the check below — and the
+            // recording's `count` and `object` readouts — answer the old
+            // shape's cells.
+            held.hull_count = hulls;
             if let Some(part) = held.weld.as_mut() {
                 part.axis = axis_correction;
                 part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
@@ -14471,6 +14529,122 @@ mod tests {
                 Ok(())
             });
         }
+    }
+
+    /// P3.61 (Q181), the re-cook route: a resize or reshape the frame hands to
+    /// `Physics::recook_scene_prims` runs the check the pin's `Size` and `Shape`
+    /// setters run after `Rebuild` (`JoltPrim.cs` 1141–1168), and reads the
+    /// count the new cook left on the actor (`CookOwnShape` 422). The replay
+    /// above places each case's converged state in one batch, so it witnesses
+    /// the re-place route and not this one.
+    ///
+    /// The recorded `shape-and-type-change` case is the witness, and every
+    /// number in it comes from the fixture rather than from a helper: the limit
+    /// of 10 the case sets, the part 43015 the case re-cooks, the torus recipe
+    /// its `step shape 43015 torus` folded in, and the detail C# heard. The
+    /// part is placed as the recording placed it — `shape 43015 kind box
+    /// profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size
+    /// 3F800000 ×3 scale 100 100`, an uncut one-metre box, which the analytic
+    /// fast path cooks as one hull and which is therefore under the limit — and
+    /// then re-cooked through the frame's own route.
+    ///
+    /// Both halves of the fix are what this fails on. With the check missing
+    /// from `recook_prims` nothing is raised at all; with the hull count left
+    /// at the placement's, the check reads one against a limit of ten and
+    /// raises nothing either. Only the re-cook can raise the alert here, so a
+    /// pass means the route ran it and read the new count.
+    #[test]
+    fn a_recooking_a_physical_part_over_the_limit_raises_the_recorded_alert() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, _table, cases, _frames) = parse_complexity(recording);
+        let case = cases
+            .iter()
+            .find(|case| case.name == "shape-and-type-change")
+            .expect("the recorded shape-and-type case");
+        assert_eq!(case.limit, 10, "the case's recorded limit");
+        let part = case
+            .prims
+            .iter()
+            .find(|prim| prim.local == 43015)
+            .expect("the recorded part the case re-cooks");
+        assert!(part.physical, "the recorded part is physical");
+        assert!(
+            !part.convex && !part.shape_none,
+            "the recorded part is plain"
+        );
+        // The alert C# heard for that part, and the torus recipe its shape step
+        // folded into the case. Both are copied out: the closure runs on the
+        // physics thread and cannot borrow the parse.
+        let heard_detail = case
+            .heard
+            .iter()
+            .find(|(local, _)| *local == 43015)
+            .unwrap_or_else(|| panic!("the case heard nothing for 43015"))
+            .1
+            .clone();
+        let torus_profile = part.profile;
+        let position = part.position;
+        let link_root = part.link_root;
+        let limit = case.limit;
+        run_complexity_scene(limit, move |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    43015,
+                    position[0],
+                    link_root,
+                    analytic_box(),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert_eq!(
+                scene.prims.get(&43015).expect("the placed part").hull_count,
+                1,
+                "the uncut box is one hull"
+            );
+            assert!(
+                scene.drain_complexity_refusals().is_empty(),
+                "one hull is under the limit of {limit}"
+            );
+            // The frame's resize route: the recorded torus, and nothing else of
+            // the descriptor changed, which is what the scene's `shape_only`
+            // gate allows a re-cook to carry.
+            let resized = complexity_part(
+                43015,
+                position[0],
+                link_root,
+                complexity_shape(torus_profile),
+                false,
+                Some(wood()),
+            );
+            assert_eq!(scene.recook_prims(&[resized]), 1);
+            assert_eq!(
+                scene
+                    .prims
+                    .get(&43015)
+                    .expect("the re-cooked part")
+                    .hull_count,
+                12,
+                "the recorded torus is the twelve cells the alert names"
+            );
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(
+                refusals.len(),
+                1,
+                "the re-cook raised {} refusals, the recording heard one",
+                refusals.len()
+            );
+            assert_eq!(refusals[0].root, 43015);
+            assert_eq!(refusals[0].total, 12);
+            assert_eq!(refusals[0].limit, limit);
+            assert_eq!(
+                refusals[0].detail, heard_detail,
+                "the alert C# heard is not the one the worker raised"
+            );
+            Ok(())
+        });
     }
 
     /// P3.61 (Q181), the framework cases through the worker at their recorded
