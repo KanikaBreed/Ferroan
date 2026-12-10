@@ -16090,6 +16090,93 @@ mod tests {
         assert_eq!(observer_feed.drain_properties(1_000).objects.len(), 0);
     }
 
+    /// An edit on one runtime-linkset member revises the whole linkset: the
+    /// position edit reaches `apply_change`, whose `gather_edit` resolves the
+    /// member through the runtime set's link order root first and hands back
+    /// `EditBack::Linkset`; `store_edit`'s arm rebuilds every member's block
+    /// with the live members' flags, so each wire CRC steps by one, the child's
+    /// included, and `stamp_changed` restarts the linkset's root clock rather
+    /// than the edited member's. The wire carries the edited member's terse
+    /// update at the edited position.
+    #[test]
+    fn editing_a_runtime_linkset_member_revises_the_whole_linkset() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(94);
+        let parent = link_part(31, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(32, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        // `SendInitialData` never runs here, so the operations' offers are all
+        // the queues hold. Clear anything the logins and the link left.
+        let _ = wire_fulls_and_kills(&owner_feed);
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let crc = |id: u32| {
+            let view = frame.objects.view(id).expect("the member is viewable");
+            match &*view.update {
+                Ok(update) => update.wire_crc(),
+                Err(err) => panic!("the member's update is an error: {err:?}"),
+            }
+        };
+        let root_crc = crc(parent_id);
+        let child_crc = crc(child_id);
+        let ticks_before = frame.objects.changed_ticks_for_test(parent_id);
+
+        // A position edit on a linkset child lands on the child's offset from
+        // the root, not on a group position of its own.
+        let moved = [11.0, 0.0, 0.0];
+        frame
+            .object_change(owner, vec![prim_edit(child_id, 1, moved)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(child_id).unwrap().part.offset == moved
+        });
+        // The part changes before the offers; one answered request waits them out.
+        let _ = frames(&frame);
+
+        // The whole linkset was revised: every member's wire CRC stepped by
+        // one, and the linkset's root carries the restarted clock.
+        assert_eq!(
+            crc(parent_id),
+            root_crc.wrapping_add(1),
+            "the root's block was revised"
+        );
+        assert_eq!(
+            crc(child_id),
+            child_crc.wrapping_add(1),
+            "the edited member's block was revised"
+        );
+        assert!(
+            frame.objects.changed_ticks_for_test(parent_id) > ticks_before,
+            "the linkset root's clock restarted"
+        );
+        // The wire carries the edited member's update at its new pose.
+        let owner_move = prim_terses(&owner_feed);
+        assert_eq!(owner_move.len(), 1);
+        assert_eq!(terse_position(&owner_move[0]), moved);
+    }
+
     /// A deeded parent refuses the link before the lock: the children are never
     /// collected, nothing schedules, and the linking client still gets the
     /// root's properties.
