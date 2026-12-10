@@ -188,6 +188,7 @@ mod group_memberships;
 mod http_oracle;
 mod inventory_pg;
 mod inventory_probe;
+mod inventory_service;
 mod jolt;
 mod licence;
 mod limit_ids;
@@ -276,6 +277,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask friends service-generate|service-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
+       cargo xtask inventory service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
@@ -589,6 +591,8 @@ fn main() -> ExitCode {
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
+        ["inventory", "service-generate"] => inventory_service::inventory_service(true),
+        ["inventory", "service-verify"] => inventory_service::inventory_service(false),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
