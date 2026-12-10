@@ -442,8 +442,10 @@ static class Program
         // empty and every section below it shows its own write.
         var sections = new Primitive.TextureEntry(def);
         sections.CreateFace(9).RepeatU = 2.5f;
+        sections.CreateFace(41).RepeatV = 2.5f;
         sections.CreateFace(10).RGBA = new Color4(0f, 0f, 0f, 1f);
         sections.CreateFace(11).OffsetU = 0.5f;
+        sections.CreateFace(42).OffsetV = 0.5f;
         sections.CreateFace(20).Rotation = 90f;
         sections.CreateFace(44).Glow = 0.5f;
         sections.CreateFace(8).Bump = Bumpiness.Darkness;

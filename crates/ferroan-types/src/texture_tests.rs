@@ -386,15 +386,24 @@ fn bakes_never_group_and_never_write_a_non_baked_face() {
 #[test]
 fn bakes_write_every_section_the_probe_covered() {
     // One difference per section the appearance path can carry, each on its
-    // own baked face: repeat U (9), colour (10), offset U (11), rotation (20),
-    // glow (44), material byte (8), media byte (19) and material id (40).
-    // None carries a texture id, so the texture section stays empty and each
-    // group below it shows its own section's write.
+    // own baked face: repeat U (9), repeat V (41), colour (10), offset U (11),
+    // offset V (42), rotation (20), glow (44), material byte (8), media byte
+    // (19) and material id (40). None carries a texture id, so the texture
+    // section stays empty and each group below it shows its own section's
+    // write.
     let mut te = entry();
     te.apply_face(
         9,
         &TextureFaceSet {
             repeat_u: Some(2.5),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        41,
+        &TextureFaceSet {
+            repeat_v: Some(2.5),
             ..set()
         },
     )
@@ -411,6 +420,14 @@ fn bakes_write_every_section_the_probe_covered() {
         11,
         &TextureFaceSet {
             offset_u: Some(0.5),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        42,
+        &TextureFaceSet {
+            offset_v: Some(0.5),
             ..set()
         },
     )
