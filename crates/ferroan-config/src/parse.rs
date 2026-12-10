@@ -15,9 +15,8 @@ pub(crate) const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_SECTIONS: usize = 8_192;
 const MAX_KEYS_PER_SECTION: usize = 8_192;
 
-/// Every bound in this module reports here, so a limit hit always leaves a
-/// readout (AGENTS.md section 6). The route names the reader, not the bound.
-
+// Every bound in this module reports here, so a limit hit always leaves a
+// readout (AGENTS.md section 6). The route names the reader, not the bound.
 fn ini_bytes_limit(observed: u64) -> ConfigError {
     ferroan_diag::refuse(
         ferroan_diag::CONFIG_INI_BYTES,
