@@ -913,12 +913,23 @@ mod tests {
         let live = fs::read_to_string(root.join(".github/workflows/live.yml")).unwrap();
         let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
         assert_eq!(live.matches("name: live (ubuntu-latest)").count(), 1);
-        assert!(ci.contains("name: checks (${{ matrix.os }})"));
-        // Linux is its own job so the service containers stay off Windows and
-        // macOS. The job name is still the required check `checks (ubuntu-latest)`.
-        assert_eq!(ci.matches("name: checks (ubuntu-latest)").count(), 1);
-        assert!(ci.contains("os: [windows-latest, macos-latest]"));
-        assert!(!ci.contains("ubuntu-latest, windows-latest, macos-latest"));
+        // One job per platform, each named after its required check. Linux keeps
+        // the service containers; Windows and macOS are skipped (reported as
+        // passed) on a docs-only pull request, and macOS runs only nightly and on
+        // a manual run.
+        for name in ["ubuntu-latest", "windows-latest", "macos-latest"] {
+            assert_eq!(
+                ci.matches(&format!("name: checks ({name})")).count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(!ci.contains("matrix.os"));
+        let macos = ci.split("name: checks (macos-latest)").nth(1).unwrap();
+        let macos = macos.split("\n  checks-").next().unwrap();
+        assert!(macos.contains(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+        ));
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(
             live.matches("name: Build images and smoke the example grid")
