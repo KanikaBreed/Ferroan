@@ -21,7 +21,7 @@
 //    SetBodyPartMaterial 2661-2690, SetShapeDensity 2721-2745,
 //    SetBodyGravityFactor 2782-2795)
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
-//   (ClosestHits 59-153, RayCastLimited and RayCastBounded 222-341)
+//   (ClosestHits 59-153, RayCastLimited, RayCastBody and RayCastBounded 222-362)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (non-push AddForce 2185-2192, CreateBodyInternal 569-640,
 //    PhysicalDensity and LoneMass 1291-1322, OwnVolume, ShapeMassFactorOf

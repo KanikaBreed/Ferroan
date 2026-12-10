@@ -128,7 +128,9 @@ pub trait RayClock: Send + Sync {
 
 /// The wall clock: nanoseconds since the worker built it, one nanosecond a tick.
 ///
-/// Pin9 reads `TimeProvider.System`, whose ticks are 100 ns. The tick count only
+/// Pin9 reads `TimeProvider.System`, whose frequency is the platform's: the
+/// Windows ticks are 100 ns, and on linux-x64 the frequency measures 1e9 — one
+/// nanosecond a tick, as here, with the .NET 10 SDK. The tick count only
 /// scales the allowance, so both admit the same milliseconds; what a recording
 /// compares exactly is the arithmetic on one clock, and the unit tests drive a
 /// step clock that moves on by a fixed number of ticks per reading for that.
