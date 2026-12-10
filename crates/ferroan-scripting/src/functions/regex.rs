@@ -451,7 +451,12 @@ pub(crate) fn culture_ends_with(source: &[u16], target: &[u32], steps: &mut u64,
 /// `osMatchString` (12381-12403): every successful group of every match from
 /// `start`, the value and the index per group. A start under zero counts
 /// from the end (12385); a start outside the string answers the empty list
-/// and the pattern never builds (12386). A timeout empties the list the
+/// and the pattern never builds (12386). Both run after the input bound,
+/// which is Ferroan's own and not the pin's: an over-cap subject or pattern
+/// stops the script before the clamp reads a length, where the pin answers
+/// the empty list and never builds the pattern
+/// (`the_bound_runs_before_the_pins_outside_start_early_out`).
+/// A timeout empties the list the
 /// catch builds — the groups gathered before it go with it — and a pattern
 /// that does not parse stops the script (nothing between 12387 and 12396
 /// catches it).
@@ -550,7 +555,11 @@ pub fn os_regex_is_match(input: &[u8], pattern: &[u8]) -> RegexCall {
 /// `start`, at most `count` of them (-1 for every one). The source's null
 /// becomes the empty string (13112); a start under zero counts from the end
 /// and a start outside the string answers the source unchanged, the pattern
-/// never building (13113-13114). A timeout answers the source with the shout;
+/// never building (13113-13114). Both run after the input bound, which is
+/// Ferroan's own: an over-cap source, pattern or replacement stops the script
+/// before the clamp reads a length, where the pin answers the source
+/// unchanged and never builds the pattern.
+/// A timeout answers the source with the shout;
 /// a pattern that does not parse and a count under -1 stop the script (the
 /// catch at 13116 takes only the timeout, and the engine's count refusal
 /// raises before its own start check (probed), while the pin's
@@ -1624,6 +1633,86 @@ mod tests {
         assert!(
             text.contains("regex.subject-chars"),
             "the engine's own subject cap did not answer: {text:?}"
+        );
+    }
+
+    /// The input bound runs before the pin's outside-start early-out, and the
+    /// two answer differently for an over-cap string with a start outside the
+    /// subject (Q347, the self-review's finding). The pin checks the start at
+    /// 12386 and 13114 and returns the empty list or the source there, before
+    /// `ScriptRegex.Create(pattern)` at 12389 and 13115 ever sees the pattern;
+    /// Ferroan refuses the incoming string first, because the clamp needs the
+    /// subject's UTF-16 unit count and reading that count is the conversion the
+    /// bound exists to prevent — the byte length is not the unit count, `units`
+    /// reading three bytes for a surrogate and more for a non-ASCII character
+    /// where the pin clamps on `src.Length`. So an over-cap subject or pattern
+    /// with a start outside the string stops the script with the limit text here,
+    /// where the pin answers the empty list (12386) or the source (13114) and
+    /// never builds the pattern. The control is the same pair inside the bound,
+    /// where the early-out still answers first: a bad pattern with an outside
+    /// start does not stop the script, which is what the recording's `answers`
+    /// section holds.
+    #[test]
+    fn the_bound_runs_before_the_pins_outside_start_early_out() {
+        // The figure is a literal and the constant is pinned to it beside it in
+        // the test above, so neither input can move with the bound.
+        assert_eq!(REGEX_INPUT_BYTES, 524_288, "the row's figure moved");
+        let over = vec![b'a'; 524_288 + 1];
+        let small = b"abc";
+        let bad = b"(a";
+        let prefix = format!("the call was refused: {SCRIPT_REGEX_BYTES} observed ");
+        let observed = over.len().to_string();
+
+        // Every start below is outside the subject, which is the condition the
+        // divergence needs: inside it the pin reaches `ScriptRegex.Create` and
+        // answers with its own parse error, so both sides stop the script and the
+        // pair says nothing about the order. The clamp is recomputed here rather
+        // than assumed, so a start that stops being outside fails this test loudly
+        // instead of quietly turning the loop into a second copy of the test above.
+        let length = i64::try_from(units(&over).len()).unwrap_or(i64::MAX);
+        assert_eq!(length, 524_289, "the subject's unit count moved");
+        for start in [524_289, i32::MAX, i32::MIN, -1_000_000] {
+            let at = if start < 0 {
+                i64::from(start) + length
+            } else {
+                i64::from(start)
+            };
+            assert!(
+                at < 0 || at >= length,
+                "start {start} lands at {at} inside a {length}-unit subject, so the pin would not early-out"
+            );
+            let refused_text = die(os_match_string(&over, bad, start));
+            assert!(
+                refused_text.starts_with(&prefix) && refused_text.ends_with(&observed),
+                "osMatchString at start {start} answered {refused_text:?}, not the bound"
+            );
+            let replaced = die(os_replace_string(&over, bad, small, -1, start));
+            assert!(
+                replaced.starts_with(&prefix) && replaced.ends_with(&observed),
+                "osReplaceString at start {start} answered {replaced:?}, not the bound"
+            );
+        }
+
+        // The pattern alone is enough: the check is per string, so the string
+        // the call would have copied first is the one refused. The subject here
+        // is three units, so start 99 is outside it and the pin's 12386 answers
+        // the empty list where this answers the bound.
+        let refused_text = die(os_match_string(small, &over, 99));
+        assert!(
+            refused_text.starts_with(&prefix) && refused_text.ends_with(&observed),
+            "osMatchString on an over-cap pattern answered {refused_text:?}"
+        );
+
+        // The control, inside the bound: the early-out answers first and the
+        // bad pattern is never built, so neither call stops the script.
+        let call = os_match_string(small, bad, 99);
+        let answered = list(call);
+        assert!(answered.is_empty(), "the early-out answered {answered:?}");
+        let replaced = os_replace_string(small, bad, small, -1, 99);
+        assert_eq!(
+            text(replaced),
+            small.to_vec(),
+            "the early-out answered a copy"
         );
     }
 
