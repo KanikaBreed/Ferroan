@@ -61,7 +61,11 @@
 //! Two bounds and one listener rule are this build's, and
 //! `docs/found/Q36a.md` records each: the pin reads the request stream
 //! without a bound, so both modes bound it at 1 MiB under `http.post-body`
-//! and report every refusal; the pin's `GZipStream` constructor catch (the
+//! and report the refusal only for a body past that bound; a read the
+//! stream fails for another reason — a client that went away mid-body — is
+//! logged and answered the 500 the pin's generic request-read path attempts,
+//! its own `SocketException` and `IOException` paths (855–870) logging and
+//! sending nothing; the pin's `GZipStream` constructor catch (the
 //! 400 at 1168–1172) never fires on a stream the server handed it, so a
 //! corrupt body answers the 404 the decode catch answers; and the peer
 //! address arrives through axum's connect-info, which the mount must supply
@@ -80,7 +84,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -89,6 +93,7 @@ use axum::{
 use ferroan_http::{ReplyBody, parse_call, serialize_reply};
 use ferroan_llsd::{from_xml, to_xml};
 use flate2::read::GzDecoder;
+use futures_util::{Stream, StreamExt as _};
 
 use super::handlers::LLLoginHandlers;
 use super::service::LoginService;
@@ -155,9 +160,9 @@ async fn login_root(
 /// The LLSD mode (1497–1521): everything the pin catches answers 400 with
 /// no body.
 async fn llsd_login(http: &LoginHttp, peer: SocketAddr, body: Body) -> Response {
-    let Some(bytes) = read_body(body).await else {
-        refuse_wire_body();
-        return payload_too_large();
+    let bytes = match read_body(body).await {
+        Ok(bytes) => bytes,
+        Err(failure) => return body_answer(failure),
     };
     let Ok(llsd) = from_xml(&bytes) else {
         return bad_request();
@@ -190,9 +195,9 @@ async fn xml_rpc_login(
         || headers
             .get("x-content-encoding")
             .is_some_and(|value| value == "gzip");
-    let Some(bytes) = read_body(body).await else {
-        refuse_wire_body();
-        return payload_too_large();
+    let bytes = match read_body(body).await {
+        Ok(bytes) => bytes,
+        Err(failure) => return body_answer(failure),
     };
     // 1143–1147: the empty stream is the 404 the response already carries.
     if bytes.is_empty() {
@@ -246,12 +251,65 @@ async fn xml_rpc_login(
     }
 }
 
-/// The bounded read both modes make. The pin reads the stream without a
-/// bound; this build bounds it and reports the refusal under
-/// `http.post-body`, as the region's surface reports its own.
-async fn read_body(body: Body) -> Option<Vec<u8>> {
-    let bytes = axum::body::to_bytes(body, MAX_BODY).await.ok()?;
-    Some(bytes.to_vec())
+/// The read's two failures, told apart: the bound's own, at the size that
+/// breached it, and a stream that failed for another reason.
+#[derive(Debug)]
+enum BodyFailure {
+    /// Past the bound.
+    TooLarge(u64),
+    /// The transport's own error: a client that went away mid-body.
+    Failed,
+}
+
+/// The read's failure as the dispatch answers it. The bound's is the 413
+/// with its counted refusal at the size that breached it; a stream's own
+/// failure is logged and answered the 500, because the pin logs a failed
+/// request read and answers nothing on its `SocketException` and
+/// `IOException` paths while attempting the 500 on its generic one
+/// (`BaseHttpServer.cs` 855–870 at Pin10) — and an axum handler must return
+/// a response, where on a connection the client has dropped nobody reads it,
+/// which the pin's own note at 857–860 says happens spuriously on Linux.
+fn body_answer(failure: BodyFailure) -> Response {
+    match failure {
+        BodyFailure::TooLarge(observed) => {
+            refuse_wire_body(observed);
+            payload_too_large()
+        }
+        BodyFailure::Failed => {
+            tracing::warn!("[BASE HTTP SERVER]: HandleRequest threw a failed request body read");
+            internal_error()
+        }
+    }
+}
+
+/// The bounded read both modes make, over the body's chunk stream, so the
+/// bound's own refusal is told from a failure of the stream. The pin reads
+/// the stream without a bound; this build bounds it and reports the refusal
+/// under `http.post-body`, as the region's surface reports its own. The
+/// bound is checked before each copy, so it holds and the size the refusal
+/// reports is the one that breached it — and since the read stops there,
+/// that size is the body's length's floor and not its exact length.
+async fn read_wire_body<S, E>(stream: S) -> Result<Vec<u8>, BodyFailure>
+where
+    S: Stream<Item = Result<Bytes, E>>,
+{
+    let mut bytes = Vec::new();
+    // Pinned rather than bounded Unpin: `Pin<&mut S>` is a Stream and
+    // is Unpin itself, so the read takes any stream the body gives.
+    let mut pinned = std::pin::pin!(stream);
+    while let Some(chunk) = pinned.as_mut().next().await {
+        let chunk = chunk.map_err(|_| BodyFailure::Failed)?;
+        if bytes.len() + chunk.len() > MAX_BODY {
+            return Err(BodyFailure::TooLarge((bytes.len() + chunk.len()) as u64));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The router's body, as the chunk stream the read takes.
+async fn read_body(body: Body) -> Result<Vec<u8>, BodyFailure> {
+    read_wire_body(body.into_data_stream()).await
 }
 
 /// The decompression failure, split the way the dispatch splits it.
@@ -310,19 +368,121 @@ fn bad_request() -> Response {
     (StatusCode::BAD_REQUEST, Vec::<u8>::new()).into_response()
 }
 
-/// The refusal for a wire body that passed the bound. The decompressed
-/// bound reports the decoded length at its own site ([`gunzip`]), so the
-/// two never count one request twice.
-fn refuse_wire_body() {
+/// The refusal for a wire body that passed the bound, at the size that
+/// breached it. The decompressed bound reports the decoded length at its
+/// own site ([`gunzip`]), so the two never count one request twice.
+fn refuse_wire_body(observed: u64) {
     ferroan_diag::refuse(
         ferroan_diag::HTTP_POST_BODY,
         ferroan_diag::Kind::Hard,
         MAX_BODY as u64,
-        (MAX_BODY as u64).saturating_add(1),
+        observed,
         "/",
     );
 }
 
 fn payload_too_large() -> Response {
     (StatusCode::PAYLOAD_TOO_LARGE, Vec::<u8>::new()).into_response()
+}
+
+/// The 500 the pin's generic request-read path attempts (`BaseHttpServer.cs`
+/// 870–879 at Pin10): a read that failed for a reason that is not the bound.
+fn internal_error() -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, Vec::<u8>::new()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The refusal counter the tests below must not move by accident. Two of
+    /// them raise it and one measures its delta, and cargo runs one binary's
+    /// tests in parallel, so every test that touches it takes this lock
+    /// first: a delta assertion on a process-global counter is only sound
+    /// where no concurrent test raises the same id. The lock is tokio's
+    /// because a std guard held across an await point is a lint this
+    /// workspace denies.
+    static COUNTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// The counted refusal's own metric line.
+    fn refuse_hits() -> u64 {
+        let prefix = "ferroan_limit_hits_total{limit=\"http.post-body\",action=\"refuse\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// A chunk stream whose first chunk fails: the transport error a client
+    /// that went away mid-request produces, and not a breach of the bound.
+    fn failing() -> impl Stream<Item = Result<Bytes, std::io::Error>> {
+        futures_util::stream::once(async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "the client went away mid-body",
+            ))
+        })
+    }
+
+    /// A body within the bound reads whole, bytes for bytes.
+    #[tokio::test]
+    async fn a_body_within_the_bound_reads_whole() {
+        let bytes = read_body(Body::from(b"<methodCall/>".to_vec()))
+            .await
+            .expect("within the bound");
+        assert_eq!(bytes, b"<methodCall/>");
+    }
+
+    /// A body past the bound is the bound's failure at the size that breached
+    /// it, answered 413 and counted once. The second half arrives in two
+    /// chunks, so the reported size is the one that breached and not a
+    /// constant, and the read stops there rather than collecting the body.
+    #[tokio::test]
+    async fn a_body_past_the_bound_is_the_413_and_counted() {
+        let _counter = COUNTER.lock().await;
+        let before = refuse_hits();
+        let failure = read_body(Body::from(vec![b'A'; MAX_BODY + 1]))
+            .await
+            .expect_err("past the bound");
+        assert!(
+            matches!(failure, BodyFailure::TooLarge(observed) if observed == (MAX_BODY + 1) as u64),
+            "the size that breached, not a constant: {failure:?}"
+        );
+        assert_eq!(body_answer(failure).status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+            Ok(Bytes::from(vec![b'A'; MAX_BODY])),
+            Ok(Bytes::from(vec![b'B'; 10])),
+        ];
+        let failure = read_wire_body(futures_util::stream::iter(chunks))
+            .await
+            .expect_err("past the bound on the second chunk");
+        assert!(
+            matches!(failure, BodyFailure::TooLarge(observed) if observed == (MAX_BODY + 10) as u64),
+            "the two chunks' total, not the first chunk's: {failure:?}"
+        );
+        assert_eq!(body_answer(failure).status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(refuse_hits(), before + 2, "each breach is counted once");
+    }
+
+    /// A read the stream failed is the bound's failure nowhere: it is the
+    /// logged 500 and NOT the bound's refusal, so the counter must not move
+    /// for a client that went away.
+    #[tokio::test]
+    async fn a_failed_read_is_the_logged_500_and_not_a_refusal() {
+        let _counter = COUNTER.lock().await;
+        let before = refuse_hits();
+        let failure = read_wire_body(failing())
+            .await
+            .expect_err("the stream failed");
+        assert!(matches!(failure, BodyFailure::Failed), "{failure:?}");
+        assert_eq!(
+            body_answer(failure).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            refuse_hits(),
+            before,
+            "a stream failure is not a breach of the bound"
+        );
+    }
 }
