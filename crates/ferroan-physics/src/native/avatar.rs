@@ -796,10 +796,14 @@ impl RegionScene {
 
     /// The bodies removed since the last character phase, for the ground
     /// guard's membership test (4112). The pin adds only while characters
-    /// exist (2243: `if (_characterList.Count > 0)`); without that guard, prim
-    /// churn before the first avatar grows the set without bound and no limit
-    /// id, and the set stays within the 256-character scene once characters do
-    /// exist.
+    /// exist (2243: `if (_characterList.Count > 0)`) and reclaims the set
+    /// once every avatar has been stepped (5145); this port mirrors both:
+    /// `step_characters` clears at the end of the phase, so the set holds
+    /// one phase's removals, the prim churn between two character phases.
+    /// That churn is not a count the 256-character cap bounds, and the set
+    /// is a working set reclaimed every phase rather than an admission
+    /// bound: nothing admits or reports against it, so it carries no
+    /// limit id.
     pub(crate) fn note_removed_body(&mut self, id: u32) {
         if !self.characters.is_empty() && id != INVALID_BODY {
             self.removed_ids.insert(id);

@@ -14129,9 +14129,10 @@ mod tests {
 
     /// The removed-body note carries the pin's guard (2243:
     /// `if (_characterList.Count > 0)`): prim churn before the first character
-    /// grows no set — otherwise unbounded with no limit id — and the invalid
-    /// id is never noted. The with-a-character half is the removed-ground
-    /// test's: its guard fires only on a note that landed.
+    /// grows no set, and with a character the invalid id is still never noted
+    /// — the invalid-id clause is the only reason that note is dropped, so
+    /// removing it turns this test red. A valid note lands once a character
+    /// exists; that note is what the removed-ground guard reads.
     #[test]
     fn removed_bodies_are_not_noted_before_the_first_character() {
         run_scene(|scene| {
@@ -14140,11 +14141,32 @@ mod tests {
                 scene.removed_ids.is_empty(),
                 "no character yet: the note is dropped"
             );
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 9,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            scene.note_removed_body(7);
+            assert!(
+                scene.removed_ids.contains(&7),
+                "with a character the note lands"
+            );
             scene.note_removed_body(super::INVALID_BODY);
             assert!(
-                scene.removed_ids.is_empty(),
-                "the invalid id is never noted"
+                !scene.removed_ids.contains(&super::INVALID_BODY),
+                "the invalid id is never noted even with a character"
             );
+            scene.remove_character(handle).expect("remove");
             Ok(())
         });
     }
