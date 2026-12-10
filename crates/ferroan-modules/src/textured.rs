@@ -469,6 +469,7 @@ fn average_colour(pixels: &[u8], width: u32, height: u32) -> Result<Rgba, TileFa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map_tile::create_map_tile;
     use std::borrow::Cow;
 
     fn terrain(cells: Vec<f32>, width: i32, height: i32, water: f64) -> Terrain<'static> {
@@ -679,6 +680,81 @@ mod tests {
             + f64::from(cell(0x429E_A51E)) * 0.112) as f32;
         assert_eq!(other.to_bits(), 0x432B_EEE3);
         assert_ne!(height, other);
+    }
+
+    /// The counter `ferroan_diag::metrics()` carries for one limit id, or 0 when
+    /// no row carries it. `refuse` keys the counter by `(id, action)` and this
+    /// id has only the refuse action, so the first row is the one.
+    fn limit_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\"");
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(rest) = line.strip_prefix(&prefix) {
+                let (_, count) = rest.split_once("} ").expect("a metrics row");
+                return count.parse().expect("a metrics count");
+            }
+        }
+        0
+    }
+
+    /// `maptile.texture-samples` is the one refusal Ferroan makes that the pin
+    /// does not, so it is exercised here rather than only written down.
+    ///
+    /// The codestream is a real 2 by 2 `pnj2k` encode with its SIZ reference
+    /// grid widened. `probe` reads the main header and allocates nothing, so the
+    /// refusal happens on the declared size and the tile data below it is never
+    /// read; encoding 8192 by 1024 for real would cost 24 MiB of pixels and
+    /// prove the same thing.
+    #[test]
+    fn a_codestream_past_the_sample_bound_is_refused_on_its_declared_size() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555558").unwrap();
+        let (width, height) = (8192u32, 1024u32);
+        let mut bytes = solid_codestream(1, 2, 3);
+        // SOC at 0, SIZ at 2. Inside the segment Lsiz is at 4, Rsiz at 6, the
+        // reference grid Xsiz and Ysiz at 8 and 12, the image offsets at 16 and
+        // 20, and the one tile's XTsiz and YTsiz at 24 and 28. Only the four
+        // declared sizes are touched, so the COD and the tile data stay the
+        // encoder's own and only the declared size is not.
+        for (offset, value) in [(8, width), (12, height), (24, width), (28, height)] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+        }
+
+        // The patch is proved rather than assumed: `probe` reads the same header
+        // the refusal does, and it now reports the declared size.
+        let info = pnj2k::probe(&bytes).expect("a widened main header probes");
+        assert_eq!((info.width, info.height), (width, height));
+        let samples = u64::from(info.width) * u64::from(info.height);
+        assert!(
+            samples > MAX_TEXTURE_SAMPLES,
+            "{samples} must cross the bound"
+        );
+
+        let before = limit_hits(ferroan_diag::MAPTILE_TEXTURE_SAMPLES);
+        let cells = [30.0f32; 4];
+        let terrain = Terrain {
+            cells: Cow::Borrowed(&cells),
+            width: 2,
+            height: 2,
+            water_height: 20.0,
+            start_heights: [10.0; 4],
+            height_ranges: [60.0; 4],
+            terrain_textures: [id; 4],
+        };
+        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> { Ok(Some(bytes.clone())) };
+        assert_eq!(
+            create_map_tile(&terrain, true, &MapColours::defaults(), &fetch).err(),
+            Some(TileFailure::TextureSamples {
+                configured: MAX_TEXTURE_SAMPLES,
+                observed: samples,
+            }),
+            "the refusal has to name the bound and the size that crossed it"
+        );
+        // No other test in this crate raises this id, and cargo runs one
+        // binary's tests in parallel, so a delta of one is sound here.
+        assert_eq!(
+            limit_hits(ferroan_diag::MAPTILE_TEXTURE_SAMPLES) - before,
+            1,
+            "a limit hit has to leave a readout"
+        );
     }
 
     #[test]
