@@ -9,7 +9,8 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! nineteen the tool records. So neither a digest lost from those nineteen nor a
+//! twenty-two the tool records. So neither a digest lost from those twenty-two
+//! nor a
 //! digest never written at all passes unseen, and no row has to keep a list
 //! here. `verify` adds the other half, failing on any file in the directory no
 //! set writes.
@@ -51,19 +52,23 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty-one sets the oracle records. The digests split at eleven
+    // The twenty-two sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split) and every set since
     // joined after it: Q337's `vec`, Q360's three `json*` sets, Q361's
     // `json-set`, Q339's `rot`, Q418's `ossl`, Q260's `sensors`, Q363's
-    // `listmatch` and Q344's `rsa-colour`, which is the ten. Q260 raised this
-    // floor to nineteen for `sensors` and this row raised it to twenty for
-    // `rsa-colour`, when the branch held twenty; Q363's `listmatch` joined
-    // `origin/main` after this row was cut and reached the branch through a
-    // merge, which moved the count under the floor, so this row raises it to
-    // twenty-one. A floor one short of the count would let a set go missing
-    // without failing. A set is only ever added, so fewer means a digest went
-    // missing.
-    assert!(sets >= 21, "found {sets} recording sets");
+    // `listmatch`, Q343's `hash` and Q344's `rsa-colour`, which is the
+    // eleven. Q260 raised this floor to nineteen for `sensors` and this row
+    // raised it to twenty for `rsa-colour`, when the branch held twenty;
+    // Q363's `listmatch` joined `origin/main` after this row was cut and
+    // reached the branch through a merge, which moved the count under the
+    // floor, so this row raised it to twenty-one; and Q343's `hash` joined
+    // `origin/main` while this row was finishing, which moved it under again, so
+    // the merge raises it to twenty-two. The count is the directory's own and not
+    // a remembered one: it was read from `Sets/` and from the recordings beside it
+    // before this line was written. A floor one short of the count would let a
+    // set go missing without failing. A set is only ever added, so fewer means a
+    // digest went missing.
+    assert!(sets >= 22, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -71,9 +76,11 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The files that are inputs and not recordings end in `-cases.txt`,
-    // the convention the tool's own `Inputs` lists follow, so the rule needs no
-    // list a row has to keep and no count that goes stale as sets join.
+    // to write. The files that are inputs and not recordings end in `-cases.txt`
+    // (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`, `ossl-cases.txt` and
+    // `hash-cases.txt`), the convention the tool's own `Inputs` lists follow, so the
+    // rule needs no list a row has to keep and no count that goes stale as sets
+    // join.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
