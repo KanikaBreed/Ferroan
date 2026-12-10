@@ -75,8 +75,11 @@
 //! in `src/bindings/`, and the two bindings whose pin throws carry their
 //! throw texts here, as the `_entry` functions below: the generated arm
 //! calls them and `executor.rs` writes the text to the caller's buffer. No
-//! shared file lists a binding, so a row adds its body and its binding file
-//! and edits neither.
+//! shared file lists a binding, so the binding file is the row's own. The
+//! body is too, except for the one shared edit every body needs: the `mod`
+//! declaration for its module and its name in the `pub(crate) use` list of
+//! `src/functions/mod.rs`, which is the path the generated dispatch calls it
+//! by (`crate::functions::<rust>`).
 
 use crate::executor::Outcome;
 use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};

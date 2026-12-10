@@ -14,7 +14,9 @@
 // pure_invoke are already defined and the FERROAN_PURE_* enum sits above.
 // build.rs scans this directory and generates the enum, the registration
 // and the Rust dispatch from the marker below, so no shared file lists this
-// binding and a row adds one and edits nothing else.
+// binding. The row that adds one edits no shared listing on that side; its
+// Rust body still goes into the `mod` declaration and the `pub(crate) use`
+// list of src/functions/mod.rs, the one shared file a row edits.
 
 // ferroan-binding id=14 name=IW_INT2CHAR rust=int_to_char args=i result=str lsl=Int2Char cfn=ll_int2char tables=ll
 

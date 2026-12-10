@@ -21,7 +21,10 @@
 // pure_invoke are already defined and the FERROAN_PURE_* enum sits above.
 // build.rs scans this directory and generates the enum, the registration
 // and the Rust dispatch from the markers below, so no shared file lists
-// this binding and a row adds one and edits nothing else.
+// this binding. The row that adds one edits no shared listing on that side;
+// its Rust body still goes into the `mod` declaration and the
+// `pub(crate) use` list of src/functions/mod.rs, the one shared file a row
+// edits.
 
 // ferroan-binding id=7 name=SUB_STRING_INDEX rust=sub_string_index args=ss result=int lsl=SubStringIndex cfn=ll_substring_index tables=ll
 // ferroan-binding id=11 name=IW_SUB_STRING_INDEX rust=sub_string_index_iw_entry args=ssii result=outcome lsl=SubStringIndex cfn=ll_substring_index tables=ll
