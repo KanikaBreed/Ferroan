@@ -2129,6 +2129,60 @@ mod tests {
         );
     }
 
+    /// The cap counts the declarations in scope, not the document's
+    /// total: `end_tag` releases the declarations of the element it
+    /// closes, and an empty element releases its own. A cumulative count
+    /// would refuse ordinary documents the pin accepts — the three below
+    /// carry 70, 70 and 66 declarations between them while never holding
+    /// more than 1, 1 and 64 in scope at one start tag. Results of
+    /// `DeserializeLLSDXml` from the NuGet build the pin ships
+    /// (UtopiaSkye.OpenMetaverse.StructuredData 1.2.9) on .NET 10.0.15,
+    /// read with the scratch C# probe (probe: nsdecl): an array of 70
+    /// strings "x", an array of 70 empty strings, an array of 3 strings
+    /// "x".
+    #[test]
+    fn closed_elements_release_their_namespace_declarations() {
+        // 70 sibling strings, each declaring one xmlns and closing: at
+        // most one declaration is in scope when the next opens.
+        let mut doc = String::from("<llsd><array>");
+        for i in 0..70 {
+            doc.push_str(&format!("<string xmlns:p{i}=\"urn:x\">x</string>"));
+        }
+        doc.push_str("</array></llsd>");
+        assert_eq!(
+            read(&doc).unwrap(),
+            Llsd::Array((0..70).map(|_| Llsd::String("x".into())).collect())
+        );
+        // The same with empty elements, which release their own
+        // declarations without an end tag; the pin reads each as the
+        // empty string.
+        let mut doc = String::from("<llsd><array>");
+        for i in 0..70 {
+            doc.push_str(&format!("<string xmlns:p{i}=\"urn:x\"/>"));
+        }
+        doc.push_str("</array></llsd>");
+        assert_eq!(
+            read(&doc).unwrap(),
+            Llsd::Array((0..70).map(|_| Llsd::String(String::new())).collect())
+        );
+        // 63 declarations on the root leave room for exactly one more in
+        // scope: each sibling declares one and closes, so the root's 63
+        // never accumulate. A cumulative count refuses the second sibling.
+        let mut doc = String::from("<llsd");
+        for i in 0..63 {
+            doc.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+        }
+        doc.push_str("><array>");
+        for i in 0..3 {
+            doc.push_str(&format!("<string xmlns:q{i}=\"urn:x\">x</string>"));
+        }
+        doc.push_str("</array></llsd>");
+        assert_eq!(
+            read(&doc).unwrap(),
+            Llsd::Array((0..3).map(|_| Llsd::String("x".into())).collect())
+        );
+    }
+
     #[test]
     fn the_end_of_the_data_is_read_as_dotnet_reads_it() {
         // One NUL as the last byte is the end, as is a UTF-8 sequence cut
