@@ -3048,18 +3048,60 @@ mod caps_fuzz {
         "",
     ];
 
+    /// The harness's one worker thread for guarded calls, addressed by the
+    /// sender the calling thread holds. The worker exits when the sender
+    /// goes away at thread end.
+    struct GuardWorker {
+        sender: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    }
+
+    thread_local! {
+        static GUARD_WORKER: std::cell::RefCell<Option<GuardWorker>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Run one job on the worker thread, starting the worker when this is
+    /// the harness's first call.
+    fn send_guard_job(job: Box<dyn FnOnce() + Send>) {
+        GUARD_WORKER.with(|worker| {
+            let mut worker = worker.borrow_mut();
+            if worker.is_none() {
+                let (send, receive) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+                std::thread::spawn(move || {
+                    while let Ok(job) = receive.recv() {
+                        job();
+                    }
+                });
+                *worker = Some(GuardWorker { sender: send });
+            }
+            // The send fails only when the worker is gone, which cannot
+            // happen while this thread holds the sender; the receive in
+            // `guarded_call` reports that shape as the hang it would be.
+            let _ = worker
+                .as_ref()
+                .expect("the worker was set above")
+                .sender
+                .send(job);
+        });
+    }
+
     /// One handler call under the wall-clock guard, with the input named on
     /// a panic so the finding replays.
     ///
-    /// The call runs on its own worker thread: `catch_unwind` and an
-    /// after-the-fact `elapsed` only measure a call that returns, so a
-    /// handler that never returns would hang the suite instead of failing
-    /// it. The worker reports its outcome and its measured time; when the
-    /// wait times out at `FUZZ_PER_CALL` the test prints the input for
-    /// replay and aborts the process, because the worker cannot be
-    /// cancelled and would otherwise keep running — holding the runtime
-    /// handle alive through the remaining tests — after the failure. The
-    /// threads are test-only, one per call.
+    /// The call runs on the harness's single reusable worker thread:
+    /// `catch_unwind` and an after-the-fact `elapsed` only measure a call
+    /// that returns, so a handler that never returns would hang the suite
+    /// instead of failing it. The worker reports its outcome and its
+    /// measured time; when the wait times out at `FUZZ_PER_CALL` the test
+    /// prints the input for replay and aborts the process, because the
+    /// worker cannot be cancelled and would otherwise keep running —
+    /// holding the runtime handle alive through the remaining tests —
+    /// after the failure. The worker is one thread for the whole run, not
+    /// one per call: a burst of microsecond calls that spawned and dropped
+    /// a thread each accumulates exiting threads — the reply is sent
+    /// before the child's OS teardown ends — against a host with a thread
+    /// limit. It is test-only and dies with the calling thread: the sender
+    /// it holds goes away at thread end and the worker exits.
     fn guarded_call(
         label: &str,
         name: &str,
@@ -3067,11 +3109,11 @@ mod caps_fuzz {
         call: impl FnOnce() -> CapAnswer + Send + 'static,
     ) -> CapAnswer {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        send_guard_job(Box::new(move || {
             let started = Instant::now();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
             let _ = tx.send((outcome, started.elapsed()));
-        });
+        }));
         let (outcome, elapsed) = match rx.recv_timeout(FUZZ_PER_CALL) {
             Ok(pair) => pair,
             Err(error) => {
@@ -3142,7 +3184,7 @@ mod caps_fuzz {
             .enable_all()
             .build()
             .expect("a current-thread runtime for the fuzz run");
-        // The handle is what each fuzz worker thread carries; it is cheap to
+        // The handle is what the fuzz worker thread carries; it is cheap to
         // clone and outlives every call made through it.
         let handle = runtime.handle();
         // Four agents: the per-agent caps (64 grants, 8 waiting uploads)

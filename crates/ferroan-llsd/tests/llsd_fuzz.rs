@@ -17,9 +17,9 @@
 //! The run is deterministic: the seed, the corpus and the mutation schedule
 //! are fixed, and the iteration count is a constant. A failure prints the
 //! input as hex, so the finding can be saved and replayed. The whole test
-//! finishes in seconds; each decoder call runs on its own worker thread
-//! under a wall-clock limit, so an unbounded loop fails the test at the
-//! limit instead of hanging the suite.
+//! finishes in seconds; each decoder call runs on the harness's one
+//! reusable worker thread under a wall-clock limit, so an unbounded loop
+//! fails the test at the limit instead of hanging the suite.
 //!
 //! Expectation source: none. A fuzz pass asserts the absence of panics,
 //! hangs and unbounded work, not a decoded value; the values themselves are
@@ -28,6 +28,7 @@
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -94,16 +95,61 @@ fn hex_of(bytes: &[u8]) -> String {
     }
 }
 
+/// One job for the reusable worker: the call with its panic catch and its
+/// reply channel, so the worker's channel carries a single job type while
+/// each call carries its own result type.
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The harness's one worker thread, addressed by the sender the calling
+/// thread holds. The worker exits when the sender goes away at thread end.
+struct Worker {
+    sender: std::sync::mpsc::Sender<Job>,
+}
+
+thread_local! {
+    static WORKER: std::cell::RefCell<Option<Worker>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run one job on the worker thread, starting the worker when this is the
+/// harness's first call.
+fn send_job(job: Job) {
+    WORKER.with(|worker| {
+        let mut worker = worker.borrow_mut();
+        if worker.is_none() {
+            let (send, receive) = std::sync::mpsc::channel::<Job>();
+            std::thread::spawn(move || {
+                while let Ok(job) = receive.recv() {
+                    job();
+                }
+            });
+            *worker = Some(Worker { sender: send });
+        }
+        // The send fails only when the worker is gone, which cannot happen
+        // while this thread holds the sender; the receive in `guarded`
+        // reports that shape as the hang it would be.
+        let _ = worker
+            .as_ref()
+            .expect("the worker was set above")
+            .sender
+            .send(job);
+    });
+}
+
 /// One decoder call under the panic and wall-clock guards.
 ///
-/// The call runs on its own worker thread: `catch_unwind` and an
-/// after-the-fact `elapsed` only measure a call that returns, so a decoder
-/// that never returns would hang the suite instead of failing it. The
-/// worker reports its outcome and its measured time; when the wait times
-/// out at `PER_CALL_LIMIT` the test prints the input for replay and aborts
-/// the process, because the worker cannot be cancelled and would otherwise
-/// keep running — burning a core through the remaining tests — after the
-/// failure. The threads are test-only, one per call.
+/// The call runs on the harness's single reusable worker thread:
+/// `catch_unwind` and an after-the-fact `elapsed` only measure a call that
+/// returns, so a decoder that never returns would hang the suite instead
+/// of failing it. The worker reports its outcome and its measured time;
+/// when the wait times out at `PER_CALL_LIMIT` the test prints the input
+/// for replay and aborts the process, because the worker cannot be
+/// cancelled and would otherwise keep running — burning a core through the
+/// remaining tests — after the failure. The worker is one thread for the
+/// whole run, not one per call: a burst of microsecond calls that spawned
+/// and dropped a thread each accumulates exiting threads — the reply is
+/// sent before the child's OS teardown ends — against a host with a thread
+/// limit. It is test-only and dies with the calling thread: the sender it
+/// holds goes away at thread end and the worker exits.
 fn guarded<T: Send + 'static>(
     label: &str,
     format: &str,
@@ -112,12 +158,13 @@ fn guarded<T: Send + 'static>(
 ) -> T {
     let worker_input = input.to_vec();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    send_job(Box::new(move || {
         let started = Instant::now();
-        let outcome =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || call(&worker_input)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            move || -> Box<dyn Any + Send> { Box::new(call(&worker_input)) },
+        ));
         let _ = tx.send((outcome, started.elapsed()));
-    });
+    }));
     let (outcome, elapsed) = match rx.recv_timeout(PER_CALL_LIMIT) {
         Ok(pair) => pair,
         Err(error) => {
@@ -144,7 +191,11 @@ fn guarded<T: Send + 'static>(
         hex_of(input)
     );
     match outcome {
-        Ok(value) => value,
+        // The worker boxed this call's own value; the downcast can only
+        // fail if a call site boxes a different type than it receives.
+        Ok(value) => *value
+            .downcast::<T>()
+            .expect("the worker boxes the value of the call it just ran"),
         Err(payload) => panic!(
             "{label} {format} panicked on {} bytes: {}\npayload: {payload:?}",
             input.len(),
