@@ -889,7 +889,15 @@ fn the_script_http_module_survives_fuzzed_requests() {
     let now = 1_800_000_000_i64;
     let mut dns = dns_with(&mut rng);
     let mut config = HttpConfig::pin_defaults(now);
-    config.blacklist = chaos(&mut rng, 256);
+    // Directed, and deliberately one entry past a published bound. The filter
+    // list is `|`-separated, so a drawn list would have to emit 257 separators
+    // inside 256 bytes to reach `script-http.filter-entries`, and `chaos` never
+    // does: with a drawn list the refusal arm below is dead on every seed, and
+    // the loop is never shown to survive one.
+    config.blacklist = (0..=FILTER_ENTRY_CAP)
+        .map(|entry| format!("host{entry}.test"))
+        .collect::<Vec<_>>()
+        .join("|");
     config.except = chaos(&mut rng, 128);
     config.body_max = pick_copy(&mut rng, &[16_384_i32, 0, -1, i32::MAX, 64]);
     config.prim_per_sec = rng.f32().abs();
@@ -897,13 +905,13 @@ fn the_script_http_module_survives_fuzzed_requests() {
     config.owner_per_sec = rng.f32().abs();
     config.owner_burst = rng.f32().abs();
     config.refresh_minutes = pick_copy(&mut rng, &[30_i32, 0, -5, i32::MAX]);
-    // A refusal from `new` is a published bound on the filter list, and a fuzzed
-    // list can reach it — but returning here would pass the test having run no
-    // iteration and no anti-vacuity assertion. Assert the bound, count it, and
-    // draw the two filter fields again short enough to construct: 64 bytes give
-    // at most 65 entries, under `script-http.filter-entries`, and a host of at
-    // most 64 bytes, under `script-http.host-bytes`. A refusal that will not
-    // clear in eight draws is a defect in this generator, not a bound.
+    // A refusal from `new` is a published bound on the filter list, and the list
+    // above reaches one on purpose — but returning here would pass the test
+    // having run no iteration and no anti-vacuity assertion. Assert the bound,
+    // count it, and draw the two filter fields again short enough to construct:
+    // 64 bytes cannot carry 257 `|`-separated entries, and a host of at most 64
+    // bytes cannot carry more than `script-http.host-bytes`. A refusal that will
+    // not clear in eight draws is a defect in this generator, not a bound.
     let mut refused_construction = 0usize;
     let mut built = None;
     for _ in 0..8 {
@@ -931,9 +939,18 @@ fn the_script_http_module_survives_fuzzed_requests() {
     let mut http = match built {
         Some(http) => http,
         None => panic!(
-            "ScriptHttp::new refused eight fuzzed filter lists in a row, {refused_construction}              draws in, the last refusal published"
+            "ScriptHttp::new refused eight fuzzed filter lists in a row, \
+             {refused_construction} draws in, the last refusal published"
         ),
     };
+    // The directed list must have reached its bound. Without this the arm above
+    // is dead again the moment something else stops drawing it, and the loop is
+    // back to proving nothing about a refusal — the failure this test first had.
+    assert!(
+        refused_construction > 0,
+        "ScriptHttp::new accepted a filter list one entry past \
+         script-http.filter-entries, so the refusal arm never ran"
+    );
     let mut started_count = 0usize;
     let mut completed_count = 0usize;
     let mut refused_count = 0usize;
