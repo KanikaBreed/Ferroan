@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use ferroan_config::Config;
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HostSay, OsslGate, RegionNote, RegionSink,
-    ScheduleError, ScriptThread, StartRouting,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HostSay, OsslGate, RanEvent, RegionNote,
+    RegionSink, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -143,8 +143,25 @@ fn a_no_colon_decrypt_shouts_and_the_script_goes_on() {
         ],
         "the no-colon shout is not the pin's: {notes:?}"
     );
+    // The exclusion is the timer row's ran note and nothing else: no
+    // Fault and no Killed accompanies the pin's says, which is what
+    // "the script goes on" means (Q240's `RegionNote::Ran`, as pinned
+    // in `replay_continuing` below).
+    assert_eq!(
+        notes
+            .iter()
+            .filter_map(|note| match note {
+                RegionNote::Ran(events) => Some(events.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![vec![RanEvent::StateEntry]],
+        "the start's ran events are not the state entry alone: {notes:?}"
+    );
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
         "the script did not go on: {notes:?}"
     );
     worker.stop().unwrap();
@@ -335,9 +352,30 @@ fn replay_continuing(name: &str, lsl: &str, item: u128, gate_off: bool) {
         section.says,
         "{name}: the says are not the pin's"
     );
+    // The start hands the pin's says and the events it ran, and nothing
+    // else. The ran note is the timer row's (Q240): a region start that
+    // completed events hands them as `RegionNote::Ran` (`hand_ran`,
+    // `crates/ferroan-scripting/src/thread.rs` 1113-1118), so the
+    // exclusion below is that no `Fault` and no `Killed` accompanies
+    // them — which is what these sections record as the script going on.
+    // The ran events are the state entry alone: each script carries its
+    // calls inside one state entry, and the start runs no other handler.
+    assert_eq!(
+        notes
+            .iter()
+            .filter_map(|note| match note {
+                RegionNote::Ran(events) => Some(events.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![vec![RanEvent::StateEntry]],
+        "{name}: the start's ran events are not the state entry alone: {notes:?}"
+    );
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "{name}: the start left a note other than says: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "{name}: the start left a note other than the pin's says and its ran events: {notes:?}"
     );
     worker.stop().unwrap();
 }
