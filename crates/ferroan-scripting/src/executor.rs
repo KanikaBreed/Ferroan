@@ -1254,6 +1254,9 @@ pub(crate) fn region_restore(
     }
     // A restored session posts nothing and has run nothing: the queued and
     // ran flags stay false, and the says are empty until a drive makes them.
+    // The posted queue and the timer are host state, which the payload does
+    // not carry (P4.27b), so a restore opens with neither: no event has run,
+    // no posted event was delivered and no request was recorded.
     let start = RegionStart {
         queued_state_entry: false,
         queued_changed: false,
@@ -1264,6 +1267,9 @@ pub(crate) fn region_restore(
         sleep,
         finished: finished != 0,
         paused: false,
+        ran: Vec::new(),
+        head_outcome: HeadOutcome::Stays,
+        timer_request: None,
     };
     Ok((
         RegionSession {

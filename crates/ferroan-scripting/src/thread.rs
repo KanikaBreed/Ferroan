@@ -2947,13 +2947,17 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                     // session from where its payload left
                                     // it: a sleep parks on the heap, work
                                     // left goes on the run queue, and a
-                                    // finished script stays held.
+                                    // finished script stays held. Nothing is
+                                    // posted yet: the payload carries no host
+                                    // state, so the queue the session opens
+                                    // with is empty and no head is pending.
                                     schedule_held(
                                         &mut region_host,
                                         held_id,
                                         false,
                                         &state,
                                         region_clock(epoch),
+                                        false,
                                     );
                                     started.insert(
                                         item,
@@ -2964,6 +2968,8 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             asset,
                                             sink,
                                             state: state.clone(),
+                                            posted: PostedQueue::new(),
+                                            timer: TimerState::default(),
                                         },
                                     );
                                     Ok(state)
