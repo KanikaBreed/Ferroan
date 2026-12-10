@@ -123,7 +123,7 @@ impl RegionLoad {
         let mut index = 0;
         while index < sources.len() {
             let path = sources[index].clone();
-            config.merge(&Config::parse_file(Path::new(&path))?);
+            config.merge(&Config::parse_file(Path::new(&path))?)?;
             add_includes(&config, &mut sources, &self.config_dir, &mut warnings)?;
             index += 1;
         }
@@ -147,7 +147,7 @@ impl RegionLoad {
             let mut override_index = 0;
             while override_index < override_sources.len() {
                 let path = override_sources[override_index].clone();
-                override_config.merge(&Config::parse_file(Path::new(&path))?);
+                override_config.merge(&Config::parse_file(Path::new(&path))?)?;
                 add_includes(
                     &override_config,
                     &mut override_sources,
@@ -156,7 +156,7 @@ impl RegionLoad {
                 )?;
                 override_index += 1;
             }
-            config.merge(&override_config);
+            config.merge(&override_config)?;
         }
 
         if sources.is_empty() {
@@ -205,7 +205,7 @@ impl GridLoad {
                 break;
             }
             while index < sources.len() {
-                config.merge(&Config::parse_file(Path::new(&sources[index]))?);
+                config.merge(&Config::parse_file(Path::new(&sources[index]))?)?;
                 index += 1;
             }
         }
@@ -227,7 +227,7 @@ fn finish(
         config.expand()?;
     }
     if let Some(argv) = argv {
-        config.merge(argv);
+        config.merge(argv)?;
     }
     config.expand()
 }
@@ -250,7 +250,7 @@ fn load_grid_source(
     if !path.is_file() {
         return Ok(());
     }
-    config.merge(&Config::parse_file(&path)?);
+    config.merge(&Config::parse_file(&path)?)?;
     push_unique(sources, stored.to_string())
 }
 
@@ -461,6 +461,13 @@ fn is_http(value: &str) -> bool {
 
 fn push_unique(sources: &mut Vec<String>, path: String) -> Result<(), ConfigError> {
     if sources.len() >= MAX_SOURCES {
+        ferroan_diag::refuse(
+            ferroan_diag::CONFIG_INCLUDE_FILES,
+            ferroan_diag::Kind::Hard,
+            MAX_SOURCES as u64,
+            sources.len() as u64 + 1,
+            "config.load",
+        );
         return Err(ConfigError::Limit {
             what: "include files",
         });
@@ -480,8 +487,45 @@ fn warning_list(values: Vec<String>) -> Vec<LoadWarning> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_dots, resolve_include};
+    use super::{MAX_SOURCES, normalize_dots, push_unique, resolve_include};
+    use crate::ConfigError;
     use std::path::{Path, PathBuf};
+
+    /// The source-list cap now reports. Ten thousand distinct paths is what
+    /// `push_unique` allows; the next one is refused and counted, and the list
+    /// keeps what it had.
+    #[test]
+    fn the_include_file_cap_reports() {
+        let mut sources = Vec::new();
+        for index in 0..MAX_SOURCES {
+            push_unique(&mut sources, format!("file{index}.ini")).expect("under the cap");
+        }
+        assert_eq!(sources.len(), MAX_SOURCES);
+        let error =
+            push_unique(&mut sources, "one-too-many.ini".to_string()).expect_err("the cap");
+        assert_eq!(error, ConfigError::Limit {
+            what: "include files"
+        });
+        assert_eq!(sources.len(), MAX_SOURCES, "the refused path was stored");
+        assert!(
+            ferroan_diag::metrics().contains(
+                "ferroan_limit_hits_total{limit=\"config.include-files\",action=\"refuse\"}"
+            ),
+            "the refusal was not reported through ferroan-diag"
+        );
+    }
+
+    /// The cap counts distinct paths, so a repeated include is not charged
+    /// twice. Without this the test above would also pass if every push were
+    /// refused.
+    #[test]
+    fn a_repeated_include_is_not_counted_twice() {
+        let mut sources = Vec::new();
+        for _ in 0..(MAX_SOURCES + 10) {
+            push_unique(&mut sources, "same.ini".to_string()).expect("one distinct path");
+        }
+        assert_eq!(sources.len(), 1);
+    }
 
     #[test]
     fn nul_in_the_include_prefix_is_refused() {

@@ -15,6 +15,42 @@ pub(crate) const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_SECTIONS: usize = 8_192;
 const MAX_KEYS_PER_SECTION: usize = 8_192;
 
+/// Every bound in this module reports here, so a limit hit always leaves a
+/// readout (AGENTS.md section 6). The route names the reader, not the bound.
+
+fn ini_bytes_limit(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_INI_BYTES,
+        ferroan_diag::Kind::Hard,
+        MAX_TEXT as u64,
+        observed,
+        "config.parse",
+    );
+    ConfigError::Limit { what: "ini bytes" }
+}
+
+fn section_limit(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_SECTIONS,
+        ferroan_diag::Kind::Hard,
+        MAX_SECTIONS as u64,
+        observed,
+        "config.parse",
+    );
+    ConfigError::Limit { what: "sections" }
+}
+
+fn key_limit(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_KEYS,
+        ferroan_diag::Kind::Hard,
+        MAX_KEYS_PER_SECTION as u64,
+        observed,
+        "config.parse",
+    );
+    ConfigError::Limit { what: "keys" }
+}
+
 /// One loaded configuration. Sections and keys keep the order Nini keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
@@ -37,7 +73,7 @@ impl Config {
     /// Parses INI text. Does not substitute `${...}` and does not read includes.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         if text.len() > MAX_TEXT {
-            return Err(ConfigError::Limit { what: "ini bytes" });
+            return Err(ini_bytes_limit(text.len() as u64));
         }
         let mut reader = Reader::new(text);
         let mut config = Self::default();
@@ -59,7 +95,7 @@ impl Config {
                         }
                     }
                     if config.sections.len() >= MAX_SECTIONS {
-                        return Err(ConfigError::Limit { what: "sections" });
+                        return Err(section_limit(config.sections.len() as u64 + 1));
                     }
                     config.sections.push(Section {
                         name,
@@ -76,7 +112,7 @@ impl Config {
                         continue;
                     }
                     if section.keys.len() >= MAX_KEYS_PER_SECTION {
-                        return Err(ConfigError::Limit { what: "keys" });
+                        return Err(key_limit(section.keys.len() as u64 + 1));
                     }
                     section.keys.push(Key { name, value });
                 }
@@ -95,25 +131,46 @@ impl Config {
 
     /// Copies sections from `other`. An existing key is overwritten in place.
     /// A new key is appended. A new section is appended.
-    pub fn merge(&mut self, other: &Self) {
+    ///
+    /// The merged configuration holds the same caps one parsed file holds:
+    /// [`MAX_SECTIONS`] sections and [`MAX_KEYS_PER_SECTION`] keys in each.
+    /// Without them the loaders' source list, which `push_unique` allows to
+    /// reach 10,000 files, could grow the result past any bound — 800 files of
+    /// 64 sections each took 14.3 s and 16 files at the section cap took
+    /// 88.6 s on the debug build before Q587 capped it (`docs/found/Q587.md`).
+    pub fn merge(&mut self, other: &Self) -> Result<(), ConfigError> {
         for section in &other.sections {
-            if let Some(existing) = self
+            let Some(index) = self
                 .sections
-                .iter_mut()
-                .find(|item| item.name == section.name)
-            {
-                for key in &section.keys {
-                    if let Some(slot) = existing.keys.iter_mut().find(|item| item.name == key.name)
-                    {
-                        slot.value.clone_from(&key.value);
-                    } else {
-                        existing.keys.push(key.clone());
+                .iter()
+                .position(|item| item.name == section.name)
+            else {
+                if self.sections.len() >= MAX_SECTIONS {
+                    return Err(section_limit(self.sections.len() as u64 + 1));
+                }
+                self.sections.push(section.clone());
+                continue;
+            };
+            for key in &section.keys {
+                let found = self.sections[index]
+                    .keys
+                    .iter()
+                    .position(|item| item.name == key.name);
+                match found {
+                    Some(slot) => {
+                        self.sections[index].keys[slot].value.clone_from(&key.value);
+                    }
+                    None => {
+                        let held = self.sections[index].keys.len();
+                        if held >= MAX_KEYS_PER_SECTION {
+                            return Err(key_limit(held as u64 + 1));
+                        }
+                        self.sections[index].keys.push(key.clone());
                     }
                 }
-            } else {
-                self.sections.push(section.clone());
             }
         }
+        Ok(())
     }
 
     /// Value of `key` in `section`, or `None` when either is absent.
@@ -238,7 +295,7 @@ pub(crate) fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, ConfigErro
     })?;
     let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     if length > MAX_TEXT as u64 {
-        return Err(ConfigError::Limit { what: "ini bytes" });
+        return Err(ini_bytes_limit(length));
     }
     let mut bytes = Vec::new();
     file.take(MAX_TEXT as u64 + 1)
@@ -248,7 +305,7 @@ pub(crate) fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, ConfigErro
             message: error.to_string(),
         })?;
     if bytes.len() > MAX_TEXT {
-        return Err(ConfigError::Limit { what: "ini bytes" });
+        return Err(ini_bytes_limit(bytes.len() as u64));
     }
     Ok(bytes)
 }

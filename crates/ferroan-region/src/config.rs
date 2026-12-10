@@ -2536,17 +2536,21 @@ mod tests {
             ("MaptileStaticUUID", "00000000-0000-0000-0000-000000000002"),
         ] {
             let mut regions = regions();
-            regions.merge(&Config::parse(&format!("[Ferroan Test]\n{key}={setting}\n")).unwrap());
+            regions
+                .merge(&Config::parse(&format!("[Ferroan Test]\n{key}={setting}\n")).unwrap())
+                .expect("merge");
             assert!(
                 RegionConfig::from_configs(&server(), &regions).is_err(),
                 "{key}"
             );
         }
         let mut multiple = regions();
-        multiple.merge(
-            &Config::parse("[Second Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n")
-                .unwrap(),
-        );
+        multiple
+            .merge(
+                &Config::parse("[Second Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n")
+                    .unwrap(),
+            )
+            .expect("merge");
         assert!(matches!(
             RegionConfig::from_configs(&server(), &multiple),
             Err(RegionConfigError::RegionCount)
@@ -2556,12 +2560,14 @@ mod tests {
     #[test]
     fn service_uri_credentials_are_refused_without_echoing_them() {
         let mut config = server();
-        config.merge(
-            &Config::parse(
-                "[GridService]\nGridServerURI=http://test:private-test-value@localhost:8003\n",
+        config
+            .merge(
+                &Config::parse(
+                    "[GridService]\nGridServerURI=http://test:private-test-value@localhost:8003\n",
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        );
+            .expect("merge");
         let error = RegionConfig::from_configs(&config, &regions())
             .err()
             .unwrap();

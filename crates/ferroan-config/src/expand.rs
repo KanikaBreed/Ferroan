@@ -69,6 +69,21 @@ fn expansion_work(observed: u64) -> ConfigError {
     }
 }
 
+/// The step cap's refusal. A value that stays inside both byte bounds and never
+/// closes is the one case only this bound can stop.
+fn expansion_steps() -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_EXPAND_STEPS,
+        ferroan_diag::Kind::Hard,
+        EXPAND_STEPS as u64,
+        EXPAND_STEPS as u64,
+        "config.expand",
+    );
+    ConfigError::Limit {
+        what: "expansion steps",
+    }
+}
+
 impl Config {
     /// Substitutes `${...}` in every value. See the module comment.
     pub fn expand(&mut self) -> Result<(), ConfigError> {
@@ -103,9 +118,7 @@ impl Config {
                     result = substitute(&result, &token, &replacement)?;
                 }
                 if capped && closed_pair_remains(&result) {
-                    return Err(ConfigError::Limit {
-                        what: "expansion steps",
-                    });
+                    return Err(expansion_steps());
                 }
                 self.set_key_value(section_index, key_index, result);
             }

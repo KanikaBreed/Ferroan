@@ -335,6 +335,19 @@ pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
 /// Bytes of substitution work one `Config::expand` pass may spend.
 pub const CONFIG_EXPAND_WORK: &str = "config.expand-work";
 
+/// Bytes in one INI file, and in the text one substitution pass holds.
+pub const CONFIG_INI_BYTES: &str = "config.ini-bytes";
+/// Sections one parsed INI file holds, and the sections one merged configuration
+/// holds.
+pub const CONFIG_SECTIONS: &str = "config.sections";
+/// Keys in one section of one parsed INI file, and in one section of one merged
+/// configuration.
+pub const CONFIG_KEYS: &str = "config.keys";
+/// Substitution steps one value may take before the pass gives up on it.
+pub const CONFIG_EXPAND_STEPS: &str = "config.expand-steps";
+/// Distinct files one configuration load reads, master and includes together.
+pub const CONFIG_INCLUDE_FILES: &str = "config.include-files";
+
 /// Bytes in one OSSL gate function name.
 pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
 

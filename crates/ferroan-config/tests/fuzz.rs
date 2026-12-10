@@ -350,7 +350,7 @@ fn fuzz_parse_and_readers() {
         let Some(config) = parsed_text else { continue };
         let readers = run(move || {
             let mut merged = Config::default();
-            merged.merge(&config);
+            merged.merge(&config).expect("merge");
             let names: Vec<String> = config.section_names().map(str::to_string).collect();
             for (section, key, _value) in &config.entries() {
                 let _ = config.get(section, key);

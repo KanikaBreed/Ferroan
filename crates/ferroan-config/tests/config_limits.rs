@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Q587: every configuration bound, on the smallest input that reaches it, and
+//! each one's readout.
+//!
+//! The merge caps are new. The parse and file caps were already in the reader
+//! and returned a [`ConfigError::Limit`] with no readout, so AGENTS.md section
+//! 6 was not met; these tests pin both halves — the refusal and the counter.
+//!
+//! Building a configuration at a cap costs about 0.4 s, because the section and
+//! key lookups in `Config::parse`, `Config::merge` and `Config::set` are linear
+//! scans. That is the measured residual Q587 records in
+//! `docs/found/Q587.md`, and it is why these tests reach a cap by parsing once
+//! rather than by merging thousands of files.
+
+use ferroan_config::{Config, ConfigError};
+
+/// The section cap, on the merge Q587 bounded. Eight thousand one hundred and
+/// ninety-two distinct sections is what one parsed file may hold; the merge
+/// result may hold no more.
+#[test]
+fn the_merge_stops_at_the_section_cap() {
+    let mut base = Config::parse(&section_text(8_192)).expect("parse at the cap");
+    assert_eq!(base.section_names().count(), 8_192);
+    let extra = Config::parse("[one-too-many]\nk=v\n").expect("parse");
+    let error = base.merge(&extra).expect_err("the section cap");
+    assert_eq!(error, ConfigError::Limit { what: "sections" });
+    assert_eq!(base.section_names().count(), 8_192, "the refused section was stored");
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.sections\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
+    );
+}
+
+/// The key cap, on the merge. A section that already holds the cap refuses the
+/// key past it, and keeps the keys it has.
+#[test]
+fn the_merge_stops_at_the_key_cap() {
+    let mut base = Config::parse(&key_text(8_192)).expect("parse at the cap");
+    let extra = Config::parse("[sec]\nk8192=v\n").expect("parse");
+    let error = base.merge(&extra).expect_err("the key cap");
+    assert_eq!(error, ConfigError::Limit { what: "keys" });
+    assert_eq!(base.keys("sec").count(), 8_192, "the refused key was stored");
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.keys\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
+    );
+}
+
+/// A merge that only updates keys already held is not refused by either cap,
+/// and keeps the value it was given. Without this the two tests above would
+/// also pass if every merge were refused.
+#[test]
+fn a_merge_that_updates_is_not_refused() {
+    let mut base = Config::parse(&section_text(64)).expect("parse");
+    let extra = Config::parse("[s0]\nk=v\n[brand-new]\nk=v\n").expect("parse");
+    base.merge(&extra).expect("an update inside the caps was refused");
+    assert_eq!(base.get("s0", "k"), Some("v"));
+    assert_eq!(base.section_names().count(), 65);
+}
+
+/// The parse section cap now reports.
+#[test]
+fn the_parse_section_cap_reports() {
+    let error = Config::parse(&section_text(8_193)).expect_err("the section cap");
+    assert_eq!(error, ConfigError::Limit { what: "sections" });
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.sections\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
+    );
+}
+
+/// The parse key cap now reports.
+#[test]
+fn the_parse_key_cap_reports() {
+    let error = Config::parse(&key_text(8_193)).expect_err("the key cap");
+    assert_eq!(error, ConfigError::Limit { what: "keys" });
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.keys\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
+    );
+}
+
+/// The file byte cap now reports, on the text length before any character is
+/// collected.
+#[test]
+fn the_parse_byte_cap_reports() {
+    let text = "x".repeat(16 * 1024 * 1024 + 1);
+    let error = Config::parse(&text).expect_err("the byte cap");
+    assert_eq!(error, ConfigError::Limit { what: "ini bytes" });
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.ini-bytes\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
+    );
+    // One byte under the cap is not this bound, so the reader gets as far as
+    // its parser and answers a parse error instead.
+    let short = "x".repeat(16 * 1024 * 1024 - 1);
+    let error = Config::parse(&short).expect_err("a parse error, not the byte cap");
+    assert_ne!(error, ConfigError::Limit { what: "ini bytes" });
+}
+
+/// `n` distinct sections, one key each.
+fn section_text(count: usize) -> String {
+    let mut text = String::with_capacity(count * 16);
+    for index in 0..count {
+        text.push_str(&format!("[s{index}]\nk=v\n"));
+    }
+    text
+}
+
+/// One section with `count` distinct keys.
+fn key_text(count: usize) -> String {
+    let mut text = String::with_capacity(count * 10);
+    text.push_str("[sec]\n");
+    for index in 0..count {
+        text.push_str(&format!("k{index}=v\n"));
+    }
+    text
+}
