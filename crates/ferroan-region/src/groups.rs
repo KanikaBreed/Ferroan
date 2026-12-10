@@ -1938,36 +1938,68 @@ mod tests {
         }
     }
 
-    /// The powers parser never panics on seeded text, and answers what a decimal
-    /// parse of the same text answers wherever the pin's rule adds nothing to
-    /// one: signs, digits, spaces, Unicode digits and corpus junk all give
-    /// `Some` or `None`.
+    /// The powers parser never panics on seeded text, and every seeded text
+    /// reaches it: the decimal-alphabet texts whose trimmed form carries no
+    /// minus sign answer what a decimal parse of them answers, the
+    /// minus-prefixed ones answer what the pin's minus rule answers, and the
+    /// rest — Arabic-Indic digits and corpus junk — answer `None`, as the
+    /// table test's measured junk shapes do.
     ///
-    /// The value expectation is std's decimal parse, never `parse_powers`'s own
-    /// answer: a text of the decimal alphabet whose trimmed form carries no
-    /// minus sign must answer exactly what trimming it and parsing it as `u64`
-    /// answers, `None` included past `u64::MAX`, so a parser that invented,
-    /// transposed or saturated a digit fails here. The minus sign is where the
-    /// two rules part company — the pin answers `Some(0)` for `-0`, which a
-    /// decimal parse refuses — and the trim, the sign and the Unicode digits are
-    /// pinned case by case by `power_text_follows_uint64_try_parse`.
+    /// The value expectations are never `parse_powers`'s own answer: a text of
+    /// the decimal alphabet whose trimmed form carries no minus sign must answer
+    /// exactly what trimming it and parsing it as `u64` answers, `None`
+    /// included past `u64::MAX`, so a parser that invented, transposed or
+    /// saturated a digit fails here. The minus sign is where the two rules part
+    /// company — the pin answers `Some(0)` for `-0`, which a decimal parse
+    /// refuses — so those texts are judged by the rule the table test pins:
+    /// `Some(0)` when the rest is zeros and `None` otherwise. The trim, the
+    /// sign and the Unicode digits are pinned case by case by
+    /// `power_text_follows_uint64_try_parse`, and all three expectations were
+    /// cross-checked against .NET's `ulong.TryParse` under the invariant
+    /// culture on every one of the 4,096 seeded texts (the record's Notes name
+    /// the probe and its version).
     #[test]
     fn the_powers_parser_never_panics_on_seeded_text() {
         let mut rng = FuzzRng(0x0577_0000_0000_0002);
         let mut compared = 0usize;
+        let mut minus_rule = 0usize;
+        let mut junk = 0usize;
         for _ in 0..PURE_FUZZ_ROUNDS {
             let text = seeded_powers_text(&mut rng);
             if decimal_alphabet(&text) {
-                assert_decimal_parse(&text);
-                compared += 1;
+                if assert_decimal_text(&text) {
+                    compared += 1;
+                } else {
+                    minus_rule += 1;
+                }
+            } else {
+                // Outside the decimal alphabet, every character the generator
+                // can draw is one the parser's trim does not remove and its
+                // digit test refuses, so the pin's rule answers `None` — the
+                // table test pins the junk shapes it was measured with. A
+                // corpus edit that drew a character the parser trims but the
+                // alphabet excludes (VT or FF) turns this assertion red rather
+                // than skipping the text.
+                assert_eq!(parse_powers(&text), None, "the junk text {text:?}");
+                junk += 1;
             }
         }
-        // The floor is a coverage guard, not a value: the fixed seed compares
-        // 618 of the 4,096 texts, and a corpus change that cut that in half
-        // would leave the sweep comparing almost nothing.
+        // The floors are coverage guards, not values: the fixed seed compares
+        // 552 of the 4,096 texts against a decimal parse, judges 66 by the
+        // minus rule and 3,478 as junk, and a corpus change that cut any of
+        // those counts below its floor would leave the sweep testing almost
+        // none of them.
         assert!(
             compared >= 512,
             "the seeded sweep compared {compared} texts against a decimal parse"
+        );
+        assert!(
+            minus_rule >= 48,
+            "the seeded sweep judged {minus_rule} texts by the minus rule"
+        );
+        assert!(
+            junk >= 2_800,
+            "the seeded sweep judged {junk} texts against the junk rule"
         );
 
         // The decimal alphabet on its own, and half of it as a pure digit run of
@@ -1992,7 +2024,7 @@ mod tests {
                     });
                 }
             }
-            assert_decimal_parse(&text);
+            assert_decimal_text(&text);
         }
 
         // The boundary itself, spelled out.
@@ -2028,7 +2060,9 @@ mod tests {
     /// The alphabet both sides of the comparison share: ASCII digits, the two
     /// signs and the whitespace the parser trims. A text outside it carries a
     /// character whose answer is the pin's rule rather than a decimal parse's,
-    /// so the comparison skips it and the sweep asks only that it not panic.
+    /// so the sweep judges those against the rule instead — `None` for every
+    /// character this generator can draw outside the alphabet — and not against
+    /// a decimal parse.
     fn decimal_alphabet(text: &str) -> bool {
         text.bytes().all(|byte| {
             matches!(
@@ -2038,22 +2072,39 @@ mod tests {
         })
     }
 
-    /// One half of the comparison: a text of the decimal alphabet whose trimmed
-    /// form carries no minus sign answers what std's decimal parse of it
-    /// answers, `None` included. `str::trim` is std's and not the parser's, so
-    /// the two normalisations agree only on that alphabet, which is why the
-    /// sweep filters on it; the minus sign is skipped because the two rules part
-    /// company there.
-    fn assert_decimal_parse(text: &str) {
+    /// One seeded text of the decimal alphabet, judged against the reference
+    /// rather than against the parser's own answer. A trimmed text carrying no
+    /// minus sign must answer exactly what trimming it and parsing it as `u64`
+    /// answers, `None` included past `u64::MAX`. A text whose trimmed form
+    /// starts with '-' is judged by the pin's minus rule the table test pins —
+    /// `Some(0)` when the rest is zeros, `None` otherwise — a decimal parse
+    /// refusing every one of them. `str::trim` is std's and not the parser's,
+    /// so the two normalisations agree only on that alphabet, which is why the
+    /// sweeps filter on it. Answers whether the decimal comparison ran, so each
+    /// sweep counts only real comparisons.
+    fn assert_decimal_text(text: &str) -> bool {
         let trimmed = text.trim();
         if trimmed.starts_with('-') {
-            return;
+            let rest = &trimmed[1..];
+            let expected = if !rest.is_empty() && rest.bytes().all(|byte| byte == b'0') {
+                Some(0)
+            } else {
+                None
+            };
+            assert_eq!(
+                parse_powers(text),
+                expected,
+                "parse_powers({text:?}) disagrees with the pin's minus rule"
+            );
+            false
+        } else {
+            assert_eq!(
+                parse_powers(text),
+                trimmed.parse::<u64>().ok(),
+                "parse_powers({text:?}) disagrees with a decimal parse of it"
+            );
+            true
         }
-        assert_eq!(
-            parse_powers(text),
-            trimmed.parse::<u64>().ok(),
-            "parse_powers({text:?}) disagrees with a decimal parse of it"
-        );
     }
 
     /// The pure-function round count of this module's fuzzes.
