@@ -223,6 +223,18 @@ pub(crate) struct CharacterEntry {
     /// until a worn attachment sets one (Q145).
     pub(crate) buoyancy: f32,
     pub(crate) user_data: u32,
+    /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate`, or `None` before the first step.
+    /// The pin builds them as a local at 4250 and keeps none — its one
+    /// per-step event, `CharacterStepped` (4375), carries a
+    /// `CharacterStepTrace` (5590) whose six fields are no setting — so the
+    /// port records what it passed and the recording's compare reads that
+    /// back instead of deriving 4249's condition a second time in the test.
+    /// The field exists in a test build alone: `read_character_extended_update`
+    /// is its only reader and that is `#[cfg(test)]` too, so no production
+    /// build carries it.
+    #[cfg(test)]
+    pub(crate) last_extended: Option<JPH_ExtendedUpdateSettings>,
 }
 
 impl RegionScene {
@@ -407,6 +419,8 @@ impl RegionScene {
                 loose_at_side: false,
                 buoyancy: 0.0,
                 user_data: desc.user_data,
+                #[cfg(test)]
+                last_extended: None,
             });
         }
         self.note(format!(
@@ -514,6 +528,25 @@ impl RegionScene {
         self.char_slots.remove(handle);
         self.note(format!("RemoveCharacter handle={handle}"));
         Ok(())
+    }
+
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` when the scene holds no such character or it has not stepped
+    /// yet. The pin keeps no copy of them — `ext` is a local at 4250 and its
+    /// one per-step event carries no setting — so this is the only way a
+    /// recording's `ext_*` fields can be met by what the port really passes
+    /// instead of by a second derivation of 4249 in the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Option<JPH_ExtendedUpdateSettings> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .and_then(|entry| entry.last_extended)
     }
 
     /// The drain's readout (4079) for every character, in step order.
@@ -731,11 +764,24 @@ impl RegionScene {
         // support without moving up (its `ExtendedUpdate`'s `ground_to_air`
         // gate), so a flyer that never touched the ground is unaffected by
         // it: a flyer 0.30 m above flat ground, inside the 0.45 m step-down,
-        // does not move. The flying-side term has no observable effect in
-        // this port and is transcribed as the pin writes it.
+        // does not move. The flying-side term's *pull* has no observable
+        // effect in this port; its value is the one the test read-out below
+        // returns, so a term wrong in any of the three ways the battery names
+        // fails the recordings rather than passing beside them.
         let step_up = !entry.loose_at_side;
         let stick = entry.flying || gz < 0.0;
         let ext = extended_update(entry.step_height, step_up, stick);
+        // What the controller is about to be handed, kept for the test
+        // read-out: the very binding the call below passes. The pin builds
+        // these settings as a local at 4250 and stores none, so without this
+        // the recording's `ext_*` fields could only be met by a second
+        // derivation of 4249 inside the test, and a production term wrong
+        // there would be compared against that derivation and not against
+        // the term.
+        #[cfg(test)]
+        {
+            entry.last_extended = Some(ext);
+        }
         // A flying avatar has no weight to give (4256-4262).
         let character_mass = if entry.flying {
             FLYING_CHARACTER_MASS
@@ -1388,6 +1434,8 @@ mod tests {
                     loose_at_side: false,
                     buoyancy: 0.0,
                     user_data: 0,
+                    #[cfg(test)]
+                    last_extended: None,
                 };
                 let out = apply_pushes(&mut entry, v.vel, run.cap, run.recovery, dt);
                 let where_ = format!("{name} (run cap {:08X})", run.cap.to_bits());

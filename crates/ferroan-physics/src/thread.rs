@@ -1023,6 +1023,19 @@ impl Physics {
         self.with_scene(|scene| scene.character_states())
     }
 
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` before its first step. The pin stores no copy of them, so the
+    /// avatar recordings compare their `ext_*` fields against this read-out
+    /// instead of against a second derivation of 4249 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Result<Option<oxijolt_sys::JPH_ExtendedUpdateSettings>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
+    }
+
     /// `RemoveCharacter` (3760): the query marker, the controller and the
     /// two shapes leave the scene.
     pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {

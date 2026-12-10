@@ -14990,35 +14990,58 @@ mod tests {
         );
         assert_eq!(rec.field("push_cap"), bits(scene.avatar_push_max_speed));
         assert_eq!(rec.field("push_recovery"), bits(scene.avatar_push_recovery));
-        // The first step's extended update, over the binding's defaults for
-        // the four untouched fields. The step-up is on in these recordings
-        // (nothing loose is in the way, and `LooseAtSide` has no writer). The
-        // stick-to-floor sweep takes the pin's own condition at 4249,
-        // `!hovering && (rec.Flying || gz < 0f)`, with no hover set here:
-        // buoyancy 1 scales gravity to zero at 4118, so `gz < 0f` is false and
-        // the pin hands the controller no sweep at all — what holds the avatar
-        // level as it walks off the ledge, where sticking would draw it down
-        // round the corner (4247-4248).
-        let gz = scene.gravity_z * (1.0 - buoyancy);
-        let ext = avatar::extended_update(desc.step_height, true, flying || gz < 0.0);
+        // The six `ext_*` fields are not here: they belong to the step, which
+        // has not run at this point, and `compare_avatar_extended_update`
+        // compares them after the first heartbeat against what the step
+        // really passed. Deriving them here would set a second copy of 4249's
+        // condition beside the production term and compare the two copies
+        // with each other.
+
+        // The capsule's Y-to-Z turn.
+        let turn = quarter_turn_x();
         assert_eq!(
-            rec.field("ext_step_up"),
+            rec.field("capsule_rotation"),
             &format!(
-                "{} {} {}",
-                bits(ext.walkStairsStepUp.x),
-                bits(ext.walkStairsStepUp.y),
-                bits(ext.walkStairsStepUp.z)
+                "{} {} {} {}",
+                bits(turn.x),
+                bits(turn.y),
+                bits(turn.z),
+                bits(turn.w)
             )
         );
-        assert_eq!(
-            rec.field("ext_step_down"),
-            &format!(
-                "{} {} {}",
-                bits(ext.stickToFloorStepDown.x),
-                bits(ext.stickToFloorStepDown.y),
-                bits(ext.stickToFloorStepDown.z)
-            )
-        );
+    }
+
+    /// The recording's six `ext_*` fields against the
+    /// `ExtendedUpdateSettings` the step really handed
+    /// `CharacterVirtual.ExtendedUpdate` (4250-4264), read back through the
+    /// port's test read-out. The pin stores no copy of them, so before this
+    /// the compare re-derived 4249's `stick` condition in the test and met
+    /// the oracle's own transcription of it: a production term wrong in any
+    /// of the three ways the battery names — `gz <= 0.0`, the call site
+    /// passing `true`, the `entry.flying ||` side dropped — changed nothing
+    /// the compare read. Now the value comes from the step.
+    ///
+    /// Called after the first heartbeat, the step the fixture's block
+    /// describes. The settings are the same on every step of a channel: `gz`
+    /// is the scenario's fixed gravity scale (4118), the record's `Flying`
+    /// and the descriptor's step height do not change mid-run, and
+    /// `LooseAtSide` has no writer.
+    fn compare_avatar_extended_update(
+        name: &str,
+        rec: &AvatarRecording,
+        physics: &crate::Physics,
+        handle: u32,
+    ) {
+        let bits = |value: f32| format!("{:08X}", value.to_bits());
+        let vector = |v: JPH_Vec3| format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z));
+        let read = physics
+            .scene_character_extended_update(handle)
+            .expect("the read-out reaches the scene thread");
+        let Some(ext) = read else {
+            panic!("{name} handed the controller no settings: it has not stepped");
+        };
+        assert_eq!(rec.field("ext_step_up"), vector(ext.walkStairsStepUp));
+        assert_eq!(rec.field("ext_step_down"), vector(ext.stickToFloorStepDown));
         assert_eq!(
             rec.field("ext_min_step_forward"),
             bits(ext.walkStairsMinStepForward)
@@ -15033,19 +15056,7 @@ mod tests {
         );
         assert_eq!(
             rec.field("ext_step_down_extra"),
-            "00000000 00000000 00000000"
-        );
-        // The capsule's Y-to-Z turn.
-        let turn = quarter_turn_x();
-        assert_eq!(
-            rec.field("capsule_rotation"),
-            &format!(
-                "{} {} {} {}",
-                bits(turn.x),
-                bits(turn.y),
-                bits(turn.z),
-                bits(turn.w)
-            )
+            vector(ext.walkStairsStepDownExtra)
         );
     }
 
@@ -15314,6 +15325,11 @@ mod tests {
                     .expect("movement");
             }
             physics.heartbeat(f64::from(dt)).expect("beat");
+            if beat == 0 {
+                // The step the recording's `ext_*` block describes, read back
+                // from what the step handed the controller.
+                compare_avatar_extended_update(name, &rec, &physics, handle);
+            }
             let states = physics.scene_character_states().expect("states");
             assert_eq!(states.len(), 1, "{name} character count");
             compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
@@ -15985,6 +16001,11 @@ mod tests {
         compare_avatar_state(NAME, 0, &states[0], &rec.states[0]);
         for beat in 0..rec.frames {
             physics.heartbeat(f64::from(dt)).expect("beat");
+            if beat == 0 {
+                // The set-out step, the one the recording's `ext_*` block
+                // describes, read back from what it handed the controller.
+                compare_avatar_extended_update(NAME, &rec, &physics, handle);
+            }
             let states = physics.scene_character_states().expect("states");
             assert_eq!(states.len(), 1, "{NAME} character count");
             compare_avatar_sample(NAME, beat, &states[0], &rec.samples[beat]);
