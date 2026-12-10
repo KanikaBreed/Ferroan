@@ -22,10 +22,14 @@
 //! Each round seeds all eight tables and runs the whole read matrix against
 //! the round's ids, then deletes its rows. The rounds come in three modes:
 //!
-//! - **clean** seeds pin-shaped values and asserts the reads answer `Ok` with
-//!   the seeded cells rendered the way `docs/found/Q33a.md`'s plugin probes
-//!   answer them, so a broken fixture or a dead pool fails the round instead
-//!   of passing silently;
+//! - **clean** seeds the values its assertions judge — the exact id spellings,
+//!   the empty `Location` `groups_count` filters on, the fixed `300`, `1` and
+//!   `8` the integer columns carry, and a literal `Charter` — and asserts the
+//!   reads answer `Ok` with those cells rendered the way `docs/found/Q33a.md`'s
+//!   plugin probes answer them, so a broken fixture or a dead pool fails the
+//!   round instead of passing silently. The content columns it does not judge
+//!   still take the junk draw, so the mode is not a pin-shaped fixture
+//!   throughout;
 //! - **junk** seeds valid-UTF-8 junk — every `UUID.TryParse` failure spelling,
 //!   integer text an `int(N)` column wraps or saturates on, `LIKE`
 //!   metacharacters, Unicode — and asserts every read answers `Ok`. The pin's
@@ -80,6 +84,14 @@ const FAT_CELLS: usize = 8 * 1024 * 1024;
 /// offer `ROUNDS * 2 / 3 * 26`, so this floor fails a store that refuses or
 /// reads nothing.
 const MIN_OK_READS: usize = 1000;
+
+/// The clean round's `Charter`. A literal rather than a corpus draw, because
+/// `assert_clean` judges its exact text: a guard that drew from `text_corpus()`
+/// would hold only while the seed never drew that corpus's empty first entry,
+/// and a corpus edit would then turn a non-vacuity guard red with a message
+/// that blames the store. The round's rows are keyed and deleted by id and
+/// `Name`, so a literal here is safe for the cleanup.
+const CLEAN_CHARTER: &str = "q577-clean-charter";
 
 // --------------------------------------------------------------------- RNG
 
@@ -419,7 +431,11 @@ async fn seed_round(raw: &sqlx::sqlite::SqlitePool, rng: &mut Rng, round: usize)
                 content_cell(rng, round, mode)
             },
             Bind::Text(name.clone()),
-            content_cell(rng, round, mode),
+            if mode == Mode::Clean {
+                Bind::Text(CLEAN_CHARTER.to_string())
+            } else {
+                content_cell(rng, round, mode)
+            },
             id_or_nil(rng, mode),
             id_or_nil(rng, mode),
             int_cell(rng, mode),
@@ -717,12 +733,10 @@ async fn assert_clean(store: &GroupsStore, round: &Round) {
         cell(&group.data, "OwnerRoleID").as_deref(),
         Some(round.role_text.as_str())
     );
-    assert!(
-        group
-            .data
-            .get("Charter")
-            .is_some_and(|text| !text.is_empty()),
-        "the clean round seeds a charter"
+    assert_eq!(
+        cell(&group.data, "Charter").as_deref(),
+        Some(CLEAN_CHARTER),
+        "the clean round's charter comes back exactly as seeded"
     );
 
     let by_name = store
