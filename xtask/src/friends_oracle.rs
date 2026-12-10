@@ -105,15 +105,16 @@ pub fn parse(writing: bool) -> ExitCode {
     } else {
         "parse-verify"
     };
+    // The probe takes the action, the fixture directory and the revision, in
+    // that order, and the directory travels as a path: the two service tasks
+    // below pass theirs the same way, and an `args` array of `&str` cannot
+    // hold one.
     let directory = root.join("fixtures").join("friends");
     let status = crate::dotnet_ci::command("dotnet")
         .arg(&dll)
-        .args([
-            action,
-            directory.display().to_string(),
-            "--revision",
-            &revision,
-        ])
+        .arg(action)
+        .arg(&directory)
+        .args(["--revision", &revision])
         .status();
     if !matches!(status, Ok(status) if status.success()) {
         eprintln!("{label}: {action} failed: {status:?}");
