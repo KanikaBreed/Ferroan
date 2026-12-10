@@ -8554,9 +8554,17 @@ mod tests {
             after[0].body, before[0].body,
             "the re-cook replaced the body"
         );
+        // The block scales the one-metre box `box_group` places by 0.5 in z
+        // and leaves x and y: the top face sits half a metre above the centre
+        // before the edit and a quarter of a metre above it after, and no
+        // heartbeat steps between the two casts, so the face drops the quarter
+        // metre the block asked for and does not merely drop. A re-cook that
+        // shrank the body by another amount, scaled an axis the block left at
+        // 1, or moved the body down without shrinking it passes nothing here.
+        let shrink = before[0].point[2] - after[0].point[2];
         assert!(
-            after[0].point[2] < before[0].point[2],
-            "the resize did not shrink the body about its centre: {:?} then {:?}",
+            (shrink - 0.25).abs() < 1e-4,
+            "the resize moved the top face down {shrink:.6} m, not the quarter metre the scale block asked for: {:?} then {:?}",
             before[0].point,
             after[0].point
         );
