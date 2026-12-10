@@ -37,12 +37,13 @@
 //! the recorded cast fault (`fault-login-bad-param.xml`) carries
 //! `'System.String'` and tells the two apart.
 //!
-//! The decode arms carry the grammar a probe of the pinned assembly
-//! recorded: `<i4>` and `<boolean>` both parse their text with
-//! [`parse_int32`], the `Int32.Parse` grammar, because the deserializer
-//! feeds both to `Int32.Parse` — a `<boolean>` whose integer is neither 0
-//! nor 1 lands in the parameter as its own text (`"02"` is the String
-//! `"02"`), and word-bools like `true` are decode failures. `<double>`
+//! The decode arms carry the grammar `fixtures/login`'s recordings carry:
+//! `<i4>` and `<int>` parse their text with [`parse_int32`], the
+//! `Int32.Parse` grammar, and `<boolean>` runs that same grammar into the
+//! narrower Int16 range `request-integers.json`'s overflow rows name — a
+//! `<boolean>` whose integer is neither 0 nor 1 lands in the parameter as
+//! its own text (`"02"` is the String `"02"`), and word-bools like `true`
+//! are decode failures. `<double>`
 //! trims with the parsers' own white and NUL tail, and the pinned grammar
 //! agrees everywhere but the comma-grouped thousands its comment and
 //! `docs/found/Q36a.md` record; the writer spells a `Real` the way the
@@ -76,8 +77,10 @@ pub const METHOD_NOT_FOUND_CODE: i32 = -32601;
 
 /// The two ways `Int32.Parse` refuses a string, each answering the
 /// runtime's own text. The XML-RPC decode arms use them because the pinned
-/// deserializer feeds `<i4>` and `<boolean>` text to `Int32.Parse`; the
-/// login handlers turn them into the recorded `FormatException` and
+/// deserializer feeds `<i4>` and `<int>` text to `Int32.Parse`, and the
+/// `<boolean>` arm the same grammar at the Int16 range
+/// `request-integers.json` names; the login handlers turn them into the
+/// recorded `FormatException` and
 /// `OverflowException` faults, and the login config reads use them for
 /// Nini's `GetInt`, whose failures the probe showed are the same two
 /// exceptions.
@@ -104,7 +107,8 @@ const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 /// from the back, then [`PIN_WHITE`] from the back again. The NUL step
 /// runs before the closing white because the runtime's rule is a NUL
 /// before white refuses. The recorded rows are [`parse_int32`]'s doc and
-/// matrix test for `Int32.Parse`, and
+/// matrix test, `fixtures/login/request-integers.json` for the wire's
+/// `Int32.Parse` and `Int16.Parse` grammar, and
 /// `fixtures/login/request-doubles.json` for `Double.Parse`.
 fn pin_trim(text: &str) -> &str {
     text.trim_start_matches(PIN_WHITE)
@@ -124,10 +128,11 @@ fn pin_trim(text: &str) -> &str {
 /// `FormatException` — a NUL before white refuses. The trims run NUL-first
 /// for that reason, as the estate parser's `parsed` does. A leading or
 /// interior NUL is never skipped. The pinned deserializer reaches the same
-/// grammar on the wire through `&#0;` references: the probe recorded
-/// `<i4>7&#0;</i4>` answering 7 and `<i4>&#0;7</i4>` answering the
-/// `FormatException`, which is what makes the tail rule observable beyond
-/// a unit test.
+/// grammar on the wire through `&#0;` references:
+/// `fixtures/login/request-integers.json` records `<i4>42&#0;</i4>`
+/// answering 42 and `<i4>42&#0; </i4>` and `<i4>&#0; 42</i4>` answering
+/// the `FormatException`, which is what makes the tail rule observable
+/// beyond the unit matrix.
 pub fn parse_int32(text: &str) -> Result<i32, Int32Error> {
     let trimmed = pin_trim(text);
     let (negative, digits) = match trimmed.as_bytes().first() {
@@ -603,19 +608,33 @@ fn parse_value(value: &Element) -> Result<XmlValue, XmlRpcError> {
     let text = typed.text();
     Ok(match typed.name.as_str() {
         "string" => string_value(text),
+        // The grammar and the range the recording carries over both
+        // members, row for row the same: `request-integers.json`.
         "i4" | "int" => XmlValue::Int(
             parse_int32(&text).map_err(|_| XmlRpcError::Bad("an i4 that is not an integer"))?,
         ),
-        // The deserializer feeds the text to Int32.Parse, so 0 and 1 are
-        // the Booleans, any other integer lands in the parameter as its
-        // own text ("02" is the String "02", " 2 " keeps its spaces) and a
-        // text the parse refuses — a word-bool included — is the decode
-        // failure the dispatch answers 404. The probe recorded all of it.
+        // The deserializer parses this arm's text as an Int16 and not the
+        // Int32 the two integer arms use: the recording's overflow rows
+        // name the type, "too large or too small for an Int16" for
+        // <boolean> against "for an Int32" for <i4> and <int>, and carry
+        // 32767 and -32768 read at the range's ends and 32768 and -32769
+        // refused. Inside it 0 and 1 are the Booleans, every other integer
+        // lands in the parameter as its own text ("02" is the String "02",
+        // " 2 " keeps its spaces) and a text the parse refuses — a
+        // word-bool included — is the decode failure the dispatch answers
+        // 404, as the pin's throw is. Outside it the pin's
+        // OverflowException is the same decode failure: `XmlRpcError`
+        // carries no overflow kind, so the wire sees one refusal for both.
+        // `fixtures/login/request-integers.json` carries every row and
+        // `the_integer_and_boolean_grammar_matches_the_recording` replays
+        // it.
         "boolean" => match parse_int32(&text) {
-            Ok(0) => XmlValue::Bool(false),
-            Ok(1) => XmlValue::Bool(true),
-            Ok(_) => XmlValue::Text(text),
-            Err(_) => return Err(XmlRpcError::Bad("a boolean that is not an integer")),
+            Ok(value) if i16::try_from(value).is_ok() => match value {
+                0 => XmlValue::Bool(false),
+                1 => XmlValue::Bool(true),
+                _ => XmlValue::Text(text),
+            },
+            _ => return Err(XmlRpcError::Bad("a boolean that is not an integer")),
         },
         // The grammar the recording carries: [`pin_trim`]'s white and NUL
         // tail, then the pinned words - the whole word `infinity` in any
@@ -869,10 +888,16 @@ mod tests {
     }
 
     /// The boolean arm's grammar through a real body: 0 and 1 are the
-    /// Booleans, any other integer lands as its own text, and the texts
-    /// `Int32.Parse` refuses — a word-bool included — are decode failures.
+    /// Booleans, any other integer inside the pin's Int16 lands as its own
+    /// text, and the texts `Int16.Parse` refuses — a word-bool included,
+    /// and the integers outside the range — are decode failures. The
+    /// recording the arm is built on is
+    /// `fixtures/login/request-integers.json`, replayed by
+    /// `the_integer_and_boolean_grammar_matches_the_recording` in
+    /// `crates/ferroan-services/tests/login_wire.rs`; this matrix is the
+    /// same rule at the rows the recording does not carry.
     #[test]
-    fn the_boolean_arm_follows_the_int32_grammar() {
+    fn the_boolean_arm_follows_the_recorded_int16_grammar() {
         let body = |text: &str| {
             format!(
                 "<methodCall><methodName>m</methodName><params><param><value><boolean>{text}</boolean></value></param></params></methodCall>"
@@ -896,6 +921,20 @@ mod tests {
             decode("+2").unwrap().params[0],
             XmlValue::Text("+2".to_string())
         );
+        // The recording's range rows: the i16 ends read as their own
+        // texts and one past each end is the decode failure the pin's
+        // OverflowException answers.
+        assert_eq!(
+            decode("32767").unwrap().params[0],
+            XmlValue::Text("32767".to_string())
+        );
+        assert_eq!(
+            decode("-32768").unwrap().params[0],
+            XmlValue::Text("-32768".to_string())
+        );
+        assert!(decode("32768").is_err());
+        assert!(decode("-32769").is_err());
+        assert!(decode("40000").is_err());
         assert!(decode("true").is_err());
         assert!(decode("TRUE").is_err());
         assert!(decode("false").is_err());

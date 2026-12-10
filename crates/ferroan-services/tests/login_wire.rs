@@ -629,6 +629,67 @@ fn the_string_members_match_the_recording() {
     }
 }
 
+/// The deserializer's recorded `<i4>`, `<int>` and `<boolean>` grammar:
+/// every text the oracle drove through the pinned deserializer, rebuilt
+/// from the recording's own character references and run through this
+/// decoder, with the CLR type and the `.ToString()` text the pinned value
+/// carried compared beside it. The grammar lives in `xmlrpc.dll`, which
+/// the pin ships as a binary and whose code is not copied, so the
+/// recording is the only observable evidence these three arms have: it
+/// settles the `<boolean>` arm's Int16 range and carries both of its ends,
+/// where the arm's unit matrices in `crates/ferroan-http/src/xmlrpc.rs`
+/// carry the same rule at the rows the recording does not.
+#[test]
+fn the_integer_and_boolean_grammar_matches_the_recording() {
+    let recorded = recording("request-integers.json");
+    let cases = recorded["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 135, "the recording's own case count");
+    for member in ["i4", "int", "boolean"] {
+        let rows = cases
+            .iter()
+            .filter(|case| case["member"].as_str() == Some(member))
+            .count();
+        assert_eq!(
+            rows, 45,
+            "{member}: every text is recorded under the member"
+        );
+    }
+    let mut refusals = 0;
+    for case in cases {
+        let member = case["member"].as_str().expect("member");
+        let input = case["input"].as_str().expect("input");
+        let xml = case["xml"].as_str().expect("xml");
+        let body = format!(
+            "<methodCall><methodName>m</methodName><params><param><value><{member}>{xml}</{member}></value></param></params></methodCall>"
+        );
+        let parsed = parse_call(body.as_bytes());
+        match case.get("exception").and_then(|value| value.as_str()) {
+            Some(exception) => {
+                refusals += 1;
+                assert!(
+                    parsed.is_err(),
+                    "{member} {input:?}: the pin threw {exception} and this arm read it"
+                );
+            }
+            None => {
+                let call = parsed.unwrap_or_else(|error| panic!("{member} {input:?}: {error}"));
+                let got = &call.params[0];
+                assert_eq!(
+                    got.clr_type(),
+                    case["type"].as_str().expect("type"),
+                    "{member} {input:?}: the CLR type the pin produced"
+                );
+                assert_eq!(
+                    got.clr_string(),
+                    case["value"].as_str().expect("value"),
+                    "{member} {input:?}: the value the pin produced"
+                );
+            }
+        }
+    }
+    assert_eq!(refusals, 61, "the rows the pin threw on");
+}
+
 /// The deserializer's CLR mapping, member for member: `request-types.xml`
 /// parsed and compared with `request-types.json`. The empty, space-only and
 /// bare-empty members are the `null`s; the padded one keeps its text; the
