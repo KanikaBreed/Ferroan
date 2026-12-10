@@ -14,11 +14,29 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property.
+
+         ObjectSayOracle.csproj also refuses a FerroanRef that differs from
+         FERROAN_REF, and that guard is deliberately absent here. The xtask
+         runner does not pass the operator's root: it checks the pins out under
+         <repo>/.scratch/oracle-sources (xtask/src/oracle_reference.rs) and
+         passes that prepared clone as -p:FerroanRef, so an equality check would
+         refuse the very build the runner sets up. Measured, not assumed: with
+         FERROAN_REF set and -p:FerroanRef pointing at the prepared clone, that
+         target fails the build. The revision binding the guard would give is
+         already stronger one layer up: pinned_and_checked (xtask/src/
+         http_oracle.rs) runs git rev-parse HEAD on the checkout and refuses
+         unless it equals the pin in docs/REFERENCES.md and the tree is clean. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <!-- A relative root can name a different tree during the build and the
+         capture, so it is refused before anything is compiled. -->
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))" Text="The oar-settings reference root must be an absolute path." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Tests.Common." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Data.SQLite/SQLiteEstateData.cs')"
