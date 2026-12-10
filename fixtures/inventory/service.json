@@ -94,6 +94,7 @@
     "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c924",
     "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c925",
     "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c926",
+    "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c927",
     "44444444-4444-4444-8444-444444444421",
     "cccccccc-cccc-4ccc-8ccc-cccccccccccd",
     "11111111-2222-4222-8222-222222222299",
@@ -35281,6 +35282,621 @@
         ],
         "items": []
       }
+    },
+    {
+      "label": "seed folder Duplicate Objects",
+      "kind": "sql",
+      "sql": "insert into inventoryfolders (folderName, type, version, folderID, agentID, parentFolderID) values (\u0027Duplicate Objects\u0027, 6, 0, \u0027c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c927\u0027, \u0027c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9\u0027, \u0027c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901\u0027)"
+    },
+    {
+      "label": "create inventory of I with a duplicate object folder",
+      "kind": "post",
+      "route": "/xinventory",
+      "body": "METHOD=CREATEUSERINVENTORY\u0026PRINCIPAL=c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e46616c73653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "tableAgent": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+      "table": {
+        "folders": [
+          {
+            "folderName": "My Inventory",
+            "type": "8",
+            "version": "32",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "folderName": "Objects",
+            "type": "6",
+            "version": "33",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Renamed Outfit",
+            "type": "47",
+            "version": "9",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c903",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Renamed None",
+            "type": "-1",
+            "version": "9",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c904",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Plain",
+            "type": "8",
+            "version": "10",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c905",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902"
+          },
+          {
+            "folderName": "Destination",
+            "type": "8",
+            "version": "4",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c906",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c905"
+          },
+          {
+            "folderName": "New Folder",
+            "type": "-1",
+            "version": "0",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c921",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "folderName": "Nul Id",
+            "type": "-1",
+            "version": "0",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c923",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\uFFFD",
+            "type": "-1",
+            "version": "0",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c924",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Updated Missing",
+            "type": "-1",
+            "version": "3",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c925",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Duplicate Objects",
+            "type": "6",
+            "version": "0",
+            "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c927",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "All",
+            "type": "2",
+            "version": "1",
+            "folderID": "generated-00",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "generated-07"
+          },
+          {
+            "folderName": "Animations",
+            "type": "20",
+            "version": "1",
+            "folderID": "generated-01",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Body Parts",
+            "type": "13",
+            "version": "1",
+            "folderID": "generated-02",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Calling Cards",
+            "type": "2",
+            "version": "2",
+            "folderID": "generated-03",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Clothing",
+            "type": "5",
+            "version": "1",
+            "folderID": "generated-04",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Current Outfit",
+            "type": "46",
+            "version": "1",
+            "folderID": "generated-05",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Favorites",
+            "type": "23",
+            "version": "1",
+            "folderID": "generated-06",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Friends",
+            "type": "2",
+            "version": "2",
+            "folderID": "generated-07",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "generated-03"
+          },
+          {
+            "folderName": "Gestures",
+            "type": "21",
+            "version": "1",
+            "folderID": "generated-08",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Landmarks",
+            "type": "3",
+            "version": "1",
+            "folderID": "generated-09",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Lost And Found",
+            "type": "16",
+            "version": "1",
+            "folderID": "generated-10",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Materials",
+            "type": "57",
+            "version": "1",
+            "folderID": "generated-11",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "My Outfits",
+            "type": "48",
+            "version": "1",
+            "folderID": "generated-12",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Notecards",
+            "type": "7",
+            "version": "1",
+            "folderID": "generated-13",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Photo Album",
+            "type": "15",
+            "version": "1",
+            "folderID": "generated-14",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Scripts",
+            "type": "10",
+            "version": "1",
+            "folderID": "generated-15",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Settings",
+            "type": "56",
+            "version": "1",
+            "folderID": "generated-16",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Sounds",
+            "type": "1",
+            "version": "1",
+            "folderID": "generated-17",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Textures",
+            "type": "0",
+            "version": "1",
+            "folderID": "generated-18",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          },
+          {
+            "folderName": "Trash",
+            "type": "14",
+            "version": "1",
+            "folderID": "generated-19",
+            "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+          }
+        ],
+        "items": [
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "One",
+            "inventoryDescription": "One description",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000220",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c911",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c906",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Moved Attempt",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c912",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c905",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Two Part",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "aabbccdd-eeff-4a1b-8c2d-3e4f50617283;http://grid.example/;Unknown User",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c915",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Empty Creator",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "abc",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c916",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Renamed",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "aabbccdd-eeff-4a1b-8c2d-3e4f50617283;;extra",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c917",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added One",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c941",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added Two",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c942",
+            "parentFolderID": "cccccccc-cccc-4ccc-8ccc-cccccccccccd",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added Three",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c943",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c905",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added Four",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c944",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c905",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c932"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added Five",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c945",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c932"
+          },
+          {
+            "assetID": "aabbccdd-eeff-4a1b-8c2d-3e4f50617283",
+            "assetType": "1",
+            "inventoryName": "Added Six",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c946",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added Seven",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "-1",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c947",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Added Ten",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c94a",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c933",
+            "assetType": "1",
+            "inventoryName": "Added Eleven",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c94b",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "assetID": "2a4880b6-b7a3-690a-2049-bfbe38eafb9f",
+            "assetType": "1",
+            "inventoryName": "Replaced",
+            "inventoryDescription": "",
+            "inventoryNextPermissions": "0",
+            "inventoryCurrentPermissions": "0",
+            "invType": "0",
+            "creatorID": "",
+            "inventoryBasePermissions": "0",
+            "inventoryEveryOnePermissions": "0",
+            "salePrice": "0",
+            "saleType": "0",
+            "creationDate": "1700000000",
+            "groupID": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": "0",
+            "flags": "0",
+            "inventoryID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c94c",
+            "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c902",
+            "avatarID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+            "inventoryGroupPermissions": "0",
+            "experienceID": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
     }
   ],
   "shard_allowed": {
@@ -37029,7 +37645,7 @@
       {
         "folderName": "My Inventory",
         "type": "8",
-        "version": "14",
+        "version": "32",
         "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901",
         "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
         "parentFolderID": "00000000-0000-0000-0000-000000000000"
@@ -37103,6 +37719,14 @@
         "type": "-1",
         "version": "3",
         "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c925",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Duplicate Objects",
+        "type": "6",
+        "version": "0",
+        "folderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c927",
         "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
         "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
       },
@@ -37207,278 +37831,374 @@
         "type": "2",
         "version": "1",
         "folderID": "generated-00",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "generated-20"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "generated-27"
       },
       {
         "folderName": "All",
         "type": "2",
         "version": "1",
         "folderID": "generated-01",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-21"
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "generated-28"
       },
       {
         "folderName": "All",
         "type": "2",
         "version": "1",
         "folderID": "generated-02",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "generated-22"
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-29"
       },
       {
-        "folderName": "Animations",
-        "type": "20",
+        "folderName": "All",
+        "type": "2",
         "version": "1",
         "folderID": "generated-03",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "generated-30"
       },
       {
         "folderName": "Animations",
         "type": "20",
         "version": "1",
         "folderID": "generated-04",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
       },
       {
-        "folderName": "Body Parts",
-        "type": "13",
+        "folderName": "Animations",
+        "type": "20",
         "version": "1",
         "folderID": "generated-05",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Body Parts",
-        "type": "13",
+        "folderName": "Animations",
+        "type": "20",
         "version": "1",
         "folderID": "generated-06",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
       },
       {
         "folderName": "Body Parts",
         "type": "13",
         "version": "1",
         "folderID": "generated-07",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
       },
       {
-        "folderName": "Calling Cards",
-        "type": "2",
-        "version": "2",
+        "folderName": "Body Parts",
+        "type": "13",
+        "version": "1",
         "folderID": "generated-08",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Calling Cards",
-        "type": "2",
-        "version": "2",
+        "folderName": "Body Parts",
+        "type": "13",
+        "version": "1",
         "folderID": "generated-09",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
       },
       {
-        "folderName": "Calling Cards",
-        "type": "2",
-        "version": "2",
+        "folderName": "Body Parts",
+        "type": "13",
+        "version": "1",
         "folderID": "generated-10",
         "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
         "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
-        "folderName": "Clothing",
-        "type": "5",
-        "version": "1",
+        "folderName": "Calling Cards",
+        "type": "2",
+        "version": "2",
         "folderID": "generated-11",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Calling Cards",
+        "type": "2",
+        "version": "2",
+        "folderID": "generated-12",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Clothing",
-        "type": "5",
-        "version": "1",
-        "folderID": "generated-12",
+        "folderName": "Calling Cards",
+        "type": "2",
+        "version": "2",
+        "folderID": "generated-13",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
       },
       {
-        "folderName": "Clothing",
-        "type": "5",
-        "version": "1",
-        "folderID": "generated-13",
+        "folderName": "Calling Cards",
+        "type": "2",
+        "version": "2",
+        "folderID": "generated-14",
         "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
         "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
-        "folderName": "Current Outfit",
-        "type": "46",
-        "version": "1",
-        "folderID": "generated-14",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Current Outfit",
-        "type": "46",
+        "folderName": "Clothing",
+        "type": "5",
         "version": "1",
         "folderID": "generated-15",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Clothing",
+        "type": "5",
+        "version": "1",
+        "folderID": "generated-16",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Clothing",
+        "type": "5",
+        "version": "1",
+        "folderID": "generated-17",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Clothing",
+        "type": "5",
+        "version": "1",
+        "folderID": "generated-18",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
         "folderName": "Current Outfit",
         "type": "46",
         "version": "1",
-        "folderID": "generated-16",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Favorites",
-        "type": "23",
-        "version": "1",
-        "folderID": "generated-17",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Favorites",
-        "type": "23",
-        "version": "1",
-        "folderID": "generated-18",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
-      },
-      {
-        "folderName": "Favorites",
-        "type": "23",
-        "version": "1",
         "folderID": "generated-19",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
       },
       {
-        "folderName": "Friends",
-        "type": "2",
-        "version": "2",
+        "folderName": "Current Outfit",
+        "type": "46",
+        "version": "1",
         "folderID": "generated-20",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "generated-08"
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Friends",
-        "type": "2",
-        "version": "2",
+        "folderName": "Current Outfit",
+        "type": "46",
+        "version": "1",
         "folderID": "generated-21",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-09"
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Current Outfit",
+        "type": "46",
+        "version": "1",
+        "folderID": "generated-22",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+      },
+      {
+        "folderName": "Favorites",
+        "type": "23",
+        "version": "1",
+        "folderID": "generated-23",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Favorites",
+        "type": "23",
+        "version": "1",
+        "folderID": "generated-24",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Favorites",
+        "type": "23",
+        "version": "1",
+        "folderID": "generated-25",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Favorites",
+        "type": "23",
+        "version": "1",
+        "folderID": "generated-26",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
         "folderName": "Friends",
         "type": "2",
         "version": "2",
-        "folderID": "generated-22",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "generated-10"
-      },
-      {
-        "folderName": "Gestures",
-        "type": "21",
-        "version": "1",
-        "folderID": "generated-23",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Gestures",
-        "type": "21",
-        "version": "1",
-        "folderID": "generated-24",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
-      },
-      {
-        "folderName": "Gestures",
-        "type": "21",
-        "version": "1",
-        "folderID": "generated-25",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Landmarks",
-        "type": "3",
-        "version": "1",
-        "folderID": "generated-26",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Landmarks",
-        "type": "3",
-        "version": "1",
         "folderID": "generated-27",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "generated-11"
       },
       {
-        "folderName": "Landmarks",
-        "type": "3",
-        "version": "1",
+        "folderName": "Friends",
+        "type": "2",
+        "version": "2",
         "folderID": "generated-28",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Lost And Found",
-        "type": "16",
-        "version": "1",
-        "folderID": "generated-29",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+        "parentFolderID": "generated-12"
       },
       {
-        "folderName": "Lost And Found",
-        "type": "16",
-        "version": "1",
-        "folderID": "generated-30",
+        "folderName": "Friends",
+        "type": "2",
+        "version": "2",
+        "folderID": "generated-29",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-13"
       },
       {
-        "folderName": "Lost And Found",
-        "type": "16",
+        "folderName": "Friends",
+        "type": "2",
+        "version": "2",
+        "folderID": "generated-30",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "generated-14"
+      },
+      {
+        "folderName": "Gestures",
+        "type": "21",
         "version": "1",
         "folderID": "generated-31",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
       },
       {
-        "folderName": "Materials",
-        "type": "57",
+        "folderName": "Gestures",
+        "type": "21",
         "version": "1",
         "folderID": "generated-32",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Materials",
-        "type": "57",
+        "folderName": "Gestures",
+        "type": "21",
         "version": "1",
         "folderID": "generated-33",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Gestures",
+        "type": "21",
+        "version": "1",
+        "folderID": "generated-34",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+      },
+      {
+        "folderName": "Landmarks",
+        "type": "3",
+        "version": "1",
+        "folderID": "generated-35",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Landmarks",
+        "type": "3",
+        "version": "1",
+        "folderID": "generated-36",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Landmarks",
+        "type": "3",
+        "version": "1",
+        "folderID": "generated-37",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Landmarks",
+        "type": "3",
+        "version": "1",
+        "folderID": "generated-38",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+      },
+      {
+        "folderName": "Lost And Found",
+        "type": "16",
+        "version": "1",
+        "folderID": "generated-39",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Lost And Found",
+        "type": "16",
+        "version": "1",
+        "folderID": "generated-40",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Lost And Found",
+        "type": "16",
+        "version": "1",
+        "folderID": "generated-41",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Lost And Found",
+        "type": "16",
+        "version": "1",
+        "folderID": "generated-42",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
         "folderName": "Materials",
         "type": "57",
         "version": "1",
-        "folderID": "generated-34",
+        "folderID": "generated-43",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Materials",
+        "type": "57",
+        "version": "1",
+        "folderID": "generated-44",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Materials",
+        "type": "57",
+        "version": "1",
+        "folderID": "generated-45",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Materials",
+        "type": "57",
+        "version": "1",
+        "folderID": "generated-46",
         "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
         "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
@@ -37486,7 +38206,7 @@
         "folderName": "My Inventory",
         "type": "8",
         "version": "20",
-        "folderID": "generated-35",
+        "folderID": "generated-47",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
         "parentFolderID": "00000000-0000-0000-0000-000000000000"
       },
@@ -37494,159 +38214,207 @@
         "folderName": "My Outfits",
         "type": "48",
         "version": "1",
-        "folderID": "generated-36",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "My Outfits",
-        "type": "48",
-        "version": "1",
-        "folderID": "generated-37",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
-      },
-      {
-        "folderName": "My Outfits",
-        "type": "48",
-        "version": "1",
-        "folderID": "generated-38",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Notecards",
-        "type": "7",
-        "version": "1",
-        "folderID": "generated-39",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Notecards",
-        "type": "7",
-        "version": "1",
-        "folderID": "generated-40",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
-      },
-      {
-        "folderName": "Notecards",
-        "type": "7",
-        "version": "1",
-        "folderID": "generated-41",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Objects",
-        "type": "6",
-        "version": "1",
-        "folderID": "generated-42",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Objects",
-        "type": "6",
-        "version": "1",
-        "folderID": "generated-43",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
-      },
-      {
-        "folderName": "Photo Album",
-        "type": "15",
-        "version": "1",
-        "folderID": "generated-44",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Photo Album",
-        "type": "15",
-        "version": "1",
-        "folderID": "generated-45",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
-      },
-      {
-        "folderName": "Photo Album",
-        "type": "15",
-        "version": "1",
-        "folderID": "generated-46",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Scripts",
-        "type": "10",
-        "version": "1",
-        "folderID": "generated-47",
-        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
-        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
-      },
-      {
-        "folderName": "Scripts",
-        "type": "10",
-        "version": "1",
         "folderID": "generated-48",
-        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
       },
       {
-        "folderName": "Scripts",
-        "type": "10",
+        "folderName": "My Outfits",
+        "type": "48",
         "version": "1",
         "folderID": "generated-49",
-        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
-        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
-      },
-      {
-        "folderName": "Settings",
-        "type": "56",
-        "version": "1",
-        "folderID": "generated-50",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Settings",
-        "type": "56",
+        "folderName": "My Outfits",
+        "type": "48",
         "version": "1",
-        "folderID": "generated-51",
+        "folderID": "generated-50",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
       },
       {
-        "folderName": "Settings",
-        "type": "56",
+        "folderName": "My Outfits",
+        "type": "48",
         "version": "1",
-        "folderID": "generated-52",
+        "folderID": "generated-51",
         "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
         "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
-        "folderName": "Sounds",
-        "type": "1",
+        "folderName": "Notecards",
+        "type": "7",
+        "version": "1",
+        "folderID": "generated-52",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Notecards",
+        "type": "7",
         "version": "1",
         "folderID": "generated-53",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
       {
-        "folderName": "Sounds",
-        "type": "1",
+        "folderName": "Notecards",
+        "type": "7",
         "version": "1",
         "folderID": "generated-54",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Notecards",
+        "type": "7",
+        "version": "1",
+        "folderID": "generated-55",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+      },
+      {
+        "folderName": "Objects",
+        "type": "6",
+        "version": "1",
+        "folderID": "generated-56",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Objects",
+        "type": "6",
+        "version": "1",
+        "folderID": "generated-57",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Photo Album",
+        "type": "15",
+        "version": "1",
+        "folderID": "generated-58",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Photo Album",
+        "type": "15",
+        "version": "1",
+        "folderID": "generated-59",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Photo Album",
+        "type": "15",
+        "version": "1",
+        "folderID": "generated-60",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Photo Album",
+        "type": "15",
+        "version": "1",
+        "folderID": "generated-61",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+      },
+      {
+        "folderName": "Scripts",
+        "type": "10",
+        "version": "1",
+        "folderID": "generated-62",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Scripts",
+        "type": "10",
+        "version": "1",
+        "folderID": "generated-63",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Scripts",
+        "type": "10",
+        "version": "1",
+        "folderID": "generated-64",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Scripts",
+        "type": "10",
+        "version": "1",
+        "folderID": "generated-65",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
+      },
+      {
+        "folderName": "Settings",
+        "type": "56",
+        "version": "1",
+        "folderID": "generated-66",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Settings",
+        "type": "56",
+        "version": "1",
+        "folderID": "generated-67",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Settings",
+        "type": "56",
+        "version": "1",
+        "folderID": "generated-68",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Settings",
+        "type": "56",
+        "version": "1",
+        "folderID": "generated-69",
+        "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+        "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
       {
         "folderName": "Sounds",
         "type": "1",
         "version": "1",
-        "folderID": "generated-55",
+        "folderID": "generated-70",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Sounds",
+        "type": "1",
+        "version": "1",
+        "folderID": "generated-71",
+        "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
+        "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
+      },
+      {
+        "folderName": "Sounds",
+        "type": "1",
+        "version": "1",
+        "folderID": "generated-72",
+        "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "parentFolderID": "generated-47"
+      },
+      {
+        "folderName": "Sounds",
+        "type": "1",
+        "version": "1",
+        "folderID": "generated-73",
         "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
         "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       },
@@ -37654,7 +38422,15 @@
         "folderName": "Textures",
         "type": "0",
         "version": "1",
-        "folderID": "generated-56",
+        "folderID": "generated-74",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Textures",
+        "type": "0",
+        "version": "1",
+        "folderID": "generated-75",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
@@ -37662,15 +38438,23 @@
         "folderName": "Textures",
         "type": "0",
         "version": "1",
-        "folderID": "generated-57",
+        "folderID": "generated-76",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
       },
       {
         "folderName": "Trash",
         "type": "14",
         "version": "1",
-        "folderID": "generated-58",
+        "folderID": "generated-77",
+        "agentID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9",
+        "parentFolderID": "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c901"
+      },
+      {
+        "folderName": "Trash",
+        "type": "14",
+        "version": "1",
+        "folderID": "generated-78",
         "agentID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0",
         "parentFolderID": "d0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d001"
       },
@@ -37678,15 +38462,15 @@
         "folderName": "Trash",
         "type": "14",
         "version": "1",
-        "folderID": "generated-59",
+        "folderID": "generated-79",
         "agentID": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
-        "parentFolderID": "generated-35"
+        "parentFolderID": "generated-47"
       },
       {
         "folderName": "Trash",
         "type": "14",
         "version": "1",
-        "folderID": "generated-60",
+        "folderID": "generated-80",
         "agentID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
         "parentFolderID": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f201"
       }

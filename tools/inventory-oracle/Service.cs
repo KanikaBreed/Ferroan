@@ -175,6 +175,7 @@ static class InventoryServiceCases
     const string LongNameFolderI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c924";
     const string UpdateNewI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c925";
     const string UpdateSecondSystemI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c926";
+    const string DuplicateI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c927";
     const string NoRootFolderD = "44444444-4444-4444-8444-444444444421";
     const string MissingFolder = "cccccccc-cccc-4ccc-8ccc-cccccccccccd";
     const string MissingItem = "11111111-2222-4222-8222-222222222299";
@@ -216,7 +217,7 @@ static class InventoryServiceCases
         DestI, ItemOneI, ItemTwoI, LinkI, LinkFolderI, ItemTwoPartCreatorI, ItemEmptyCreatorI,
         ItemPlainCreatorI, StrayJ, RootK, LostK, UnderLostK, ItemUnderLostK, UnderLostSubK,
         ItemUnderLostSubK, ItemLostK, NewFolderI, RefusedFolderI, NulIdFolderI, LongNameFolderI,
-        UpdateNewI, UpdateSecondSystemI, NoRootFolderD, MissingFolder, MissingItem, AddItemAsset,
+        UpdateNewI, UpdateSecondSystemI, DuplicateI, NoRootFolderD, MissingFolder, MissingItem, AddItemAsset,
         AddItemExperience, NulAssetI, ItemAddedOne, ItemAddedTwo, ItemAddedThree, ItemAddedFour,
         ItemAddedFive, ItemAddedSix, ItemAddedSeven, ItemAddedEight, ItemAddedNine, ItemAddedTen,
         ItemAddedEleven, ItemReplaceI, NewFolderG, ItemAddedG,
@@ -1688,6 +1689,20 @@ static class InventoryServiceCases
         // The orphaned item the Lost And Found purge left behind: deleted by its
         // id, and its missing parent's increment matches nothing.
         post("delete the orphaned item", "METHOD=DELETEITEMS&PRINCIPAL=" + AgentK + "&ITEMS%5B%5D=" + ItemUnderLostK, tableAgent: AgentK);
+
+        // ---- the duplicate-system-folder warning ----
+        // WarnOnDuplicateSystemFolders (278-306) fires from CreateUserInventory
+        // when the root's snapshot carries two folders of one type; Outfit (47)
+        // is excluded, and the warning removes nothing and changes no answer,
+        // so what the wire carries is the root's status and the rows: the
+        // duplicate pair stays, and no second folder of the duplicated type is
+        // created. The warning itself is a log line a fixture cannot carry;
+        // docs/found/Q28e.md quotes the pin's beside this step.
+        Folder(sql, DuplicateI, "Duplicate Objects", 6, 0, AgentI, RootI);
+        post(
+            "create inventory of I with a duplicate object folder",
+            "METHOD=CREATEUSERINVENTORY&PRINCIPAL=" + AgentI,
+            tableAgent: AgentI);
     }
 
     /// One folder row. The columns are the table's own names and the values the
