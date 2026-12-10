@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The OSSL and `iw*` routing (Q418, D166).
+//! The OSSL and `iw*` routing (Q418, D167).
 //!
 //! The pinned SLua engine is built with `slua-patch/`: the generated
 //! declarations of every `os*` and `iw*` signature Phlox compiles at the pin,
@@ -417,7 +417,7 @@ fn the_tables_hold_full_names_apart() {
     assert_eq!(say, said("apart"));
 }
 
-/// The compiler picks `osSlerp`'s form by argument types (D166's rule):
+/// The compiler picks `osSlerp`'s form by argument types (D167's rule):
 /// vectors reach the vector form and its vector answer, an integer amount
 /// widens to the float, and rotations reach the rotation form. The
 /// placeholder answers each form's zero, so the said text shows which form

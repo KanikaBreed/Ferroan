@@ -4192,7 +4192,7 @@ fn restore_held(
 }
 
 /// Put the region's OSSL gate in front of the script thread before any
-/// script starts on it (Q418, D166): the pin's engine holds the gate it read
+/// script starts on it (Q418, D167): the pin's engine holds the gate it read
 /// at `Initialise` and every `os*` call meets it. The thread is fresh and
 /// the denial text is the gate's own, so the only refusals left are a
 /// stopped thread or a full command queue, neither possible before the first

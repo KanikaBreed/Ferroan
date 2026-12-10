@@ -1,4 +1,4 @@
-Ferroan's patch to the pinned SLua engine (D166, Q418; the Tranquillity
+Ferroan's patch to the pinned SLua engine (D167, Q418; the Tranquillity
 fork's S1.2 in docs/SLUA_TRANQUILLITY.md does the same).
 
 secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The two patched
@@ -29,7 +29,7 @@ index 0befe962b..630c5b93c 100644
      RegScope regScope;
  };
  
-+// Ferroan (D166): the table a builtin call imports from.
++// Ferroan (D167): the table a builtin call imports from.
 +static const char *ferroanBuiltinTable(const char *name)
 +{
 +    if (!strncmp(name, "os", 2))
@@ -46,7 +46,7 @@ index 0befe962b..630c5b93c 100644
      {
          // Chop off the leading `ll`, It's superfluous because these
          // functions will all live in the `ll` module.
-+        // Ferroan (D166): `os*` builtins live in the `ossl` table and `iw*`
++        // Ferroan (D167): `os*` builtins live in the `ossl` table and `iw*`
 +        // builtins in the `iw` table, each under its full name.
          nodeSymIdToConstant(func_expr);
 -        pushImport(func_reg, "ll", _mSymbolNames[func_sym].c_str());
@@ -60,7 +60,7 @@ index 0befe962b..630c5b93c 100644
              // functions will all live in the `ll` module.
 -            LUAU_ASSERT(name.find("ll") == 0);
 -            name = name.substr(2);
-+            // Ferroan (D166): `os*` and `iw*` builtins keep their full name.
++            // Ferroan (D167): `os*` and `iw*` builtins keep their full name.
 +            if (name.find("ll") == 0)
 +                name = name.substr(2);
 +            else
@@ -84,7 +84,7 @@ index 73739d3e7..d00373ad9 100644
    return true;
  }
  
-+// Ferroan (D166): a builtin declared more than once is an overload set, and
++// Ferroan (D167): a builtin declared more than once is an overload set, and
 +// the call's argument types pick the form, by the pinned Phlox rule
 +// (Defaults.SelectOverload). Only forms of the call's arity count. An argument
 +// of the parameter's own type scores 2, one that reaches it by LSL's implicit

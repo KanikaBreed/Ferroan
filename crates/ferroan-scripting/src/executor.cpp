@@ -131,7 +131,7 @@ bool tailslide_init_builtins_from_data(const char *data);
 
 // The four `iw` declarations P4.F1.7 needs (`iwSubStringIndex`,
 // `iwReverseString`, `iwChar2Int`, `iwInt2Char`) are among the 85 `iw*`
-// signatures D166's patch appends to the patched copy's builtins.txt
+// signatures D167's patch appends to the patched copy's builtins.txt
 // (slua-patch/ossl-builtins.txt), so the embedded text declares them and
 // the shim adds no line of its own: a second copy would be a second form of
 // the same name for the overload rule. The patched compiler imports them
@@ -1406,7 +1406,7 @@ int ll_string_trim(lua_State *L) {
 
 // One entry for two LSL functions. `llSubStringIndex` imports
 // `ll.SubStringIndex` (the compiler cuts `ll`, LSLCompiler.cpp 2066-2071) and
-// `iwSubStringIndex` imports `iw.iwSubStringIndex` (D166); register_iw binds
+// `iwSubStringIndex` imports `iw.iwSubStringIndex` (D167); register_iw binds
 // this same entry there. The arity tells them apart: two arguments are
 // `llSubStringIndex(source, pattern)`, four are
 // `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`.
@@ -1665,7 +1665,7 @@ void register_intconv(lua_State *L, const char *table) {
 // The `iw` table of D124. The engine does not create it; this makes it, with
 // the four `iw` functions of P4.F1.7, each under two keys: the cut name SLua
 // scripts call (`iw.ReverseString`), and the full name the patched LSL
-// compiler imports (`iw.iwReverseString`, D166), so an LSL call reaches the
+// compiler imports (`iw.iwReverseString`, D167), so an LSL call reaches the
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries.
 void register_iw(lua_State *L) {
@@ -1687,7 +1687,7 @@ void register_iw(lua_State *L) {
     lua_setglobal(L, "iw");
 }
 
-// ── The `ossl` and `iw` tables (Q418, D166) ───────────────────────────────
+// ── The `ossl` and `iw` tables (Q418, D167) ───────────────────────────────
 //
 // The patched LSL compiler imports every `os*` call from `ossl` and every
 // `iw*` call from `iw`, each under its full name, so `osMatchString` and
@@ -1764,7 +1764,7 @@ int push_lsl_default(lua_State *L, uint8_t type) {
 // environment's own `ll.Say`, so it lands where a script's say lands; an
 // environment without one (the quanta print record) drops it. The form is
 // the one whose parameter types the arguments have exactly, which the
-// compiler's casts guarantee for LSL (D166's overload rule chose it); else
+// compiler's casts guarantee for LSL (D167's overload rule chose it); else
 // the first form of that arity, else the first form of the name.
 int ossl_unported(lua_State *L) {
     int index = static_cast<int>(lua_tointeger(L, lua_upvalueindex(1)));
@@ -1986,7 +1986,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
 // loads it (LSLCompiler.cpp 2312-2318), so one compile runs inside the once.
 // The symbol table is loaded here from the embedded text, before that
 // compile: the first load wins, so the compiler's own load becomes the
-// no-op. The text already carries the `os*` and `iw*` declarations (D166).
+// no-op. The text already carries the `os*` and `iw*` declarations (D167).
 void init_builtins() {
     static std::once_flag once;
     std::call_once(once, [] {
