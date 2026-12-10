@@ -11,7 +11,8 @@
 //   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
 //   SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
 //   StepCharacter 4102-4319, SetClear 4335-4343,
-//   the Step phase 1 at 5131-5147 and the record at 5530-5589),
+//   SetCharacterBuoyancy 4428-4434, the Step phase 1 at 5131-5147
+//   and the record at 5530-5589),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -40,7 +41,25 @@
 //! step, stands clear of the cube's face and finds the terrain as its
 //! ground again.
 //!
-//! Paths these three recordings cannot reach are left to their own rows. Each
+//! Q145 (P3.13b) adds four more. `avatar-run.txt` is the harness's run
+//! scenario: the walk request with always-run on, as ScenePresence sends both,
+//! so the intent is the run factor's speed against the walk recording's and the
+//! two report distinct steady speeds. `avatar-buoyancy-1.txt` and
+//! `avatar-buoyancy-half.txt` are the harness's ledge scenarios at the gravity
+//! scale's two non-zero points: `gz = Gravity.Z * (1f - rec.Buoyancy)` (4118)
+//! is zero at buoyancy 1, so the avatar leaves the platform with no ground hold
+//! and no stick-to-floor and holds its height across the air, and half of
+//! gravity at 0.5, so it falls at half. `avatar-fly-buoyancy.txt` is the
+//! harness's fly scenario with an attachment's buoyancy on the actor: the
+//! flying branch (4148-4164) reads no `gz`, the late gravity needs a `falling`
+//! the flying branch never sets, and `stick` short-circuits on `Flying`, so
+//! that run and the same scenario with no buoyancy answer the same bits.
+//! `SetCharacterBuoyancy` (4428) is the writer the scale needs, and
+//! `set_character_buoyancy` is this port's. The hover spring keeps no writer
+//! here (below), so the pin's `!hovering` terms are inert in this port and the
+//! scale cannot reach a hovering avatar.
+//!
+//! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
 //!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
@@ -199,9 +218,23 @@ pub(crate) struct CharacterEntry {
     /// `LooseAtSide`: the contact row sets it from a side contact; nothing
     /// here does, so the step-up stays on.
     pub(crate) loose_at_side: bool,
-    /// `Buoyancy`: the attachment row sets it; the gravity scale reads it.
+    /// `Buoyancy`: `SetCharacterBuoyancy` (4428) writes it through
+    /// `set_character_buoyancy`, and the gravity scale at 4118 reads it. Zero
+    /// until a worn attachment sets one (Q145).
     pub(crate) buoyancy: f32,
     pub(crate) user_data: u32,
+    /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate`, or `None` before the first step.
+    /// The pin builds them as a local at 4250 and keeps none — its one
+    /// per-step event, `CharacterStepped` (4375), carries a
+    /// `CharacterStepTrace` (5590) whose six fields are no setting — so the
+    /// port records what it passed and the recording's compare reads that
+    /// back instead of deriving 4249's condition a second time in the test.
+    /// The field exists in a test build alone: `read_character_extended_update`
+    /// is its only reader and that is `#[cfg(test)]` too, so no production
+    /// build carries it.
+    #[cfg(test)]
+    pub(crate) last_extended: Option<JPH_ExtendedUpdateSettings>,
 }
 
 impl RegionScene {
@@ -386,6 +419,8 @@ impl RegionScene {
                 loose_at_side: false,
                 buoyancy: 0.0,
                 user_data: desc.user_data,
+                #[cfg(test)]
+                last_extended: None,
             });
         }
         self.note(format!(
@@ -432,6 +467,30 @@ impl RegionScene {
         Ok(())
     }
 
+    /// `SetCharacterBuoyancy` (4428-4434): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1f - rec.Buoyancy)`, 4118). The pin checks the value
+    /// before the table, counts a non-finite one (`CountRejectedNonFinite`
+    /// 2044-2045, called at 4430) and leaves the stored one — `store_buoyancy`'s
+    /// law (`character.rs`, P3.13a1). This port refuses and leaves the stored
+    /// one, and does not move that counter, as `set_character_movement`'s and
+    /// `add_character`'s refusals do not either; `set_water_height` is the only
+    /// refusal here that counts one (Q114), and docs/found/Q145.md records the
+    /// gap. A handle the scene does not hold answers `Body`, as the pin's
+    /// `TryGet` miss does.
+    pub(crate) fn set_character_buoyancy(
+        &mut self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        if !buoyancy.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        entry.buoyancy = buoyancy;
+        Ok(())
+    }
+
     /// `RemoveCharacter` (3760): the list entry leaves, then the marker body
     /// (it native-refs the shared wrapper), then the controller (it holds a
     /// ref to the system), then the two shapes. The avatar-vs-avatar registry
@@ -469,6 +528,25 @@ impl RegionScene {
         self.char_slots.remove(handle);
         self.note(format!("RemoveCharacter handle={handle}"));
         Ok(())
+    }
+
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` when the scene holds no such character or it has not stepped
+    /// yet. The pin keeps no copy of them — `ext` is a local at 4250 and its
+    /// one per-step event carries no setting — so this is the only way a
+    /// recording's `ext_*` fields can be met by what the port really passes
+    /// instead of by a second derivation of 4249 in the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Option<JPH_ExtendedUpdateSettings> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .and_then(|entry| entry.last_extended)
     }
 
     /// The drain's readout (4079) for every character, in step order.
@@ -686,11 +764,24 @@ impl RegionScene {
         // support without moving up (its `ExtendedUpdate`'s `ground_to_air`
         // gate), so a flyer that never touched the ground is unaffected by
         // it: a flyer 0.30 m above flat ground, inside the 0.45 m step-down,
-        // does not move. The flying-side term has no observable effect in
-        // this port and is transcribed as the pin writes it.
+        // does not move. The flying-side term's *pull* has no observable
+        // effect in this port; its value is the one the test read-out below
+        // returns, so a term wrong in any of the three ways the battery names
+        // fails the recordings rather than passing beside them.
         let step_up = !entry.loose_at_side;
         let stick = entry.flying || gz < 0.0;
         let ext = extended_update(entry.step_height, step_up, stick);
+        // What the controller is about to be handed, kept for the test
+        // read-out: the very binding the call below passes. The pin builds
+        // these settings as a local at 4250 and stores none, so without this
+        // the recording's `ext_*` fields could only be met by a second
+        // derivation of 4249 inside the test, and a production term wrong
+        // there would be compared against that derivation and not against
+        // the term.
+        #[cfg(test)]
+        {
+            entry.last_extended = Some(ext);
+        }
         // A flying avatar has no weight to give (4256-4262).
         let character_mass = if entry.flying {
             FLYING_CHARACTER_MASS
@@ -1343,6 +1434,8 @@ mod tests {
                     loose_at_side: false,
                     buoyancy: 0.0,
                     user_data: 0,
+                    #[cfg(test)]
+                    last_extended: None,
                 };
                 let out = apply_pushes(&mut entry, v.vel, run.cap, run.recovery, dt);
                 let where_ = format!("{name} (run cap {:08X})", run.cap.to_bits());
