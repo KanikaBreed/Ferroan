@@ -299,12 +299,34 @@ casts 1
 cast 0 filter=All mask=0000001F origin=FFC00000,FFC00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
 [JOLT SCENE] --- region 'North' ---
 [JOLT SCENE] (NaN,NaN) -> miss
+case terrain-probe-nan-nul 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-probe-nan-nbsp 211
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=FFC00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (NaN,40.0) -> miss
+case terrain-probe-nan-ideo 211
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=FFC00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (NaN,40.0) -> miss
 case terrain-probe-inf 216
 region 256x256
 casts 1
 cast 0 filter=All mask=0000001F origin=7F800000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
 [JOLT SCENE] --- region 'North' ---
 [JOLT SCENE] (Infinity,40.0) -> miss
+case terrain-probe-inf-nul 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
 case terrain-probe-huge 286
 region 256x256
 casts 1
@@ -341,6 +363,11 @@ casts 0
 [JOLT SCENE] --- region 'North' ---
 Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
 case terrain-probe-bad 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-probe-nbsp-number 236
 region 256x256
 casts 0
 [JOLT SCENE] --- region 'North' ---
@@ -438,4 +465,4 @@ case no-backend 24
 [JOLT SCENE] no backend.
 case wrong-scene 0
 
-digest 7F702F27482026282BB66EBAC90CDBECFE9B5EEF3F75B0EF9D2AE625CB774138
+digest 9DF0E80CA983C2E142EBAD6DCFCF83E259C4BFDD39DE094B975C50B34B94B811

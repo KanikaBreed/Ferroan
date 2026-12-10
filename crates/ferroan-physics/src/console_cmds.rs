@@ -580,8 +580,36 @@ fn terrain_fixture_cases(region: &str) -> Vec<(&'static str, String)> {
             region,
             256,
             256,
+            "terrain-probe-nan-nul",
+            &["jolt", "probe", "NaN\0", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nan-nbsp",
+            &["jolt", "probe", "\u{00A0}NaN", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nan-ideo",
+            &["jolt", "probe", "NaN\u{3000}", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
             "terrain-probe-inf",
             &["jolt", "probe", "Infinity", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-inf-nul",
+            &["jolt", "probe", "Infinity \0", "40"],
         ),
         cast(
             region,
@@ -631,6 +659,13 @@ fn terrain_fixture_cases(region: &str) -> Vec<(&'static str, String)> {
             256,
             "terrain-probe-bad",
             &["jolt", "probe", "a", "b"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nbsp-number",
+            &["jolt", "probe", "\u{00A0}30", "40"],
         ),
         heights(
             region,
@@ -1657,6 +1692,18 @@ mod tests {
             payload.contains("[JOLT SCENE] (25.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
         );
         assert!(payload.contains("[JOLT SCENE] (NaN,NaN) -> miss\n"));
+        // The special words trim Unicode whitespace only, with no NUL
+        // handling: "NaN\0" and "Infinity \0" answer the usage line, while
+        // the NBSP- and U+3000-padded NaN tokens parse with the pinned
+        // sign bit and miss; the number grammar keeps its ASCII-only trim,
+        // so an NBSP before a number answers the usage line too.
+        assert!(payload.contains("case terrain-probe-nan-nul 236\nregion 256x256\ncasts 0\n"));
+        assert!(payload.contains("case terrain-probe-inf-nul 236\nregion 256x256\ncasts 0\n"));
+        assert!(payload.contains("case terrain-probe-nbsp-number 236\nregion 256x256\ncasts 0\n"));
+        assert!(payload.contains(
+            "cast 0 filter=All mask=0000001F origin=FFC00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains("[JOLT SCENE] (NaN,40.0) -> miss\n"));
         assert!(payload.contains("[JOLT SCENE] (Infinity,40.0) -> miss\n"));
         assert!(payload.contains(
             "[JOLT SCENE] (100000000000000000000000000000000000000.0,100000000000000000000000000000000000000.0) -> miss\n"
@@ -1714,7 +1761,7 @@ mod tests {
         assert!(payload.contains(
             "  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.\n"
         ));
-        assert_eq!(payload.matches("case terrain-").count(), 27);
+        assert_eq!(payload.matches("case terrain-").count(), 32);
 
         let (north, north_window) = charframe_record("North", 10, None);
         let (south, south_window) = charframe_record("South", 3, Some("2"));

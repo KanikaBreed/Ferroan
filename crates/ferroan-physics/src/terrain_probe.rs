@@ -335,14 +335,20 @@ fn grid_index(value: f32) -> i32 {
 /// runtime parses it: `float.TryParse` under the invariant culture
 /// (`JoltScene.cs` 718-719 and 781-782).
 ///
-/// Trailing NUL bytes end the token and are dropped first, then numeric
-/// whitespace (tab, line feed, vertical tab, form feed, carriage return and
-/// space) is trimmed from both ends. A leading NUL, U+00A0 or any other
-/// whitespace does not parse. Thousands separators sit between integer
-/// digits at any group size: "1,024" and "1,02" both parse, ",024" and
-/// "1.2,3" do not. `NaN` and `Infinity` parse case-insensitively with an
-/// optional sign; `NaN` keeps the pinned runtime's own sign bit
-/// (0xFFC00000) whatever the token's sign, and `inf` does not parse.
+/// The runtime tries the number grammar first and the two special words
+/// only when it fails, and the two paths trim differently. The number
+/// grammar drops trailing NUL bytes, then numeric whitespace (tab, line
+/// feed, vertical tab, form feed, carriage return and space) from both
+/// ends; a leading NUL, U+00A0 or any other whitespace does not parse.
+/// Thousands separators sit between integer digits at any group size:
+/// "1,024" and "1,02" both parse, ",024" and "1.2,3" do not. The special
+/// words match against the untouched token trimmed of Unicode whitespace
+/// only — `char.IsWhiteSpace`, the Unicode White_Space set, with no NUL
+/// handling — so "NaN\0" and "Infinity \0" fall through to the usage
+/// line, while "\u{00A0}NaN" and "NaN\u{3000}" parse. `NaN` and
+/// `Infinity` parse case-insensitively with an optional sign; `NaN` keeps
+/// the pinned runtime's own sign bit (0xFFC00000) whatever the token's
+/// sign, and `inf` does not parse.
 ///
 /// A token longer than [`MAX_PROBE_TOKEN_BYTES`] is refused before it is
 /// read further (`physics.probe-token-bytes`); Pin9 parses any length.
@@ -357,6 +363,9 @@ fn parse_probe_token(token: &str) -> Option<f32> {
         );
         return None;
     }
+    // The number grammar runs first, as `float.TryParse` tries it: it
+    // drops trailing NULs and numeric whitespace from both ends and
+    // nothing else.
     let bytes = token.as_bytes();
     let mut end = bytes.len();
     while end > 0 && bytes[end - 1] == 0 {
@@ -370,20 +379,32 @@ fn parse_probe_token(token: &str) -> Option<f32> {
     while end > start && is_numeric_white(bytes[end - 1]) {
         end -= 1;
     }
-    let token = &bytes[start..end];
-    if token.is_empty() {
-        return None;
+    let (negative, rest) = split_sign(&bytes[start..end]);
+    if let Some(value) = parse_signed_decimal(negative, rest) {
+        return Some(value);
     }
-    let (negative, rest) = match token[0] {
-        b'+' => (false, &token[1..]),
-        b'-' => (true, &token[1..]),
+    // The special words answer only when the number grammar failed, and
+    // against the untouched token trimmed of Unicode whitespace: a NUL is
+    // not whitespace to `char.IsWhiteSpace`, so "NaN\0" and "Infinity \0"
+    // fall through to the usage line, while Rust's `str::trim` — the same
+    // White_Space set — lets "\u{00A0}NaN" and "NaN\u{3000}" parse.
+    special_word(token.trim())
+}
+
+/// The optional leading sign, split off a token.
+fn split_sign(token: &[u8]) -> (bool, &[u8]) {
+    match token.first() {
+        Some(b'+') => (false, &token[1..]),
+        Some(b'-') => (true, &token[1..]),
         _ => (false, token),
-    };
-    if rest.is_empty() {
-        return None;
     }
-    // The two special words, case-insensitive. The pinned runtime answers
-    // every NaN spelling with its own sign bit and Infinity with its sign.
+}
+
+/// The two special words, matched case-insensitively with an optional
+/// sign. The pinned runtime answers every NaN spelling with its own sign
+/// bit and Infinity with the token's sign.
+fn special_word(token: &str) -> Option<f32> {
+    let (negative, rest) = split_sign(token.as_bytes());
     if rest.eq_ignore_ascii_case(b"nan") {
         return Some(f32::from_bits(0xFFC0_0000));
     }
@@ -394,7 +415,7 @@ fn parse_probe_token(token: &str) -> Option<f32> {
             f32::INFINITY
         });
     }
-    parse_signed_decimal(negative, rest)
+    None
 }
 
 fn is_numeric_white(byte: u8) -> bool {
@@ -619,7 +640,7 @@ mod tests {
         assert_eq!(bits(parse("30\n").unwrap()), 0x41F0_0000);
         assert_eq!(bits(parse("3\0\0").unwrap()), 0x4040_0000);
         // A NUL with anything after it, a leading NUL and every whitespace
-        // the parser does not trim do not parse.
+        // the number grammar does not trim do not parse.
         assert_eq!(parse("30\0 "), None);
         assert_eq!(parse("3\0 4"), None);
         assert_eq!(parse("\0 30"), None);
@@ -694,6 +715,15 @@ mod tests {
         assert_eq!(bits(parse("-Infinity").unwrap()), 0xFF80_0000);
         assert_eq!(parse("inf"), None);
         assert_eq!(parse("INF"), None);
+        // The special words match against the untouched token trimmed of
+        // Unicode whitespace only, with no NUL handling, as the measured
+        // runtime answers: a trailing NUL keeps the token off the special
+        // word, and Unicode whitespace around it does not.
+        assert_eq!(parse("NaN\0"), None);
+        assert_eq!(parse("Infinity \0"), None);
+        assert_eq!(bits(parse("\u{00A0}NaN").unwrap()), 0xFFC0_0000);
+        assert_eq!(bits(parse("NaN\u{3000}").unwrap()), 0xFFC0_0000);
+        assert_eq!(bits(parse("\u{0085}NaN").unwrap()), 0xFFC0_0000);
         // Arbitrary digit counts round to nearest like the pinned runtime.
         assert_eq!(
             bits(parse("1234567890123456789012345").unwrap()),

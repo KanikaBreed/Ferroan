@@ -240,7 +240,15 @@ static class ConsoleOracle
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-space", 256, 256, new[] { "jolt", "probe", " 30 ", "40" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-nul", 256, 256, new[] { "jolt", "probe", "30\0", "40" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-nan", 256, 256, new[] { "jolt", "probe", "NaN", "NaN" }));
+        // The special words match against the untouched token trimmed of
+        // Unicode whitespace only, with no NUL handling: "NaN\0" falls
+        // through to the usage line, while the NBSP- and U+3000-padded
+        // NaN tokens parse with the pinned sign bit.
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-nan-nul", 256, 256, new[] { "jolt", "probe", "NaN\0", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-nan-nbsp", 256, 256, new[] { "jolt", "probe", "\u00A0NaN", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-nan-ideo", 256, 256, new[] { "jolt", "probe", "NaN\u3000", "40" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-inf", 256, 256, new[] { "jolt", "probe", "Infinity", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-inf-nul", 256, 256, new[] { "jolt", "probe", "Infinity \0", "40" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-huge", 256, 256, new[] { "jolt", "probe", "1e38", "1e38" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-tiny", 256, 256, new[] { "jolt", "probe", "1e-40", "1e-40" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-neg", 256, 256, new[] { "jolt", "probe", "-12.5", "10" }));
@@ -248,6 +256,9 @@ static class ConsoleOracle
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-dot", 256, 256, new[] { "jolt", "probe", ".5", "5." }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-one-coord", 256, 256, new[] { "jolt", "probe", "30" }));
         cases.Add(TerrainCastCase(scene, console, "terrain-probe-bad", 256, 256, new[] { "jolt", "probe", "a", "b" }));
+        // The number grammar trims ASCII whitespace only, so an NBSP
+        // before a number falls through to the usage line.
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-nbsp-number", 256, 256, new[] { "jolt", "probe", "\u00A030", "40" }));
 
         // heights reads the region scene: the heightmap cell and the water plane.
         Scene region = PhysicsEnabledOracle.OpenScene("TerrainProbe", false);
