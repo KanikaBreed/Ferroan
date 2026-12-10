@@ -310,16 +310,29 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
     for (key, value) in fields {
         match value {
             Field::List(items) => {
+                // Charged per item, not per field: one list can hold every
+                // item `http.list-items` allows, and a field-level check
+                // would let the whole list past the cap before it ran. Charged
+                // before the term is encoded rather than after it is appended,
+                // because `url_encode` allocates the whole encoded term: a cap
+                // tested after the append bounds the result and not the work.
+                // `encoded_len` is exact, so nothing that fits is refused and
+                // the length reported is the one the append would reach. The
+                // key is encoded once for the whole list, so its own length is
+                // charged ahead of the first item's — the same number the first
+                // iteration charges, so the two cannot disagree — and an empty
+                // list writes nothing and is charged nothing.
+                if let Some(first) = items.first() {
+                    over_built_budget(
+                        out.len()
+                            + encoded_len(key)
+                            + "[]=".len()
+                            + encoded_len(first)
+                            + usize::from(!out.is_empty()),
+                    )?;
+                }
                 let encoded_key = url_encode(key);
                 for item in items {
-                    // Charged per item, not per field: one list can hold every
-                    // item `http.list-items` allows, and a field-level check
-                    // would let the whole list past the cap before it ran. Charged
-                    // before the term is encoded rather than after it is appended,
-                    // because `url_encode` allocates the whole encoded term: a cap
-                    // tested after the append bounds the result and not the work.
-                    // `encoded_len` is exact, so nothing that fits is refused and
-                    // the length reported is the one the append would reach.
                     let projected = out.len()
                         + encoded_key.len()
                         + "[]=".len()
@@ -335,7 +348,17 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 }
             }
             Field::Map(map) => {
+                // The JSON is built before its length can be charged, which is
+                // the residual the `http.built-bytes` row of `docs/LIMITS.md`
+                // records: its size is the map's own, bounded by the
+                // `http.xml-chars` or `http.query-bytes` of whatever parsed it.
+                // Both encodes of it are charged before they allocate.
                 let json = write_json_map(map);
+                let mut projected = out.len() + encoded_len(key) + "=".len() + encoded_len(&json);
+                if !out.is_empty() {
+                    projected += 1;
+                }
+                over_built_budget(projected)?;
                 if !out.is_empty() {
                     out.push('&');
                 }
@@ -348,6 +371,17 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 let text = other
                     .csharp_text()
                     .ok_or(HttpError::Query("unsupported value"))?;
+                // Charged before either term is encoded, and an empty value
+                // takes no `=` and no encoded value, so the projection leaves
+                // both out rather than charging for text that is not written.
+                let mut projected = out.len() + encoded_len(key);
+                if !out.is_empty() {
+                    projected += 1;
+                }
+                if !text.is_empty() {
+                    projected += "=".len() + encoded_len(&text);
+                }
+                over_built_budget(projected)?;
                 if !out.is_empty() {
                     out.push('&');
                 }
@@ -358,6 +392,9 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 }
             }
         }
+        // A backstop, not the bound. Every arm above charges the exact length
+        // it is about to append, so this cannot fire while they stay exact; it
+        // is here so an arm added without a charge still cannot pass the cap.
         over_built_budget(out.len())?;
     }
     Ok(out)
@@ -365,17 +402,18 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
 
 /// Refuse a built query past `MAX_BUILT_BYTES`, and report it.
 ///
-/// `length` is the length the query would have: the one an append reached, or
-/// the one a list term is projected to reach before it is encoded. Both are the
-/// same number for a term that fits, so a refusal reports what the built query
-/// would have been either way.
+/// `length` is the length the query would have. Every arm of
+/// `build_query_string` projects it before it allocates the term, so it is the
+/// same number the append would have reached and a refusal reports what the
+/// built query would have been either way.
 ///
 /// `BuildQueryString` appends to a `StringBuilder` with no limit of its own;
 /// this is Ferroan's, and it is `http.built-bytes`. A `Field::Map` value is
-/// written to JSON before it is encoded, so that intermediate is charged when
-/// it is appended rather than when it is built; its size is the map's own,
-/// which on every reachable path is a parsed reply bounded by
-/// `http.xml-chars` or a handler's own bound.
+/// written to JSON before its length can be charged, so that one intermediate
+/// is built at the size of the map's own content — bounded by
+/// `http.xml-chars` or `http.query-bytes` at the source that parsed it, and
+/// recorded as a residual in the `http.built-bytes` row of `docs/LIMITS.md` —
+/// while both of its encodes are charged before they allocate.
 fn over_built_budget(length: usize) -> Result<(), HttpError> {
     if length > MAX_BUILT_BYTES {
         ferroan_diag::refuse(

@@ -1443,3 +1443,51 @@ fn the_built_query_cap_is_charged_at_the_byte_it_names() {
         Err(other) => panic!("the list past the cap was refused with {other:?}"),
     }
 }
+
+/// A scalar term is charged at the byte it names too, and the boundary is the
+/// cap and not a fraction of it.
+///
+/// This is the list test's property on the arm every production caller of the
+/// builder actually takes: `build_query_string` projects a scalar term's
+/// encoded length before it encodes the key or the value, so a value that
+/// fills the cap exactly builds and one byte more is refused at the byte it
+/// names. A projection that over-estimated — three times a value's raw length,
+/// which is what encoding can expand to — would refuse the first case, so this
+/// test tells an exact projection from a conservative one on this arm too.
+///
+/// What it cannot show is the timing of the charge. The projection equals the
+/// length the append would reach, so the refusal, the reported number and the
+/// accepted set are the same whether the cap is charged before the encode or
+/// after the append, and nothing observable through the public API separates
+/// the two. The exactness is the part a wrong projection gets wrong.
+#[test]
+fn a_scalar_term_is_charged_at_the_byte_it_names_too() {
+    const KEY: &str = "uuids";
+    /// One term: the key, the `=`, and the value. `z` is url-safe, so a value
+    /// of `n` bytes encodes to `n` bytes and there is no `&` in a one-field map.
+    const TERM: usize = KEY.len() + "=".len();
+    /// The value length that fills the cap exactly.
+    const FITS: usize = BUILT_QUERY_BUDGET - TERM;
+
+    let mut map = FieldMap::new();
+    map.insert(KEY.to_string(), Field::Str("z".repeat(FITS)));
+    match build_query_string(&map) {
+        Ok(text) => assert_eq!(text.len(), BUILT_QUERY_BUDGET),
+        Err(error) => panic!("a value filling the cap was refused with {error:?}"),
+    }
+
+    let mut over = FieldMap::new();
+    over.insert(KEY.to_string(), Field::Str("z".repeat(FITS + 1)));
+    match build_query_string(&over) {
+        Ok(text) => panic!(
+            "{} bytes built {} past the cap",
+            FITS + 1 + TERM,
+            text.len()
+        ),
+        Err(HttpError::Limit { got, .. }) => {
+            assert_eq!(got, FITS + 1 + TERM);
+            assert!(got > BUILT_QUERY_BUDGET);
+        }
+        Err(other) => panic!("the value past the cap was refused with {other:?}"),
+    }
+}
