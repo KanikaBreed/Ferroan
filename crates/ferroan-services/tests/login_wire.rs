@@ -432,6 +432,11 @@ fn a_parsed_level_reaches_the_service() {
         "the pin's successful SetLevel reply carries the bool"
     );
     assert_eq!(
+        serialize_reply(&ReplyBody::Param(reply.clone())),
+        fixture("reply-set-login-level.xml"),
+        "the recorded success reply, byte for byte"
+    );
+    assert_eq!(
         recorder.levels(),
         vec![LevelCall {
             first: "Fixture".into(),
@@ -1210,8 +1215,9 @@ async fn the_forwarded_header_reaches_the_service() {
     );
 }
 
-/// `set_login_level` through the router: the recorded faults answer byte
-/// for byte, and a parsed level reaches the service.
+/// `set_login_level` through the router: the recorded faults and the
+/// successful reply answer byte for byte, and a parsed level reaches the
+/// service.
 #[tokio::test]
 async fn the_set_login_level_route_answers_the_recorded_faults() {
     let (app, recorder) = router(false);
@@ -1271,11 +1277,8 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.body,
-        serialize_reply(&ReplyBody::Param(XmlValue::struct_of(vec![(
-            "success".to_string(),
-            XmlValue::Bool(true),
-        )]))),
-        "the service's own reply"
+        fixture("reply-set-login-level.xml"),
+        "the recorded success reply"
     );
     assert_eq!(recorder.levels().len(), 1);
 }

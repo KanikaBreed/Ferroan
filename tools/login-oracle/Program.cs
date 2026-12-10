@@ -258,6 +258,15 @@ static class Program
         // sp member), so the handler's null check answers the failure hash
         // instead of any fault.
         outputs["reply-set-login-level-blank.xml"] = SetLoginLevelFault(" ");
+        // The successful SetLevel: the handler wraps the service's
+        // Hashtable (175-180) and the serializer writes the real
+        // service's success value - the bool `true` at LLLoginService.cs
+        // 350 - as the wire's own spelling.
+        outputs["reply-set-login-level.xml"] = Drive(
+            Call("set_login_level", Param(
+                Str("first", "Fixture") + Str("last", "Resident") +
+                Str("passwd", "pw") + Str("level", "2"))),
+            new RecordingLoginService(), false, null, "set_login_level");
 
         // The (Hashtable) cast at 57 and the Params[0] index at 57: both
         // throw to the same fault.
@@ -720,7 +729,14 @@ sealed class RecordingLoginService : ILoginService
     }
 
     public Hashtable SetLevel(string firstName, string lastName, string passwd, int level, IPEndPoint clientIP)
-        => throw new NotSupportedException();
+    {
+        Calls++;
+        // The real service's success value (LLLoginService.cs 350): the
+        // bool `true` under "success". The handler wraps it into the
+        // XmlRpcResponse (175-180) and the serializer writes the spelling,
+        // so this recording exists for reply-set-login-level.xml.
+        return new Hashtable { ["success"] = true };
+    }
 
     public void Capture(Hashtable request) => m_request = request;
 
