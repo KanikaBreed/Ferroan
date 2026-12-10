@@ -271,7 +271,7 @@ fn replay(
         facts,
     );
     // The drives run on the thread's scheduler loop, and one pass can outlast
-    // the quiet window that ends the stream: the timeouts section's four
+    // the quiet window that ends the stream: the timeouts section's five
     // engine deadlines are driven a pass each, seconds apart on a loaded
     // host. Wait for the start to finish — a stopped session is no longer
     // held, which ends the wait the same way — before draining, so the window
@@ -556,7 +556,10 @@ fn the_iw_pattern_stops_the_script() {
 /// Every call against the pattern that backtracks past the match timeout: each
 /// shouts "regex timed out" and answers what its catch answers, and the script
 /// goes on. The escaped pattern at type 3 cannot backtrack and answers 0 with
-/// no shout.
+/// no shout. Then the shape whose first match is quick and whose next search
+/// is not: type 2 reads one `Match` and answers 1 with no shout, type 4 counts
+/// the walk and shouts, and the two answers beside each other are the
+/// recording telling the one search from the walk.
 #[test]
 fn the_timeouts_match_the_phlox_recording() {
     let held = section("timeouts");
@@ -581,8 +584,8 @@ fn the_timeouts_match_the_phlox_recording() {
         .collect();
     assert_eq!(
         shouts,
-        vec!["Script error: regex timed out"; 4],
-        "four calls time out and shout once each"
+        vec!["Script error: regex timed out"; 5],
+        "five calls time out and shout once each"
     );
     assert_eq!(held.answer("match"), "", "a timeout empties the list");
     assert_eq!(held.answer("is-match"), "0");
@@ -592,6 +595,23 @@ fn the_timeouts_match_the_phlox_recording() {
         held.answer("iw-escaped"),
         "0",
         "the escaped pattern cannot backtrack"
+    );
+    // The same subject and pattern at the two types that read it differently.
+    // `a` followed by forty `b` characters under `a|(b+)+c`: the ungrouped wrap
+    // `^a|(b+)+c$` takes the `a` at unit 0 through the first branch, so type 2's
+    // one `Match` answers 1 in no time and never reaches the nested quantifier,
+    // and type 4's `Matches(str).Count` walks into it and spends the 250 ms. The
+    // pin recorded both on this one subject, and the shout between them is the
+    // walk's alone.
+    assert_eq!(
+        held.answer("iw-one-match"),
+        "1",
+        "the pin's one Match answered the first branch, with no shout"
+    );
+    assert_eq!(
+        held.answer("iw-walk-count"),
+        "0",
+        "the pin's walk to the end timed out"
     );
     worker.stop().unwrap();
 }

@@ -104,7 +104,10 @@
 //! runtime's, measured both ways).
 
 use ferroan_diag::{Kind, SCRIPT_MATCH_SEARCH_STEPS, SCRIPT_REGEX_BYTES, refuse};
-use ferroan_regex::{Capture, MatchError, escape, is_match_timeout, match_count, replace_timeout};
+use ferroan_regex::{
+    Capture, MatchError, escape, first_match_timeout, is_match_timeout, match_count,
+    replace_timeout,
+};
 
 use super::dotnet_tables::{IGNORABLE, REJECT_AFTER, decompose, in_ranges};
 use super::net::{culture_search, culture_target, decode_at};
@@ -722,9 +725,19 @@ fn iw_culture_match_capped(
 /// is a line terminator the `$` sits before: `"^a*$"` on `"\n"` matches with
 /// length 0 and the pin answers 0 where a plain "does it match" answers 1
 /// (probed).
+///
+/// One search, and not the walk: 15666 is `r.Match(str)` and never a
+/// `NextMatch`, so a search after the first match does not run. The wrap has no
+/// grouping, which is what lets the two part company: `^a|(b+)+c$` on an `a`
+/// followed by forty `b` characters matches `a` at unit 0 through the first
+/// branch and reaches the nested quantifier only on the search after it. The
+/// pin answers 1 with no shout there; a walk raises the timeout at 250 ms and
+/// answers 0 with the shout. Measured on .NET 10.0.14 and 10.0.15 and on the
+/// crate, in [found/Q347.md](../../../docs/found/Q347.md). Types 3 and 4 keep
+/// the walk, because 15668 and 15670 are `Matches(str).Count`.
 fn iw_anchored_match(subject: &str, pat: &str) -> RegexCall {
     let anchored = format!("^{pat}$");
-    match ferroan_regex::captures_timeout(&anchored, subject, 0) {
+    match first_match_timeout(&anchored, subject, 0) {
         Ok(captures) => {
             let matched = captures
                 .first()
@@ -1347,6 +1360,25 @@ mod tests {
             die(call),
             "Invalid pattern '(a' at offset 2. Not enough )'s."
         );
+    }
+
+    /// Type 2 reads one match, so a pattern whose first match is quick and
+    /// whose next search is not answers 1 with no shout. The wrap carries no
+    /// grouping, so `^a|(b+)+c$` matches the `a` at unit 0 through the first
+    /// branch and the nested quantifier is only reached by a search after it:
+    /// the pin's `Match` answers Index 0 Length 1 in 2 ms where the walk to the
+    /// end raises `RegexMatchTimeoutException` at 259 ms, measured on .NET
+    /// 10.0.14 and 10.0.15 (docs/found/Q347.md). The same subject and pattern
+    /// through type 4, where the pin really does walk, shouts and answers 0.
+    #[test]
+    fn type_two_reads_one_match_and_not_the_walk() {
+        let subject = format!("a{}", "b".repeat(40));
+        let call = iw_match_string(subject.as_bytes(), b"a|(b+)+c", 2);
+        assert_eq!(call.shout, None, "the pin's one Match did not time out");
+        assert_eq!(answer(call), 1, "the first branch's match");
+        let walked = iw_match_string(subject.as_bytes(), b"a|(b+)+c", 4);
+        assert_eq!(walked.shout, Some(Shout::Timeout), "type 4 walks");
+        assert_eq!(answer(walked), 0);
     }
 
     // ── The walkers directly ──────────────────────────────────────────────

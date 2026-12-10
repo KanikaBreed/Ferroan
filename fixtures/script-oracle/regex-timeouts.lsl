@@ -21,6 +21,9 @@ default
         llSay(0, "replace=" + osReplaceString(run, "(a+)+b", "y", -1, 0));
         llSay(0, "iw=" + (string)iwMatchString(run, "(a+)+b", 4));
         llSay(0, "iw-escaped=" + (string)iwMatchString(run, "(a+)+b", 3));
+        string split = "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        llSay(0, "iw-one-match=" + (string)iwMatchString(split, "a|(b+)+c", 2));
+        llSay(0, "iw-walk-count=" + (string)iwMatchString(split, "a|(b+)+c", 4));
         llSay(0, "done");
     }
 }

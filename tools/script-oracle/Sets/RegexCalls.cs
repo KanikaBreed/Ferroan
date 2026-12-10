@@ -103,6 +103,12 @@ internal static partial class Program
     // it costs the engine past its 250 ms match timeout (ScriptRegex.cs).
     private static readonly string RunOfA = new string('a', 40);
 
+    // The subject of the shape that tells type 2's one Match from the search
+    // after it: an `a` the first branch of `a|(b+)+c` takes at unit 0, and
+    // forty `b` characters the second branch's nested quantifier spends the
+    // whole 250 ms deadline on.
+    private static readonly string SplitSubject = "a" + new string('b', 40);
+
     // The list rendering the two scripts share. `llList2CSV` is declared in
     // the engine's builtins table and implemented by neither the pin's engine
     // nor Ferroan's, so a script that calls it faults at run time; the helper
@@ -233,7 +239,10 @@ internal static partial class Program
         + "    }\n}\n";
 
     // Every call against the pattern that backtracks past the match timeout,
-    // then the same pattern escaped at type 3, which cannot backtrack.
+    // then the same pattern escaped at type 3, which cannot backtrack, then
+    // the shape whose first match is quick and whose next search is not: type 2
+    // reads one Match and answers 1 with no shout, and type 4 counts the walk
+    // and shouts.
     private static string TimeoutsScript =>
         ListHelper + "default\n{\n    state_entry()\n    {\n"
         + "        string run = \"" + RunOfA + "\";\n"
@@ -242,6 +251,9 @@ internal static partial class Program
         + "        llSay(0, \"replace=\" + osReplaceString(run, \"(a+)+b\", \"y\", -1, 0));\n"
         + "        llSay(0, \"iw=\" + (string)iwMatchString(run, \"(a+)+b\", 4));\n"
         + "        llSay(0, \"iw-escaped=\" + (string)iwMatchString(run, \"(a+)+b\", 3));\n"
+        + "        string split = \"" + SplitSubject + "\";\n"
+        + "        llSay(0, \"iw-one-match=\" + (string)iwMatchString(split, \"a|(b+)+c\", 2));\n"
+        + "        llSay(0, \"iw-walk-count=\" + (string)iwMatchString(split, \"a|(b+)+c\", 4));\n"
         + "        llSay(0, \"done\");\n"
         + "    }\n}\n";
 
