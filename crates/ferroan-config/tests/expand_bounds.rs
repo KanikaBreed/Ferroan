@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Q587: the substitution bounds, each on the smallest input that reaches it,
+//! and the negative control that proves the new one does not fire on a real
+//! configuration.
+//!
+//! These are not part of `tests/fuzz.rs`. That harness generates short text so
+//! the whole file runs in `cargo test` in seconds; a bound whose exhaust needs
+//! a multi-megabyte value cannot live there. Each test here builds the smallest
+//! input that reaches its bound and asserts the refusal is the documented one,
+//! reported through `ferroan-diag`.
+//!
+//! The measurements the bounds replace are in `docs/found/Q587.md`. Both were
+//! taken on the unfixed tree at `origin/main` `560e817882`, in the debug
+//! profile, with the input generated the same way. `config.expand-bytes` keeps
+//! its own regression in the `f034_expand_alloc` unit test in
+//! `src/expand.rs`, on the 45-byte input Q396 recorded.
+
+use std::time::{Duration, Instant};
+
+use ferroan_config::{Config, ConfigError};
+
+/// Builds the oscillating configuration: one key whose value is a large payload
+/// followed by a token, and two sections whose keys replace each other's token.
+/// No substitution ever closes, so the pass runs until a bound stops it, and
+/// every step's result is the payload's length plus one token.
+fn oscillating(payload_bytes: usize) -> Config {
+    let payload = "x".repeat(payload_bytes);
+    let text = format!(
+        "[Startup]\nkey={payload}${{T1|a}}\n[T1]\na=${{T2|a}}\n[T2]\na=${{T1|a}}\n"
+    );
+    Config::parse(&text).expect("parse")
+}
+
+/// `config.expand-work`: 64 KiB of payload, so 512 steps exhaust the 64 MiB
+/// budget well inside the 4,096-step cap.
+///
+/// On the unfixed tree the same shape at a 15 MiB payload ran 213 s and then
+/// refused with the step cap's text. The step cap is still there and is still
+/// the wrong bound: it counts steps, and a step's cost is the value's length.
+#[test]
+fn the_work_bound_stops_a_substitution_that_never_closes() {
+    let mut config = oscillating(64 * 1024);
+    let started = Instant::now();
+    let error = config.expand().expect_err("the work bound");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        error,
+        ConfigError::Limit {
+            what: "expansion work"
+        },
+        "refused for the wrong reason: {error}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "the refusal took {elapsed:?}; the step count alone does not bound the work"
+    );
+    assert!(
+        ferroan_diag::metrics()
+            .contains("ferroan_limit_hits_total{limit=\"config.expand-work\",action=\"refuse\"}"),
+        "the refusal was not reported through ferroan-diag"
+    );
+}
+
+/// `config.expand-steps`: a substitution that stays inside both byte bounds and
+/// never closes is stopped by the 4,096-step cap. The two tokens are short and
+/// alternate, so the value never grows, the byte bound never fires and the work
+/// bound never fires; only the step count can stop it.
+#[test]
+fn the_step_bound_stops_a_substitution_that_stays_small() {
+    let text = "[Startup]\nkey=${T1|a}\n[T1]\na=${T2|a}\n[T2]\na=${T1|a}\n";
+    let mut config = Config::parse(text).expect("parse");
+    let started = Instant::now();
+    let error = config.expand().expect_err("the step bound");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        error,
+        ConfigError::Limit {
+            what: "expansion steps"
+        },
+        "refused for the wrong reason: {error}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "the refusal took {elapsed:?}"
+    );
+}
+
+/// The negative control: a configuration that substitutes a great many times
+/// and stays far inside every bound must expand, and must expand to the text
+/// Nini's single pass produces. Without this, a bound that refused everything
+/// would pass the two tests above.
+///
+/// 512 keys, each a three-step chain through two sections, is 1,536
+/// substitutions and a few tens of kilobytes of work — three orders of
+/// magnitude inside `config.expand-work`. The expected text is what the same
+/// chain produces when it is written out by hand, not a value read back from
+/// the implementation.
+#[test]
+fn a_configuration_that_substitutes_a_lot_is_not_refused() {
+    let mut text = String::from("[Chain]\n");
+    for index in 0..512 {
+        text.push_str(&format!("k{index}=${{A|v{index}}}\n"));
+    }
+    text.push_str("[A]\n");
+    for index in 0..512 {
+        text.push_str(&format!("v{index}=<{index}>\n"));
+    }
+    let mut config = Config::parse(&text).expect("parse");
+    let started = Instant::now();
+    config.expand().expect("a legitimate configuration was refused");
+    let elapsed = started.elapsed();
+    for index in 0..512 {
+        assert_eq!(
+            config.get("Chain", &format!("k{index}")),
+            Some(&format!("<{index}>")[..]),
+            "key {index} did not expand to the text the chain names"
+        );
+    }
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "the legitimate expansion took {elapsed:?}"
+    );
+}

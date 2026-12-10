@@ -10,21 +10,78 @@
 //! would loop, so this pass stops at [`EXPAND_STEPS`]. A substitution whose
 //! next string would pass [`MAX_TEXT`] is refused before that string is
 //! allocated (`config.expand-bytes`).
+//!
+//! The step count alone does not bound the work: one step scans the whole value
+//! and builds the whole next one, so a value that substitutes back and forth
+//! keeps every step's result near [`MAX_TEXT`] and 4,096 of them walk it
+//! 4,096 times. [`EXPAND_WORK_BYTES`] charges each step the bytes it reads and
+//! writes and refuses the pass when the total runs out (`config.expand-work`).
 
 use crate::error::ConfigError;
 use crate::parse::{Config, MAX_TEXT};
 
 const EXPAND_STEPS: usize = 4_096;
 
+/// Bytes of substitution work one [`Config::expand`] call may spend: the bytes
+/// its steps scan plus the bytes the replacements they write contribute.
+///
+/// The step cap bounds how often a value is walked, not how long it is. A
+/// 15 MiB value whose token is replaced by another token, forever, spends
+/// 4,096 steps at 15 MiB each: 213 s on the debug build before the step cap
+/// finally refused it (Q587, `docs/found/Q587.md`). 64 MiB is four
+/// [`MAX_TEXT`] values substituted once each, so a whole configuration may
+/// spend as much substitution work as four maximum-size INI files and no more.
+const EXPAND_WORK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The substitution work one [`Config::expand`] call has spent.
+struct Work {
+    spent: u64,
+}
+
+impl Work {
+    const fn new() -> Self {
+        Self { spent: 0 }
+    }
+
+    /// Charges `bytes` before the work that reads or writes them.
+    fn charge(&mut self, bytes: u64) -> Result<(), ConfigError> {
+        match self.spent.checked_add(bytes) {
+            Some(total) if total <= EXPAND_WORK_BYTES => {
+                self.spent = total;
+                Ok(())
+            }
+            Some(total) => Err(expansion_work(total)),
+            None => Err(expansion_work(u64::MAX)),
+        }
+    }
+}
+
+fn expansion_work(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_EXPAND_WORK,
+        ferroan_diag::Kind::Hard,
+        EXPAND_WORK_BYTES,
+        observed,
+        "config.expand",
+    );
+    ConfigError::Limit {
+        what: "expansion work",
+    }
+}
+
 impl Config {
     /// Substitutes `${...}` in every value. See the module comment.
     pub fn expand(&mut self) -> Result<(), ConfigError> {
+        let mut work = Work::new();
         for section_index in 0..self.section_count() {
             for key_index in 0..self.key_count(section_index) {
                 let key_name = self.key_name(section_index, key_index).to_string();
                 let mut result = self.key_value(section_index, key_index).to_string();
                 let mut capped = true;
                 for _ in 0..EXPAND_STEPS {
+                    // The two searches and the search text are all linear in the
+                    // value, so they are charged together, before they run.
+                    work.charge(result.len() as u64)?;
                     let Some(start) = result.find("${") else {
                         capped = false;
                         break;
@@ -40,10 +97,15 @@ impl Config {
                     }
                     let replacement = self.expand_value(section_index, &search)?;
                     let token = format!("${{{search}}}");
+                    // Charged before `substitute` scans the value and builds the
+                    // next one.
+                    work.charge(replacement.len() as u64)?;
                     result = substitute(&result, &token, &replacement)?;
                 }
                 if capped && closed_pair_remains(&result) {
-                    return Err(ConfigError::Limit { what: "expansion" });
+                    return Err(ConfigError::Limit {
+                        what: "expansion steps",
+                    });
                 }
                 self.set_key_value(section_index, key_index, result);
             }

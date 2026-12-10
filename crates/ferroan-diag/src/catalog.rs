@@ -332,6 +332,9 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
 
+/// Bytes of substitution work one `Config::expand` pass may spend.
+pub const CONFIG_EXPAND_WORK: &str = "config.expand-work";
+
 /// Bytes in one OSSL gate function name.
 pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
 
