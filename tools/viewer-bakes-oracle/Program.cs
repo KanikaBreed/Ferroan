@@ -109,6 +109,7 @@ static class Program
             ["wearables"] = wearables,
             ["cached"] = cached,
             ["set_appearance"] = SetAppearance(),
+            ["texture_bakes"] = TextureBakes(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["json_rpc_root"] = JsonRpcRootCases()
@@ -332,6 +333,100 @@ static class Program
             ["bakes_hex_again"] = Hex(bakesAgain),
             ["stored_faces"] = storedFaces,
             ["stored_default_face_id"] = stored.DefaultTexture?.TextureID.ToString()
+        };
+    }
+
+    /// <summary>
+    /// The seven `GetBakesBytes` cases the ferroan-types encoder tests replay.
+    /// Each builds the entry the Rust test builds — a `TextureEntry` on the
+    /// default below with `CreateFace` per face and the same ids — and records
+    /// the pinned encoder's answer, so every byte those tests assert comes from
+    /// the pin's assemblies through this oracle and `cargo xtask viewer-bakes
+    /// generate` regenerates it. The default is the synthetic id the Rust tests
+    /// use, not the grid's `DEFAULT_AVATAR_TEXTURE`: these cases pin the
+    /// encoder's shape, while the shipped `set_appearance` entry above pins the
+    /// conversion on the pin's own default. The NaN case pins the .NET
+    /// `float.NaN` bit pattern on this runtime, `0xffc00000` with the sign bit
+    /// set, which the encoder stores as given; the legacy case records the
+    /// 21-face pick beside the 45-face one.
+    /// </summary>
+    static JsonArray TextureBakes()
+    {
+        UUID def = new UUID("00112233-4455-6677-8899-aabbccddeeff");
+
+        // Faces 8..=11 carrying four different ids, as a viewer's bake entry
+        // does: the one shape where the two encoders agree.
+        var distinct = new Primitive.TextureEntry(def);
+        for (int i = 0; i < 4; i++)
+            distinct.CreateFace((uint)(8 + i)).TextureID = Id(8 + i);
+
+        // The four baked faces carry one id and a non-baked pair (0 and 3)
+        // another: GetBakesBytes writes each baked face on its own and never
+        // the pair, GetBytes groups the run and writes the pair.
+        var shared = new Primitive.TextureEntry(def);
+        UUID x = Id(0xb);
+        for (int i = 0; i < 4; i++)
+            shared.CreateFace((uint)(8 + i)).TextureID = x;
+        shared.CreateFace(0).TextureID = Id(1);
+        shared.CreateFace(3).TextureID = Id(1);
+
+        // One property-driven difference per section, each on its own baked
+        // face, and no texture id on any of them: the texture section stays
+        // empty and every section below it shows its own write.
+        var sections = new Primitive.TextureEntry(def);
+        sections.CreateFace(9).RepeatU = 2.5f;
+        sections.CreateFace(10).RGBA = new Color4(0f, 0f, 0f, 1f);
+        sections.CreateFace(11).OffsetU = 0.5f;
+        sections.CreateFace(20).Rotation = 90f;
+        sections.CreateFace(44).Glow = 0.5f;
+        sections.CreateFace(8).Bump = Bumpiness.Darkness;
+        sections.CreateFace(19).MediaFlags = true;
+        sections.CreateFace(40).MaterialID = Id(7);
+
+        // A NaN repeat is never equal, so the RepeatU section writes it, and
+        // the value written is the face's stored bits.
+        var nan = new Primitive.TextureEntry(def);
+        nan.CreateFace(10).RepeatU = float.NaN;
+
+        // Fewer than 16 bytes leave the default face null, and both encoders
+        // answer an empty array.
+        var stub = new Primitive.TextureEntry(new byte[8], 0, 8);
+
+        // Faces 44 and 8 carry distinct ids: with 45 faces the full set
+        // writes both, 44 first; with 21 the legacy six leave out face 44.
+        var legacy = new Primitive.TextureEntry(def);
+        legacy.CreateFace(44).TextureID = Id(2);
+        legacy.CreateFace(8).TextureID = Id(3);
+
+        // The entry a presence holds before its first bake: no faces, and the
+        // two encoders agree at the 64-byte default.
+        var bare = new Primitive.TextureEntry(def);
+
+        return new JsonArray
+        {
+            BakesCase("distinct", distinct),
+            BakesCase("shared", shared),
+            BakesCase("sections", sections),
+            BakesCase("nan", nan),
+            BakesCase("null-default", stub),
+            new JsonObject
+            {
+                ["name"] = "legacy",
+                ["bakes_hex"] = Hex(legacy.GetBakesBytes(45)),
+                ["bytes_hex"] = Hex(legacy.GetBytes()),
+                ["bakes_hex_21"] = Hex(legacy.GetBakesBytes(21))
+            },
+            BakesCase("default-entry", bare)
+        };
+    }
+
+    static JsonObject BakesCase(string name, Primitive.TextureEntry entry)
+    {
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["bakes_hex"] = Hex(entry.GetBakesBytes()),
+            ["bytes_hex"] = Hex(entry.GetBytes())
         };
     }
 

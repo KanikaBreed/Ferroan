@@ -277,13 +277,34 @@ fn id(n: u8) -> Uuid {
     Uuid::parse_str(&format!("00000000-0000-4000-8000-0000000000{n:02x}")).unwrap()
 }
 
-/// The `GetBakesBytes` literals below were produced by the pinned OpenMetaverse
-/// 1.2.9 assembly the viewer-bakes oracle builds — the NuGet build of
-/// libopenmetaverse a3596616c1 the pin ships — on .NET 10 (x86-64), not by
-/// this module. Each case pins one part of the encoder the appearance path
-/// depends on: the per-face writes and the index order, the set a `maxfaces`
-/// picks, the sections below the texture, the NaN rule and the empty answer
-/// for a null default.
+/// The viewer-bakes fixture's `texture_bakes` section: the pinned C# oracle
+/// (`tools/viewer-bakes-oracle`, `cargo xtask viewer-bakes generate`) builds
+/// each case's entry in C# the way these tests build it in Rust and records
+/// `GetBakesBytes` and `GetBytes` of it, so no expected byte below is a
+/// literal of this module.
+fn bakes_case(name: &str) -> serde_json::Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/viewer-bakes/cases.json"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    document["texture_bakes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .cloned()
+        .unwrap_or_else(|| panic!("the fixture records no {name} case"))
+}
+
+/// Each case pins one part of the encoder the appearance path depends on: the
+/// per-face writes and the index order, the set a `maxfaces` picks, the
+/// sections below the texture, the NaN rule and the empty answer for a null
+/// default. The expected bytes were produced by the pinned OpenMetaverse 1.2.9
+/// assembly the viewer-bakes oracle builds — the NuGet build of
+/// libopenmetaverse a3596616c1 the pin ships — on .NET 10 (x86-64), and the
+/// fixture records them.
 
 #[test]
 fn bakes_write_each_baked_face_on_its_own() {
@@ -301,11 +322,12 @@ fn bakes_write_each_baked_face_on_its_own() {
         )
         .unwrap();
     }
-    let bakes = "00112233445566778899aabbccddeeff90000000000000004000800000000000000b88000000000000004000800000000000000a8400000000000000400080000000000000098200000000000000400080000000000000080000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000";
+    let case = bakes_case("distinct");
+    let bakes = case["bakes_hex"].as_str().unwrap();
     assert_eq!(hex(&te.to_bakes_bytes()), bakes);
     // Highest face first: 11 (90), 10 (88), 9 (84), 8 (82), each with its id.
     assert_eq!(bakes.len() / 2, 136);
-    assert_eq!(hex(&te.to_bytes()), bakes);
+    assert_eq!(hex(&te.to_bytes()), case["bytes_hex"].as_str().unwrap());
 }
 
 #[test]
@@ -336,14 +358,12 @@ fn bakes_never_group_and_never_write_a_non_baked_face() {
         )
         .unwrap();
     }
+    let case = bakes_case("shared");
     assert_eq!(
         hex(&te.to_bakes_bytes()),
-        "00112233445566778899aabbccddeeff90000000000000004000800000000000000b88000000000000004000800000000000000b84000000000000004000800000000000000b82000000000000004000800000000000000b0000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        case["bakes_hex"].as_str().unwrap()
     );
-    assert_eq!(
-        hex(&te.to_bytes()),
-        "00112233445566778899aabbccddeeff9e000000000000004000800000000000000b09000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
-    );
+    assert_eq!(hex(&te.to_bytes()), case["bytes_hex"].as_str().unwrap());
     assert_ne!(te.to_bakes_bytes(), te.to_bytes());
     // The stored form is a fixed point: decoding the bakes bytes and encoding
     // them again gives the same bytes. That is what lets the frame store one
@@ -435,11 +455,12 @@ fn bakes_write_every_section_the_probe_covered() {
         },
     )
     .unwrap();
-    let bakes = "00112233445566778899aabbccddeeff00000000008800ffffff00000000803f840000002040000000803f00000090000040000000000000c08000772900008200020000a08000010000848080808080007f0000000000000000000000000000000000a080808080000000000000004000800000000000000700";
+    let case = bakes_case("sections");
+    let bakes = case["bakes_hex"].as_str().unwrap();
     assert_eq!(hex(&te.to_bakes_bytes()), bakes);
     // One face per section: grouping changes nothing here, and the two
-    // encoders agree, as the probe recorded.
-    assert_eq!(hex(&te.to_bytes()), bakes);
+    // encoders agree, as the recorded bytes show.
+    assert_eq!(hex(&te.to_bytes()), case["bytes_hex"].as_str().unwrap());
     let decoded = TextureEntry::from_bytes(&te.to_bakes_bytes()).unwrap();
     assert_eq!(decoded.to_bakes_bytes(), te.to_bakes_bytes());
 }
@@ -447,10 +468,10 @@ fn bakes_write_every_section_the_probe_covered() {
 #[test]
 fn bakes_write_a_nan_repeat() {
     // A NaN repeat is never equal, so the section writes it, and the value
-    // written is the face's stored bits. The probe's entry used .NET's
+    // written is the face's stored bits. The recorded entry used .NET's
     // `float.NaN`, which carries the sign bit on this runtime (0xffc00000)
     // where Rust's `f32::NAN` does not; the test stores the bits C# stored,
-    // so the expected bytes are the probe's.
+    // so the expected bytes are the recorded ones.
     let mut te = entry();
     te.apply_face(
         10,
@@ -462,18 +483,23 @@ fn bakes_write_a_nan_repeat() {
     .unwrap();
     assert_eq!(
         hex(&te.to_bakes_bytes()),
-        "00112233445566778899aabbccddeeff0000000000000000803f88000000c0ff000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        bakes_case("nan")["bakes_hex"].as_str().unwrap()
     );
 }
 
 #[test]
 fn bakes_of_a_null_default_are_empty() {
     // Fewer than 16 bytes leave no default face, and `GetBakesBytes` answers
-    // an empty array — the form a stub entry never stores or sends.
+    // an empty array — the form a stub entry never stores or sends. The
+    // oracle built the same stub in C# and recorded both encoders' empty
+    // answer.
     let te = TextureEntry::from_bytes(&[0; 8]).unwrap();
     assert!(te.default_view().is_none());
     assert!(te.to_bakes_bytes().is_empty());
     assert!(te.to_bakes_bytes_max(45).is_empty());
+    let case = bakes_case("null-default");
+    assert_eq!(case["bakes_hex"].as_str().unwrap(), "");
+    assert_eq!(case["bytes_hex"].as_str().unwrap(), "");
 }
 
 #[test]
@@ -499,14 +525,17 @@ fn bakes_pick_the_legacy_set_at_or_below_21_faces() {
         },
     )
     .unwrap();
+    let case = bakes_case("legacy");
     assert_eq!(
         hex(&te.to_bakes_bytes()),
-        "00112233445566778899aabbccddeeff84808080808000000000000000400080000000000000028200000000000000400080000000000000030000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        case["bakes_hex"].as_str().unwrap()
     );
     assert_eq!(
         hex(&te.to_bakes_bytes_max(21)),
-        "00112233445566778899aabbccddeeff8200000000000000400080000000000000030000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+        case["bakes_hex_21"].as_str().unwrap()
     );
+    // The entry's own wire form, as `GetBytes` writes it.
+    assert_eq!(hex(&te.to_bytes()), case["bytes_hex"].as_str().unwrap());
 }
 
 #[test]
@@ -514,8 +543,9 @@ fn bakes_of_the_default_entry_agree_with_getbytes() {
     // The entry a presence holds before its first bake: no faces, and the two
     // encoders agree at the 64-byte default bake the frame seeds a look with.
     let te = entry();
-    let bakes = "00112233445566778899aabbccddeeff0000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000";
+    let case = bakes_case("default-entry");
+    let bakes = case["bakes_hex"].as_str().unwrap();
     assert_eq!(hex(&te.to_bakes_bytes()), bakes);
-    assert_eq!(hex(&te.to_bytes()), bakes);
+    assert_eq!(hex(&te.to_bytes()), case["bytes_hex"].as_str().unwrap());
     assert_eq!(bakes.len() / 2, 64);
 }
