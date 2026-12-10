@@ -519,6 +519,23 @@ static class Program
         cases.Add(Read("sunlight-string", "sky_default", "Sun",
             new OSDMap { ["sunlight_color"] = "not a colour" }, false, false, ["sunlight_color"]));
 
+        // 411 and 437 cast to Quaternion and 351 to Vector2. Neither branch had
+        // a recorded case, so a wrong answer in either would have stayed green:
+        // a string and a wrong-length array in each.
+        cases.Add(Read("sun-rotation-string", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "not a rotation" }, false, false, ["sun_rotation"]));
+        cases.Add(Read("moon-rotation-string", "sky_default", "Rot",
+            new OSDMap { ["moon_rotation"] = "not a rotation" }, false, false, ["moon_rotation"]));
+        cases.Add(Read("sun-rotation-three", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = new OSDArray { 301f, 302f, 303f } }, false, false,
+            ["sun_rotation"]));
+        cases.Add(Read("cloud-scroll-rate-string", "sky_default", "Scroll",
+            new OSDMap { ["cloud_scroll_rate"] = "not a rate" }, false, false,
+            ["cloud_scroll_rate"]));
+        cases.Add(Read("cloud-scroll-rate-three", "sky_default", "Scroll",
+            new OSDMap { ["cloud_scroll_rate"] = new OSDArray { 301f, 302f, 303f } }, false, false,
+            ["cloud_scroll_rate"]));
+
         cases.Add(Read("empty-map", "sky_default", "Empty", new OSDMap(), false, false, SkyAll));
 
         // The UUID cast: a braced upper-case text, a padded one, and one a
@@ -572,6 +589,12 @@ static class Program
             new OSDMap { ["ambient"] = "not a colour" }, false, true, []),
         Read("name-key-ignored", "sky_default", "ArgumentName",
             WithKey(Body(skyDefault.ToWLOSD()), "name", "FromTheMap"), false, true, ["name"]),
+        // 206 declares the Vector2 explicitly rather than casting into the
+        // field the way 196 does, and the asset form's cloud_scroll_rate case
+        // above is the only other thing that reaches this operator.
+        Read("enable-cloud-scroll-string", "sky_default", "Scroll",
+            WithKey(Body(skyDefault.ToWLOSD()), "enable_cloud_scroll", "not booleans"),
+            false, true, ["cloud_scroll_rate"]),
     ];
 
     static List<object> WaterAssetCases(WaterData waterDefault, WaterData waterFixed) =>
@@ -581,6 +604,13 @@ static class Program
         Read("empty-map", "water_default", "Empty", new OSDMap(), true, false, WaterAll),
         Read("normal-scale-string", "water_default", "Water",
             new OSDMap { ["normal_scale"] = "not a vector" }, true, false, ["norm_scale"]),
+        // 114-117 cast to Vector2, the same helper the sky's cloud_scroll_rate
+        // goes through, and the same two branches were unrecorded here.
+        Read("wave-direction-string", "water_default", "Water",
+            new OSDMap { ["wave1_direction"] = "not a direction" }, true, false, ["wave1_dir"]),
+        Read("wave-direction-three", "water_default", "Water",
+            new OSDMap { ["wave1_direction"] = new OSDArray { 301f, 302f, 303f } }, true, false,
+            ["wave1_dir"]),
         Read("name-key-ignored", "water_default", "ArgumentName",
             WithKey(Body(waterDefault.ToOSD()), "name", "FromTheMap"), true, false, ["name"]),
     ];
