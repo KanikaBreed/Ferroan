@@ -7,6 +7,8 @@ physics_rate_hz 0
 duration 10
 frames 110
 reads 2
+steady 00000000
+steady_horizontal 00000000
 baseline det-886e0886-linux-x64
 heartbeat 1/11
 native_file libjoltc.so
@@ -286,6 +288,7 @@ desc_push_strength 3F800000
 desc_jump_speed 40800000
 desc_user_data 1000
 desc_wants_contact_events 1
+desc_buoyancy 00000000
 intent_desired 00000000 00000000 00000000
 intent_jump 0
 intent_flying 0
