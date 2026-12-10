@@ -315,8 +315,16 @@ fn an_injected_contact_batch_lands_through_the_door() {
     assert_eq!(built.entries[0].damage_type, TYPE_IMPACT);
     // 5794–5795: the collision path applies its batch with `announce` false, and
     // 5853 sends only past 1.0. A 10 m/s ground fall is `0.01f * -10f * -10f`,
-    // 0.99999994 in `f32`, so the viewer is told nothing and the health is
-    // 99.00000006 — the rule against per-frame spam.
+    // which lands as 0.99999994 in `f32`; taking that from 100.0 rounds to
+    // exactly 99.0, so the change from the pre-batch health the door captured
+    // (`startHealth`, 5827) is 1.0 and `> 1.0` refuses the send — the rule
+    // against per-frame spam. The pin's recording of this case says `health 99`
+    // with no `sent` line.
+    //
+    // The amount is asserted here as well as in the replay: computing the ground
+    // formula in `f64` would give 1.0, whose change is 1.0 and which also
+    // refuses, so the silence below would pass a wider `f32` than the pin's.
+    assert!((built.entries[0].amount - 0.99999994).abs() < 1e-8);
     let outcome = land(
         &frame,
         AGENT,
