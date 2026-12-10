@@ -967,6 +967,17 @@ impl XmlRpcModule {
     /// `OpenXMLRPCChannel` (212-245). A second open for the same item returns
     /// the first channel; a zero proposal draws a random one and a proposal is
     /// kept as it is.
+    ///
+    /// The proposal branch (236) is dead in the reference: the pin has exactly
+    /// two call sites for the method and both pass `UUID.Zero` from a
+    /// `llOpenRemoteDataChannel()` that takes no argument — `LSL_Api.cs` 8812
+    /// and 8817, `LSL_Stub.cs` 1481, `LSLSystemAPI.cs` 15484 and 15495 — so a
+    /// script cannot propose a key and `Dictionary.Add` at 240, which throws on
+    /// a key already held, cannot fire but on a UUID v4 collision. `State`
+    /// keeps the channels in a `Vec` and so does not enforce that uniqueness;
+    /// a binding that ever exposed the key to a script would have to reproduce
+    /// the throw. Measured and recorded in
+    /// [docs/found/Q568.md](../../../docs/found/Q568.md).
     pub fn open_channel(&self, local: u32, item: Uuid, proposed: Uuid) -> Result<Uuid, Bound> {
         let mut state = self.state();
         if let Some(existing) = state.channels.iter().find(|info| info.item == item) {
