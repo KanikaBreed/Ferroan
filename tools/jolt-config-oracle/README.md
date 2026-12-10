@@ -47,8 +47,13 @@ and Halcyon's cut of an engine-side velocity spike, and writes
 is not recorded: its `OnStep` needs the engine's native `StepBody`, which is
 not built; the `vehicle_body.rs` unit tests log the ordered reads and the
 write-back of one whole collision step instead.
-It calls the `jolt` console formatters and the `charframe` handler and writes
-`fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+It calls the `jolt` console formatters, the `charframe` handler and the three
+terrain probes (`terraintest`, `probe`, `heights`) through the pinned
+`HandleJoltConsole` against a recording `RayCast` stub and a recording
+`ITerrainChannel` stub, and writes `fixtures/jolt-file/console`. Process RSS
+and the process thread count are masked. Every cast and heightmap read is
+recorded with its parameters and cell, so a different order, filter,
+parameter or rounding cannot match.
 It constructs a `Scene`, calls the estate debug handler and the console physics
 key, and runs one `Update` with physics off and one `Update` on a separate scene.
 It writes `fixtures/jolt-file/physics-enabled`. The same capture turns

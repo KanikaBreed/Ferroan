@@ -219,6 +219,8 @@ static partial class RecordOracle
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
         manifest.Append("landing-ray").Append('\n');
+        manifest.Append("rez-ray").Append('\n');
+        manifest.Append("hull-fallback").Append('\n');
         manifest.Append("fast-body").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -321,6 +323,12 @@ static partial class RecordOracle
         string landingRay = LandingRayText();
         RejectMachinePaths(landingRay, reference);
         File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
+        string rezRay = RezRayText();
+        RejectMachinePaths(rezRay, reference);
+        File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
+        string hullFallback = HullFallbackText();
+        RejectMachinePaths(hullFallback, reference);
+        File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
         string fastBody = FastBodyText();
         RejectMachinePaths(fastBody, reference);
         File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
