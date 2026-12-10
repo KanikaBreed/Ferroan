@@ -55,6 +55,20 @@ using OpenSim.Region.Framework.Interfaces;
 static class Program
 {
     static readonly CultureInfo HarnessCulture = CultureInfo.GetCultureInfo("en-US");
+
+    /// <summary>
+    /// Every character XML 1.0 content cannot carry — U+0001 through U+0008,
+    /// U+000B, U+000C and U+000E through U+001F — with CR, TAB and LF beside them, plus DEL (U+007F) and NEL (U+0085),
+    /// which XML 1.0 content allows, so the reference arm's boundary is
+    /// measured beside the set. Script-supplied text reaches both serializers verbatim, and the
+    /// two writer cases post this so the rule for these characters is measured
+    /// rather than read off the five entities `reply-escaped` and
+    /// `send-escaped` carry.
+    /// </summary>
+    const string ControlText =
+        "a\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000B\u000C\u000E\u000F"
+        + "\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F\r\t\n\u007F\u0085z";
+
     static readonly LogSink Log = new();
     static readonly SortedDictionary<string, string> Lines = new(StringComparer.Ordinal);
     static readonly SortedDictionary<string, byte[]> Files = new(StringComparer.Ordinal);
@@ -312,6 +326,38 @@ static class Program
                 info.GetMessageID().ToString(), "a<b>&\"c'd", 7));
         Files["reply-escaped.xml"] = ran.Bytes;
         Line("reply-escaped", $"fault={FaultOf(ran)}");
+
+        // The reply serializer's rule for the characters XML 1.0 content cannot
+        // carry and for CR: `reply-escaped` measures the five entities only, and
+        // script text reaches `XmlRpcResponseSerializer` verbatim. A throw inside
+        // the serialization lands in `ran.Thrown`; the line names its type and
+        // never its message, which is runtime-specific. The bytes, when there are
+        // any, are the serializer's own output for the text.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        ran = Handler(module, Request(channel, "5", "ping"),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(),
+                info.GetMessageID().ToString(), ControlText, 7));
+        var replyThrown = ran.Thrown?.GetType().Name ?? "none";
+        Line("reply-control-text", $"thrown={replyThrown} fault={FaultOf(ran)}");
+        if (ran.Bytes.Length > 0)
+            Files["reply-control-text.xml"] = ran.Bytes;
+
+        // NUL beside it in the reply direction: the character no XML version can
+        // carry, and the first the self-review named. `ran.Bytes` is the
+        // serializer's own output with no round trip through the deserializer,
+        // so the recorded bytes answer what the writer does with it even if a
+        // reader would refuse them back; the line names the throw type should
+        // the serializer refuse the text outright.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        ran = Handler(module, Request(channel, "5", "ping"),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(),
+                info.GetMessageID().ToString(), "a" + (char)0 + "b", 7));
+        var nulThrown = ran.Thrown?.GetType().Name ?? "none";
+        Line("reply-nul-text", $"thrown={nulThrown} fault={FaultOf(ran)}");
+        if (ran.Bytes.Length > 0)
+            Files["reply-nul-text.xml"] = ran.Bytes;
 
         // An `IntValue` that arrives as text rather than an `<i4>`.
         module = Module("9100");
@@ -595,6 +641,57 @@ static class Program
             var captured = Only(listener);
             Line("send-escaped", $"xml-rpc={XmlRpcMethod(captured.Body)}");
             Files["sent-escaped.xml"] = CanonicalRequest(captured.Body);
+        }
+
+        // The request serializer's rule for the same characters on the way out:
+        // `llSendRemoteData`'s Sdata is stored at 713 and `XmlRpcRequestSerializer`
+        // writes it inside `req.Send`, and a throw there is caught at 783-788,
+        // which puts the message in `Sdata` and finishes the entry. The line
+        // records shapes only — whether the call itself threw, whether anything
+        // reached the listener, whether the pin's own deserializer can read the
+        // captured body back (a writer that emitted raw control characters
+        // produces bytes that deserializer refuses, and that fact is the
+        // measurement), whether the entry finished and whether `Sdata` carries
+        // text — never runtime-specific message text.
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Reply("pong", "7")));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            string callThrew = "none";
+            try
+            {
+                module.SendRemoteData(1, item, channel.ToString(),
+                    $"http://127.0.0.1:{listener.Port}/rpc", 3, ControlText);
+            }
+            catch (Exception ex)
+            {
+                callThrew = ex.GetType().Name;
+            }
+            var done = Drain(module);
+            var capturedCount = 0;
+            var canonical = "not-captured";
+            lock (listener.Requests)
+            {
+                capturedCount = listener.Requests.Count;
+            }
+            if (capturedCount == 1)
+            {
+                var captured = Only(listener);
+                try
+                {
+                    Files["sent-control-text.xml"] = CanonicalRequest(captured.Body);
+                    canonical = "ok";
+                }
+                catch (Exception ex)
+                {
+                    canonical = ex.GetType().Name;
+                }
+            }
+            var finished = done?.Finished ?? false;
+            var sdataNonempty = (done?.Sdata?.Length ?? 0) > 0;
+            Line("send-control-text",
+                $"call-threw={callThrew} captured={capturedCount} canonical={canonical} finished={finished} sdata-nonempty={sdataNonempty}");
         }
 
         // A fault reply answers Sdata and Idata (772-779).

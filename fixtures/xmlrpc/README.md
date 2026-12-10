@@ -13,7 +13,7 @@ oracle's test server answered with, kept because what the pin's
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 45 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 48 ids).
 
 ## The response bodies
 
@@ -28,6 +28,8 @@ is added to the oracle without an assertion here (`COVERED` lists the 45 ids).
 | `reply-by-message-id.xml` | 318 | a queued request the script answered by message id |
 | `reply-by-channel.xml` | 318 | the same request answered with a zero message id, so by channel |
 | `reply-escaped.xml` | 333 | an answer whose `Sdata` is `a<b>&"c'd` |
+| `reply-control-text.xml` | 478 | an answer whose `Sdata` carries every character XML 1.0 content cannot carry except NUL, beside CR, TAB, LF, DEL and NEL |
+| `reply-nul-text.xml` | 321 | the same exchange with a `Sdata` of `a`, NUL and `b` |
 | `reply-channel-garbage.xml` | 0 | a `Channel` that is not a UUID: the constructor threw, so no bytes |
 | `reply-malformed-int-value-not-a-number.xml` | 0 | an `IntValue` of `abc`: `Convert.ToInt32` threw |
 | `reply-no-param-struct.xml` | 0 | a parameter that is not a struct: the cast at 460 threw `InvalidCastException` |
@@ -50,6 +52,7 @@ is .NET's, so the module records that it threw rather than a body.
 | `sent-channel-method.xml` | 314 | a channel that is not a UUID, which becomes the method name |
 | `sent-empty-channel.xml` | 312 | an empty channel, which is neither a UUID nor a method name |
 | `sent-escaped.xml` | 432 | an `Sdata` of `a<b>&"c'd` |
+| `sent-control-text.xml` | 577 | the `reply-control-text.xml` text on the way out, canonicalized |
 
 `sent-allowed-raw.xml` and `sent-allowed.xml` are the same length and differ
 only in member order, which is the point: the order is not reproducible across
@@ -94,7 +97,7 @@ send with the handler's own recorded array-shape bytes
 
 ## The cases with no body
 
-Two of the forty-five record a line and no file, because what they measure is
+Two of the forty-eight record a line and no file, because what they measure is
 what the pin refused rather than what it wrote.
 
 | Line | What it records |
@@ -118,3 +121,14 @@ document instead of choosing an end.
 `a&lt;b&gt;&amp;"c'd`. `XmlTextWriter` escapes `&`, `<` and `>` in content and
 leaves both quote characters alone. `ferroan_llsd::xml::escape` writes all five
 predefined entities, so it is not the writer and the module has its own.
+
+The rule reaches past the five entities. `reply-control-text.xml`,
+`reply-nul-text.xml` and `sent-control-text.xml` record the writer's answer for
+every character XML 1.0 content cannot carry — NUL and U+0001 through U+0008,
+U+000B, U+000C and U+000E through U+001F, all twenty-seven — which is a numeric
+character reference in uppercase hex without padding: `&#x0;`, `&#xB;`,
+`&#x1F;`. CR, TAB and LF go out raw, and so do DEL (U+007F) and NEL (U+0085),
+because XML 1.0 allows them; the boundary is measured, not assumed, and the
+captured send body canonicalizes through the pin's own deserializer, so the
+references are readable back. A reader that decodes references gets the
+script's text back, which the round-trip test checks over the recorded bytes.

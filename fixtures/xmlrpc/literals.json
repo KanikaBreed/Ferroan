@@ -96,6 +96,10 @@
     "line": "reply-by-message-id | fault=none pending-after=False logs=0"
   },
   {
+    "id": "reply-control-text",
+    "line": "reply-control-text | thrown=none fault=none"
+  },
+  {
     "id": "reply-escaped",
     "line": "reply-escaped | fault=none"
   },
@@ -106,6 +110,10 @@
   {
     "id": "reply-not-found",
     "line": "reply-not-found | logs=Warning OpenSim.Region.CoreModules.Scripting.XMLRPC.XMLRPCModule [XML RPC MODULE]: Channel or message_id not found ; Warning OpenSim.Region.CoreModules.Scripting.XMLRPC.XMLRPCModule [XML RPC MODULE]: Channel or message_id not found"
+  },
+  {
+    "id": "reply-nul-text",
+    "line": "reply-nul-text | thrown=none fault=none"
   },
   {
     "id": "send-allowed",
@@ -122,6 +130,10 @@
   {
     "id": "send-connection-refused",
     "line": "send-connection-refused | finished=True sdata-nonempty=True idata=3"
+  },
+  {
+    "id": "send-control-text",
+    "line": "send-control-text | call-threw=none captured=1 canonical=ok finished=True sdata-nonempty=True"
   },
   {
     "id": "send-duplicate-fault-string",

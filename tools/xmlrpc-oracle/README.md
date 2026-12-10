@@ -23,7 +23,7 @@ Observations are committed in
 
 ## What the driver does that a transcription would not
 
-Five things are measured here rather than read off the C#, and each of them
+Six things are measured here rather than read off the C#, and each of them
 contradicted a first reading:
 
 - **The reply shapes.** An empty response is 112 bytes and carries a
@@ -67,6 +67,15 @@ contradicted a first reading:
   constructor throws `FormatException` rather than answering false, so a
   request whose `Channel` is not a UUID never reaches the `Invalid channel`
   fault.
+- **The writer references every character XML 1.0 content cannot carry.**
+  `reply-control-text`, `send-control-text` and `reply-nul-text` post script
+  text carrying NUL, the twenty-six other C0 characters XML 1.0 refuses, and
+  CR, TAB, LF, DEL and NEL through both serializers. The pin's writer answers
+  with `&#xN;` references — uppercase hex, no padding — for the twenty-seven,
+  and raw bytes for CR, TAB, LF, DEL and NEL, because XML 1.0 allows them, and
+  the captured send body canonicalizes through the pin's own deserializer. A
+  port that pushed control characters raw matched every fixture that existed
+  before these three; the measurement is what moved it.
 
 ## Member order
 

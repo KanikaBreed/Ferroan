@@ -310,6 +310,101 @@ fn the_writer_escapes_three_entities_and_not_quotes() {
     assert!(line_of("reply-escaped").contains("fault=none"));
 }
 
+/// The exact text the `reply-control-text` and `send-control-text` oracle
+/// cases post: `a`, the twenty-six characters XML 1.0 content cannot carry
+/// except NUL, then CR, TAB, LF, DEL, NEL and `z`. NUL is posted separately,
+/// in `reply-nul-text`, because the send-direction canonicalization reads the
+/// capture back through the pin's own deserializer and this keeps the
+/// reference to a character no XML 1.0 reader accepts out of that round trip.
+fn control_text() -> String {
+    let mut text = String::from("a");
+    for code in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0B, 0x0C] {
+        text.push(char::from(code));
+    }
+    for code in 0x0E..=0x1F {
+        text.push(char::from(code));
+    }
+    text.push(char::from(0x0D)); // CR
+    text.push(char::from(0x09)); // TAB
+    text.push(char::from(0x0A)); // LF
+    text.push(char::from(0x7F)); // DEL
+    text.push(char::from(0x85)); // NEL
+    text.push('z');
+    text
+}
+
+#[test]
+fn the_writer_references_every_character_xml_cannot_carry() {
+    // The measured writer rule: the twenty-seven characters XML 1.0 content
+    // cannot carry go out as `&#xN;` references — uppercase hex, no padding —
+    // and CR, TAB, LF and the legal DEL and NEL go out raw, because XML 1.0
+    // allows them. The three fixtures are the pin's own serializer output in
+    // both directions, so a `push_text` that pushes control characters raw —
+    // what it did before the measurement — answers different bytes here.
+    let recorded = file("reply-control-text.xml");
+    assert_eq!(
+        XmlRpcReply::Answered {
+            string_value: control_text(),
+            int_value: 7,
+        }
+        .body(),
+        String::from_utf8_lossy(&recorded)
+    );
+    assert!(line_of("reply-control-text").contains("thrown=none fault=none"));
+
+    let recorded = file("sent-control-text.xml");
+    let call = outbound_call(CHANNEL, "http://127.0.0.1:9/rpc", 3, &control_text());
+    assert_eq!(call.body, String::from_utf8_lossy(&recorded));
+    let line = line_of("send-control-text");
+    assert!(line.contains("captured=1 canonical=ok"), "{line}");
+
+    let recorded = file("reply-nul-text.xml");
+    let mut nul = String::from("a");
+    nul.push(char::from(0));
+    nul.push('b');
+    assert_eq!(
+        XmlRpcReply::Answered {
+            string_value: nul,
+            int_value: 7,
+        }
+        .body(),
+        String::from_utf8_lossy(&recorded)
+    );
+    assert!(String::from_utf8_lossy(&recorded).contains("a&#x0;b"));
+    assert!(line_of("reply-nul-text").contains("thrown=none fault=none"));
+}
+
+#[test]
+fn a_reply_carrying_the_references_decodes_back_to_the_text() {
+    // The round trip: a C# peer answers control text with references, and
+    // Ferroan's reply reader must decode them back to the characters the
+    // sending script supplied — `reply-control-text.xml` and
+    // `reply-nul-text.xml` are the pin's bytes for exactly that exchange.
+    let recorded = file("reply-control-text.xml");
+    let members = parse_reply_members(&recorded).expect("the recorded reply parses");
+    assert_eq!(
+        members,
+        vec![
+            ("IntValue".to_owned(), XmlValue::Number(7)),
+            ("StringValue".to_owned(), XmlValue::Text(control_text())),
+        ],
+        "the references decode to the characters the text carried"
+    );
+
+    let mut nul = String::from("a");
+    nul.push(char::from(0));
+    nul.push('b');
+    let members = parse_reply_members(&file("reply-nul-text.xml")).expect("the NUL reply parses");
+    assert_eq!(
+        members,
+        vec![
+            ("IntValue".to_owned(), XmlValue::Number(7)),
+            ("StringValue".to_owned(), XmlValue::Text(nul)),
+        ],
+        "the NUL reference decodes back to NUL"
+    );
+}
+
 #[test]
 fn a_thrown_case_records_no_bytes() {
     // `new UUID((string) requestData["Channel"])` (466) and
@@ -2515,13 +2610,16 @@ const COVERED: &[&str] = &[
     "queue-remove-completed-unknown",
     "reply-by-channel",
     "reply-by-message-id",
+    "reply-control-text",
     "reply-escaped",
     "reply-garbage-keys",
     "reply-not-found",
+    "reply-nul-text",
     "send-allowed",
     "send-array-reply",
     "send-channel-as-method",
     "send-connection-refused",
+    "send-control-text",
     "send-duplicate-fault-string",
     "send-empty-channel",
     "send-escaped",
