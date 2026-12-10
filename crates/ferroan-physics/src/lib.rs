@@ -123,6 +123,7 @@ mod physics_enabled;
 #[cfg(test)]
 mod pose;
 mod prim_rings;
+mod rez_ray;
 mod sculpt;
 mod sensor_query;
 mod substep;
@@ -218,6 +219,7 @@ pub use physics_enabled::{
 pub use prim_rings::{
     CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
 };
+pub use rez_ray::{REZ_FILTER_BITS, REZ_HIT_COUNT, RezHit, rez_block, rez_placement};
 pub use sculpt::{
     SCULPT_LOD, SculptImage, SculptKind, SculptMesh, missing_sculpt_box, sculpt_from_type_byte,
     sculpt_mesh,
