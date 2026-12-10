@@ -58,7 +58,7 @@ internal static partial class Program
     // and the namespace-less 'LSL_Types+LSLInteger' resolve to nothing under either lookup,
     // so the entry is dropped without a word - and a dropped list *item* leaves a null the
     // pin's List.Size then throws on (LSL_Types.cs 830-831), which fails the whole document
-    // rather than one variable (TB279). Nothing at the pin writes this form; GetExecutionState
+    // rather than one variable (TB295). Nothing at the pin writes this form; GetExecutionState
     // carries a base64 <Snapshot> instead (XMRInstCapture.cs 92-95) - so these are the
     // spellings the reader accepts, and the recording says so.
     //
