@@ -326,6 +326,14 @@ static class Program
         outputs["request-integers.json"] =
             Encoding.UTF8.GetBytes(IntegerGrammar(revision) + "\n");
 
+        // The first param's shape against both registered methods: the nil
+        // the pin's cast accepts and then null-checks, the scalars, the date
+        // and the array the cast refuses, and a struct as the control. The
+        // reply is the serialized bytes the wire carries, so the fault text
+        // the cast throws is recorded beside the shape that threw it.
+        outputs["request-first-params.json"] =
+            Encoding.UTF8.GetBytes(FirstParamGrammar(revision) + "\n");
+
         // The forwarded-for and classification rules (59-71).
         outputs["request-addresses.json"] =
             Encoding.UTF8.GetBytes(AddressCases(revision) + "\n");
@@ -725,6 +733,67 @@ static class Program
                     catch (Exception e)
                     {
                         json.WriteString("exception", e.GetType().Name + ": " + e.Message);
+                    }
+                    json.WriteEndObject();
+                }
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// What each registered handler answers when the call's first param is
+    /// not the Hashtable it casts to: the nil the cast accepts, the five
+    /// scalar shapes and the array the cast refuses, and a struct that
+    /// satisfies both credential rules as the control. BaseHttpServer
+    /// appends the caller endpoint, the URI and the forwarded-for header, so
+    /// Params[3] never runs off the end and every row below is the handler's
+    /// own answer, not the dispatch's.
+    /// </summary>
+    static string FirstParamGrammar(string revision)
+    {
+        var shapes = new (string Label, string Xml)[]
+        {
+            ("nil", "<nil/>"),
+            ("string", "<string>Fixture</string>"),
+            ("i4", "<i4>7</i4>"),
+            ("int", "<int>7</int>"),
+            ("boolean", "<boolean>1</boolean>"),
+            ("double", "<double>1.5</double>"),
+            ("dateTime", "<dateTime.iso8601>20261210T09:05:07</dateTime.iso8601>"),
+            ("array", "<array><data><value><string>a</string></value></data></array>"),
+            ("struct", "<struct>" + Str("first", "Fixture") + Str("last", "Resident")
+                + Str("passwd", "pw") + Str("level", "3") + "</struct>"),
+        };
+        string[] methods = { "login_to_simulator", "set_login_level" };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The reply the real handler gives for each first-param shape, under both registered methods: the serialized methodResponse the wire carries, or the exception the recorder itself threw. A nil param is the one shape the pin's cast accepts and then null-checks, so it answers the failed reply; every other non-struct shape throws the cast, and the fault text names the runtime type the deserializer produced. The struct row satisfies both credential rules and drives the login service.");
+            json.WriteStartArray("cases");
+            foreach (var (label, shape) in shapes)
+            {
+                foreach (var method in methods)
+                {
+                    var body = Call(method, "<param><value>" + shape + "</value></param>");
+                    json.WriteStartObject();
+                    json.WriteString("shape", label);
+                    json.WriteString("method", method);
+                    json.WriteString("xml", body);
+                    try
+                    {
+                        var reply = Drive(body, new RecordingLoginService(), false, null, method);
+                        json.WriteString("reply", Encoding.UTF8.GetString(reply));
+                        json.WriteNumber("reply_bytes", reply.Length);
+                    }
+                    catch (Exception e)
+                    {
+                        json.WriteString("exception", e.GetType().FullName + ": " + e.Message);
                     }
                     json.WriteEndObject();
                 }

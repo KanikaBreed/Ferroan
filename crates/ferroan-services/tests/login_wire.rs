@@ -336,6 +336,77 @@ fn the_faults_are_the_recorded_bytes() {
     );
 }
 
+/// The first param's shape against both registered methods, replayed from
+/// `fixtures/login/request-first-params.json`: the nil the pin's cast accepts
+/// and then null-checks, the two integer spellings, the boolean, the double,
+/// the date and the array the cast refuses - each fault naming the runtime type
+/// the pinned deserializer produced - and a struct that satisfies both
+/// credential rules as the control. Every row is the serialized reply the real
+/// handler gave, so the cast's own message text and the `-32603` envelope
+/// beside it are pinned rather than paraphrased.
+#[test]
+fn the_first_param_shapes_match_the_recording() {
+    let recorded = recording("request-first-params.json");
+    let cases = recorded["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 18, "the recording's own case count");
+    let mut shapes: Vec<&str> = cases
+        .iter()
+        .map(|case| case["shape"].as_str().expect("shape"))
+        .collect();
+    let shapes_covered = shapes.len();
+    shapes.sort_unstable();
+    shapes.dedup();
+    assert_eq!(shapes.len(), 9, "the shapes the recording covers");
+    assert_eq!(shapes_covered, cases.len(), "every case names a shape");
+    for shape in &shapes {
+        let under = cases
+            .iter()
+            .filter(|case| case["shape"].as_str() == Some(*shape))
+            .count();
+        assert_eq!(under, 2, "{shape} under both registered methods");
+    }
+
+    let recorder = Recorder::default();
+    let handlers = LLLoginHandlers::new(&recorder, false);
+    let mut refusals = 0;
+    for case in cases {
+        let shape = case["shape"].as_str().expect("shape");
+        let method = case["method"].as_str().expect("method");
+        let want = case["reply"].as_str().unwrap_or_else(|| {
+            panic!("{shape} under {method} carries neither a reply nor an exception")
+        });
+        let parsed = decoded(case["xml"].as_str().expect("xml").as_bytes());
+        let answer = if method == "set_login_level" {
+            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer())
+        } else {
+            handlers.handle_xmlrpc_login(&parsed.params, peer(), None)
+        };
+        let built = match answer {
+            Ok(value) => serialize_reply(&ReplyBody::Param(value)),
+            Err(text) => {
+                refusals += 1;
+                serialize_reply(&ReplyBody::handler_fault(method, "192.0.2.10", &text))
+            }
+        };
+        assert_eq!(built, want.as_bytes(), "{shape} under {method}");
+    }
+    // Seven of the nine shapes are not a Hashtable: the nil is the one the
+    // cast accepts and the struct the one it wants, so fourteen of the
+    // eighteen rows are the cast's refusal and the recorder never sees a
+    // login from them but the control's two.
+    assert_eq!(refusals, 14, "the rows the (Hashtable) cast threw on");
+    assert_eq!(
+        recorder.logins().len(),
+        1,
+        "only the struct control logs in"
+    );
+    assert_eq!(
+        recorder.levels().len(),
+        1,
+        "only the struct control sets a level"
+    );
+}
+
 /// `set_login_level`'s `Int32.Parse` (171) on every recorded input: junk,
 /// overflow, the group separator, the padded text whose quote settles, the
 /// NBSP level the parser's own white set refuses, the escapes level whose
