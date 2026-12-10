@@ -1,0 +1,44 @@
+# vector-render-oracle
+
+Records what the pinned `VectorRenderModule` does with a draw list and its extra parameters, for `crates/ferroan-modules` (Q602, P5.61). It does not start a region, an HTTP server or the live harness. **It is not part of `cargo xtask check`.**
+
+## What it runs
+
+`Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs` at the pin `docs/REFERENCES.md` names for `OpenSim-Tranquillity` (Pin10, `7dbaf74dd6`), compiled against `OpenSim.Region.CoreModules.csproj`, which brings SkiaSharp and CoreJ2K with it.
+
+Four things come from the pin's own code and nothing is reproduced for them:
+
+- the clamped size and `IsReuseable`, through the public `ConvertData` (135–138), which is `Draw` (290–489);
+- the background colour, through the private static `ParseColor` (190–203) by reflection, which is what `Draw`'s `bgcolor` branch (388–395) resolves to as well;
+- the raw integer read, through the private `parseIntParam` (491–506) by reflection, over the spellings the parameter strings reach;
+- the colour-name table, by reading the private static `s_namedColors` (213–216) the module builds at run time from `SKColors`.
+
+## What is reproduced, and why
+
+`Draw` builds its `SKBitmap` and `SKCanvas` at 442–453 and disposes them at 485–487, and the only bytes that leave the method are the J2K codestream (469), so **the pre-encode bitmap is not observable from a return value**. The oracle therefore rebuilds 442–454 itself: the bitmap at the size the parse reports, the clear of 439–453 in `SKCanvas`, and the private `GDIDraw` (558–933) by reflection. The pixels are read back as the bitmap's raw rows and hashed; a bitmap up to 4096 pixels is also recorded in full as base64.
+
+The parameter walk (294–429) is transcribed into the oracle as `Harness::Parse`, because `Draw`'s locals are not reachable. Two things keep that from being a round trip:
+
+- the transcribed width and height are compared with the size the pin's own `ConvertData` returned, and the recording carries `parse_crosscheck` for each case. It is a defect in the recording, not in the port, when that is false;
+- the alpha that survives the transcription is then read back out of the bitmap the pin's `SKCanvas.Clear` wrote.
+
+The **alpha clamp** (363–384) is the one piece with no pin code to call: it has no accessor, no static and no method, and `parseIntParam` returns the raw parse rather than the clamp. It is transcribed line for line and recorded with every case. `docs/found/Q602.md` carries the same note.
+
+## The font
+
+The pin resolves a font by *family name* — `m_fontName` at 99, read from `[VectorRender] font_name` at 227, then `SKTypeface.FromFamilyName` at 583 — and its default is `Arial`, which is not installed on the build host. The manager's answer of 10 December 2026 is that both sides use **DejaVu Sans**, so every module the oracle builds has `m_fontName` set to that family before `GDIDraw` runs, and the file fontconfig resolves for the family is recorded with its SHA-256 and size under `font`. The Rust side names the same file. This applies the maintainer's decision of 27 November 2026, which requires that both sides name one font file.
+
+`Initialise` (222–244) is not called: it would also build the outbound URL filter (233), which no case in this recording reaches, and `GDIDraw` reads `m_fontName` itself at 581.
+
+## Regenerate
+
+```sh
+cargo xtask vector-render generate
+cargo xtask vector-render verify
+```
+
+`cargo xtask vector-render verify` rebuilds the oracle and requires the same bytes in `fixtures/vector-render/draw.json`.
+
+The build uses `.scratch/oracle-sources` and `.scratch/vector-render-oracle/artifacts`; the reference checkout is not modified. `FerroanRef` has to name a checkout whose history Nerdbank.GitVersioning can walk for the version height: the shared `~/Git/reference` is depth-1, so a task clone made from it fails the `OpenSim.Framework` build with "Shallow clone lacks the objects required to calculate version height". [The inventory oracle's README](../inventory-oracle/README.md) names the two steps that fix it, and this tool needs the same two.
+
+The revision is bound to the sources rather than passed through: `Program.cs`'s `ReferenceMismatch` requires the `--revision` argument, the pin `docs/REFERENCES.md` records and the `HEAD` of the checkout the assembly was compiled against to be one and the same revision, and the root to be absolute.

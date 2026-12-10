@@ -1,0 +1,34 @@
+# vector-render
+
+`draw.json` is the output of [the vector-render oracle](../../tools/vector-render-oracle/README.md) at pin `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Pin10). It is what the pinned `VectorRenderModule` does with a draw list and its extra parameters, recorded so that `crates/ferroan-modules` can be compared with the C# rather than with itself.
+
+The file has a header and five sections.
+
+The header names the pin, the two `Source/OpenSim.Region.CoreModules/Scripting` files the recording came from, and the culture `Draw`'s lowercase (304) ran under. **The test checks `pin` against the revision `docs/REFERENCES.md` records, and `sources` against the two files, before it reads any of the rest, because the oracle task is not part of `cargo xtask check`.**
+
+- `font` — the family both sides name, the family the pin's typeface resolved to, and the file fontconfig resolved for that family with its SHA-256 and size. The pin's default is `Arial`, which is not installed on the build host; the manager's answer of 10 December 2026 is that both sides use DejaVu Sans, which is the maintainer's decision of 27 November 2026 applied: both sides name one font file.
+- `int_params` — `parseIntParam` (491–506), reached by reflection, over the spellings the parameter strings reach: the decimal forms, the signs, the whitespace and NUL edges .NET 10 allows, the separators and the `0x` prefix it refuses, the empty string, and the two overflows. The pin answers `-1` for every read it refuses, and `-1` is also what `"-1"` parses to, so the sentinel and the refusal are one value.
+- `named_colors` — the `s_namedColors` dictionary (213–216) read out of the compiled assembly: every public static `SKColor` field of `SKColors`, keyed by name. `crates/ferroan-modules/src/draw/named_colours.rs` holds the same table and `recordings::named_colours_are_the_pins_dictionary` compares the two.
+- `colour_cases` — `ParseColor` (190–203), reached by reflection, over hex in both widths, the high-bit forms that wrap, a ninth digit, a sign, named colours, an unknown name, the empty string, the whitespace around one and a trailing NUL, each against both defaults the module passes: `SKColors.White` at 394 and `SKColors.Black` at 914.
+- `cases` — one draw case each: the draw list, the extra parameters, the size and `IsReuseable` the pin's public `ConvertData` returned, the oracle's own transcription of the parameter walk with `parse_crosscheck` against that size, and the pre-encode bitmap.
+
+## The pre-encode bitmap, and what is reproduced
+
+`Draw` builds its `SKBitmap` and `SKCanvas` at 442–453 and disposes them at 485–487, and the only bytes that leave the method are the J2K codestream (469), so the pre-encode bitmap is not observable from a return value. The oracle rebuilds 442–454 itself and calls the private `GDIDraw` (558–933) by reflection. Each case's `bitmap` holds the width, the height, the row length, `SKBitmap.RowBytes` checked against the width times four, the SHA-256 of the raw rows, and — up to 4096 pixels — the rows themselves as base64.
+
+The parameter walk (294–429) is transcribed in the oracle as `Harness::Parse`, because `Draw`'s locals are not reachable. Two things keep that from being a round trip: the transcribed width and height are compared with the size the pin's own `ConvertData` returned, and the alpha is read back out of the bitmap the pin's `SKCanvas.Clear` wrote. **The alpha clamp (363–384) is the one piece with no pin code to call** — no accessor, no static, no method, and `parseIntParam` returns the raw parse rather than the clamp — so it is transcribed line for line and recorded with every case. `docs/found/Q602.md` carries the same note.
+
+`parse_crosscheck` is `false` for a case whose `ConvertData` threw, and for no other reason: a `false` there means the recording is wrong and must be regenerated, not that the port is.
+
+## Regenerate from a clean pin checkout
+
+```sh
+cargo xtask vector-render generate
+cargo xtask vector-render verify
+```
+
+`cargo xtask vector-render verify` rebuilds the oracle and requires the same bytes. Neither command starts a region.
+
+`crates/ferroan-modules/src/draw/recordings.rs` replays the file: `every_recorded_parameter_string_walks_what_the_pin_walked`, `every_recorded_bitmap_is_the_one_the_pin_drew`, `the_integer_reads_match_the_pins_parse_int_param`, `the_colour_reads_match_the_pins_parse_color` and `named_colours_are_the_pins_dictionary`.
+
+The colour-name table in `named_colours.rs` is written from this file's `named_colors` section and checked against it by the test, so a stale table fails `cargo test` rather than passing quietly.

@@ -1,0 +1,798 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using SkiaSharp;
+using OpenSim.Region.CoreModules.Scripting.VectorRender;
+
+namespace Ferroan.VectorRenderOracle;
+
+/// <summary>
+/// What the pinned <c>VectorRenderModule</c> does with a draw list and its extra
+/// parameters, recorded for <c>crates/ferroan-modules</c> (Q602, P5.61).
+///
+/// <para>
+/// The recording is the pin's own code at the revision in
+/// <c>docs/REFERENCES.md</c>: <c>Draw</c> (290-489) through its public entry
+/// point <c>ConvertData</c> (135-138), which is what gives the clamped
+/// <c>Size</c> and <c>IsReuseable</c> without reproducing anything; the private
+/// static <c>ParseColor</c> (190-203) and the private static field
+/// <c>s_namedColors</c> (213-216), reached by reflection; the private
+/// <c>parseIntParam</c> (491-506), reached by reflection; and the private
+/// <c>GDIDraw</c> (558-933), reached by reflection over a canvas this program
+/// builds.
+/// </para>
+///
+/// <para>
+/// <strong>What is reproduced, and why.</strong> <c>Draw</c> builds its
+/// <c>SKBitmap</c> and <c>SKCanvas</c> at 442-453 and disposes them at 485-487,
+/// and the only bytes that leave the method are the J2K codestream (469), so
+/// the pre-encode bitmap is not observable from a return value. This program
+/// therefore rebuilds 442-454 itself: the bitmap at the size the pin reports,
+/// the clear of 439-453, and the private <c>GDIDraw</c>. The clear colour is
+/// the pin's, because <c>bgColor</c> comes from the reflected <c>ParseColor</c>
+/// and the clear runs in <c>SKCanvas</c>. The <em>alpha</em> clamp (363-384) has
+/// no accessor, no static and no method to invoke — <c>parseIntParam</c> is the
+/// only reachable piece of it and returns the raw parse, not the clamp — so the
+/// clamp arithmetic is transcribed here, line for line from 363-384, and the
+/// transcription is recorded with every case as <c>harness</c>. Two things keep
+/// that from being a round trip: the transcribed width and height are checked
+/// against the size the pin's own <c>ConvertData</c> returned
+/// (<c>parse_crosscheck</c>, and the recording fails when they disagree), and
+/// the alpha that survives the transcription is then read back out of the
+/// bitmap the pin's <c>SKCanvas.Clear</c> wrote.
+/// </para>
+///
+/// <para>
+/// The revision is bound to the sources instead of passed through:
+/// <see cref="ReferenceMismatch"/> requires the <c>--revision</c> argument, the
+/// pin <c>docs/REFERENCES.md</c> records and the <c>HEAD</c> of the checkout
+/// <c>FerroanRef</c> names — the root baked into this assembly at build time —
+/// to be one and the same revision, and the root to be absolute.
+/// </para>
+///
+/// <para>
+/// The font is the one both sides name. The pin resolves a font by family name
+/// (<c>m_fontName</c> at 99, read from <c>[VectorRender] font_name</c> at 227,
+/// then <c>SKTypeface.FromFamilyName</c> at 583), and its default is
+/// <c>Arial</c>, which this host does not have. The manager's instruction of
+/// 10 December 2026 is that both sides use DejaVu Sans, so every module here
+/// has <c>m_fontName</c> set to that family before <c>GDIDraw</c> runs, and the
+/// file fontconfig resolves for that family is recorded with its SHA-256 so the
+/// Rust side can name the same file.
+/// </para>
+/// </summary>
+static class Program
+{
+    const string Fixture = "draw.json";
+
+    /// <summary>The font family both sides name (the manager's answer of 10 December 2026).</summary>
+    const string FontFamily = "DejaVu Sans";
+
+    /// <summary>
+    /// The largest bitmap whose pixels are recorded in full. Above it only the
+    /// SHA-256 of the raw rows is recorded, because a 2048-edge case is a clamp
+    /// test and its bitmap is the clear colour.
+    /// </summary>
+    const int FullPixelLimit = 4096;
+
+    static int Main(string[] args)
+    {
+        if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
+            || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
+        {
+            Console.Error.WriteLine("usage: VectorRenderOracle generate|verify <directory> --revision <40 hex>");
+            return 2;
+        }
+
+        string mismatch = ReferenceMismatch(args[3]);
+        if (mismatch != null)
+        {
+            Console.Error.WriteLine("vector-render: " + mismatch);
+            return 2;
+        }
+
+        string path = Path.GetFullPath(Path.Combine(args[1], Fixture));
+        Dictionary<string, object> fixture;
+        try
+        {
+            fixture = Build(args[3]);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("vector-render: " + error);
+            return 1;
+        }
+        string json = JsonSerializer.Serialize(fixture, new JsonSerializerOptions { WriteIndented = true })
+            .ReplaceLineEndings("\n") + "\n";
+
+        if (args[0] == "generate")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, json);
+        }
+        else
+        {
+            if (!File.Exists(path))
+            {
+                Console.Error.WriteLine($"vector-render: missing fixture {path}");
+                return 1;
+            }
+            if (File.ReadAllText(path).ReplaceLineEndings("\n") != json)
+            {
+                Console.Error.WriteLine("vector-render: fixture differs from the pinned observation");
+                return 1;
+            }
+        }
+
+        Console.WriteLine(
+            $"vector-render: {((List<object>)fixture["cases"]).Count} draw cases, "
+            + $"{((List<object>)fixture["int_params"]).Count} integer reads and "
+            + $"{((List<object>)fixture["colour_cases"]).Count} colour reads {args[0]} passed");
+        return 0;
+    }
+
+    // ------------------------------------------------------- revision binding
+
+    /// <summary>
+    /// Why the revision the caller named is not the one this observation was
+    /// built from, or <see langword="null"/> when it is.
+    /// </summary>
+    static string ReferenceMismatch(string revision)
+    {
+        string root = typeof(Program).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+        if (string.IsNullOrEmpty(root))
+        {
+            return "the assembly carries no FerroanRef metadata; build it from the project, not a copied output";
+        }
+        if (!Path.IsPathFullyQualified(root))
+        {
+            return $"the reference root {root} is not an absolute path";
+        }
+        string pin;
+        try
+        {
+            pin = ReferencePins.Revision("OpenSim-Tranquillity");
+        }
+        catch (Exception error)
+        {
+            return error.Message;
+        }
+        if (revision != pin)
+        {
+            return $"--revision {revision} is not the pin docs/REFERENCES.md records for OpenSim-Tranquillity, {pin}";
+        }
+        string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+        if (!Directory.Exists(checkout))
+        {
+            return $"the reference root names no OpenSim-Tranquillity checkout at {checkout}";
+        }
+        string head = Git(checkout, "rev-parse", "HEAD");
+        if (head == null)
+        {
+            return $"could not read the revision of {checkout}";
+        }
+        return head == pin
+            ? null
+            : $"{checkout} is at {head}, so the sources compiled are not the pin {pin} this fixture would be labelled with";
+    }
+
+    static string Git(string directory, params string[] arguments)
+    {
+        try
+        {
+            var start = new ProcessStartInfo("git", arguments)
+            {
+                WorkingDirectory = directory,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var process = Process.Start(start);
+            if (process == null)
+            {
+                return null;
+            }
+            string output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            return process.ExitCode == 0 ? output.Trim() : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------- the fixture
+
+    /// <summary>One draw case: the draw list and the extra parameters a script would pass.</summary>
+    sealed record Case(string Name, string Data, string Extra);
+
+    static Dictionary<string, object> Build(string revision)
+    {
+        var module = NewModule();
+        var parseIntParam = PrivateMethod(typeof(VectorRenderModule), "parseIntParam", typeof(string));
+        var parseColor = PrivateMethod(typeof(VectorRenderModule), "ParseColor", typeof(string), typeof(SKColor));
+        var gdiDraw = PrivateMethod(typeof(VectorRenderModule), "GDIDraw",
+            typeof(string), typeof(SKCanvas), typeof(char), typeof(bool).MakeByRefType());
+        if (!gdiDraw.IsPrivate)
+        {
+            throw new InvalidOperationException("GDIDraw is no longer private; the recording path changed");
+        }
+
+        var fixture = new Dictionary<string, object>
+        {
+            ["pin"] = revision,
+            ["sources"] = new List<string>
+            {
+                "Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs",
+                "Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTexture.cs",
+            },
+            ["culture"] = CultureInfo.CurrentCulture.Name,
+            ["font"] = FontRecord(),
+            ["int_params"] = IntParams(parseIntParam),
+            ["named_colors"] = NamedColors(),
+            ["colour_cases"] = ColourCases(parseColor),
+            ["cases"] = Cases(module, parseIntParam, parseColor, gdiDraw),
+        };
+        return fixture;
+    }
+
+    /// <summary>
+    /// A module with the font both sides name. <c>GDIDraw</c> reads
+    /// <c>m_fontName</c> at 581 and builds its own typeface from it at 583, so
+    /// setting the field is enough; <c>Initialise</c> is not called, because it
+    /// would also build the outbound URL filter this recording never reaches.
+    /// </summary>
+    static VectorRenderModule NewModule()
+    {
+        var module = new VectorRenderModule();
+        var field = typeof(VectorRenderModule).GetField("m_fontName", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("VectorRenderModule has no m_fontName");
+        field.SetValue(module, FontFamily);
+        return module;
+    }
+
+    static MethodInfo PrivateMethod(Type type, string name, params Type[] parameters)
+    {
+        return type.GetMethod(name, BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic,
+                binder: null, types: parameters, modifiers: null)
+            ?? throw new InvalidOperationException($"{type.Name}.{name}({string.Join(", ", parameters.Select(p => p.Name))}) was not found");
+    }
+
+    /// <summary>
+    /// The font file fontconfig resolves for the family, with its SHA-256, and
+    /// the family the typeface the pin would build actually reports.
+    /// </summary>
+    static Dictionary<string, object> FontRecord()
+    {
+        var record = new Dictionary<string, object> { ["family"] = FontFamily };
+        string typefaceFamily;
+        using (var typeface = SKTypeface.FromFamilyName(FontFamily, SKFontStyle.Normal))
+        {
+            typefaceFamily = typeface?.FamilyName;
+        }
+        record["typeface_family"] = typefaceFamily;
+        string path = FontConfigMatch(FontFamily);
+        record["path"] = path;
+        if (path != null && File.Exists(path))
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            record["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            record["size_bytes"] = bytes.Length;
+        }
+        else
+        {
+            record["sha256"] = null;
+            record["size_bytes"] = 0;
+        }
+        return record;
+    }
+
+    /// <summary>
+    /// <c>fc-match</c>'s file for a family, which is the resolution SkiaSharp's
+    /// fontconfig backend makes. <see langword="null"/> when fontconfig is not
+    /// on this host.
+    /// </summary>
+    static string FontConfigMatch(string family)
+    {
+        try
+        {
+            var start = new ProcessStartInfo("fc-match", $"-f %{{file}} \"{family}\"")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var process = Process.Start(start);
+            if (process == null)
+            {
+                return null;
+            }
+            string output = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit();
+            return process.ExitCode == 0 && output.Length > 0 ? output : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <c>parseIntParam</c> (491-506) over the spellings the parameter strings
+    /// reach: the decimal forms, the signs, the separators and whitespace .NET
+    /// refuses, the empty string, and the overflow that throws rather than
+    /// formatting. The pin answers <c>-1</c> for every one of those it refuses.
+    /// </summary>
+    static List<object> IntParams(MethodInfo parseIntParam)
+    {
+        string[] texts =
+        [
+            "256", "0", "1", "-1", "-0", "+7", "0007", " 7 ", "\t7", "7 ", " 7",
+            "7\n", "7\0", "7 \0", "\07", "", " ", "abc", "1.5", "1e3", "0x10", "1,024",
+            "1_000", "+", "-", "--1", "2147483647", "2147483648", "-2147483648", "-2147483649",
+            "99999999999999999999", "５", "１２", "7.0",
+        ];
+        var module = NewModule();
+        var list = new List<object>();
+        foreach (string text in texts)
+        {
+            object result;
+            try
+            {
+                result = parseIntParam.Invoke(module, [text]);
+            }
+            catch (TargetInvocationException error)
+            {
+                result = "threw: " + error.InnerException?.GetType().Name;
+            }
+            list.Add(new Dictionary<string, object> { ["text"] = text, ["result"] = result });
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// The dictionary <c>s_namedColors</c> (213-216) builds: every public static
+    /// <c>SKColor</c> field of <c>SKColors</c>, keyed by name and compared
+    /// ignoring case. The module reflects over it at run time, so this reads the
+    /// same dictionary rather than rebuilding the list.
+    /// </summary>
+    static Dictionary<string, object> NamedColors()
+    {
+        var field = typeof(VectorRenderModule)
+            .GetField("s_namedColors", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("VectorRenderModule has no s_namedColors");
+        var table = field.GetValue(null)
+            as System.Collections.IDictionary
+            ?? throw new InvalidOperationException("s_namedColors is not a dictionary");
+        var record = new Dictionary<string, object>();
+        foreach (System.Collections.DictionaryEntry entry in table)
+        {
+            var color = (SKColor)entry.Value;
+            record[(string)entry.Key] = Hex(color);
+        }
+        return record;
+    }
+
+    /// <summary>
+    /// <c>ParseColor</c> (190-203) over the values a <c>bgcolor</c> or a
+    /// <c>PenColour</c> can carry: hex in both widths, the high-bit forms that
+    /// wrap, a named colour, an unknown name, the empty string and the
+    /// whitespace around one. Both defaults are recorded, because the
+    /// <c>bgcolor</c> branch passes <c>SKColors.White</c> (394) and
+    /// <c>PenColour</c> passes <c>SKColors.Black</c> (914).
+    /// </summary>
+    static List<object> ColourCases(MethodInfo parseColor)
+    {
+        string[] values =
+        [
+            "FF0000", "ff0000", "FFFF0000", "80FF0000", "FFFFFFFF", "00000000", "80000000",
+            "FFFFFFFFF", "100000000", "-FF", "+FF", "0x10", "", " ", "  red  ", "red", "RED",
+            "RebeccaPurple", "Transparent", "NotAColour", "White", "white", "0",
+            "ff\0", "00000000ff", "7fffffff", "0000000",
+        ];
+        SKColor[] defaults = [SKColors.White, SKColors.Black];
+        var list = new List<object>();
+        foreach (string value in values)
+        {
+            foreach (SKColor defaultColor in defaults)
+            {
+                object result;
+                try
+                {
+                    result = Hex((SKColor)parseColor.Invoke(null, [value, defaultColor]));
+                }
+                catch (TargetInvocationException error)
+                {
+                    result = "threw: " + error.InnerException?.GetType().Name;
+                }
+                list.Add(new Dictionary<string, object>
+                {
+                    ["value"] = value,
+                    ["default"] = Hex(defaultColor),
+                    ["color"] = result,
+                });
+            }
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// A colour as <c>new SKColor((uint)hex)</c> (390) spells it: 0xAARRGGBB
+    /// with straight, not premultiplied, components.
+    /// </summary>
+    static string Hex(SKColor color) => "0x"
+        + (((uint)color.Alpha << 24) | ((uint)color.Red << 16) | ((uint)color.Green << 8) | color.Blue)
+            .ToString("X8");
+
+    /// <summary>
+    /// The draw cases. Every one runs the pin's public <c>ConvertData</c>, which
+    /// is <c>Draw</c> (135-138), and then the rebuilt 442-454 over the same
+    /// module, so the size in <c>pin</c> and the size in <c>harness</c> come
+    /// from two different routes and have to agree.
+    /// </summary>
+    static List<object> Cases(VectorRenderModule module, MethodInfo parseIntParam,
+        MethodInfo parseColor, MethodInfo gdiDraw)
+    {
+        Case[] cases =
+        [
+            // The defaults, and the whitespace and case forms of them.
+            new("default", "", ""),
+            new("default_whitespace", "", "   "),
+            new("uppercase", "", "WIDTH:16"),
+            new("spaces_around", "", "  width:16 , height:12  "),
+            new("empty_pairs", "", ",,"),
+            new("unknown_key", "", "foo:bar"),
+            new("colon_only", "", ":16"),
+            // The width and height clamps, at and past both edges.
+            new("width_only", "", "width:64"),
+            new("height_only", "", "height:32"),
+            new("both", "", "width:16,height:12"),
+            new("width_min", "", "width:1"),
+            new("width_zero", "", "width:0"),
+            new("width_negative", "", "width:-5"),
+            new("width_max", "", "width:2048"),
+            new("width_over", "", "width:5000"),
+            new("height_over", "", "height:99999"),
+            new("width_not_a_number", "", "width:abc"),
+            new("width_empty_value", "", "width:"),
+            new("width_three_parts", "", "width:16:8"),
+            new("width_leading_zeroes", "", "width:0016"),
+            new("width_signed", "", "width:+16"),
+            new("width_grouped", "", "width:1,024"),
+            // The alpha clamp, including the no-alpha-component form.
+            new("alpha_half", "", "alpha:128"),
+            new("alpha_zero", "", "alpha:0"),
+            new("alpha_negative", "", "alpha:-5"),
+            new("alpha_over", "", "alpha:300"),
+            new("alpha_not_a_number", "", "alpha:abc"),
+            new("alpha_false", "", "alpha:false"),
+            new("alpha_false_upper", "", "alpha:FALSE"),
+            new("alpha_false_translucent_bg", "", "alpha:false,bgcolor:80FF0000"),
+            new("alpha_false_opaque_bg", "", "alpha:false,bgcolor:FFFF0000"),
+            new("setalpha", "", "setalpha"),
+            new("setalpha_upper", "", "SETALPHA"),
+            // The background colour, by hex, by name and by an unknown name.
+            new("bgcolor_hex", "", "bgcolor:FF0000"),
+            new("bgcolor_hex_full", "", "bgcolor:FFFF0000"),
+            new("bgcolor_name", "", "bgcolor:red"),
+            new("bgcolor_name_upper", "", "bgcolor:RED"),
+            new("bgcolor_unknown_name", "", "bgcolor:notacolor"),
+            new("bgcolour_name", "", "bgcolour:blue"),
+            new("bgcolor_empty", "", "bgcolor:"),
+            // The legacy forms: a bare integer, and its two clamps.
+            new("legacy_512", "", "512"),
+            new("legacy_low", "", "50"),
+            new("legacy_high", "", "5000"),
+            new("legacy_128", "", "128"),
+            new("legacy_1024", "", "1024"),
+            new("legacy_zero", "", "0"),
+            new("legacy_then_width", "", "512,width:16"),
+            new("width_then_legacy", "", "width:16,512"),
+            // The data delimiter, and the empty value the pin throws on.
+            new("altdatadelim_pipe", "", "altdatadelim:|"),
+            new("altdatadelim_empty", "", "altdatadelim:"),
+            // The sentinel is -1 on both routes, so a parameter that parses to
+            // it is a parameter the pin ignores rather than one it clamps.
+            new("width_minus_one", "", "width:-1"),
+            new("height_minus_one", "", "height:-1"),
+            new("alpha_minus_one", "", "alpha:-1"),
+            new("width_plus_zero", "", "width:+0"),
+            new("height_inner_spaces", "", "height: 12 "),
+            // Both edges one past the clamp, so a wrong bound cannot pass.
+            new("width_2049", "", "width:2049"),
+            new("height_2049", "", "height:2049"),
+            new("alpha_255", "", "alpha:255"),
+            new("alpha_256", "", "alpha:256"),
+            new("alpha_minus_256", "", "alpha:-256"),
+            new("legacy_127", "", "127"),
+            new("legacy_129", "", "129"),
+            // The hex read's own edges, through the bgcolor branch.
+            new("bgcolor_nine_digits", "", "bgcolor:FFFFFFFFF"),
+            new("bgcolor_trailing_nul", "", "bgcolor:ff\0"),
+            // A delimiter outside ASCII. The pin reads `value.ToCharArray()[0]`,
+            // the first UTF-16 code unit, which for a BMP character is the
+            // character; the port reads the first `char`, and the two agree only
+            // inside the BMP. A delimiter outside it is not recorded, because
+            // the port would have to refuse a lone surrogate the pin stores.
+            new("altdatadelim_accented", "", "altdatadelim:é"),
+            // A draw list that reaches GDIDraw but draws nothing, so the bitmap
+            // is the clear alone and the delimiter is still exercised.
+            new("draw_move_to", "MoveTo 4,4", ""),
+            new("draw_move_to_pipe_delim", "MoveTo 4,4", "altdatadelim:|"),
+            new("draw_nothing", "   ", ""),
+        ];
+
+        var list = new List<object>();
+        foreach (Case entry in cases)
+        {
+            list.Add(RunCase(module, entry, parseIntParam, parseColor, gdiDraw));
+        }
+        return list;
+    }
+
+    static Dictionary<string, object> RunCase(VectorRenderModule module, Case entry,
+        MethodInfo parseIntParam, MethodInfo parseColor, MethodInfo gdiDraw)
+    {
+        var record = new Dictionary<string, object>
+        {
+            ["name"] = entry.Name,
+            ["data"] = entry.Data,
+            ["extra"] = entry.Extra,
+        };
+
+        // The pin's own entry point: Draw through ConvertData (135-138).
+        var pin = new Dictionary<string, object>();
+        try
+        {
+            var texture = module.ConvertData(entry.Data, entry.Extra);
+            pin["size"] = new Dictionary<string, object>
+            {
+                ["width"] = texture.Size.Width,
+                ["height"] = texture.Size.Height,
+            };
+            pin["reuseable"] = texture.IsReuseable;
+            pin["j2k_bytes"] = texture.Data?.Length ?? 0;
+        }
+        catch (TargetInvocationException error)
+        {
+            pin["error"] = error.InnerException?.GetType().Name ?? error.GetType().Name;
+        }
+        catch (Exception error)
+        {
+            pin["error"] = error.GetType().Name;
+        }
+        record["pin"] = pin;
+
+        // The rebuilt 442-454 over a canvas this program owns.
+        Harness harness;
+        Dictionary<string, object> bitmap = null;
+        try
+        {
+            harness = Parse(entry.Extra, parseIntParam, parseColor);
+            if (pin.TryGetValue("size", out object size) && size is Dictionary<string, object> box)
+            {
+                harness.CrosscheckWidth = (int)box["width"];
+                harness.CrosscheckHeight = (int)box["height"];
+            }
+            bitmap = DrawBitmap(module, entry.Data, harness, gdiDraw);
+        }
+        catch (TargetInvocationException error)
+        {
+            harness = null;
+            record["harness"] = new Dictionary<string, object>
+            {
+                ["error"] = error.InnerException?.GetType().Name ?? error.GetType().Name,
+            };
+        }
+        catch (Exception error)
+        {
+            harness = null;
+            record["harness"] = new Dictionary<string, object>
+            {
+                ["error"] = error.GetType().Name,
+            };
+        }
+        if (harness != null)
+        {
+            record["harness"] = new Dictionary<string, object>
+            {
+                ["width"] = harness.Width,
+                ["height"] = harness.Height,
+                ["alpha"] = harness.Alpha,
+                ["bg_color"] = Hex(harness.BgColor),
+                ["alt_data_delim"] = harness.AltDataDelim.ToString(),
+            };
+            if (harness.CrosscheckWidth != int.MinValue)
+            {
+                // The transcription's own width and height against the size the
+                // pin's ConvertData returned. The recording is wrong, not the
+                // port, when this is false.
+                ((Dictionary<string, object>)record["harness"])["parse_crosscheck"] =
+                    harness.CrosscheckWidth == harness.Width
+                    && harness.CrosscheckHeight == harness.Height;
+            }
+            record["bitmap"] = bitmap;
+        }
+        return record;
+    }
+
+    /// <summary>
+    /// The transcription of <c>Draw</c>'s parameter walk (294-429) and of the
+    /// alpha adjustment at 439-440. The width and height are checked against the
+    /// size the pin's <c>ConvertData</c> returned; the alpha clamp has no pin
+    /// code to call and is the one piece reproduced here.
+    /// </summary>
+    sealed class Harness
+    {
+        public int Width = 256;
+        public int Height = 256;
+        public int Alpha = 255;
+        public SKColor BgColor = SKColors.White;
+        public char AltDataDelim = ';';
+        public int CrosscheckWidth = int.MinValue;
+        public int CrosscheckHeight = int.MinValue;
+    }
+
+    static Harness Parse(string extraParams, MethodInfo parseIntParam, MethodInfo parseColor)
+    {
+        var module = NewModule();
+        var harness = new Harness();
+        extraParams = extraParams.Trim();
+        extraParams = extraParams.ToLower();
+
+        foreach (string pair in extraParams.Split([',']))
+        {
+            string[] nvp = pair.Split([':']);
+            string name = nvp[0] != null ? nvp[0].Trim() : "";
+            string value = nvp.Length == 2 ? nvp[1].Trim() : "";
+
+            switch (name)
+            {
+                case "width":
+                {
+                    int temp = IntParam(module, parseIntParam, value);
+                    if (temp != -1)
+                    {
+                        harness.Width = temp < 1 ? 1 : (temp > 2048 ? 2048 : temp);
+                    }
+                    break;
+                }
+                case "height":
+                {
+                    int temp = IntParam(module, parseIntParam, value);
+                    if (temp != -1)
+                    {
+                        harness.Height = temp < 1 ? 1 : (temp > 2048 ? 2048 : temp);
+                    }
+                    break;
+                }
+                case "alpha":
+                {
+                    int temp = IntParam(module, parseIntParam, value);
+                    if (temp != -1)
+                    {
+                        harness.Alpha = temp < 0 ? 0 : (temp > 255 ? 255 : temp);
+                    }
+                    else if (value.ToLower() == "false")
+                    {
+                        harness.Alpha = 256;
+                    }
+                    break;
+                }
+                case "bgcolor":
+                case "bgcolour":
+                    harness.BgColor = (SKColor)parseColor.Invoke(null, [value, SKColors.White]);
+                    break;
+                case "altdatadelim":
+                    harness.AltDataDelim = value.ToCharArray()[0];
+                    break;
+                case "":
+                    break;
+                default:
+                    if (name == "setalpha")
+                    {
+                        harness.Alpha = 0;
+                    }
+                    else
+                    {
+                        int temp = IntParam(module, parseIntParam, name);
+                        if (temp != -1)
+                        {
+                            if (temp > 1024)
+                            {
+                                temp = 1024;
+                            }
+                            if (temp < 128)
+                            {
+                                temp = 128;
+                            }
+                            harness.Width = temp;
+                            harness.Height = temp;
+                        }
+                    }
+                    break;
+            }
+        }
+
+        if (harness.Alpha == 256 && harness.BgColor.Alpha != 255)
+        {
+            harness.Alpha = harness.BgColor.Alpha;
+        }
+        return harness;
+    }
+
+    static int IntParam(VectorRenderModule module, MethodInfo parseIntParam, string value)
+    {
+        try
+        {
+            return (int)parseIntParam.Invoke(module, [value]);
+        }
+        catch (TargetInvocationException)
+        {
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// <c>Draw</c>'s 442-454 and 454: the bitmap at the size the parse reports,
+    /// the clear, and the private <c>GDIDraw</c>. The pixels are read back as
+    /// the raw rows the bitmap holds.
+    /// </summary>
+    static Dictionary<string, object> DrawBitmap(VectorRenderModule module, string data,
+        Harness harness, MethodInfo gdiDraw)
+    {
+        int width = harness.Width;
+        int height = harness.Height;
+        if (width < 1 || height < 1 || width > 2048 || height > 2048)
+        {
+            throw new InvalidOperationException($"the parse reported {width}x{height}, outside the bitmap range");
+        }
+
+        using var bitmap = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bitmap);
+        if (harness.Alpha == 256)
+        {
+            canvas.Clear(harness.BgColor);
+        }
+        else
+        {
+            canvas.Clear(new SKColor(harness.BgColor.Red, harness.BgColor.Green, harness.BgColor.Blue,
+                (byte)harness.Alpha));
+        }
+
+        var arguments = new object[] { data, canvas, harness.AltDataDelim, null };
+        gdiDraw.Invoke(module, arguments);
+        bool reuseable = (bool)arguments[3];
+
+        int rowBytes = bitmap.RowBytes;
+        if (rowBytes != width * 4)
+        {
+            throw new InvalidOperationException($"the bitmap's row is {rowBytes} bytes, not {width * 4}");
+        }
+        byte[] bytes = bitmap.Bytes;
+        if (bytes.Length != rowBytes * height)
+        {
+            throw new InvalidOperationException($"the bitmap holds {bytes.Length} bytes, not {rowBytes * height}");
+        }
+
+        var record = new Dictionary<string, object>
+        {
+            ["width"] = width,
+            ["height"] = height,
+            ["row_bytes"] = rowBytes,
+            ["reuseable"] = reuseable,
+            ["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+            ["pixels"] = (long)width * height <= FullPixelLimit ? Convert.ToBase64String(bytes) : null,
+        };
+        return record;
+    }
+}
