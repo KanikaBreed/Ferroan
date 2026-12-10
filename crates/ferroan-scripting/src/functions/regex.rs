@@ -103,7 +103,7 @@
 //! is true while `"éX".StartsWith("e")` is false — the asymmetry is the
 //! runtime's, measured both ways).
 
-use ferroan_diag::{Kind, SCRIPT_MATCH_SEARCH_STEPS, refuse};
+use ferroan_diag::{Kind, SCRIPT_MATCH_SEARCH_STEPS, SCRIPT_REGEX_BYTES, refuse};
 use ferroan_regex::{Capture, MatchError, escape, is_match_timeout, match_count, replace_timeout};
 
 use super::dotnet_tables::{IGNORABLE, REJECT_AFTER, decompose, in_ranges};
@@ -117,6 +117,16 @@ use super::strings::{bytes, units};
 /// walk — and the rationale, the worst shape it stands in for and the stop
 /// it causes are that row's, in `docs/LIMITS.md`.
 const MATCH_SEARCH_STEPS: u64 = 67_108_864;
+
+/// The input bound (`script.regex-bytes`): the bytes one incoming subject,
+/// pattern or replacement may hold before the call is refused, checked by
+/// [`over_input_budget`] before any of it is converted. The figure is
+/// `script.parse-source-units`'s — the largest string the engine's heap holds
+/// whole — read as bytes, because the length the shim hands a body is the byte
+/// count and a UTF-16 unit costs at least one of them. The rationale, the
+/// copies it stands in front of and the stop it causes are that row's, in
+/// `docs/LIMITS.md`.
+const REGEX_INPUT_BYTES: u64 = 524_288;
 
 /// The route name this module's refusal readouts carry.
 const ROUTE: &str = "script.regex";
@@ -206,11 +216,49 @@ fn die_text(error: &MatchError) -> String {
     }
 }
 
-/// The stop the work bound raises: the same shape the `script.parse-*`
-/// bounds' refusal carries, with the step past the bound as the observed
-/// value.
+/// The stop a Ferroan bound raises: the same shape the `script.parse-*`
+/// bounds' refusal carries, with the value past the bound as the observed
+/// one.
+fn refused(id: &str, observed: u64) -> String {
+    format!("the call was refused: {id} observed {observed}")
+}
+
+/// The stop the work bound raises.
 fn over_budget(observed: u64) -> String {
-    format!("the call was refused: {SCRIPT_MATCH_SEARCH_STEPS} observed {observed}")
+    refused(SCRIPT_MATCH_SEARCH_STEPS, observed)
+}
+
+/// The input bound on one incoming string: the stop text once its byte count
+/// passes [`REGEX_INPUT_BYTES`], reported through ferroan-diag with the count
+/// that crossed, or `None` while the string is inside.
+///
+/// The check runs before the body converts anything. The shim hands a byte
+/// slice whose length is the engine's, and the body then copies the whole
+/// string — into UTF-16 units and into the text the engine call reads — while
+/// `iwMatchString`'s culture types decompose every code point of the pattern
+/// against the tables first. The engine's own caps run inside the call, after
+/// those copies, so they bound the walk and not the conversion.
+fn over_input_budget(src: &[u8]) -> Option<String> {
+    let observed = u64::try_from(src.len()).unwrap_or(u64::MAX);
+    if observed <= REGEX_INPUT_BYTES {
+        return None;
+    }
+    refuse(
+        SCRIPT_REGEX_BYTES,
+        Kind::Hard,
+        REGEX_INPUT_BYTES,
+        observed,
+        ROUTE,
+    );
+    Some(refused(SCRIPT_REGEX_BYTES, observed))
+}
+
+/// The stop the first incoming string past [`REGEX_INPUT_BYTES`] raises, or
+/// `None` when every one is inside. The strings are taken in the order the
+/// body reads them, so the readout names the one the call would have copied
+/// first, and a string inside the bound reports nothing.
+fn first_over_budget<'a>(mut incoming: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+    incoming.find_map(over_input_budget)
 }
 
 /// The list the pin's group walk builds: every successful group's value
@@ -408,6 +456,12 @@ pub(crate) fn culture_ends_with(source: &[u16], target: &[u32], steps: &mut u64,
 /// The gate line (`OsslCheck(VeryLow, "osMatchString")`, 12383) is the call
 /// site's, not this body's.
 pub fn os_match_string(src: &[u8], pattern: &[u8], start: i32) -> RegexCall {
+    if let Some(text) = first_over_budget([src, pattern].into_iter()) {
+        return RegexCall {
+            shout: None,
+            outcome: RegexOutcome::Die(text),
+        };
+    }
     let source_units = units(src);
     let subject = String::from_utf16_lossy(&source_units);
     let pat = script_text(pattern);
@@ -452,6 +506,15 @@ pub fn os_match_string(src: &[u8], pattern: &[u8], start: i32) -> RegexCall {
 /// The gate line (`OsslCheck(Low, "osRegexIsMatch")`, 12421) is the call
 /// site's, not this body's.
 pub fn os_regex_is_match(input: &[u8], pattern: &[u8]) -> RegexCall {
+    // The bound stops the script here too, where the pin's bare catch at
+    // 12424 would swallow it: a refusal is Ferroan's own, not the engine's
+    // (the module doc).
+    if let Some(text) = first_over_budget([input, pattern].into_iter()) {
+        return RegexCall {
+            shout: None,
+            outcome: RegexOutcome::Die(text),
+        };
+    }
     let subject = script_text(input);
     let pat = script_text(pattern);
     match is_match_timeout(&pat, &subject, 0) {
@@ -500,6 +563,12 @@ pub fn os_replace_string(
     count: i32,
     start: i32,
 ) -> RegexCall {
+    if let Some(text) = first_over_budget([src, pattern, replace].into_iter()) {
+        return RegexCall {
+            shout: None,
+            outcome: RegexOutcome::Die(text),
+        };
+    }
     let source_units = units(src);
     let subject = String::from_utf16_lossy(&source_units);
     let pat = script_text(pattern);
@@ -547,6 +616,12 @@ pub fn os_replace_string(
 /// type the switch does not name answers 0 (15672). A timeout shouts and
 /// answers 0 (15649-15653); a pattern that does not parse stops the script.
 pub fn iw_match_string(str_: &[u8], pattern: &[u8], match_type: i32) -> RegexCall {
+    if let Some(text) = first_over_budget([str_, pattern].into_iter()) {
+        return RegexCall {
+            shout: None,
+            outcome: RegexOutcome::Die(text),
+        };
+    }
     let source_units = units(str_);
     let pattern_units = units(pattern);
     if source_units.is_empty() || pattern_units.is_empty() {
@@ -1427,6 +1502,86 @@ mod tests {
         assert_eq!(
             answer(iw_culture_match_capped(&source, &target, 0, u64::MAX)),
             1
+        );
+    }
+
+    /// The input bound stops a call before it converts anything and reports the
+    /// id and the byte count that crossed (`script.regex-bytes`, Q347). Every
+    /// body checks every incoming string, so an over-cap pattern stops a call
+    /// whose subject is three bytes and an over-cap replacement stops
+    /// `osReplaceString` the same way. The stop is Ferroan's and not the
+    /// engine's: `osRegexIsMatch`'s bare catch at 12424 swallows an engine
+    /// failure, and this one is not an engine failure.
+    #[test]
+    fn the_input_bound_stops_the_call_before_it_converts() {
+        // The figure is written as a literal and the constant pinned to it, so
+        // a change to the constant cannot move the test's own inputs with it
+        // and leave the test green: doubling `REGEX_INPUT_BYTES` would otherwise
+        // double `over` with it and the bound would still fire.
+        assert_eq!(REGEX_INPUT_BYTES, 524_288, "the row's figure moved");
+        let over = vec![b'a'; 524_288 + 1];
+        let at_cap = vec![b'a'; 524_288];
+        let small = b"abc";
+        let prefix = format!("the call was refused: {SCRIPT_REGEX_BYTES} observed ");
+        let observed = over.len().to_string();
+
+        // The subject, in each of the four bodies.
+        for (name, call) in [
+            ("osMatchString", os_match_string(&over, small, 0)),
+            ("osRegexIsMatch", os_regex_is_match(&over, small)),
+            (
+                "osReplaceString",
+                os_replace_string(&over, small, small, -1, 0),
+            ),
+            ("iwMatchString", iw_match_string(&over, small, 2)),
+        ] {
+            let text = die(call);
+            assert!(
+                text.starts_with(&prefix),
+                "{name} on an over-cap subject answered {text:?}"
+            );
+            assert!(
+                text.ends_with(&observed),
+                "{name} answered {text:?}, not the {observed} bytes that crossed"
+            );
+        }
+
+        // The pattern and the replacement, against strings inside the bound:
+        // the check is per string, so the copy that string would have made is
+        // the one refused, whatever the others hold.
+        for (name, call) in [
+            ("osMatchString", os_match_string(small, &over, 0)),
+            ("osRegexIsMatch", os_regex_is_match(small, &over)),
+            (
+                "osReplaceString",
+                os_replace_string(small, small, &over, -1, 0),
+            ),
+            ("iwMatchString", iw_match_string(small, &over, -2)),
+        ] {
+            let text = die(call);
+            assert!(
+                text.starts_with(&prefix),
+                "{name} on an over-cap pattern answered {text:?}"
+            );
+        }
+
+        assert!(
+            ferroan_diag::metrics().contains(SCRIPT_REGEX_BYTES),
+            "the refusal left no readout"
+        );
+
+        // A string at the cap is inside the bound, so the call runs on to the
+        // engine, which refuses the subject with its own 65,536-unit cap. The
+        // two refusals carry different ids, so this pair pins the bound's
+        // figure and not merely that a long subject stops.
+        let text = die(os_match_string(&at_cap, small, 0));
+        assert!(
+            !text.contains(SCRIPT_REGEX_BYTES),
+            "a subject at the cap was refused by the input bound: {text:?}"
+        );
+        assert!(
+            text.contains("regex.subject-chars"),
+            "the engine's own subject cap did not answer: {text:?}"
         );
     }
 
