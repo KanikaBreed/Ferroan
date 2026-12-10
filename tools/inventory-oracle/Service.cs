@@ -36,11 +36,13 @@ static class InventoryServiceCases
     const string Zero = "00000000-0000-0000-0000-000000000000";
 
     // Agent A's tree: the root, a child folder, an empty folder, a folder of
-    // type 0, and the folder that holds the NULL-creatorID row.
+    // type 0, a folder of type -1 that only a narrowed TYPE can reach, and the
+    // folder that holds the NULL-creatorID row.
     const string RootA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const string ObjectsA = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const string EmptyA = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const string ZeroTypeA = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const string NegativeTypeA = "ffffffff-ffff-4fff-8fff-ffffffffffff";
     const string NullFolderA = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01";
 
     // Agent B has two root folders and the one named "My Inventory" is the
@@ -371,6 +373,11 @@ static class InventoryServiceCases
         Folder(sql, ObjectsA, "Objects", 6, 1, AgentA, RootA);
         Folder(sql, EmptyA, "Empty Folder", 8, 0, AgentA, RootA);
         Folder(sql, ZeroTypeA, "Zero Type", 0, 0, AgentA, RootA);
+        // The folder a narrowed TYPE reaches. `TYPE=255` is `FolderType.None`,
+        // which the service queries as -1, and no unwider read finds this row:
+        // without the narrowing the same request queries 255 and answers
+        // nothing. The column is a `smallint`, so -1 is a row the store writes.
+        Folder(sql, NegativeTypeA, "Negative Type", -1, 0, AgentA, RootA);
         Folder(sql, NullFolderA, "Null Holder", 8, 0, AgentA, RootA);
         Folder(sql, RootB1, "First Root", 8, 1, AgentB, Zero);
         Folder(sql, RootB2, "My Inventory", 8, 1, AgentB, Zero);
@@ -444,6 +451,20 @@ static class InventoryServiceCases
         // of the Zero Type folder, so this answers that folder and not Failure.
         post("folder for a bad type", "METHOD=GETFOLDERFORTYPE&PRINCIPAL=" + AgentA + "&TYPE=abc");
         post("folder for a type A has none of", "METHOD=GETFOLDERFORTYPE&PRINCIPAL=" + AgentA + "&TYPE=14");
+        // The handler casts the parsed Int32 to FolderType
+        // (XInventoryInConnector.cs 303), which the pin's
+        // UtopiaSkye.OpenMetaverse.Types 1.2.9 declares over sbyte, and the pin
+        // compiles unchecked, so the value wraps to 8 bits and the service
+        // sign-extends it again (XInventoryService.cs 415, 420). 264 and -248
+        // are therefore FolderType.Root and answer the root folder without a
+        // query at all, and 255 is FolderType.None, which the service queries
+        // as -1 and the Negative Type folder carries. Each of the three answers
+        // a document an implementation that passes the Int32 on answers empty,
+        // and 255 also rules out a narrowing to an unsigned byte, which would
+        // query 255 and find nothing.
+        post("folder for a type that wraps to root", "METHOD=GETFOLDERFORTYPE&PRINCIPAL=" + AgentA + "&TYPE=264");
+        post("folder for a type that wraps to root from below", "METHOD=GETFOLDERFORTYPE&PRINCIPAL=" + AgentA + "&TYPE=-248");
+        post("folder for a type that wraps to -1", "METHOD=GETFOLDERFORTYPE&PRINCIPAL=" + AgentA + "&TYPE=255");
         post("folder with no type", "METHOD=GETFOLDERFORTYPE&PRINCIPAL=" + AgentA);
         post("folder with no principal", "METHOD=GETFOLDERFORTYPE&TYPE=8");
         // D has no root folder, so the lookup warns and answers nothing.
