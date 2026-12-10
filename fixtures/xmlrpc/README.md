@@ -1,0 +1,58 @@
+# XML-RPC remote-data bodies
+
+Every file here is a byte the pin's own `XMLRPCModule` wrote at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`, produced by
+[the XML-RPC oracle](../../tools/xmlrpc-oracle/README.md). None of them is a
+Ferroan round trip.
+
+`digest.json` records the revision, the runtime, the culture, the module path
+and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
+case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
+re-hashes them, compares every body below byte for byte, and fails when a case
+is added to the oracle without an assertion here (`COVERED` lists the 35 ids).
+
+## The response bodies
+
+| File | Bytes | What produced it |
+| --- | --- | --- |
+| `reply-malformed-no-channel.xml` | 112 | a request struct with no `Channel` member |
+| `reply-malformed-no-intvalue.xml` | 112 | the same, with no `IntValue` |
+| `reply-malformed-no-stringvalue.xml` | 112 | the same, with no `StringValue` |
+| `reply-malformed-empty-struct.xml` | 112 | an empty struct |
+| `reply-unknown-channel.xml` | 288 | a well-formed struct on a channel the module has not open |
+| `reply-timeout.xml` | 287 | a registered channel the script never answers, after 9000 ms |
+| `reply-by-message-id.xml` | 318 | a queued request the script answered by message id |
+| `reply-by-channel.xml` | 318 | the same request answered with a zero message id, so by channel |
+| `reply-escaped.xml` | 333 | an answer whose `Sdata` is `a<b>&"c'd` |
+| `reply-channel-garbage.xml` | 0 | a `Channel` that is not a UUID: the constructor threw, so no bytes |
+| `reply-malformed-int-value-not-a-number.xml` | 0 | an `IntValue` of `abc`: `Convert.ToInt32` threw |
+
+The four 112-byte files are the same bytes: a request struct missing any of the
+three keys leaves `response.Value` unset, and the serializer writes a
+self-closing `<value />` with the space. That is the "empty response and no
+fault" the row names.
+
+The two zero-byte files are the throws. `BaseHttpServer.HandleXmlRpcRequests`
+(1245-1259) catches what escapes and answers its own `-32603` fault, whose text
+is .NET's, so the module records that it threw rather than a body.
+
+## The request bodies
+
+| File | Bytes | What produced it |
+| --- | --- | --- |
+| `sent-allowed.xml` | 417 | `llSendRemoteData` to an allowed destination, members in ordinal order |
+| `sent-allowed-raw.xml` | 417 | the same capture as it arrived, in the order .NET's `Hashtable` enumerated |
+| `sent-channel-method.xml` | 314 | a channel that is not a UUID, which becomes the method name |
+| `sent-escaped.xml` | 432 | an `Sdata` of `a<b>&"c'd` |
+
+`sent-allowed-raw.xml` and `sent-allowed.xml` are the same length and differ
+only in member order, which is the point: the order is not reproducible across
+processes, so the canonical file is the one compared. `IntValue` is a
+`<string>` in all four, because `SendRequest` (714) stores `Convert.ToString(Idata)`.
+
+## The escaping rule
+
+`reply-escaped.xml` and `sent-escaped.xml` record `a<b>&"c'd` written as
+`a&lt;b&gt;&amp;"c'd`. `XmlTextWriter` escapes `&`, `<` and `>` in content and
+leaves both quote characters alone. `ferroan_llsd::xml::escape` writes all five
+predefined entities, so it is not the writer and the module has its own.

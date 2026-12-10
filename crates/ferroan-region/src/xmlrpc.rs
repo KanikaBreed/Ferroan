@@ -265,7 +265,7 @@ pub enum OutboundResult {
 }
 
 /// One entry of `m_pendingSRDResponses` (85), a `SendRemoteDataRequest`
-/// (633-816) with the reply fields `SendRequest` writes.
+/// (633-817) with the reply fields `SendRequest` writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendRequest {
     pub id: Uuid,
@@ -1023,7 +1023,7 @@ impl XmlRpcModule {
         Ok(ReplyMatch::Matched)
     }
 
-    /// `XmlRpcRemoteData` (456-515) with the wait loop at 483-489.
+    /// `XmlRpcRemoteData` (456-515) with the wait loop at 485-489.
     ///
     /// `wait` is one poll of that loop: the pin sleeps `REMOTE_REPLY_POLL_MS`
     /// and then re-reads the request's processed flag, and stops once
@@ -1122,7 +1122,7 @@ impl XmlRpcModule {
         }))
     }
 
-    /// `SendRemoteData` (383-400) with `SendRemoteDataRequest` (633-816).
+    /// `SendRemoteData` (383-400) with `SendRemoteDataRequest` (633-817).
     ///
     /// A destination the filter refuses answers `UUID.Zero` and nothing is sent
     /// (385-389). A destination `Uri.TryCreate` cannot read is not filtered at
