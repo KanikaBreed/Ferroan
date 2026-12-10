@@ -30,10 +30,13 @@
 //! reads have. This program does not create or migrate those
 //! files. User aliases need a table the pin does not ship for SQLite; the
 //! process refuses to start that section until the table exists.
-//! Authorization does not open a database. The estate and
-//! Experience connectors are served only when listed in `[ServiceList]` or
+//! Authorization does not open a database. The estate, Experience and
+//! inventory connectors are served only when listed in `[ServiceList]` or
 //! `[Startup] ServiceConnectors` (or, with no list, when their section is
-//! present); the shipped grid ini lists neither. An estate database must
+//! present). The shipped grid ini comments the first two out and lists the
+//! inventory one on the port `[Network]` itself uses, so it serves
+//! `POST /xinventory`; an ini that drops that line does not, and an ini with no
+//! list at all serves all three from their sections. An estate database must
 //! already be an EstateStore: SQLite version 13, MySQL version 38, or
 //! PostgreSQL version 16. An Experience database must be MySQL Experience
 //! version 4, the only Experience store the pin has.
@@ -113,9 +116,8 @@ fn run() -> Result<(), String> {
         let friends = config
             .section_names()
             .any(|name| name == "FriendsService");
-        let inventory = config
-            .section_names()
-            .any(|name| name == "InventoryService");
+        let inventory =
+            InventoryHttp::selected(config, port).map_err(|error| error.to_string())?;
         let mutelist = config
             .section_names()
             .any(|name| name == "MuteListService");

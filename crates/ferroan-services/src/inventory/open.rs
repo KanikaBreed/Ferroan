@@ -72,6 +72,7 @@ use ferroan_db::{Backend, Pool};
 use super::http::InventoryHttp;
 use super::service::InventoryService;
 use super::store::{InventoryStore, StoreError};
+use crate::connector;
 
 #[derive(Debug, thiserror::Error)]
 pub enum InventoryError {
@@ -88,7 +89,33 @@ pub enum InventoryError {
 const SECTION: &str = "InventoryService";
 const STORE: &str = "XInventoryStore";
 
+/// `GridServer.ini.example` 110 of the pin names it, and
+/// `InventoryServiceInConnectorModule.cs` 96 loads it by the same string.
+const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:XInventoryInConnector";
+
 impl InventoryHttp {
+    /// Whether this process serves the connector (see [`crate::connector`]).
+    ///
+    /// The inventory connector is gated on the list the way the estate and
+    /// Experience ones are, and not on its section alone. A stock grid ini
+    /// carries `[InventoryService]` — the pin's own example does, at 310 — and
+    /// this build opens the SQLite store only, so a section-only gate would
+    /// refuse to start a grid whose `[DatabaseService]` names MySQL or
+    /// PostgreSQL, the two backends P1.5b and P1.5c have not ported. The section
+    /// this gate requires is the one the pin's connector reads:
+    /// `XInventoryInConnector`'s `m_ConfigName` defaults to `InventoryService`
+    /// (48) and only a list entry's `section@port` form replaces it (53-54),
+    /// which it then looks up and throws on when it is absent (58-60).
+    ///
+    /// The error is a [`InventoryError::Message`] and not an
+    /// [`InventoryError::Config`], because both strings it can return name a
+    /// port or a section from the ini; `Config` here holds the fixed text of
+    /// this module's own refusals.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, InventoryError> {
+        connector::selected(config, SECTION, CONNECTOR, listen_port)
+            .map_err(InventoryError::Message)
+    }
+
     pub async fn open(config: &Config) -> Result<Self, InventoryError> {
         let module = nonempty(config, SECTION, "LocalServiceModule")
             .ok_or(InventoryError::Config("No InventoryService in config file"))?;
@@ -182,4 +209,107 @@ fn config_bool(
 
 fn nonempty<'a>(config: &'a Config, section: &str, key: &str) -> Option<&'a str> {
     config.get(section, key).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use ferroan_config::Config;
+
+    use super::{CONNECTOR, InventoryHttp};
+
+    /// The connector string the pin writes, read from its own files and not
+    /// from `CONNECTOR`: an expected value taken back from the code under test
+    /// cannot fail when that code is wrong. `GridServer.ini.example` 110 lists
+    /// it under `[ServiceList]`, and
+    /// `InventoryServiceInConnectorModule.cs` 96 loads a connector by it.
+    const PIN_INI: &str = "OpenSim.Server.Handlers.dll:XInventoryInConnector";
+
+    /// The gate `ferroan-robust` asks before it opens the store. A wrong
+    /// `CONNECTOR` answers false for every ini that names the connector and
+    /// silently drops `POST /xinventory` from a grid that asked for it, which no
+    /// other test in this crate would see; the three below would each stay green
+    /// on it if they built their list entries from `CONNECTOR` too.
+    #[test]
+    fn the_gate_asks_for_the_connector_the_pins_ini_lists() {
+        assert_eq!(CONNECTOR, PIN_INI);
+    }
+
+    #[test]
+    fn a_section_alone_serves_without_a_list() {
+        let mut config = Config::default();
+        assert!(!InventoryHttp::selected(&config, 8002).unwrap());
+        config.set("InventoryService", "LocalServiceModule", "x");
+        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+    }
+
+    /// The case the gate exists for. The section is present and the ini carries
+    /// a list that does not name inventory, so the process starts and serves
+    /// the route without opening a store this build cannot read: a stock grid
+    /// ini has `[InventoryService]`, and a `[DatabaseService]` on MySQL or
+    /// PostgreSQL would otherwise refuse the start at the open.
+    #[test]
+    fn a_list_that_does_not_name_inventory_is_not_served() {
+        let mut config = Config::default();
+        config.set(
+            "InventoryService",
+            "LocalServiceModule",
+            "OpenSim.Services.InventoryService.dll:XInventoryService",
+        );
+        config.set(
+            "DatabaseService",
+            "StorageProvider",
+            "OpenSim.Data.MySQL.dll",
+        );
+        config.set(
+            "ServiceList",
+            "InventoryInConnector",
+            "8002/other:Connector",
+        );
+        assert!(!InventoryHttp::selected(&config, 8002).unwrap());
+
+        config.set(
+            "ServiceList",
+            "InventoryInConnector",
+            &format!("8002/{PIN_INI}"),
+        );
+        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        // A port of 0 is this listener's, and so is the listener's own.
+        config.set(
+            "ServiceList",
+            "InventoryInConnector",
+            &format!("0/{PIN_INI}"),
+        );
+        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        config.set(
+            "ServiceList",
+            "InventoryInConnector",
+            &format!("8002/{PIN_INI}"),
+        );
+        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+        // Any other port is a second listener, which this build does not open
+        // for it, so the gate refuses the start rather than serve it elsewhere.
+        config.set(
+            "ServiceList",
+            "InventoryInConnector",
+            &format!("8003/{PIN_INI}"),
+        );
+        assert!(InventoryHttp::selected(&config, 8002).is_err());
+        // The `section@port` form, naming the section the connector reads.
+        config.set(
+            "ServiceList",
+            "InventoryInConnector",
+            &format!("InventoryService@0/{PIN_INI}"),
+        );
+        assert!(InventoryHttp::selected(&config, 8002).unwrap());
+    }
+
+    #[test]
+    fn a_listed_connector_needs_its_section() {
+        let mut config = Config::default();
+        config.set("Startup", "ServiceConnectors", PIN_INI);
+        let Err(error) = InventoryHttp::selected(&config, 8002) else {
+            panic!("a listed connector with no section was accepted");
+        };
+        assert!(error.to_string().contains("InventoryService"), "{error}");
+    }
 }
