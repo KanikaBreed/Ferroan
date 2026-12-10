@@ -143,6 +143,14 @@ impl Rng {
     fn vec3(&mut self) -> [f32; 3] {
         [self.float(), self.float(), self.float()]
     }
+
+    /// Four components, for an orientation: the same draws as [`Self::vec3`],
+    /// so a rotation meets the edge table's rate of values that are not
+    /// numbers. The create descriptor carries no orientation, so this is for
+    /// the scene's parts alone.
+    fn vec4(&mut self) -> [f32; 4] {
+        [self.float(), self.float(), self.float(), self.float()]
+    }
 }
 
 /// The pin's verdict on one create descriptor: whether the position and the
@@ -206,6 +214,8 @@ fn worker(max_bodies: u32) -> Physics {
 /// could all be satisfied by a boundary that refuses everything.
 const ADMISSIBLE_POSITION: [f32; 3] = [128.0, 128.0, 30.0];
 const ADMISSIBLE_HALF: [f32; 3] = [0.5, 0.5, 0.5];
+/// The identity orientation, and the admissible control for the scene's parts.
+const ADMISSIBLE_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The captured capacity recording, case `capacity`: the C# oracle's two-body
 /// table, written by `tools/jolt-config-oracle/SettingsOracle.cs` and read by
@@ -665,15 +675,16 @@ fn every_edge_value_is_decided_the_same_way_on_both_surfaces() {
 }
 
 /// One physical part of the region scene, the shape the frame's restored prims
-/// carry: a box whose half extents are `half`, at `position`, dynamic, and its
-/// own linkset root. The size the scene refuses is twice `half`, which
-/// `cook_inputs` derives from the shape as `JoltPrim.Size` derives `_size`.
-fn scene_prim(local: u32, position: [f32; 3], half: [f32; 3]) -> ScenePrim {
+/// carry: a box whose half extents are `half`, at `position` and `rotation`,
+/// dynamic, and its own linkset root. The size the scene refuses is twice
+/// `half`, which `cook_inputs` derives from the shape as `JoltPrim.Size`
+/// derives `_size`.
+fn scene_prim(local: u32, position: [f32; 3], half: [f32; 3], rotation: [f32; 4]) -> ScenePrim {
     ScenePrim {
         local,
         shape: ScenePrimShape::Analytic(AnalyticShape::Box { half }),
         position,
-        rotation: [0.0, 0.0, 0.0, 1.0],
+        rotation,
         sensor: false,
         phantom: false,
         physical: true,
@@ -698,22 +709,41 @@ fn scene_prim(local: u32, position: [f32; 3], half: [f32; 3]) -> ScenePrim {
 /// to that derived size keeps the expectation the pin's rather than Ferroan's,
 /// and it decides the one case where the two could differ — a half extent whose
 /// double is not finite is a size the pin refuses too.
-fn scene_verdict(position: [f32; 3], half: [f32; 3]) -> bool {
+///
+/// The orientation half is `NonFiniteGuard.Ok(Quaternion)`'s finiteness clause,
+/// the four components finite (`NonFiniteGuard.cs` 48-50, applied at
+/// `JoltPrim.cs` 1071). The same guard's `MinQuaternionLengthSq` clause is
+/// deliberately not decided here: a finite quaternion under it is a degenerate
+/// rotation rather than a non-finite input, `physics.prim-finite` does not claim
+/// it and the LIMITS.md row says so, so a part carrying one is admissible to
+/// this verdict and may go unseated without a report.
+fn scene_verdict(position: [f32; 3], half: [f32; 3], rotation: [f32; 4]) -> bool {
     pin_verdict(position, [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0])
+        && scene_orientation(rotation)
 }
 
-/// The locals the two tests below seat, distinct from the descriptor surfaces'
-/// so a failure names the path.
+/// The orientation half of [`scene_verdict`] on its own, so the loop below can
+/// count the parts whose only non-finite input is their rotation.
+fn scene_orientation(rotation: [f32; 4]) -> bool {
+    rotation.iter().all(|value| value.is_finite())
+}
+
+/// The locals the tests below seat, distinct from the descriptor surfaces' and
+/// from each other, so a failure names the path.
 const SCENE_CONTROL_LOCAL: u32 = 7101;
 const SCENE_FUZZ_LOCAL: u32 = 7102;
+const SCENE_ORIENT_LOCAL: u32 = 7103;
+const RECOOK_LOCAL: u32 = 7104;
 const SETTER_LOCAL: u32 = 7201;
 
-/// The region scene's own prim path, `sync_scene_prims`, where the frame's
-/// restored prims enter (`Physics::sync_scene_prims` -> `RegionScene::sync_prims`
-/// -> `place_prim`), and the wood box's gravity factor, the one field this rule
+/// The region scene's own prim path, three ways in: `sync_scene_prims`, where
+/// the frame's restored prims enter (`Physics::sync_scene_prims` ->
+/// `RegionScene::sync_prims` -> `place_prim`); `recook_scene_prims`, where a
+/// part the frame resized enters (`-> RegionScene::recook_prims` ->
+/// `recook_prim`); and the wood box's gravity factor, the one field this rule
 /// covers that a create descriptor does not carry.
 ///
-/// Both refused a prim input the pin's `NonFiniteGuard` refuses and left no
+/// All three refused a prim input the pin's `NonFiniteGuard` refuses and left no
 /// readout: `sync_prims` skips the prim on `place_prim(prim).is_ok()` with no
 /// else branch and `recook_prims` does the same in its rebuild branch, so the
 /// only trace was the frame's aggregate "N of M prims are in the physics scene"
@@ -722,7 +752,10 @@ const SETTER_LOCAL: u32 = 7201;
 /// `NonFiniteGuard.Rejected`, naming the actor and the property (`JoltPrim.cs`
 /// 1051 Position, 1071 Orientation, 1146 Size, 1441 GravModifier), so the
 /// expectation is `physics.prim-finite` moving by one per refusal and the part
-/// not being seated.
+/// neither seated nor applied. Every generated part carries a position, a half
+/// extent and an orientation, so all three of the guard's terms are under test;
+/// the orientation also runs one component at a time over the three values that
+/// are not numbers, which is what names the component in a failure.
 #[test]
 fn the_scene_path_reports_a_refused_prim_input() {
     let _lock = refusal_lock();
@@ -740,6 +773,7 @@ fn the_scene_path_reports_a_refused_prim_input() {
                 SCENE_CONTROL_LOCAL,
                 ADMISSIBLE_POSITION,
                 ADMISSIBLE_HALF,
+                ADMISSIBLE_ROTATION,
             )],
         )
         .expect("the scene answers");
@@ -759,17 +793,28 @@ fn the_scene_path_reports_a_refused_prim_input() {
     let mut refused = 0usize;
     let mut admitted = 0usize;
     let mut seated_parts = 0usize;
+    let mut orientation_only = 0usize;
     for iteration in 0..DESCRIPTOR_ITERATIONS {
         let position = rng.vec3();
         let half = rng.vec3();
-        let admissible = scene_verdict(position, half);
+        let rotation = rng.vec4();
+        // The case the rotation lane exists for: a part whose position and size
+        // the pin admits and whose orientation it does not. Counted here so a
+        // build that dropped the orientation term cannot hide behind the other
+        // two lanes and still leave this loop green.
+        if pin_verdict(position, [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0])
+            && !scene_orientation(rotation)
+        {
+            orientation_only += 1;
+        }
+        let admissible = scene_verdict(position, half, rotation);
         // One local every time, so the part replaces itself and the scene's
         // count cannot drift into the table's cap.
         let before = limit_hits("physics.prim-finite");
         let answer = catch_unwind(AssertUnwindSafe(|| {
             worker.sync_scene_prims(
                 Vec::new(),
-                vec![scene_prim(SCENE_FUZZ_LOCAL, position, half)],
+                vec![scene_prim(SCENE_FUZZ_LOCAL, position, half, rotation)],
             )
         }));
         let after = limit_hits("physics.prim-finite");
@@ -780,7 +825,10 @@ fn the_scene_path_reports_a_refused_prim_input() {
             counts.bodies,
             DESCRIPTOR_TABLE
         );
-        match answer {
+        // The count the sync seated, so the refusal branch below can assert the
+        // part it expects was not. Both other arms panic, which is why this is
+        // an expression and not a `mut` bound before the match.
+        let seated_count = match answer {
             Ok(Ok(seated)) => {
                 assert!(
                     seated <= 1,
@@ -792,37 +840,181 @@ fn the_scene_path_reports_a_refused_prim_input() {
                     assert!(
                         admissible,
                         "iteration {iteration}: the pin refuses position {position:?} half \
-                         {half:?} and the scene seated it"
+                         {half:?} rotation {rotation:?} and the scene seated it"
                     );
                     seated_parts += 1;
                 }
+                seated
             }
             Ok(Err(error)) => panic!(
                 "iteration {iteration}: the scene sync answered {error:?} for position \
-                 {position:?} half {half:?}, which is not a bound this path owns"
+                 {position:?} half {half:?} rotation {rotation:?}, which is not a bound \
+                 this path owns"
             ),
             Err(_) => panic!(
                 "iteration {iteration}: the scene sync panicked for position {position:?} \
-                 half {half:?}"
+                 half {half:?} rotation {rotation:?}"
             ),
-        }
+        };
         if admissible {
             assert_eq!(
                 before, after,
                 "iteration {iteration}: physics.prim-finite reported an admissible part \
-                 (position {position:?} half {half:?})"
+                 (position {position:?} half {half:?} rotation {rotation:?})"
             );
             admitted += 1;
         } else {
             assert_eq!(
+                0, seated_count,
+                "iteration {iteration}: the pin refuses position {position:?} half {half:?} \
+                 rotation {rotation:?} and the scene seated it"
+            );
+            assert_eq!(
                 before + 1,
                 after,
                 "iteration {iteration}: the pin refuses position {position:?} half \
-                 {half:?} and physics.prim-finite moved by {}",
+                 {half:?} rotation {rotation:?} and physics.prim-finite moved by {}",
                 after.saturating_sub(before)
             );
             refused += 1;
         }
+    }
+
+    // The orientation, one component at a time, over the three values that are
+    // not numbers. The loop above draws four components from the same table, so
+    // this pass is what names the component and the value in a failure: a build
+    // that dropped the orientation term of `place_prim`'s guard would seat a
+    // part whose rotation is not a number, and the loop's verdict would say so
+    // without naming which component caused it. Every case holds an admissible
+    // position and half extent, so the rotation is the only thing that can
+    // refuse.
+    let mut orientation_refused = 0usize;
+    for index in 0..4usize {
+        for &value in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut rotation = ADMISSIBLE_ROTATION;
+            rotation[index] = value;
+            let named = format!("rotation[{index}]={value:?}");
+            let before = limit_hits("physics.prim-finite");
+            let seated = worker
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![scene_prim(
+                        SCENE_ORIENT_LOCAL,
+                        ADMISSIBLE_POSITION,
+                        ADMISSIBLE_HALF,
+                        rotation,
+                    )],
+                )
+                .expect("the scene answers");
+            assert_eq!(
+                0, seated,
+                "{named}: the scene seated a part whose orientation is not a number"
+            );
+            assert_eq!(
+                before + 1,
+                limit_hits("physics.prim-finite"),
+                "{named} drew no report from physics.prim-finite"
+            );
+            orientation_refused += 1;
+        }
+    }
+    // Two admissible orientations, so the pass above cannot be satisfied by a
+    // boundary that refuses every orientation: the identity, and a half turn
+    // about Z, exact in binary, which needs no renormalising on the way in.
+    for &rotation in &[ADMISSIBLE_ROTATION, [0.0, 0.0, 1.0, 0.0]] {
+        let before = limit_hits("physics.prim-finite");
+        let seated = worker
+            .sync_scene_prims(
+                Vec::new(),
+                vec![scene_prim(
+                    SCENE_ORIENT_LOCAL,
+                    ADMISSIBLE_POSITION,
+                    ADMISSIBLE_HALF,
+                    rotation,
+                )],
+            )
+            .expect("the scene answers");
+        assert_eq!(
+            1, seated,
+            "the admissible orientation {rotation:?} was not seated"
+        );
+        assert_eq!(
+            before,
+            limit_hits("physics.prim-finite"),
+            "the admissible orientation {rotation:?} drew a report from this bound"
+        );
+    }
+
+    // The re-cook path: `Physics::recook_scene_prims` ->
+    // `RegionScene::recook_prims` -> `recook_prim`, which carries the same
+    // three-part guard on the size, the position and the rotation
+    // (`JoltPrim.cs` 1141-1168, the `Size` and `Shape` setters). The crate's own
+    // test for this path asserts the applied count and the call-trace note; this
+    // is the readout's, and the applied count is what the frame compares and
+    // warns on. A refusal here leaves the part out of the count and answers
+    // `Ok(0)` rather than an error, so the count is the assertion.
+    let recook_before = limit_hits("physics.prim-finite");
+    assert_eq!(
+        1,
+        worker
+            .sync_scene_prims(
+                Vec::new(),
+                vec![scene_prim(
+                    RECOOK_LOCAL,
+                    ADMISSIBLE_POSITION,
+                    ADMISSIBLE_HALF,
+                    ADMISSIBLE_ROTATION,
+                )],
+            )
+            .expect("the scene answers"),
+        "the re-cook control part was not seated"
+    );
+    assert_eq!(
+        recook_before,
+        limit_hits("physics.prim-finite"),
+        "seating the re-cook control drew a report from this bound"
+    );
+    let before = limit_hits("physics.prim-finite");
+    let applied = worker
+        .recook_scene_prims(vec![scene_prim(
+            RECOOK_LOCAL,
+            ADMISSIBLE_POSITION,
+            ADMISSIBLE_HALF,
+            ADMISSIBLE_ROTATION,
+        )])
+        .expect("the re-cook answers");
+    assert_eq!(
+        1, applied,
+        "the admissible re-cook of a seated part was not applied"
+    );
+    assert_eq!(
+        before,
+        limit_hits("physics.prim-finite"),
+        "an admissible re-cook drew a report from this bound"
+    );
+    let mut recook_refused = 0usize;
+    for &value in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut half = ADMISSIBLE_HALF;
+        half[1] = value;
+        let before = limit_hits("physics.prim-finite");
+        let applied = worker
+            .recook_scene_prims(vec![scene_prim(
+                RECOOK_LOCAL,
+                ADMISSIBLE_POSITION,
+                half,
+                ADMISSIBLE_ROTATION,
+            )])
+            .expect("the re-cook answers");
+        assert_eq!(
+            0, applied,
+            "the re-cook applied a size that is not a number ({value:?})"
+        );
+        assert_eq!(
+            before + 1,
+            limit_hits("physics.prim-finite"),
+            "the re-cook of a size {value:?} drew no report from physics.prim-finite"
+        );
+        recook_refused += 1;
     }
 
     // The gravity factor. Its rule is `NonFiniteGuard.Ok` on one float — finite,
@@ -866,13 +1058,26 @@ fn the_scene_path_reports_a_refused_prim_input() {
         "the fuzz seated no admissible part, so the path's own seating was only \
          proved by the control"
     );
+    assert!(
+        orientation_only > 0,
+        "the fuzz generated no part whose only non-finite input was its rotation, \
+         so the orientation term of the guard was never the thing under test"
+    );
+    assert_eq!(
+        12, orientation_refused,
+        "the orientation lanes were not all run"
+    );
+    assert_eq!(3, recook_refused, "the re-cook refusals were not all run");
     assert_eq!(
         3, gravity_refused,
         "the gravity-factor cases were not all run"
     );
     assert!(
         limit_hits("physics.prim-finite") - control_before
-            >= refused as u64 + gravity_refused as u64,
+            >= refused as u64
+                + orientation_refused as u64
+                + recook_refused as u64
+                + gravity_refused as u64,
         "the bound reported fewer refusals than this test made"
     );
 }
@@ -927,6 +1132,7 @@ fn the_script_value_setters_report_a_refused_value() {
                 SETTER_LOCAL,
                 ADMISSIBLE_POSITION,
                 ADMISSIBLE_HALF,
+                ADMISSIBLE_ROTATION,
             )],
         )
         .expect("the scene answers");
