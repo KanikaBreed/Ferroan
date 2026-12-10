@@ -671,9 +671,13 @@ impl SkyData {
     /// The other two are `Vector2`: `cloud_scroll_rate` at 196 and
     /// `enable_cloud_scroll` at 206. Every WindLight body the recording holds
     /// carries both, and `scroll-off-x` and `scroll-off-both` turn one or both
-    /// components off through the booleans at 207-210. `cloud_scroll_rate`
-    /// loses the ten at 197-198 before `enable_cloud_scroll` can zero a
-    /// component, and `star_brightness` gains the 250 at 222.
+    /// components off through the booleans at 207-210, and the recording's
+    /// `enable-cloud-scroll-string` is the one body that puts a string in a
+    /// `Vector2` slot. `cloud_scroll_rate` loses the ten at 197-198 before
+    /// `enable_cloud_scroll` can zero a component, and `star_brightness` gains
+    /// the 250 at 222. `lightnorm` is the one slot [`Self::to_wlosd`] writes
+    /// that this never reads: 219 is commented out, so a round trip recomputes
+    /// it from the angles rather than carrying it across.
     pub fn from_wlosd(&mut self, name: &str, osd: &Llsd) -> Result<(), FrameError> {
         let Some(map) = osd.as_map() else {
             return Err(FrameError::NotAMap);
@@ -1042,6 +1046,11 @@ mod tests {
     fn approx_equal_is_the_absolute_form() {
         assert!(approx_equal(1.0, 1.0, 1e-3));
         assert!(approx_equal(0.0, 1e-4, 1e-3));
+        // The boundary itself. `(0.0 - 1e-3f32).abs()` is `1e-3f32` exactly, so
+        // `<=` answers true where `<` answers false, and `Utils.ApproxEqual` is
+        // the inclusive form — measured against the 1.2.9 assembly. Without
+        // this line nothing in the test tells the two operators apart.
+        assert!(approx_equal(0.0, 1e-3, 1e-3));
         // 1 + 0.001f rounds above the tolerance, which is what the pin does too.
         assert!(!approx_equal(1.0, 1.0 + 0.001, 1e-3));
         assert!(approx_equal(3.0, 3.0 + 0.001, 1e-3));
@@ -1051,10 +1060,23 @@ mod tests {
 
     #[test]
     fn asin_answers_a_positive_nan_outside_its_domain() {
-        assert_eq!(dotnet_asin(2.0).to_bits(), NET_ASIN_NAN.to_bits());
-        assert_eq!(dotnet_asin(-2.0).to_bits(), NET_ASIN_NAN.to_bits());
-        assert_eq!(dotnet_asin(f32::INFINITY).to_bits(), NET_ASIN_NAN.to_bits());
+        // The literal, not `NET_ASIN_NAN`. Comparing the shim against the
+        // constant it returns cannot fail when the constant's sign changes, and
+        // the sign is the whole observation: outside the domain .NET answers
+        // `0x7fc00000` where libm answers `0xffc00000`. Measured against the
+        // pinned OpenMetaverse's `MathF`; `docs/found/Q569a.md` records it.
+        const DOTNET_NAN: u32 = 0x7fc0_0000;
+        assert_eq!(dotnet_asin(2.0).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(-2.0).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(f32::INFINITY).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(f32::NEG_INFINITY).to_bits(), DOTNET_NAN);
         assert_eq!(dotnet_asin(0.5), 0.5f32.asin());
+        // A NaN argument is not replaced: .NET hands back the bits it was given,
+        // and so does libm, so the guard must leave it alone.
+        assert_eq!(
+            dotnet_asin(f32::from_bits(0xffc0_0000)).to_bits(),
+            0xffc0_0000
+        );
     }
 
     #[test]
@@ -1070,6 +1092,12 @@ mod tests {
         assert_eq!(normalize3([9.999999e-4, 0.0, 0.0]), [0.0, 0.0, 0.0]);
         assert_eq!(normalize3([0.0; 3]), [0.0, 0.0, 0.0]);
         assert_eq!(normalize3([f32::NAN, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        // The same boundary on the quaternion side: `[0.0008, 0.0006, 0, 0]`
+        // squares to `1e-6f` exactly, so the strict test takes the identity and
+        // a `>=` would divide it to `(0.8, 0.6, 0, 0)`.
+        let mut at_boundary = [0.0008, 0.0006, 0.0, 0.0];
+        normalize_quat(&mut at_boundary);
+        assert_eq!(at_boundary, [0.0, 0.0, 0.0, 1.0]);
         let mut zero = [0.0, 0.0, 0.0, 0.0];
         normalize_quat(&mut zero);
         assert_eq!(zero, [0.0, 0.0, 0.0, 1.0]);

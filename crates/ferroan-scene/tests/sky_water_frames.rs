@@ -9,7 +9,7 @@
 //! Three things are compared, and none of them is a Ferroan round trip. The six
 //! recorded frames: a Rust frame built from the recorded fields writes back the
 //! notation the pin wrote, in both forms, and gathers the assets the pin
-//! gathered. The 38 recorded reads: a fresh Rust frame reads the recorded body
+//! gathered. The 46 recorded reads: a fresh Rust frame reads the recorded body
 //! and answers the fields, the notation and the error the pin answered. And the
 //! two default frames: the port's own field initialisers are the pin's.
 //!
@@ -28,8 +28,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Four coefficient sets, six texture ids and the 36 public fields of
-/// `ViewerSky.cs` 133-174. The row states the pin's own 36, so the dump is 46
-/// keys and this part adds no count bound.
+/// `ViewerSky.cs` 133-175. The row states the pin's own 36 and cites 133-174;
+/// the pin runs to 175 (`planet_radius`), which `docs/found/Q569a.md` records.
+/// The row's count is what the dump is, so this part adds no count bound.
 const SKY_FIELDS: usize = 46;
 
 /// `ViewerWater.cs` 35-49.
