@@ -89,6 +89,7 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+pub mod create_update;
 pub mod crossing;
 mod culling;
 pub mod entity_queue;
@@ -125,6 +126,7 @@ mod sim_stats;
 mod store;
 mod stored_scene;
 mod viewer_cache;
+mod viewer_environment;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
 pub mod take;
 pub mod terse;
@@ -139,6 +141,7 @@ pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS,
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
+pub use create_update::{CreateUpdateItem, create_update_packet};
 pub use crossing::{CROSS_JOBS, CrossInbox, CrossJob};
 pub use entity_queue::{
     ANIMATIONS, CANCEL_KILL, ClassifiedUpdate, EntityUpdateQueue, FULL_UPDATE,
@@ -146,8 +149,9 @@ pub use entity_queue::{
     QueuedUpdate, ROTATION, SCALE, SEND_IN_TRANSIT, TERSE_UPDATE, UPDATE_PROBE, VELOCITY, classify,
 };
 pub use environment::{
-    AppliedRegionEnvironment, EnvironmentError, apply_region_environment, load_region_environment,
-    open_region_environment, remove_region_environment, store_region_environment,
+    AppliedRegionEnvironment, EnvironmentError, StoreOnRegionOutcome, apply_region_environment,
+    load_region_environment, open_region_environment, remove_region_environment, store_on_region,
+    store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
@@ -169,9 +173,10 @@ pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarReport, OarSource,
-    OarTerrain, SimulatorRegion, load_oar, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
-    parse_load_oar,
+    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarEstateWrite,
+    OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource,
+    OarTerrain, SimulatorRegion, load_oar, load_oar_settings, load_oar_terrain,
+    load_oar_terrain_baked, load_oar_with, parse_load_oar,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -203,9 +208,10 @@ pub use store::{
     store_loaded_baked_terrain,
 };
 pub use take::{
-    ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
-    TakeInbox, TakeJob, plan_bundles,
+    ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
+    FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
+pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;
 pub use xml::{

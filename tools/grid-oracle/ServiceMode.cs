@@ -309,10 +309,10 @@ static class ServiceMode
         post("register without a uuid key", Register(Id(144), "No Id", 28672, 8192).Replace("uuid=" + Id(144) + "&", ""));
         post("register without a server port", Register(Id(244), "No Port", 45056, 8448).Replace("&serverPort=8002", ""));
 
-        // The `sizeY` else-branch (TB273): the request's sizeX is dropped and
+        // The `sizeY` else-branch (TB285): the request's sizeX is dropped and
         // sizeY stays zero.
         post("register without a sizeY", Register(Id(49), "No Size Y", 40960, 8192).Replace("&sizeY=256", "").Replace("sizeX=256", "sizeX=512"));
-        post("read back the TB273 region", "METHOD=get_region_by_uuid&REGIONID=" + Id(49));
+        post("read back the TB285 region", "METHOD=get_region_by_uuid&REGIONID=" + Id(49));
 
         // A Token with no value reads as the empty string, as the pin's
         // parser writes it.

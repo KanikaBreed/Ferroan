@@ -247,7 +247,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
                     None => {
                         return Err(GridServiceError::MissingCell {
                             field: "PrincipalID",
-                        })
+                        });
                     }
                 };
                 if principal.as_deref() == Some("00000000-0000-0000-0000-000000000000") {
@@ -285,9 +285,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
                             row.region_name(),
                             row.region_id()
                         );
-                        return Ok(RegisterOutcome::Refused(
-                            "Duplicate region name".to_owned(),
-                        ));
+                        return Ok(RegisterOutcome::Refused("Duplicate region name".to_owned()));
                     }
                 }
             }
@@ -306,7 +304,9 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             if elsewhere {
                 let flags = row_flags(row, "flags")?;
                 if flags & RegionFlag::NoMove.as_bits() != 0 {
-                    return Ok(RegisterOutcome::Refused("Can't move this region".to_owned()));
+                    return Ok(RegisterOutcome::Refused(
+                        "Can't move this region".to_owned(),
+                    ));
                 }
                 if flags & RegionFlag::LockedOut.as_bits() != 0 {
                     return Ok(RegisterOutcome::Refused("Region locked out".to_owned()));
@@ -349,7 +349,9 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             region_flags &= !RegionFlag::Reservation.as_bits();
         }
 
-        if let Some(name) = region.region_name.as_deref() && !name.is_empty() {
+        if let Some(name) = region.region_name.as_deref()
+            && !name.is_empty()
+        {
             let mut warn = |part: &str| {
                 tracing::warn!("grid: Error in flag specification: {part}");
             };
@@ -375,9 +377,10 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             region.region_size_y,
             data,
         );
-        row.fields()
-            .data
-            .insert("last_seen".to_owned(), Some(self.clock.unix_time().to_string()));
+        row.fields().data.insert(
+            "last_seen".to_owned(),
+            Some(self.clock.unix_time().to_string()),
+        );
 
         // GridService.cs 382–390 catches the store's exception and answers
         // success anyway.
@@ -401,14 +404,19 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             flags &= !RegionFlag::RegionOnline.as_bits();
             {
                 let mut fields = row.fields();
-                fields.data.insert("flags".to_owned(), Some(flags.to_string()));
                 fields
                     .data
-                    .insert("last_seen".to_owned(), Some(self.clock.unix_time().to_string()));
+                    .insert("flags".to_owned(), Some(flags.to_string()));
+                fields.data.insert(
+                    "last_seen".to_owned(),
+                    Some(self.clock.unix_time().to_string()),
+                );
             }
             // GridService.cs 431–438 catches the store's exception.
             if let Err(error) = self.store.store(Arc::clone(&row)).await {
-                tracing::debug!("grid: database exception storing the deregistered region: {error}");
+                tracing::debug!(
+                    "grid: database exception storing the deregistered region: {error}"
+                );
             }
             return Ok(true);
         }
@@ -427,7 +435,9 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     ) -> Result<Vec<GridRegion>, GridServiceError> {
         let mut regions = Vec::new();
         let Some(region) = self.store.get_by_id(region_id, scope).await? else {
-            tracing::warn!("grid: GetNeighbours() called for scope {scope}, region {region_id} but no such region found");
+            tracing::warn!(
+                "grid: GetNeighbours() called for scope {scope}, region {region_id} but no such region found"
+            );
             return Ok(regions);
         };
 
@@ -529,7 +539,14 @@ mod tests {
             .collect()
     }
 
-    fn row(id: u8, x: i32, y: i32, size: i32, flags: &str, cells: &[(&str, Option<&str>)]) -> RegionData {
+    fn row(
+        id: u8,
+        x: i32,
+        y: i32,
+        size: i32,
+        flags: &str,
+        cells: &[(&str, Option<&str>)],
+    ) -> RegionData {
         let mut data = data(cells);
         data.insert("flags".to_owned(), Some(flags.to_owned()));
         RegionData::new(
@@ -574,9 +591,7 @@ mod tests {
         region.region_id = Uuid::nil();
         assert_eq!(
             service.register_region(Uuid::nil(), &region).await.unwrap(),
-            RegisterOutcome::Refused(
-                "Invalid RegionID - cannot be zero UUID".to_owned()
-            )
+            RegisterOutcome::Refused("Invalid RegionID - cannot be zero UUID".to_owned())
         );
 
         // The bound is `<=`: 4096 refuses and 4352 passes. The message carries
@@ -763,14 +778,7 @@ mod tests {
         let service = svc(GridSettings::default());
         service
             .store()
-            .store(Arc::new(row(
-                16,
-                4352,
-                6912,
-                256,
-                &64.to_string(),
-                &[],
-            )))
+            .store(Arc::new(row(16, 4352, 6912, 256, &64.to_string(), &[])))
             .await
             .unwrap();
         assert_eq!(
@@ -782,14 +790,7 @@ mod tests {
         );
         service
             .store()
-            .store(Arc::new(row(
-                17,
-                4352,
-                7168,
-                256,
-                &32.to_string(),
-                &[],
-            )))
+            .store(Arc::new(row(17, 4352, 7168, 256, &32.to_string(), &[])))
             .await
             .unwrap();
         assert_eq!(
@@ -805,25 +806,31 @@ mod tests {
             .register_region(Uuid::nil(), &registering(18, 4352, 7424))
             .await
             .unwrap();
-        assert!(service
-            .get_region_by_position(Uuid::nil(), 4352, 7424)
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            service
+                .get_region_by_position(Uuid::nil(), 4352, 7424)
+                .await
+                .unwrap()
+                .is_some()
+        );
         service
             .register_region(Uuid::nil(), &registering(18, 4608, 7424))
             .await
             .unwrap();
-        assert!(service
-            .get_region_by_position(Uuid::nil(), 4352, 7424)
-            .await
-            .unwrap()
-            .is_none());
-        assert!(service
-            .get_region_by_position(Uuid::nil(), 4608, 7424)
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            service
+                .get_region_by_position(Uuid::nil(), 4352, 7424)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .get_region_by_position(Uuid::nil(), 4608, 7424)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -841,7 +848,10 @@ mod tests {
             .unwrap();
         {
             let fields = stored.fields();
-            assert_eq!(fields.data.get("flags").and_then(|c| c.as_deref()), Some("4"));
+            assert_eq!(
+                fields.data.get("flags").and_then(|c| c.as_deref()),
+                Some("4")
+            );
             assert!(fields.data.contains_key("last_seen"));
             assert_eq!(
                 fields.data.get("regionHandle").and_then(|c| c.as_deref()),
@@ -878,17 +888,26 @@ mod tests {
             .register_region(Uuid::nil(), &registering(21, 4352, 8192))
             .await
             .unwrap();
-        assert!(service.deregister_region(Uuid::from_u128(21)).await.unwrap());
-        assert!(service
-            .get_region_by_uuid(Uuid::nil(), Uuid::from_u128(21))
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            service
+                .deregister_region(Uuid::from_u128(21))
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .get_region_by_uuid(Uuid::nil(), Uuid::from_u128(21))
+                .await
+                .unwrap()
+                .is_none()
+        );
         // An unknown id answers false.
-        assert!(!service
-            .deregister_region(Uuid::from_u128(22))
-            .await
-            .unwrap());
+        assert!(
+            !service
+                .deregister_region(Uuid::from_u128(22))
+                .await
+                .unwrap()
+        );
 
         // A persistent row stays, offline.
         service
@@ -903,7 +922,12 @@ mod tests {
             )))
             .await
             .unwrap();
-        assert!(service.deregister_region(Uuid::from_u128(23)).await.unwrap());
+        assert!(
+            service
+                .deregister_region(Uuid::from_u128(23))
+                .await
+                .unwrap()
+        );
         let kept = service
             .get_region_by_uuid(Uuid::nil(), Uuid::from_u128(23))
             .await
@@ -920,7 +944,12 @@ mod tests {
             .register_region(Uuid::nil(), &registering(24, 4352, 8704))
             .await
             .unwrap();
-        assert!(service.deregister_region(Uuid::from_u128(24)).await.unwrap());
+        assert!(
+            service
+                .deregister_region(Uuid::from_u128(24))
+                .await
+                .unwrap()
+        );
         let kept = service
             .get_region_by_uuid(Uuid::nil(), Uuid::from_u128(24))
             .await
@@ -972,11 +1001,13 @@ mod tests {
         assert_eq!(ids, vec![26u128, 27u128]);
 
         // An unknown region answers the empty list.
-        assert!(service
-            .get_neighbours(Uuid::nil(), Uuid::from_u128(30))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            service
+                .get_neighbours(Uuid::nil(), Uuid::from_u128(30))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -992,13 +1023,19 @@ mod tests {
                 .get_region_by_position(Uuid::nil(), x, y)
                 .await
                 .unwrap();
-            assert_eq!(found.map(|r| r.region_id), Some(Uuid::from_u128(31)), "at {x},{y}");
+            assert_eq!(
+                found.map(|r| r.region_id),
+                Some(Uuid::from_u128(31)),
+                "at {x},{y}"
+            );
         }
-        assert!(service
-            .get_region_by_position(Uuid::nil(), 4608, 4352)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            service
+                .get_region_by_position(Uuid::nil(), 4608, 4352)
+                .await
+                .unwrap()
+                .is_none()
+        );
         // The handle is the two positions packed.
         let handle = uints_to_long(4352, 4352);
         assert_eq!(
@@ -1042,7 +1079,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            stored.fields().data.get("viewerLocalAddress").and_then(|c| c.as_deref()),
+            stored
+                .fields()
+                .data
+                .get("viewerLocalAddress")
+                .and_then(|c| c.as_deref()),
             Some("")
         );
         // And the reply omits the emptied key.

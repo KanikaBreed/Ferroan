@@ -39,6 +39,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -128,24 +129,13 @@ namespace Tailslide {
 bool tailslide_init_builtins_from_data(const char *data);
 }
 
-// The four `iw` declarations P4.F1.7 needs, from `ISystemAPI` at the pin
-// (LSLSystemAPI.cs 15629-15633, 15788-15804). The embedded builtins.txt does
-// not carry them, so an LSL script that calls `iwSubStringIndex` is refused
-// at compile ("undeclared"). The LSL compiler strips the first two characters
-// of a builtin name and imports the rest from the `ll` table
-// (LSLCompiler.cpp 1694-1701, 2066-2071); in the Release build the engine
-// ships (build.rs passes -DNDEBUG) the `LUAU_ASSERT(name.find("ll") == 0)`
-// there is a no-op, so `iwSubStringIndex` imports `ll.SubStringIndex` — the
-// same entry `llSubStringIndex` uses, which dispatches on arity. S1.2 of
-// SLUA_TRANQUILLITY.md replaces this with a compiler hook. The lines are
-// appended after the embedded text, so the event order and the handler masks
-// are unchanged.
-const char *const FERROAN_EXTRA_BUILTINS =
-    "\n// Ferroan (P4.F1.7): the four iw declarations the embedded file lacks.\n"
-    "integer iwSubStringIndex( string source, string pattern, integer offset, integer isCaseSensitive )\n"
-    "string iwReverseString( string src )\n"
-    "integer iwChar2Int( string src, integer index )\n"
-    "string iwInt2Char( integer num )\n";
+// The four `iw` declarations P4.F1.7 needs (`iwSubStringIndex`,
+// `iwReverseString`, `iwChar2Int`, `iwInt2Char`) are among the 85 `iw*`
+// signatures D167's patch appends to the patched copy's builtins.txt
+// (slua-patch/ossl-builtins.txt), so the embedded text declares them and
+// the shim adds no line of its own: a second copy would be a second form of
+// the same name for the overload rule. The patched compiler imports them
+// from `iw` under their full names, which register_iw binds.
 
 namespace {
 
@@ -496,8 +486,9 @@ int ll_get_region_time_dilation(lua_State *L) {
 }
 
 // ---------------------------------------------------------------------------
-// The JSON getters of P4.F2.6 (Q360): llJsonGetValue, llJsonValueType and
-// llJson2List, on the ll and llcompat tables. The logic is Rust, in
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361): llJsonGetValue,
+// llJsonValueType and llJson2List, and llJsonSetValue and llList2Json, on the
+// ll and llcompat tables. The logic is Rust, in
 // crates/ferroan-scripting/src/json.rs; the declarations and the
 // trampolines below are the D123 boundary that marshals the Lua values. The
 // ids, the kind and tag codes and the status codes match the constants in
@@ -507,30 +498,65 @@ int ll_get_region_time_dilation(lua_State *L) {
 // The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
 // in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llJsonGetValue
 // at 17770-17783, llJsonValueType at 17785-17798, the shared TryJsonFind at
-// 17802-17821 and llJson2List at 18210-18229. The C# sources are not copied.
+// 17802-17821, llJson2List at 18210-18229, llJsonSetValue at 17885-17905 and
+// llList2Json at 18133-18167. The C# sources are not copied.
 //
 // A list is read the way the engine's own list functions read one (lll.cpp):
 // lua_objlen is the public form of the luaH_getn that GetListLength uses, and
 // lua_rawgeti moves array elements without touching the rest of the table
 // (Q359's precedent). luaSL_lsl_type names the element kind: an integer is
 // read with lua_tointegerx (the LSL VM stores one as LUA_TINTEGER, llsl.cpp
-// 202-233), a string with lua_tolstring, and every other kind — a float, a
-// key, a vector, a rotation, a list, a null, an error — matches neither of
-// the pin's `seg is int` and `seg is string` arms and becomes an element
-// that matches nothing.
+// 202-233), a string with lua_tolstring, a float with lua_tonumberx narrowed
+// to f32 (the VM stores an LSL float as one widened to a lua_Number), a
+// vector with luaL_checkvector and a rotation with luaSL_checkquaternion.
+//
+// A key goes across as its text: the pin's lists hold keys as strings
+// (LSLSystemAPI.cs 16128-16129, "Keys are strings in Phlox's lists: a string
+// that parses as a UUID reports TYPE_KEY"), so the pin's `seg is string` and
+// `is string key` arms read a key specifier and a key element as that string.
+// The engine holds a key as its UUID object, so the shim renders it through
+// the engine's own element-to-string cast (lsl_cast_list_elem — the call
+// _list_accessor_helper in lll.cpp 176-181 makes) and passes the text. A
+// nested list and an error element of llList2Json go through the same cast:
+// the pin renders them through its GetLSLStringItem, and the renderings agree
+// for the join but not for nesting (docs/found/Q361.md records the
+// divergence). A vector and a rotation cross with their three or four
+// components, the two kinds this file's llList2Json element marshalling already
+// reads, because the pin's setter path keys the member with spec.ToString()
+// (18066-18069, 18108, 18120) and OpenMetaverse renders those two as <x, y, z>
+// and <x, y, z, w>. Both getters still match nothing on them: TryJsonFind's
+// arms test seg is int and seg is string (17808-17817), which neither is.
+// Every other kind — a list, an error, a null as a specifier — matches neither
+// of the pin's arms and becomes an element that matches nothing (the getter)
+// or has no text to render (the setter).
 //
 // The text arguments keep their bytes as the engine holds them: a string a
 // script built from raw UTF-16 arrives as the invalid UTF-8 those code units
 // encode to, and the Rust boundary decodes it back the way the runtime's
-// transcode does (json.rs's transcode, FIX 4). A throw raises the runtime's
-// exact message, which stops the script the way the pin's kill stops it.
+// transcode does (json.rs's transcode, FIX 4). A getter's throw raises the
+// runtime's exact message, which stops the script the way the pin's kill
+// stops it; a setter never throws — the pin's bare catch answers the same
+// text with JSON_INVALID — and its text arguments are bounded at the same
+// byte budget the document parse uses before they are copied.
 // ---------------------------------------------------------------------------
 
-/// The specifier kinds, matching `JSON_SPEC_*` in executor.rs.
+/// The specifier kinds, matching `JSON_SPEC_*` in executor.rs. A float
+/// arrives as `FERROAN_JSON_SPEC_FLOAT` with its f32 bits in `float_bits`:
+/// the getter maps it to `Other` (the pin's `seg is int` and `seg is string`
+/// arms both miss it), and the setter reads its text as an index or a member
+/// name (18024-18027, 18057, 18067-18069, 18108, 18120). A vector and a
+/// rotation arrive as their components in `components`, because the pin keys
+/// the member with `spec.ToString()` — OpenMetaverse's `Vector3` and
+/// `Quaternion` overrides, `<x, y, z>` and `<x, y, z, w>`, each component
+/// written by `float.ToString(Utils.EnUsCulture)` — and the Rust side renders
+/// that text from the bits.
 enum : int32_t {
     FERROAN_JSON_SPEC_INT = 0,
     FERROAN_JSON_SPEC_STR = 1,
     FERROAN_JSON_SPEC_OTHER = 2,
+    FERROAN_JSON_SPEC_FLOAT = 3,
+    FERROAN_JSON_SPEC_VECTOR = 4,
+    FERROAN_JSON_SPEC_QUATERNION = 5,
 };
 
 /// The function ids, matching `JSON_GET_*` in executor.rs.
@@ -555,9 +581,16 @@ enum : int32_t {
 };
 
 /// One specifier element, mirroring `FerroanJsonSpecifier` in executor.rs.
+/// `int_value` carries an integer, `float_bits` the f32 bits of a float,
+/// `components` a vector (its first three) or a rotation (all four), and a
+/// `FERROAN_JSON_SPEC_STR` element's `str` and `str_len` name the bytes the
+/// shim read off the Lua stack or the engine's cast rendered for a key; the
+/// bytes live for the call either way.
 struct FerroanJsonSpecifier {
     int32_t kind;
     int32_t int_value;
+    uint32_t float_bits;
+    float components[4];
     const uint8_t *str;
     size_t str_len;
 };
@@ -583,6 +616,40 @@ struct FerroanJsonList {
     size_t strings_cap;
 };
 
+/// The value kinds an `llList2Json` element carries, matching
+/// `JSON_LIST_*` in executor.rs.
+enum : int32_t {
+    FERROAN_JSON_LIST_INT = 0,
+    FERROAN_JSON_LIST_FLOAT = 1,
+    FERROAN_JSON_LIST_STR = 2,
+    FERROAN_JSON_LIST_RENDERED = 3,
+    FERROAN_JSON_LIST_VECTOR = 4,
+    FERROAN_JSON_LIST_QUATERNION = 5,
+    FERROAN_JSON_LIST_NULL = 6,
+};
+
+/// One `llList2Json` value element, mirroring `FerroanJsonListValue` in
+/// executor.rs. `int_value` carries an integer, `float_value` a float,
+/// `components` a vector (its first three) or a rotation (all four), and a
+/// `FERROAN_JSON_LIST_STR` or `FERROAN_JSON_LIST_RENDERED` element's `str`
+/// and `str_len` name the bytes the shim read or the cast rendered.
+struct FerroanJsonListValue {
+    int32_t tag;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *str;
+    size_t str_len;
+};
+
+// The entries charge in Rust (JSON_ENTRY_BYTES, src/json.rs) mirrors the two
+// block sizes below plus the per-element `Option<String>` key slot and
+// specifier the Rust side copies (24 bytes each); the unit test
+// `the_entry_charge_mirrors_the_copies` in src/executor.rs holds the sizes
+// and the sum.
+static_assert(sizeof(FerroanJsonSpecifier) == 48, "the entries charge mirrors the block size");
+static_assert(sizeof(FerroanJsonListValue) == 48, "the entries charge mirrors the block size");
+
 extern "C" {
 /// One getter call. The Rust side reads the text and the specifier blocks for
 /// the duration of the call and writes at most one result. A string result is
@@ -596,43 +663,164 @@ int32_t ferroan_json_get(int32_t func, const uint8_t *json, size_t json_len,
 /// its text in `err`.
 int32_t ferroan_json_2_list(const uint8_t *json, size_t json_len, FerroanJsonList **out, char *err,
                             size_t err_cap);
-/// Frees a string block a getter call wrote. A null pointer does nothing.
+/// `llJsonSetValue`. `has_value` is 0 for the pin's null value (which writes
+/// `null`) and 1 with `value` naming `value_len` bytes otherwise. The result
+/// is a string block like the getter's; the setter never throws, so a status
+/// other than `FERROAN_JSON_OK_STR` is an internal error carrying its text in
+/// `err`.
+int32_t ferroan_json_set(const uint8_t *json, size_t json_len,
+                         const FerroanJsonSpecifier *specs, int32_t spec_count, int32_t has_value,
+                         const uint8_t *value, size_t value_len, uint8_t **out, size_t *out_len,
+                         size_t *out_cap, char *err, size_t err_cap);
+/// `llList2Json`. `has_list` is 0 for the pin's null list (which is
+/// `JSON_INVALID`) and 1 with `values` naming `value_count` blocks otherwise.
+/// The result is a string block like the getter's; this entry never throws.
+int32_t ferroan_json_list2json(const uint8_t *kind, size_t kind_len,
+                               const FerroanJsonListValue *values, int32_t value_count,
+                               int32_t has_list, uint8_t **out, size_t *out_len, size_t *out_cap,
+                               char *err, size_t err_cap);
+/// Frees a string block a getter or setter call wrote. A null pointer does
+/// nothing.
 void ferroan_json_free_string(uint8_t *ptr, size_t len, size_t cap);
 /// Frees an element block a list call wrote. A null pointer does nothing.
 void ferroan_json_list_free(FerroanJsonList *list);
+/// The entries charge check for a specifier or value list (docs/LIMITS.md,
+/// script.json-bytes): returns 1 when `entries` elements carrying `text`
+/// bytes of texts between them stay inside the budget, 0 when they do not —
+/// the `script.json-bytes` refusal is reported before the 0 comes back, so
+/// the marshalling's readout exists at the site that would allocate.
+int32_t ferroan_json_entries_ok(uint64_t entries, uint64_t text_bytes);
+/// Writes the JSON_INVALID result block the setters answer a refused list
+/// with. Returns FERROAN_JSON_OK_STR; the block is a heap block the caller
+/// frees with `ferroan_json_free_string` as always. A null slot writes
+/// nothing and answers FERROAN_JSON_INTERNAL.
+int32_t ferroan_json_invalid(uint8_t **out, size_t *out_len, size_t *out_cap);
+}
+
+// Render the stack top through the engine's own element-to-string cast: push
+// the cast function (lsl_cast_list_elem, _lsl_cast_internal with in_list,
+// neg_zero and nil_as_default as lll.cpp's helper sets them), move the value
+// below it, push the target type, and lua_call(2, 1) — the call
+// _list_accessor_helper makes (lll.cpp 176-181). The result stays on the
+// stack: the text when the cast answered one, nil when it refused (a failed
+// cast; the engine's helper defaults nil to "", llsl.cpp's lsl_list_to_string
+// raises for a nested list it cannot render). The caller reads the bytes and
+// pops the result.
+const char *cast_to_string(lua_State *L, size_t *len) {
+    luaL_checkstack(L, 3, "json cast");
+    lua_pushcfunction(L, lsl_cast_list_elem, "lsl_cast_list_elem");
+    lua_insert(L, -2);
+    luaSL_pushinteger(L, LSLIType::LST_STRING);
+    lua_call(L, 2, 1);
+    if (lua_type(L, -1) != LUA_TSTRING) {
+        return nullptr;
+    }
+    return lua_tolstring(L, -1, len);
 }
 
 // Read the specifier list into the flat block the Rust call takes. A missing
 // or nil list is empty — an LSL script cannot build one, and an SLua call
 // that passes one gets the empty-path answer. A non-table is the caller's
-// error to raise.
-void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifier> &out) {
+// error to raise. A key renders through the engine's cast into `rendered`,
+// whose deque keeps the bytes alive: the cast's text is a new string the
+// stack no longer references, and a slot may point into it for the whole
+// call. A deque reference stays valid when later elements are added.
+//
+// Returns false when the list's entries charge passes the budget (docs/LIMITS.md,
+// script.json-bytes): the refusal is reported by ferroan_json_entries_ok before
+// the false comes back, and `out` stays ignored — the caller answers the
+// refusal (a raise for a getter, JSON_INVALID for a setter) without handing
+// the list to Rust. The engine's 128 KiB script memory budget usually refuses
+// a script-built LSL list past the charge first (the probe numbers are in
+// docs/found/Q361.md), but the boundary does not rely on that.
+bool marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifier> &out,
+                        std::deque<std::string> &rendered) {
     if (lua_isnoneornil(L, index)) {
-        return;
+        return true;
     }
     luaL_checktype(L, index, LUA_TTABLE);
     int len = lua_objlen(L, index);
     if (len <= 0) {
-        return;
+        return true;
+    }
+    // The charge bounds the resize before it happens: every element is
+    // charged its block against the budget, and each element's text joins
+    // the charge as the loop reads it.
+    uint64_t text = 0;
+    if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
     }
     out.resize(static_cast<size_t>(len));
-    luaL_checkstack(L, 3, "llJsonGetValue specifiers");
+    luaL_checkstack(L, 3, "llJsonSetValue specifiers");
     for (int i = 0; i < len; i++) {
         lua_rawgeti(L, index, i + 1);
         uint8_t type = luaSL_lsl_type(L, -1);
-        FerroanJsonSpecifier &slot = out[static_cast<size_t>(i)];
+        FerroanJsonSpecifier slot = {};
         if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
             lua_Integer value = lua_tointegerx(L, -1, nullptr);
-            slot = {FERROAN_JSON_SPEC_INT, static_cast<int32_t>(value), nullptr, 0};
+            slot.kind = FERROAN_JSON_SPEC_INT;
+            slot.int_value = static_cast<int32_t>(value);
         } else if (type == static_cast<uint8_t>(LSLIType::LST_STRING)) {
             size_t str_len = 0;
             const char *str = lua_tolstring(L, -1, &str_len);
-            slot = {FERROAN_JSON_SPEC_STR, 0, reinterpret_cast<const uint8_t *>(str), str_len};
+            slot.kind = FERROAN_JSON_SPEC_STR;
+            slot.str = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact. The getter maps this kind to `Other`,
+            // as the pin's arms miss a float; the setter reads its text.
+            double value = lua_tonumberx(L, -1, nullptr);
+            float narrow = static_cast<float>(value);
+            uint32_t bits;
+            std::memcpy(&bits, &narrow, sizeof(bits));
+            slot.kind = FERROAN_JSON_SPEC_FLOAT;
+            slot.float_bits = bits;
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_VECTOR)) {
+            // The engine holds the vector the way the pin's list does (LSLList
+            // stores a `Vector3`), so the setter renders the components the
+            // pin's `Vector3.ToString()` would write.
+            const float *vector = luaL_checkvector(L, -1);
+            slot.kind = FERROAN_JSON_SPEC_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                slot.components[k] = vector[k];
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_QUATERNION)) {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.kind = FERROAN_JSON_SPEC_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                slot.components[k] = quaternion[k];
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
+            // The pin's lists hold keys as strings (16128-16129), so the
+            // specifier reads as that string; the engine holds the UUID
+            // object and the cast renders its text. The cast consumes the
+            // element and leaves its result on the stack, which the pop below
+            // removes in either case.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            if (str != nullptr) {
+                rendered.emplace_back(str, str_len);
+                const std::string &kept = rendered.back();
+                slot.kind = FERROAN_JSON_SPEC_STR;
+                slot.str = reinterpret_cast<const uint8_t *>(kept.data());
+                slot.str_len = kept.size();
+            } else {
+                slot.kind = FERROAN_JSON_SPEC_OTHER;
+            }
         } else {
-            slot = {FERROAN_JSON_SPEC_OTHER, 0, nullptr, 0};
+            slot.kind = FERROAN_JSON_SPEC_OTHER;
         }
         lua_pop(L, 1);
+        if (slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
+        out[static_cast<size_t>(i)] = slot;
     }
+    return true;
 }
 
 // One getter call: read the arguments, run the Rust getter, push the result.
@@ -647,7 +835,16 @@ int json_get_invoke(lua_State *L, int32_t func) {
     size_t json_len = 0;
     const char *json = lua_tolstring(L, 1, &json_len);
     std::vector<FerroanJsonSpecifier> specs;
-    marshal_specifiers(L, 2, specs);
+    std::deque<std::string> rendered;
+    if (!marshal_specifiers(L, 2, specs, rendered)) {
+        // The entries budget refused the list; the refusal is reported in
+        // the marshalling (ferroan_json_entries_ok). A getter stops the
+        // script on a refusal, as it stops on a document it cannot transcode.
+        luaL_error(L, "%s",
+                   func == FERROAN_JSON_GET_VALUE_TYPE
+                       ? "llJsonValueType: the specifier list is past the budget"
+                       : "llJsonGetValue: the specifier list is past the budget");
+    }
     uint8_t *out = nullptr;
     size_t out_len = 0;
     size_t out_cap = 0;
@@ -730,6 +927,236 @@ int ll_json_2_list(lua_State *L) {
     return 0;
 }
 
+// Read the llList2Json value list into the flat block the Rust call takes. A
+// missing or nil list leaves the block empty and `has_list` reports nil, so
+// the Rust side answers the pin's null list (JSON_INVALID, 18135); a non-table
+// is the caller's error to raise. A key reads as its cast text under the
+// STRING tag — the pin's lists hold keys as strings (16128-16129), so its
+// `o is string` arm and its strided key check read one as a string. A nested
+// list and an error element go through the same cast under the RENDERED tag:
+// the pin renders them through GetLSLStringItem (LSLList.cs 437-464) and
+// quotes the text; the renderings agree for the join but not for nesting (a
+// nested list past what the cast renders raises a Lua error here where
+// Phlox's nested LSLList.ToString() would not — docs/found/Q361.md). A failed
+// cast answers nil and the engine's helper defaults it to "" (lll.cpp
+// 187-190), as this does. The cast texts live in `rendered`, whose deque
+// keeps them alive for the call.
+//
+// Returns false when the list's entries charge passes the budget (docs/LIMITS.md,
+// script.json-bytes), exactly as `marshal_specifiers` does: the refusal is
+// reported by ferroan_json_entries_ok before the false comes back, and the
+// caller answers it without handing the list to Rust. The engine's 128 KiB
+// script memory budget usually refuses a script-built LSL list past the charge
+// first (the probe numbers are in docs/found/Q361.md), but the boundary does
+// not rely on that.
+bool marshal_values(lua_State *L, int index, std::vector<FerroanJsonListValue> &out, int *has_list,
+                    std::deque<std::string> &rendered) {
+    *has_list = 0;
+    if (lua_isnoneornil(L, index)) {
+        return true;
+    }
+    *has_list = 1;
+    luaL_checktype(L, index, LUA_TTABLE);
+    int len = lua_objlen(L, index);
+    if (len <= 0) {
+        return true;
+    }
+    // The charge bounds the resize before it happens: every element is
+    // charged its block against the budget, and each element's text joins
+    // the charge as the loop reads it.
+    uint64_t text = 0;
+    if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
+    }
+    out.resize(static_cast<size_t>(len));
+    luaL_checkstack(L, 4, "llList2Json values");
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        FerroanJsonListValue slot = {};
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
+            lua_Integer value = lua_tointegerx(L, -1, nullptr);
+            slot.tag = FERROAN_JSON_LIST_INT;
+            slot.int_value = static_cast<int32_t>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            slot.tag = FERROAN_JSON_LIST_FLOAT;
+            slot.float_value = static_cast<float>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            slot.tag = FERROAN_JSON_LIST_STR;
+            slot.str = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            slot.tag = FERROAN_JSON_LIST_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                slot.components[k] = vector[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.tag = FERROAN_JSON_LIST_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                slot.components[k] = quaternion[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY):
+        case static_cast<uint8_t>(LSLIType::LST_LIST):
+        case static_cast<uint8_t>(LSLIType::LST_ERROR): {
+            // The cast consumes the element and leaves its result on the
+            // stack, which the pop below removes in either case.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            if (str != nullptr) {
+                rendered.emplace_back(str, str_len);
+                const std::string &kept = rendered.back();
+                slot.tag = type == static_cast<uint8_t>(LSLIType::LST_KEY)
+                               ? FERROAN_JSON_LIST_STR
+                               : FERROAN_JSON_LIST_RENDERED;
+                slot.str = reinterpret_cast<const uint8_t *>(kept.data());
+                slot.str_len = kept.size();
+            } else {
+                slot.tag = FERROAN_JSON_LIST_RENDERED;
+            }
+            break;
+        }
+        default:
+            // LST_NULL, and any kind the switch cannot name: the pin's null
+            // element writes null (18172).
+            slot.tag = FERROAN_JSON_LIST_NULL;
+            break;
+        }
+        lua_pop(L, 1);
+        if (slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
+        out[static_cast<size_t>(i)] = slot;
+    }
+    return true;
+}
+
+// llJsonSetValue: read the document, the specifier list and the value, run
+// the Rust setter, push the result. A nil value is the pin's null value,
+// which writes `null` (17994). The setter never throws — the pin's bare catch
+// (17904) answers JSON_INVALID for everything — so a status other than OK is
+// an internal error. The result block is freed after the push copied its
+// bytes; the Lua string owns its own copy.
+int ll_json_set_value(lua_State *L) {
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s", "llJsonSetValue: expected a string");
+    }
+    size_t json_len = 0;
+    const char *json = lua_tolstring(L, 1, &json_len);
+    std::vector<FerroanJsonSpecifier> specs;
+    std::deque<std::string> rendered;
+    if (!marshal_specifiers(L, 2, specs, rendered)) {
+        // The entries budget refused the list; the refusal is reported in
+        // the marshalling. The setter answers the pin's JSON_INVALID for a
+        // refusal, as it answers a value past the budget (17904).
+        uint8_t *refused = nullptr;
+        size_t refused_len = 0;
+        size_t refused_cap = 0;
+        if (ferroan_json_invalid(&refused, &refused_len, &refused_cap) == FERROAN_JSON_OK_STR) {
+            // `lua_pushlstring` returns void in this build; the push cannot
+            // fail here because the block is the fixed JSON_INVALID text.
+            lua_pushlstring(L, reinterpret_cast<const char *>(refused), refused_len);
+            ferroan_json_free_string(refused, refused_len, refused_cap);
+            return 1;
+        }
+        luaL_error(L, "%s", "llJsonSetValue failed");
+    }
+    int32_t has_value = 0;
+    const char *value = nullptr;
+    size_t value_len = 0;
+    if (!lua_isnoneornil(L, 3)) {
+        if (lua_type(L, 3) != LUA_TSTRING) {
+            luaL_error(L, "%s", "llJsonSetValue: expected a string");
+        }
+        has_value = 1;
+        value = lua_tolstring(L, 3, &value_len);
+    }
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_json_set(json != nullptr ? reinterpret_cast<const uint8_t *>(json)
+                                                      : nullptr,
+                                      json_len, specs.empty() ? nullptr : specs.data(),
+                                      static_cast<int32_t>(specs.size()), has_value,
+                                      value != nullptr ? reinterpret_cast<const uint8_t *>(value)
+                                                       : nullptr,
+                                      value_len, &out, &out_len, &out_cap, err, sizeof(err));
+    if (status == FERROAN_JSON_OK_STR) {
+        // `lua_pushlstring` returns void in this build; the push cannot fail
+        // here because a string this long is already inside the byte cap.
+        lua_pushlstring(L, reinterpret_cast<const char *>(out), out_len);
+        ferroan_json_free_string(out, out_len, out_cap);
+        return 1;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "llJsonSetValue failed");
+    return 0;
+}
+
+// llList2Json: read the type and the value list, run the Rust builder, push
+// the result. The builder never throws (18166).
+int ll_list2_json(lua_State *L) {
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s", "llList2Json: expected a string");
+    }
+    size_t kind_len = 0;
+    const char *kind = lua_tolstring(L, 1, &kind_len);
+    std::vector<FerroanJsonListValue> values;
+    std::deque<std::string> rendered;
+    int has_list = 0;
+    if (!marshal_values(L, 2, values, &has_list, rendered)) {
+        // The entries budget refused the list; the refusal is reported in
+        // the marshalling. The builder answers the pin's JSON_INVALID for a
+        // refusal, as it answers an element text past the budget (18166).
+        uint8_t *refused = nullptr;
+        size_t refused_len = 0;
+        size_t refused_cap = 0;
+        if (ferroan_json_invalid(&refused, &refused_len, &refused_cap) == FERROAN_JSON_OK_STR) {
+            lua_pushlstring(L, reinterpret_cast<const char *>(refused), refused_len);
+            ferroan_json_free_string(refused, refused_len, refused_cap);
+            return 1;
+        }
+        luaL_error(L, "%s", "llList2Json failed");
+    }
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_json_list2json(
+        kind != nullptr ? reinterpret_cast<const uint8_t *>(kind) : nullptr, kind_len,
+        values.empty() ? nullptr : values.data(), static_cast<int32_t>(values.size()), has_list,
+        &out, &out_len, &out_cap, err, sizeof(err));
+    if (status == FERROAN_JSON_OK_STR) {
+        lua_pushlstring(L, reinterpret_cast<const char *>(out), out_len);
+        ferroan_json_free_string(out, out_len, out_cap);
+        return 1;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "llList2Json failed");
+    return 0;
+}
+
 void register_json(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -739,17 +1166,25 @@ void register_json(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "JsonValueType");
         lua_pushcfunction(L, ll_json_2_list, "Json2List");
         lua_rawsetfield(L, -2, "Json2List");
+        // The setters of P4.F2.7 (Q361), under the names the LSL compiler
+        // imports the builtin calls under (builtins.txt 252, 281: the "ll"
+        // prefix chopped, LSLCompiler.cpp).
+        lua_pushcfunction(L, ll_json_set_value, "JsonSetValue");
+        lua_rawsetfield(L, -2, "JsonSetValue");
+        lua_pushcfunction(L, ll_list2_json, "List2Json");
+        lua_rawsetfield(L, -2, "List2Json");
     }
     lua_pop(L, 1);
 }
 
-// The three JSON getters of P4.F2.6 (Q360) on both builtin tables, the names
-// the LSL compiler imports the builtin calls under (LSLCompiler.cpp
-// 1694-1701, 2066-2071). Every environment that runs a user script installs
-// them from here, so a getter resolves the same way in the default-script
-// run, in the scheduled and quanta runs and in the region start. The
-// memory-only environment stays without them: no user script runs in it, the
-// same rule the Q335 math registration follows for the math tables.
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361) on both builtin
+// tables, the names the LSL compiler imports the builtin calls under
+// (LSLCompiler.cpp 1694-1701, 2066-2071). Every environment that runs a user
+// script installs them from here, so a function resolves the same way in the
+// default-script run, in the scheduled and quanta runs and in the region
+// start. The memory-only environment stays without them: no user script runs
+// in it, the same rule the Q335 math registration follows for the math
+// tables.
 void populate_json(lua_State *L) {
     register_json(L, "ll");
     register_json(L, "llcompat");
@@ -969,11 +1404,12 @@ int ll_string_trim(lua_State *L) {
     return pure_invoke(L, FERROAN_PURE_STRING_TRIM, args);
 }
 
-// One entry for two LSL functions. The compiler strips the first two
-// characters of a builtin name, so `llSubStringIndex` and `iwSubStringIndex`
-// both import `ll.SubStringIndex` (LSLCompiler.cpp 2066-2071). The arity
-// tells them apart: two arguments are `llSubStringIndex(source, pattern)`,
-// four are `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`.
+// One entry for two LSL functions. `llSubStringIndex` imports
+// `ll.SubStringIndex` (the compiler cuts `ll`, LSLCompiler.cpp 2066-2071) and
+// `iwSubStringIndex` imports `iw.iwSubStringIndex` (D167); register_iw binds
+// this same entry there. The arity tells them apart: two arguments are
+// `llSubStringIndex(source, pattern)`, four are
+// `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`.
 // The builtins file declares those signatures, and a call with another
 // count is not a call to either function.
 int ll_substring_index(lua_State *L) {
@@ -1158,10 +1594,20 @@ const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 // host-marked kind (Script.h 35-43); its other producer is `abortHandler`
 // (Script.cpp 611-620), which the shim never calls, and the string check
 // separates the two even if that changes. Both sides live in this file.
+//
+// The OSSL gate's denial is the other kill (Q418): Phlox's `OsslGate.Check`
+// throws a `VMException` carrying the gate's text (OsslGate.cs 115-128) and
+// the same tick catch stops the script with it. `t_ossl_denial` is that text
+// while the gate's master switch is off on this thread, and empty while it
+// is on; `ferroan_executor_set_ossl_denial` sets it between drives.
+thread_local std::string t_ossl_denial;
+
 bool handler_killed(Script *script) {
-    return script != nullptr &&
-           script->getFaultKind() == Luau::Executor::FaultKind::Unknown &&
-           script->getFaultString() == kModPowDivideByZero;
+    if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
+        return false;
+    }
+    const auto &fault = script->getFaultString();
+    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial);
 }
 
 int ll_modpow(lua_State *L) {
@@ -1216,9 +1662,12 @@ void register_intconv(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The `iw` table of D124, for SLua scripts. The engine does not create it;
-// this makes it, with the four `iw` functions of P4.F1.7. `SubStringIndex`
-// is the same arity-dispatch entry the `ll` table carries.
+// The `iw` table of D124. The engine does not create it; this makes it, with
+// the four `iw` functions of P4.F1.7, each under two keys: the cut name SLua
+// scripts call (`iw.ReverseString`), and the full name the patched LSL
+// compiler imports (`iw.iwReverseString`, D167), so an LSL call reaches the
+// body and not register_ossl's placeholder. `SubStringIndex` is the same
+// arity-dispatch entry the `ll` table carries.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -1231,7 +1680,173 @@ void register_iw(lua_State *L) {
     pure_set(L, "ReverseString", ll_reverse_string);
     pure_set(L, "Char2Int", ll_char2int);
     pure_set(L, "Int2Char", ll_int2char);
+    pure_set(L, "iwSubStringIndex", ll_substring_index);
+    pure_set(L, "iwReverseString", ll_reverse_string);
+    pure_set(L, "iwChar2Int", ll_char2int);
+    pure_set(L, "iwInt2Char", ll_int2char);
     lua_setglobal(L, "iw");
+}
+
+// ── The `ossl` and `iw` tables (Q418, D167) ───────────────────────────────
+//
+// The patched LSL compiler imports every `os*` call from `ossl` and every
+// `iw*` call from `iw`, each under its full name, so `osMatchString` and
+// `iwMatchString` stay two entries in two tables. Until a function's own row
+// binds it, every declared name answers with the placeholder below. One row
+// of kOsslForms per declared signature, generated from
+// slua-patch/ossl-builtins.txt by build.rs; the numbers are LSLIType values.
+#define FERROAN_OSSL_MAX_PARAMS 12
+
+struct OsslForm {
+    const char *table;
+    const char *name;
+    uint8_t ret;
+    uint8_t count;
+    uint8_t params[FERROAN_OSSL_MAX_PARAMS];
+};
+
+const OsslForm kOsslForms[] = {
+#include "ferroan_ossl_forms.inc"
+};
+
+constexpr int kOsslFormCount = static_cast<int>(sizeof(kOsslForms) / sizeof(kOsslForms[0]));
+
+// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks.
+constexpr int32_t kDebugChannel = 2147483647;
+
+// The type's zero, which the placeholder answers: 0, 0.0, "", NULL_KEY,
+// ZERO_VECTOR, ZERO_ROTATION or an empty list. A void form answers nothing.
+int push_lsl_default(lua_State *L, uint8_t type) {
+    switch (type) {
+    case 1:
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    case 2:
+        luaSL_pushfloat(L, 0.0);
+        return 1;
+    case 3:
+        lua_pushlstring(L, "", 0);
+        return 1;
+    case 4:
+        luaSL_pushuuidstring(L, "00000000-0000-0000-0000-000000000000");
+        return 1;
+    case 5:
+#if LUA_VECTOR_SIZE == 4
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+#endif
+        return 1;
+    case 6:
+        luaSL_pushquaternion(L, 0.0, 0.0, 0.0, 1.0);
+        return 1;
+    case 7:
+        lua_createtable(L, 0, 0);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+// The answer of a declared `os*` or `iw*` name no row has bound yet.
+//
+// An `os*` call first meets the gate's master switch, the check every gated
+// OSSL function in Phlox makes first (OsslGate.cs 115-128): while it is off
+// the call kills the script with the gate's text, the path ll_modpow takes
+// for its kill. The per-function threat levels and Allow_ lines belong to
+// each function's own row. `iw*` functions are not OSSL and pass no gate.
+//
+// Then the call answers as Phlox answers a function it does not implement
+// (`iwRezPrim`, LSLSystemAPI.cs 6551-6555): `NotImplemented(name)` shouts
+// `Script error: Command not implemented: <name>` on DEBUG_CHANNEL
+// (ShoutError, 658-662, and the wrappers at 275-279), the script goes on, and
+// the call returns its type's zero. The shout goes through this
+// environment's own `ll.Say`, so it lands where a script's say lands; an
+// environment without one (the quanta print record) drops it. The form is
+// the one whose parameter types the arguments have exactly, which the
+// compiler's casts guarantee for LSL (D167's overload rule chose it); else
+// the first form of that arity, else the first form of the name.
+int ossl_unported(lua_State *L) {
+    int index = static_cast<int>(lua_tointeger(L, lua_upvalueindex(1)));
+    if (index < 0 || index >= kOsslFormCount) {
+        luaL_error(L, "%s", "unknown OSSL form");
+        return 0;
+    }
+    const OsslForm &named = kOsslForms[index];
+    if (!t_ossl_denial.empty() && std::strcmp(named.table, "ossl") == 0) {
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, t_ossl_denial.c_str());
+        }
+        luaL_error(L, "%s", t_ossl_denial.c_str());
+        return 0;
+    }
+    int args = lua_gettop(L);
+    const OsslForm *form = nullptr;
+    const OsslForm *same_arity = nullptr;
+    for (const OsslForm &candidate : kOsslForms) {
+        if (std::strcmp(candidate.name, named.name) != 0 || candidate.count != args) {
+            continue;
+        }
+        if (same_arity == nullptr) {
+            same_arity = &candidate;
+        }
+        bool exact = true;
+        for (int i = 0; i < candidate.count; ++i) {
+            if (luaSL_lsl_type(L, i + 1) != candidate.params[i]) {
+                exact = false;
+                break;
+            }
+        }
+        if (exact) {
+            form = &candidate;
+            break;
+        }
+    }
+    if (form == nullptr) {
+        form = same_arity != nullptr ? same_arity : &named;
+    }
+    std::string text = std::string("Script error: Command not implemented: ") + named.name;
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            lua_pushlstring(L, text.data(), text.size());
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    return push_lsl_default(L, form->ret);
+}
+
+// Creates `ossl` and `iw` and gives every declared name the placeholder,
+// once per name. A name a row has already bound in the table is kept.
+void register_ossl(lua_State *L) {
+    for (const char *table : {"ossl", "iw"}) {
+        lua_getglobal(L, table);
+        bool missing = !lua_istable(L, -1);
+        lua_pop(L, 1);
+        if (missing) {
+            lua_createtable(L, 0, 0);
+            lua_setglobal(L, table);
+        }
+    }
+    for (int i = 0; i < kOsslFormCount; ++i) {
+        const OsslForm &form = kOsslForms[i];
+        lua_getglobal(L, form.table);
+        lua_rawgetfield(L, -1, form.name);
+        bool bound = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        if (!bound) {
+            lua_pushinteger(L, i);
+            lua_pushcclosure(L, ossl_unported, form.name, 1);
+            lua_rawsetfield(L, -2, form.name);
+        }
+        lua_pop(L, 1);
+    }
 }
 
 // The F1.2 family installs into both builtin tables from this one setup
@@ -1337,19 +1952,120 @@ void register_vector(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The F1.3 family installs where the F1.2 family does (Q337): both builtin
-// tables, at the default-script run, the region start and the quanta
-// sessions.
+// The F1.5 rotation family, the `ll` half (Q339). Phlox at Pin10
+// 7dbaf74dd6 has its own bodies for the three at LSLSystemAPI.cs 1480-1516:
+// YEngine's double-precision formulas, not OpenMetaverse's
+// `GetAxisAngle`, so the input's scale does not matter and there is no
+// small-angle cut-off. Every product widens a float component to double
+// before it multiplies (`(double)rot.X * rot.X`), the sums run left to
+// right, and only the answer rounds back to float. The engine has no
+// builtin of its own for any of the three. Contraction is off for this
+// file (build.rs), as RyuJIT does not contract either.
+
+// `sqrt(x*x + y*y + z*z)` in double, the `s` both `llRot2Axis` (1489) and
+// `llRot2Angle` (1500) start from.
+double rot_xyz_length(const float *q) {
+    double xx = (double)q[0] * q[0];
+    double yy = (double)q[1] * q[1];
+    double zz = (double)q[2] * q[2];
+    double sum = xx + yy;
+    sum = sum + zz;
+    return std::sqrt(sum);
+}
+
+int ll_rot2axis(lua_State *L) {
+    // Phlox (1489-1494): ZERO_VECTOR under 1e-12; otherwise each of x, y
+    // and z times 1/s, negated when W is negative so the axis goes with the
+    // turn of PI or less. `rot.W < 0` is false for -0 and for NaN.
+    const float *q = luaSL_checkquaternion(L, 1);
+    double s = rot_xyz_length(q);
+    if (s < 1e-12) {
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+        return 1;
+    }
+    double inv = q[3] < 0 ? -1.0 / s : 1.0 / s;
+    lua_pushvector(L, (float)(q[0] * inv), (float)(q[1] * inv), (float)(q[2] * inv));
+    return 1;
+}
+
+int ll_rot2angle(lua_State *L) {
+    // Phlox (1498-1502): `(float)(2 * Math.Atan2(s, Math.Abs((double)W)))`.
+    const float *q = luaSL_checkquaternion(L, 1);
+    double s = rot_xyz_length(q);
+    luaSL_pushfloat(L, (float)(2 * std::atan2(s, std::fabs((double)q[3]))));
+    return 1;
+}
+
+// `x*x + y*y + z*z + w*w` (or the four-term dot product of two
+// quaternions) in double, left to right, as `llAngleBetween` (1508-1511)
+// writes it.
+double rot_dot4(const float *a, const float *b) {
+    double sum = (double)a[0] * b[0];
+    sum = sum + (double)a[1] * b[1];
+    sum = sum + (double)a[2] * b[2];
+    return sum + (double)a[3] * b[3];
+}
+
+int ll_anglebetween(lua_State *L) {
+    // Phlox (1506-1515): 0 when the product of the two squared lengths is 0
+    // or the squared-cosine quotient is at least 1, otherwise
+    // `acos(2 * quotient - 1)`. The pin tests the product, not each length:
+    // a zero quaternion against one with an infinite component makes the
+    // product `0 * inf`, NaN, which fails both tests and reaches `acos`
+    // (the `angle_inf_zero` and `angle_zero_inf` cases). The components are
+    // copied out of the first argument before the second is checked.
+    const float *first = luaSL_checkquaternion(L, 1);
+    float a[4] = {first[0], first[1], first[2], first[3]};
+    const float *second = luaSL_checkquaternion(L, 2);
+    float b[4] = {second[0], second[1], second[2], second[3]};
+    double aa = rot_dot4(a, a);
+    double bb = rot_dot4(b, b);
+    double aa_bb = aa * bb;
+    if (aa_bb == 0) {
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    double ab = rot_dot4(a, b);
+    double quotient = (ab * ab) / aa_bb;
+    if (quotient >= 1.0) {
+        luaSL_pushfloat(L, 0.0f);
+        return 1;
+    }
+    double twice = 2 * quotient;
+    luaSL_pushfloat(L, (float)std::acos(twice - 1));
+    return 1;
+}
+
+void register_rotation(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_rot2axis, "Rot2Axis");
+        lua_rawsetfield(L, -2, "Rot2Axis");
+        lua_pushcfunction(L, ll_rot2angle, "Rot2Angle");
+        lua_rawsetfield(L, -2, "Rot2Angle");
+        lua_pushcfunction(L, ll_anglebetween, "AngleBetween");
+        lua_rawsetfield(L, -2, "AngleBetween");
+    }
+    lua_pop(L, 1);
+}
+
+// The F1.3 family (Q337) and the F1.5 rotation family (Q339) install where
+// the F1.2 family does: both builtin tables, at the default-script run, the
+// region start and the quanta sessions.
 void populate_vector(IEnvironment &, lua_State *L) {
     register_vector(L, "ll");
     register_vector(L, "llcompat");
+    register_rotation(L, "ll");
+    register_rotation(L, "llcompat");
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2 and F1.3 families and the three JSON getters of P4.F2.6
-// (Q360) too, so LSL `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work
-// beside `Say`, `GetRegionFPS` and `GetRegionTimeDilation`. The pure string
-// functions join on `ll` for the LSL scripts and on `iw` for the SLua ones.
+// P4.F1.7, the F1.2, F1.3 and F1.5 families and the five JSON functions of
+// P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
+// `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
+// `GetRegionTimeDilation`, and every JSON function works beside them all.
+// The pure string functions join on `ll` for the LSL scripts and on `iw`
+// for the SLua ones.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
@@ -1359,6 +2075,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
+    register_ossl(L);
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -1366,21 +2083,21 @@ void populate_say(IEnvironment &environment, lua_State *L) {
 // symbol table (Tailslide/tailslide/builtins.cc 265-285), so a second script
 // thread could compile LSL against a half-filled table. The first LSL compile
 // loads it (LSLCompiler.cpp 2312-2318), so one compile runs inside the once.
-// P4.F1.7 loads the extended symbol table here, before that compile: the
-// first load wins, so the compiler's own load becomes the no-op.
+// The symbol table is loaded here from the embedded text, before that
+// compile: the first load wins, so the compiler's own load becomes the
+// no-op. The text already carries the `os*` and `iw*` declarations (D167).
 void init_builtins() {
     static std::once_flag once;
     std::call_once(once, [] {
         luauSL_init_global_builtins(nullptr);
         std::string builtins = luauSL_default_builtins_text();
-        builtins += FERROAN_EXTRA_BUILTINS;
         if (!Tailslide::tailslide_init_builtins_from_data(builtins.c_str())) {
             // The loader marks the table loaded before it parses
             // (builtins.cc 265-274), so a failure here leaves the process
             // unable to compile LSL correctly. That is a shim bug, not a
             // runtime condition; stop as the engine's own builtins failure
             // does (LSLBuiltins.cpp 233-237).
-            fprintf(stderr, "ferroan executor: the extended builtins did not parse\n");
+            fprintf(stderr, "ferroan executor: the builtins did not parse\n");
             abort();
         }
         static const char warm[] = "default{state_entry(){}}";
@@ -2073,15 +2790,15 @@ void register_start_say(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions, the region clock pair, the P4.F1.7 string bindings, the F1.2 and
-// F1.3 families and the three JSON getters — the same bindings the
-// default-script run installs beside the sleep. The region start is the
-// production path for a loaded prim's scripts (ferroan_executor_region_open),
-// and a script there calls the same functions the default run does: the
-// review's fault was a region start calling llStringLength or iwReverseString
-// faulting with "runtime error" where the default run returned the pin's
-// values, because this environment omitted the registrations the other two
-// carry.
+// functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
+// F1.3 and F1.5 families and the five JSON functions of P4.F2.6 and
+// P4.F2.7 — the same bindings the default-script run installs beside the
+// sleep. The region start is the production path for a loaded prim's
+// scripts (ferroan_executor_region_open), and a script there calls the
+// same functions the default run does: the review's fault was a region
+// start calling llStringLength or iwReverseString faulting with "runtime
+// error" where the default run returned the pin's values, because this
+// environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -2091,6 +2808,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
+    register_ossl(L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -2130,6 +2848,24 @@ struct RegionSession {
     // one the event started, so its completion is still that event's, and
     // a posted `changed` that slept is consumed exactly once.
     int last_event = Luau::LSLEvent::None;
+    // True while one of this session's execute calls is in flight. The
+    // engine requires !mInExecution for serializeState (Script.cpp 666),
+    // and its assert is a no-op in the Release build, so the shim keeps the
+    // flag itself: a save that arrives while a drive runs is refused instead
+    // of reading a state that is still changing. The script thread only
+    // calls save between drives, so this is the second line, not the first.
+    bool executing = false;
+};
+
+// Holds the session's executing flag for one execute call. The drive is the
+// call: every engine entry inside it (callEventHandler, resumeEventHandler,
+// nextState) runs between the guard's two ends.
+struct ExecutingGuard {
+    RegionSession &session;
+    explicit ExecutingGuard(RegionSession &s) : session(s) { session.executing = true; }
+    ~ExecutingGuard() { session.executing = false; }
+    ExecutingGuard(const ExecutingGuard &) = delete;
+    ExecutingGuard &operator=(const ExecutingGuard &) = delete;
 };
 
 // Why a drive stopped.
@@ -2171,6 +2907,9 @@ constexpr double kRegionStartQuanta = 0.0025;
 // CheckSleepingScripts, 1564). Returns 0 when the drive ran, 1 on a fault
 // or an engine refusal (text in err).
 int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, size_t err_cap) {
+    // The drive is an execute call: the session refuses a save until it
+    // returns (P4.27a, the shim's half of "not inside an execute call").
+    ExecutingGuard guard(session);
     Script *script = session.script.get();
     out.finished = false;
     out.sleep = 0.0f;
@@ -2545,6 +3284,18 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
 }
 
+extern "C" int ferroan_executor_set_ossl_denial(const char *text, size_t len) {
+    if (len > FERROAN_EXECUTOR_OSSL_DENIAL_BYTES || (len > 0 && text == nullptr)) {
+        return 1;
+    }
+    if (len == 0) {
+        t_ossl_denial.clear();
+    } else {
+        t_ossl_denial.assign(text, len);
+    }
+    return 0;
+}
+
 extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
     if (handle == nullptr) {
         return;
@@ -2552,6 +3303,226 @@ extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
     delete reinterpret_cast<RegionSession *>(handle);
 }
 
+extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
+                                            size_t *out_len, size_t *big_len, char *err,
+                                            size_t err_cap) {
+    if (out_len == nullptr) {
+        write_cstr(err, err_cap, "missing save length");
+        return 1;
+    }
+    *out_len = 0;
+    if (big_len != nullptr) {
+        *big_len = 0;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing region start");
+        return 1;
+    }
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    if (session->executing) {
+        write_cstr(err, err_cap, "the script is inside an execute call");
+        return 1;
+    }
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    std::string payload;
+    // The engine's serializeState: the executor state only (sleep, memory
+    // limit, fault, the state registers and the thread blob via
+    // eris_serialize_thread). The shim does not rebuild any of it. It
+    // materialises the payload in a std::string, so a failed allocation
+    // throws; the catch keeps that from crossing the C boundary.
+    try {
+        if (!session->script->serializeState(payload)) {
+            write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        // The same byte cap the restore entries refuse their inputs with,
+        // applied to the payload this entry produces: the engine's own
+        // materialisation in `payload` is uncapped, so the C entry point
+        // refuses a payload past the cap before it writes the usable length
+        // or copies anything, rather than leaving the bound to the Rust
+        // caller. The refusal is code 3, not the message, so the caller
+        // never has to recognise prose to report the `script.state-bytes`
+        // readout, and `*big_len` carries the observed length the refusal
+        // does not hand over as `*out_len`.
+        if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            if (big_len != nullptr) {
+                *big_len = payload.size();
+            }
+            write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
+            return 3;
+        }
+        *out_len = payload.size();
+        if (out == nullptr || payload.size() > cap) {
+            return 2;
+        }
+        if (!payload.empty()) {
+            std::memcpy(out, payload.data(), payload.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "region save failed");
+        return 1;
+    }
+}
+
+extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source, size_t len,
+                                                          const uint8_t *state, size_t state_len,
+                                                          float sim_fps, float time_dilation,
+                                                          float *sleep, int *finished,
+                                                          int64_t *memory_limit, char *err,
+                                                          size_t err_cap) {
+    if (sleep == nullptr || finished == nullptr || memory_limit == nullptr) {
+        write_cstr(err, err_cap, "missing restore record");
+        return nullptr;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (state == nullptr && state_len != 0) {
+        write_cstr(err, err_cap, "missing saved state");
+        return nullptr;
+    }
+    *sleep = 0.0f;
+    *finished = 0;
+    *memory_limit = 0;
+    // Both sizes are refused before the engine reads them; the Rust side
+    // reports the caps through ferroan_diag on the same refusals.
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (state_len > FERROAN_EXECUTOR_STATE_BYTES) {
+        write_cstr(err, err_cap, "saved state exceeds the byte cap");
+        return nullptr;
+    }
+    auto *session = new RegionSession();
+    try {
+        init_builtins();
+        // The item's own LSL source, compiled the way the fresh start
+        // compiles it. The image consumes the asset and keeps only what the
+        // load produced, so this buffer ends with the call.
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            delete session;
+            return nullptr;
+        }
+        // The compiled asset's header says the flavor and the API version,
+        // so the environment is built to match it; restoreState refuses a
+        // payload whose flavor disagrees with the image before it forks
+        // anything.
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(asset.bytes, out_len, header, bytecode_start)) {
+            write_cstr(err, err_cap, "asset header did not parse");
+            delete session;
+            return nullptr;
+        }
+        if (header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header carries an API version this build does not run");
+            delete session;
+            return nullptr;
+        }
+        session->record.owner = std::this_thread::get_id();
+        session->record.sim_fps = sim_fps;
+        session->record.time_dilation = time_dilation;
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_start;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = out_len;
+        image_config.name = "region-restore";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script) {
+            write_cstr(err, err_cap, "the script did not instantiate");
+            delete session;
+            return nullptr;
+        }
+        // The engine's restoreState: it parses the whole payload first, so a
+        // bad one leaves the script without an instance, and it refuses a
+        // truncated payload, a version or flavor this build does not read, a
+        // handler register that disagrees with its thread, and a state the
+        // asset lacks.
+        if (!session->script->restoreState(reinterpret_cast<const char *>(state), state_len)) {
+            const std::string &fault = session->script->getFaultString();
+            write_cstr(err, err_cap, fault.empty() ? "the engine refused the saved state" : fault.c_str());
+            delete session;
+            return nullptr;
+        }
+        // The engine's restoreState applied the payload's own memory limit
+        // with setMemoryLimitUnsafe (Script.cpp 887), refusing only 0 and
+        // above INT32_MAX (845-847). Ferroan's runtime never allows more
+        // than kDefaultMemoryLimit: ll_set_memory_limit accepts only that
+        // value, and the engine's setMemoryLimit cannot raise a limit at or
+        // below the default (1163-1174). A stored or crossing payload is
+        // outside input, so a restored session whose limit is above the
+        // default is refused here, before the handle leaves the entry. The
+        // restored limit is written out either way, so the caller's readout
+        // reports the payload's own value on script.restored-memory.
+        const long long restored_limit = session->script->getMemoryLimit();
+        if (memory_limit != nullptr) {
+            *memory_limit = restored_limit;
+        }
+        if (restored_limit > kDefaultMemoryLimit) {
+            write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
+            delete session;
+            return nullptr;
+        }
+        // A restored session posts nothing: the pending work is what the
+        // payload's registers carry, and the changed post of a fresh start
+        // is not part of the Luau thread.
+        session->has_changed = false;
+        session->changed_owed = false;
+        session->finished = !session->script->isHandlerActive() &&
+                            (session->script->getCurrentEvents() &
+                                 (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) == 0 &&
+                            !session->script->isStateChangePending() &&
+                            session->script->getSleep() <= 0.0f;
+        session->more = !session->finished;
+        *sleep = session->script->getSleep();
+        *finished = session->finished ? 1 : 0;
+        return reinterpret_cast<FerroanRegion *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "region restore failed");
+        delete session;
+        return nullptr;
+    }
+}
 
 // Writes every recorded say, in order: a little-endian int32 channel, a
 // little-endian uint32 byte length, then the bytes. `*out_len` is the total
@@ -3305,14 +4276,17 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2 and F1.3 families, the
-// P4.F1.7 pure string bindings and the three JSON getters too: the scheduled
-// scripts run the same fifteen functions on `ll` and the four `iw` names the
-// default script's environment carries (populate_say), resolve `ll.Floor`,
-// `ll.VecMag` and the rest the same way (Q336, Q337), and see the JSON getters
-// from both quanta entries (`ferroan_executor_run_quanta` and
-// `ferroan_executor_quanta_open`). The say functions stay out: the quanta host
-// context is the print record, not the say record `ll.Say` reads.
+// A quanta script sees the memory functions, the F1.2, F1.3 and F1.5
+// families, the P4.F1.7 pure string bindings and the five JSON functions of
+// P4.F2.6 and P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
+// fifteen functions on `ll` and the four `iw` names the default script's
+// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag`,
+// `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
+// every JSON getter and setter the same way. Both quanta entries
+// (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
+// the scheduled `begin_script`/`resume_script` sessions build on) cover the
+// scheduled entry from this one install. The say functions stay out: the
+// quanta host context is the print record, not the say record `ll.Say` reads.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
@@ -3322,6 +4296,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_json(L);
+    register_ossl(L);
 }
 
 std::mutex &quanta_mutex() {
@@ -3691,6 +4666,350 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
     }
     std::lock_guard<std::mutex> guard(quanta_mutex());
     delete reinterpret_cast<QuantaSession *>(handle);
+}
+
+// One restored script kept outside the region sessions: the golden-fixture
+// evidence restores a payload the pinned engine saved, and verifies what the
+// restored script can still do (SLGoldenFixtures.test.cpp, the "SLExecutor
+// golden fixtures" case at 451). `record` is declared first so it outlives
+// `script`, which holds its address through `hostContext`.
+namespace {
+
+struct SavedSession {
+    PrintRecord record;
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<IImage> image;
+    std::shared_ptr<Script> script;
+};
+
+// The window one saved dispatch or resume runs, the region drive's window:
+// a short script finishes in one, a long one is preempted and the caller
+// resumes it again, as the engine's own fixture test resumes to completion.
+constexpr double kSavedQuanta = 0.0025;
+
+int copy_saved_print(const SavedSession *session, uint8_t *printed, size_t printed_cap,
+                     size_t *printed_len, char *err, size_t err_cap) {
+    if (session->record.bad) {
+        write_cstr(err, err_cap, "print record is not a string");
+        return 1;
+    }
+    *printed_len = session->record.text.size();
+    if (printed == nullptr || session->record.text.size() > printed_cap) {
+        // The run answered; only the record does not fit. The length still
+        // goes out, the shape the say record's overflow uses.
+        write_cstr(err, err_cap, "print record exceeds the buffer");
+        return 2;
+    }
+    if (!session->record.text.empty()) {
+        std::memcpy(printed, session->record.text.data(), session->record.text.size());
+    }
+    return 0;
+}
+
+void saved_flags(const SavedSession *session, int *handler_active, float *sleep) {
+    if (handler_active != nullptr) {
+        *handler_active = session->script->isHandlerActive() ? 1 : 0;
+    }
+    if (sleep != nullptr) {
+        *sleep = session->script->getSleep();
+    }
+}
+
+// Builds the image from the asset and restores the payload onto a fresh
+// script, the two entries' shared half. The caps are checked before the
+// engine reads either buffer. `memory_limit` receives the limit the
+// restored session carries, written when the payload parsed; a session
+// whose limit is above the engine default is refused, as the region
+// restore entry refuses it.
+SavedSession *saved_restore(const uint8_t *asset, size_t asset_len, const uint8_t *state,
+                            size_t state_len, void (*populate)(IEnvironment &, lua_State *),
+                            const char *image_name, int64_t *memory_limit, char *err,
+                            size_t err_cap) {
+    if (asset == nullptr && asset_len != 0) {
+        write_cstr(err, err_cap, "missing asset");
+        return nullptr;
+    }
+    if (state == nullptr && state_len != 0) {
+        write_cstr(err, err_cap, "missing saved state");
+        return nullptr;
+    }
+    if (asset_len > FERROAN_EXECUTOR_ASSET_BYTES) {
+        write_cstr(err, err_cap, "asset exceeds the byte cap");
+        return nullptr;
+    }
+    if (state_len > FERROAN_EXECUTOR_STATE_BYTES) {
+        write_cstr(err, err_cap, "saved state exceeds the byte cap");
+        return nullptr;
+    }
+    auto *session = new SavedSession();
+    try {
+        init_builtins();
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(reinterpret_cast<const char *>(asset), asset_len, header, bytecode_start)) {
+            write_cstr(err, err_cap, "asset header did not parse");
+            delete session;
+            return nullptr;
+        }
+        if (header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header carries an API version this build does not run");
+            delete session;
+            return nullptr;
+        }
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = reinterpret_cast<const char *>(asset);
+        image_config.assetSize = asset_len;
+        image_config.name = image_name;
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why =
+                session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script) {
+            write_cstr(err, err_cap, "the script did not instantiate");
+            delete session;
+            return nullptr;
+        }
+        if (!session->script->restoreState(reinterpret_cast<const char *>(state), state_len)) {
+            const std::string &fault = session->script->getFaultString();
+            write_cstr(err, err_cap, fault.empty() ? "the engine refused the saved state" : fault.c_str());
+            delete session;
+            return nullptr;
+        }
+        // As the region restore entry: the engine applied the payload's own
+        // limit with setMemoryLimitUnsafe, and Ferroan's runtime never
+        // allows more than kDefaultMemoryLimit, so a session above it is
+        // refused here. The restored limit is written out either way, for
+        // the caller's readout on script.restored-memory.
+        const long long restored_limit = session->script->getMemoryLimit();
+        if (memory_limit != nullptr) {
+            *memory_limit = restored_limit;
+        }
+        if (restored_limit > kDefaultMemoryLimit) {
+            write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
+            delete session;
+            return nullptr;
+        }
+        return session;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved script restore failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+} // namespace
+
+extern "C" FerroanSaved *ferroan_executor_saved_open(const uint8_t *asset, size_t asset_len,
+                                                     const uint8_t *state, size_t state_len,
+                                                     int64_t *current_handler, int64_t *sticky_handler,
+                                                     int64_t *current_events, int *current_state,
+                                                     int *handler_active, float *sleep,
+                                                     int64_t *memory_limit, char *err,
+                                                     size_t err_cap) {
+    if (current_handler == nullptr || sticky_handler == nullptr || current_events == nullptr ||
+        current_state == nullptr || handler_active == nullptr || sleep == nullptr ||
+        memory_limit == nullptr) {
+        write_cstr(err, err_cap, "missing saved record");
+        return nullptr;
+    }
+    *current_handler = 0;
+    *sticky_handler = 0;
+    *current_events = 0;
+    *current_state = 0;
+    *handler_active = 0;
+    *sleep = 0.0f;
+    *memory_limit = 0;
+    SavedSession *session = saved_restore(
+        asset, asset_len, state, state_len, populate_print, "saved", memory_limit, err, err_cap);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    Script &script = *session->script;
+    *current_handler = static_cast<int64_t>(script.getCurrentHandler());
+    *sticky_handler = static_cast<int64_t>(script.getStickyHandler());
+    *current_events = static_cast<int64_t>(script.getCurrentEvents());
+    *current_state = script.getCurrentState();
+    saved_flags(session, handler_active, sleep);
+    return reinterpret_cast<FerroanSaved *>(session);
+}
+
+extern "C" int ferroan_executor_saved_dispatch(FerroanSaved *handle, int event, int *status,
+                                               int *handler_active, float *sleep,
+                                               uint8_t *printed, size_t printed_cap,
+                                               size_t *printed_len, char *err, size_t err_cap) {
+    if (status == nullptr || printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing run record");
+        return 1;
+    }
+    *status = 0;
+    *printed_len = 0;
+    if (handler_active != nullptr) {
+        *handler_active = 0;
+    }
+    if (sleep != nullptr) {
+        *sleep = 0.0f;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing saved script");
+        return 1;
+    }
+    auto *session = reinterpret_cast<SavedSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    // The engine asserts on an index its registry does not know
+    // (LUAU_ASSERT_ALWAYS at Script.cpp callEventHandler), so the index is
+    // validated here, before the call.
+    if (event < 1 || static_cast<unsigned>(event) >= static_cast<unsigned>(Luau::LSLEvent::KnownCount) ||
+        Luau::lslEventName(event) == nullptr) {
+        write_cstr(err, err_cap, "unknown event");
+        return 1;
+    }
+    try {
+        // The host served any sleep: clear it before the window, the shape
+        // the region drive and the pin's resume use.
+        session->script->setSleep(0.0f);
+        RunWindow window(*session->script, kSavedQuanta);
+        RunResult result = session->script->callEventHandler(event, nullptr);
+        *status = static_cast<int>(result.status);
+        saved_flags(session, handler_active, sleep);
+        return copy_saved_print(session, printed, printed_cap, printed_len, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved dispatch failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_saved_resume(FerroanSaved *handle, int *status,
+                                             int *handler_active, float *sleep,
+                                             uint8_t *printed, size_t printed_cap,
+                                             size_t *printed_len, char *err, size_t err_cap) {
+    if (status == nullptr || printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing run record");
+        return 1;
+    }
+    *status = 0;
+    *printed_len = 0;
+    if (handler_active != nullptr) {
+        *handler_active = 0;
+    }
+    if (sleep != nullptr) {
+        *sleep = 0.0f;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing saved script");
+        return 1;
+    }
+    auto *session = reinterpret_cast<SavedSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    try {
+        session->script->setSleep(0.0f);
+        RunWindow window(*session->script, kSavedQuanta);
+        RunResult result = session->script->resumeEventHandler();
+        *status = static_cast<int>(result.status);
+        saved_flags(session, handler_active, sleep);
+        return copy_saved_print(session, printed, printed_cap, printed_len, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved resume failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_saved_save(FerroanSaved *handle, uint8_t *out, size_t cap,
+                                           size_t *out_len, size_t *big_len, char *err,
+                                           size_t err_cap) {
+    if (out_len == nullptr) {
+        write_cstr(err, err_cap, "missing save length");
+        return 1;
+    }
+    *out_len = 0;
+    if (big_len != nullptr) {
+        *big_len = 0;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing saved script");
+        return 1;
+    }
+    auto *session = reinterpret_cast<SavedSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    std::string payload;
+    // The same serializeState as the region save: a failed allocation in the
+    // payload string throws, and the catch keeps it from crossing the C
+    // boundary. The byte cap applies here as it does in the region save:
+    // the engine's own materialisation is uncapped, so the C entry point
+    // refuses a payload past the cap before it writes the usable length or
+    // copies anything, with code 3 and the observed length in `*big_len`.
+    try {
+        if (!session->script->serializeState(payload)) {
+            write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            if (big_len != nullptr) {
+                *big_len = payload.size();
+            }
+            write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
+            return 3;
+        }
+        *out_len = payload.size();
+        if (out == nullptr || payload.size() > cap) {
+            return 2;
+        }
+        if (!payload.empty()) {
+            std::memcpy(out, payload.data(), payload.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved save failed");
+        return 1;
+    }
+}
+
+extern "C" void ferroan_executor_saved_close(FerroanSaved *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    delete reinterpret_cast<SavedSession *>(handle);
 }
 
 // ---------------------------------------------------------------------------

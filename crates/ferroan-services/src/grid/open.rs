@@ -126,7 +126,7 @@ impl GridHttp {
             _ => {
                 return Err(GridError::Config(
                     "expected a Null or MySQL StorageProvider",
-                ))
+                ));
             }
         };
 

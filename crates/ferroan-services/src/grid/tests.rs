@@ -7,7 +7,7 @@
 //! byte for byte against the pin's recorded replies; these tests pin the
 //! shapes the row names at the dispatch level: the two reply documents, the
 //! version check, the registration refusals in the pin's order, the `sizeY`
-//! else-branch wire result (TB273), the `get_*` documents, and the refusals
+//! else-branch wire result (TB285), the `get_*` documents, and the refusals
 //! `GridServiceBase`'s storage keys answer before a service opens.
 
 use std::sync::Arc;
@@ -19,10 +19,10 @@ use ferroan_http::{MAX_QUERY_BYTES, parse_query_string};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use super::GridHttp;
 use super::http::dispatch;
 use super::service::{GridService, GridSettings, SystemClock};
 use super::wire::{FAILURE_XML, SUCCESS_XML, failure_xml};
-use super::GridHttp;
 use crate::regions::NullRegionData;
 
 fn service() -> GridService<NullRegionData, SystemClock> {
@@ -73,7 +73,10 @@ async fn a_full_registration_succeeds_and_reads_back() {
     assert!(text.contains("<serverPort>8002</serverPort>"));
     assert!(text.contains("<access>13</access>"));
     assert!(text.contains("<regionSecret>secret</regionSecret>"));
-    assert!(text.contains(&format!("<owner_uuid>{}</owner_uuid>", id(101))), "{text}");
+    assert!(
+        text.contains(&format!("<owner_uuid>{}</owner_uuid>", id(101))),
+        "{text}"
+    );
     assert!(text.contains("<Token>token</Token>"));
     assert!(text.ends_with("</result></ServerResponse>"));
 }
@@ -86,19 +89,29 @@ async fn the_version_check_overlaps_only_at_one() {
     assert_eq!(reply, FAILURE_XML.to_vec());
 
     for body in [
-        register_body(2, 4352, 4608).replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=0&VERSIONMAX=2"),
-        register_body(3, 4352, 4864).replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=-1&VERSIONMAX=9"),
+        register_body(2, 4352, 4608)
+            .replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=0&VERSIONMAX=2"),
+        register_body(3, 4352, 4864)
+            .replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=-1&VERSIONMAX=9"),
         register_body(4, 4352, 5120),
     ] {
         assert_eq!(dispatch(&service, &body).await, SUCCESS_XML, "{body}");
     }
     for body in [
-        register_body(5, 4352, 5376).replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=2&VERSIONMAX=2"),
-        register_body(6, 4352, 5632).replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=0&VERSIONMAX=0"),
-        register_body(7, 4352, 5888).replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=1&VERSIONMAX=0"),
-        register_body(8, 4352, 6144).replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=x&VERSIONMAX=x"),
+        register_body(5, 4352, 5376)
+            .replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=2&VERSIONMAX=2"),
+        register_body(6, 4352, 5632)
+            .replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=0&VERSIONMAX=0"),
+        register_body(7, 4352, 5888)
+            .replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=1&VERSIONMAX=0"),
+        register_body(8, 4352, 6144)
+            .replace("VERSIONMIN=1&VERSIONMAX=1", "VERSIONMIN=x&VERSIONMAX=x"),
     ] {
-        assert_eq!(dispatch(&service, &body).await, FAILURE_XML.to_vec(), "{body}");
+        assert_eq!(
+            dispatch(&service, &body).await,
+            FAILURE_XML.to_vec(),
+            "{body}"
+        );
     }
 }
 
@@ -111,10 +124,7 @@ async fn the_registration_refusals_keep_the_pins_order_and_words() {
         &register_body(0, 4352, 4352).replace(&id(0).to_string(), &Uuid::nil().to_string()),
     )
     .await;
-    assert_eq!(
-        reply,
-        failure_xml("Invalid RegionID - cannot be zero UUID")
-    );
+    assert_eq!(reply, failure_xml("Invalid RegionID - cannot be zero UUID"));
 
     // The position bound: 4096 refuses, 4352 passes, and only Y is checked.
     let reply = dispatch(&service, &register_body(9, 1024, 4096)).await;
@@ -146,7 +156,10 @@ async fn a_bad_field_answers_the_communication_failure() {
     // The constructor's refusals: a braced uuid, a non-integer locX, an
     // out-of-range access.
     for body in [
-        register_body(13, 4352, 6656).replace(&id(13).to_string(), "{6ba7b810-9dad-11d1-80b4-00c04fd430c8}"),
+        register_body(13, 4352, 6656).replace(
+            &id(13).to_string(),
+            "{6ba7b810-9dad-11d1-80b4-00c04fd430c8}",
+        ),
         register_body(14, 4352, 6912).replace("locX=4352", "locX=abc"),
         register_body(15, 4352, 7168).replace("access=13", "access=256"),
         // No serverPort: the endpoint is null and ToKeyValuePairs throws.
@@ -171,7 +184,7 @@ async fn a_bad_field_answers_the_communication_failure() {
 #[tokio::test]
 async fn the_size_y_else_branch_keeps_the_pins_wire_result() {
     let service = service();
-    // TB273: a registration without sizeY stores sizeY 0 and forces sizeX to
+    // TB285: a registration without sizeY stores sizeY 0 and forces sizeX to
     // 256 whatever the request said.
     let body = register_body(17, 4352, 7680).replace("&sizeX=256&sizeY=256", "&sizeX=512");
     assert_eq!(dispatch(&service, &body).await, SUCCESS_XML);
@@ -181,7 +194,10 @@ async fn the_size_y_else_branch_keeps_the_pins_wire_result() {
     )
     .await;
     let text = String::from_utf8(reply).unwrap();
-    assert!(text.contains("<sizeX>256</sizeX><sizeY>0</sizeY>"), "{text}");
+    assert!(
+        text.contains("<sizeX>256</sizeX><sizeY>0</sizeY>"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -192,11 +208,7 @@ async fn deregister_answers_the_two_documents() {
         SUCCESS_XML
     );
     assert_eq!(
-        dispatch(
-            &service,
-            &format!("METHOD=deregister&REGIONID={}", id(18)),
-        )
-        .await,
+        dispatch(&service, &format!("METHOD=deregister&REGIONID={}", id(18)),).await,
         SUCCESS_XML
     );
     // The row is gone: the lookup answers the null result.
@@ -211,11 +223,7 @@ async fn deregister_answers_the_two_documents() {
     );
     // An unknown id refuses with the bare document.
     assert_eq!(
-        dispatch(
-            &service,
-            &format!("METHOD=deregister&REGIONID={}", id(19)),
-        )
-        .await,
+        dispatch(&service, &format!("METHOD=deregister&REGIONID={}", id(19)),).await,
         FAILURE_XML.to_vec()
     );
 }
@@ -262,11 +270,7 @@ async fn the_position_lookup_snaps_to_the_region_grid() {
         SUCCESS_XML
     );
     for point in ["X=4352&Y=8448", "X=4500&Y=8600", "X=4607&Y=8703"] {
-        let reply = dispatch(
-            &service,
-            &format!("METHOD=get_region_by_position&{point}"),
-        )
-        .await;
+        let reply = dispatch(&service, &format!("METHOD=get_region_by_position&{point}")).await;
         let text = String::from_utf8(reply).unwrap();
         assert!(
             text.contains(&format!("<uuid>{}</uuid>", id(22))),
@@ -274,11 +278,7 @@ async fn the_position_lookup_snaps_to_the_region_grid() {
         );
     }
     // A miss answers the null result, and a value that does not parse is zero.
-    let reply = dispatch(
-        &service,
-        "METHOD=get_region_by_position&X=abc&Y=99999",
-    )
-    .await;
+    let reply = dispatch(&service, "METHOD=get_region_by_position&X=abc&Y=99999").await;
     assert_eq!(
         String::from_utf8(reply).unwrap(),
         "<?xml version=\"1.0\"?><ServerResponse><result>null</result></ServerResponse>"
@@ -305,10 +305,14 @@ async fn the_dispatcher_refuses_what_it_cannot_route() {
     // keep the zero, which finds nothing.
     let reply = dispatch(
         &service,
-        &format!("METHOD=get_region_by_uuid&REGIONID={}&SCOPEID=not-a-uuid", id(23)),
+        &format!(
+            "METHOD=get_region_by_uuid&REGIONID={}&SCOPEID=not-a-uuid",
+            id(23)
+        ),
     )
     .await;
-    let fields = parse_query_string(&format!("METHOD=get_region_by_uuid&REGIONID={}", id(23))).unwrap();
+    let fields =
+        parse_query_string(&format!("METHOD=get_region_by_uuid&REGIONID={}", id(23))).unwrap();
     assert!(fields.contains_key("METHOD"));
     assert!(String::from_utf8_lossy(&reply).contains("<result>null</result>"));
 }
@@ -338,7 +342,11 @@ async fn open_error(config: &Config) -> String {
 #[tokio::test]
 async fn open_refuses_a_foreign_local_service_module() {
     let mut config = null_open_config();
-    config.set("GridService", "LocalServiceModule", "OpenSim.Services.Foo.dll:Foo");
+    config.set(
+        "GridService",
+        "LocalServiceModule",
+        "OpenSim.Services.Foo.dll:Foo",
+    );
     assert!(
         open_error(&config).await.contains("LocalServiceModule"),
         "the foreign module refused"
@@ -348,7 +356,9 @@ async fn open_refuses_a_foreign_local_service_module() {
 #[tokio::test]
 async fn open_refuses_a_missing_section() {
     assert!(
-        open_error(&Config::default()).await.contains("LocalServiceModule"),
+        open_error(&Config::default())
+            .await
+            .contains("LocalServiceModule"),
         "the absent section refused"
     );
 }
@@ -429,7 +439,9 @@ async fn open_serves_the_null_provider_end_to_end() {
         .unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/xml");
-    let body = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+    let body = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
     assert_eq!(body.as_ref(), SUCCESS_XML);
 
     let response = http
@@ -445,7 +457,9 @@ async fn open_serves_the_null_provider_end_to_end() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let body = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+    let body = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains(&format!("<uuid>{}</uuid>", id(30))), "{text}");
 }

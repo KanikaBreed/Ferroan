@@ -152,7 +152,9 @@ async fn replay(
                 sqlx::query(step["sql"].as_str().unwrap())
                     .execute(pool.mysql().expect("a MySQL pool"))
                     .await
-                    .unwrap_or_else(|error| panic!("{label}: the recorded statement failed: {error}"));
+                    .unwrap_or_else(|error| {
+                        panic!("{label}: the recorded statement failed: {error}")
+                    });
             }
             "seed" => {
                 let row = RegionData::new(
@@ -214,7 +216,9 @@ async fn replay(
                     step["contentType"].as_str().unwrap(),
                     "{label}"
                 );
-                let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES).await.unwrap();
+                let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+                    .await
+                    .unwrap();
                 let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
                 assert_eq!(hex, step["reply"].as_str().unwrap(), "{label}");
             }
@@ -261,7 +265,9 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
         .oneshot(
             Request::post("/grid")
                 .header("X-SecondLife-Shard", "fixture")
-                .body(Body::from("METHOD=get_neighbours&REGIONID=dddddddd-dddd-4000-8000-0000000000f0"))
+                .body(Body::from(
+                    "METHOD=get_neighbours&REGIONID=dddddddd-dddd-4000-8000-0000000000f0",
+                ))
                 .unwrap(),
         )
         .await

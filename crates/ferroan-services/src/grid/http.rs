@@ -62,7 +62,7 @@ use crate::regions::RegionStore;
 
 use super::service::{GridClock, GridService, RegisterOutcome, SystemClock};
 use super::wire::{
-    FAILURE_XML, SUCCESS_XML, GridRegion, failure_xml, neighbours_document, region_document,
+    FAILURE_XML, GridRegion, SUCCESS_XML, failure_xml, neighbours_document, region_document,
     try_parse_i32,
 };
 
@@ -121,11 +121,7 @@ impl GridHttp {
     }
 }
 
-async fn post_grid(
-    State(inner): State<Arc<Inner>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
+async fn post_grid(State(inner): State<Arc<Inner>>, headers: HeaderMap, body: Body) -> Response {
     if inner.reject_shard_header && headers.get("X-SecondLife-Shard").is_some() {
         return plain(StatusCode::FORBIDDEN, Vec::new());
     }
@@ -335,9 +331,9 @@ fn field_to_string(value: &Field) -> Option<String> {
         Field::Bool(false) => Some("False".to_owned()),
         Field::Int(number) => Some(number.to_string()),
         Field::List(_) => Some("System.Collections.Generic.List`1[System.String]".to_owned()),
-        Field::Map(_) => Some(
-            "System.Collections.Generic.Dictionary`2[System.String,System.Object]".to_owned(),
-        ),
+        Field::Map(_) => {
+            Some("System.Collections.Generic.Dictionary`2[System.String,System.Object]".to_owned())
+        }
         Field::Null => None,
     }
 }

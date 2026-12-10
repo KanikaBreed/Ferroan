@@ -771,7 +771,7 @@
       "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e"
     },
     {
-      "label": "read back the TB273 region",
+      "label": "read back the TB285 region",
       "kind": "post",
       "route": "/grid",
       "body": "METHOD=get_region_by_uuid\u0026REGIONID=dddddddd-dddd-4000-8000-000000000031",

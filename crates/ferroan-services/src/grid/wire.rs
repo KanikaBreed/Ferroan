@@ -50,7 +50,7 @@
 //! reason only reaches a log.
 //!
 //! The `sizeY` else-branch at 342–345 assigns `RegionSizeX`, not `RegionSizeY`
-//! (TB273): a registration without `sizeY` stores `sizeY` 0 and forces
+//! (TB285): a registration without `sizeY` stores `sizeY` 0 and forces
 //! `sizeX` to 256 whatever the request said. The wire result is kept.
 //!
 //! `ToKeyValuePairs` writes the sixteen keys in the pin's insertion order,
@@ -208,7 +208,7 @@ impl GridRegion {
             region.region_size_y = convert_cell_to_i32(cell.as_deref(), "sizeY")?;
         } else {
             // IGridService.cs 342–345 assigns RegionSizeX in the else-branch
-            // (TB273). The wire result is kept: sizeY stays zero and sizeX is
+            // (TB285). The wire result is kept: sizeY stays zero and sizeX is
             // forced to the default whatever it parsed to.
             region.region_size_x = REGION_SIZE;
         }
@@ -233,8 +233,7 @@ impl GridRegion {
         if let Some(cell) = cells.get("serverPort") {
             // Int32.TryParse: a null cell and a value that does not parse are
             // both zero, and the endpoint exists either way.
-            region.internal_end_point_port =
-                Some(cell.as_deref().map(try_parse_i32).unwrap_or(0));
+            region.internal_end_point_port = Some(cell.as_deref().map(try_parse_i32).unwrap_or(0));
         }
         if let Some(cell) = cells.get("serverHttpPort") {
             region.http_port = cell.as_deref().map(try_parse_u32).unwrap_or(0);
@@ -266,12 +265,12 @@ impl GridRegion {
             region.estate_owner = uuid_constructor(Some(text), "owner_uuid")?;
         }
         if let Some(cell) = cells.get("Token") {
-            let text = cell
-                .as_deref()
-                .ok_or_else(|| null_reference("Token"))?;
+            let text = cell.as_deref().ok_or_else(|| null_reference("Token"))?;
             region.token = text.to_owned();
         }
-        if let Some(Some(cell)) = cells.get("viewerLocalAddress") && !cell.is_empty() {
+        if let Some(Some(cell)) = cells.get("viewerLocalAddress")
+            && !cell.is_empty()
+        {
             region.viewer_local_address = Some(cell.to_owned());
         }
         Ok(region)
@@ -307,17 +306,11 @@ impl GridRegion {
         pairs.push(("locY".to_owned(), Some(self.region_loc_y.to_string())));
         pairs.push(("sizeX".to_owned(), Some(self.region_size_x.to_string())));
         pairs.push(("sizeY".to_owned(), Some(self.region_size_y.to_string())));
-        pairs.push((
-            "regionName".to_owned(),
-            self.region_name.clone(),
-        ));
+        pairs.push(("regionName".to_owned(), self.region_name.clone()));
         if let Some(flags) = self.region_flags {
             pairs.push(("flags".to_owned(), Some(flags.to_string())));
         }
-        pairs.push((
-            "serverIP".to_owned(),
-            self.external_host_name.clone(),
-        ));
+        pairs.push(("serverIP".to_owned(), self.external_host_name.clone()));
         pairs.push((
             "serverHttpPort".to_owned(),
             Some(self.http_port.to_string()),
@@ -337,16 +330,12 @@ impl GridRegion {
             Some(self.parcel_image.to_string()),
         ));
         pairs.push(("access".to_owned(), Some(self.access.to_string())));
-        pairs.push((
-            "regionSecret".to_owned(),
-            self.region_secret.clone(),
-        ));
-        pairs.push((
-            "owner_uuid".to_owned(),
-            Some(self.estate_owner.to_string()),
-        ));
+        pairs.push(("regionSecret".to_owned(), self.region_secret.clone()));
+        pairs.push(("owner_uuid".to_owned(), Some(self.estate_owner.to_string())));
         pairs.push(("Token".to_owned(), Some(self.token.clone())));
-        if let Some(address) = &self.viewer_local_address && !address.is_empty() {
+        if let Some(address) = &self.viewer_local_address
+            && !address.is_empty()
+        {
             pairs.push(("viewerLocalAddress".to_owned(), Some(address.clone())));
         }
         Ok(pairs)
@@ -414,7 +403,9 @@ pub fn region_fields(
 /// the escaping is what `XmlTextWriter` applies to a text node.
 pub fn failure_xml(message: &str) -> Vec<u8> {
     let mut out = String::with_capacity(FAILURE_XML.len() + message.len());
-    out.push_str("<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n  <Message>");
+    out.push_str(
+        "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n  <Message>",
+    );
     push_escaped_text(&mut out, message);
     out.push_str("</Message>\n</ServerResponse>");
     out.into_bytes()
@@ -461,10 +452,7 @@ pub fn neighbours_document(regions: &[GridRegion]) -> Result<Vec<u8>, GridRegion
         outer.insert("result".to_owned(), Field::Str("null".to_owned()));
     } else {
         for (index, region) in regions.iter().enumerate() {
-            outer.insert(
-                format!("region{index}"),
-                Field::Map(region.to_field_map()?),
-            );
+            outer.insert(format!("region{index}"), Field::Map(region.to_field_map()?));
         }
     }
     document(&outer)
@@ -586,7 +574,9 @@ fn server_uri_setter(cell: Option<&str>) -> String {
 /// `Util.EscapeForLike` (`Util.cs` 4537–4541): a backslash doubles, and `_`
 /// and `%` gain one.
 pub fn escape_for_like(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('_', "\\_").replace('%', "\\%")
+    text.replace('\\', "\\\\")
+        .replace('_', "\\_")
+        .replace('%', "\\%")
 }
 
 /// `Util.WorldToRegionLoc` (`Util.cs` 443): the `uint` cast comes first, so a
@@ -691,7 +681,7 @@ mod tests {
 
     #[test]
     fn the_size_y_else_branch_forces_size_x_and_leaves_size_y_zero() {
-        // TB273, IGridService.cs 342–345: a request without sizeY stores
+        // TB285, IGridService.cs 342–345: a request without sizeY stores
         // sizeY 0 and sizeX 256 even when it asked for 512.
         let region = GridRegion::from_cells(&cells(&[
             ("uuid", Some("6ba7b810-9dad-11d1-80b4-00c04fd430c8")),
@@ -702,8 +692,9 @@ mod tests {
         assert_eq!(region.region_size_y, 0);
 
         // With sizeY present both parse, and without sizeX the default holds.
-        let region = GridRegion::from_cells(&cells(&[("sizeX", Some("512")), ("sizeY", Some("384"))]))
-            .unwrap();
+        let region =
+            GridRegion::from_cells(&cells(&[("sizeX", Some("512")), ("sizeY", Some("384"))]))
+                .unwrap();
         assert_eq!((region.region_size_x, region.region_size_y), (512, 384));
         let region = GridRegion::from_cells(&cells(&[("sizeY", Some("384"))])).unwrap();
         assert_eq!((region.region_size_x, region.region_size_y), (256, 384));
@@ -726,7 +717,10 @@ mod tests {
 
         for bad in [
             cells(&[("uuid", Some("{6ba7b810-9dad-11d1-80b4-00c04fd430c8}"))]),
-            cells(&[("uuid", Some("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"))]),
+            cells(&[(
+                "uuid",
+                Some("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+            )]),
             cells(&[("uuid", Some("\t6ba7b810-9dad-11d1-80b4-00c04fd430c8"))]),
             cells(&[("uuid", Some("6ba7b8109dad11d180b400c04fd430c"))]),
             cells(&[("uuid", None)]),
@@ -772,11 +766,8 @@ mod tests {
         }
 
         // A null cell reads as zero for the numbers, and the maturity steps.
-        let region = GridRegion::from_cells(&cells(&[
-            ("locX", None),
-            ("access", Some("21")),
-        ]))
-        .unwrap();
+        let region =
+            GridRegion::from_cells(&cells(&[("locX", None), ("access", Some("21"))])).unwrap();
         assert_eq!(region.region_loc_x, 0);
         assert_eq!(region.maturity, 1);
         let region = GridRegion::from_cells(&cells(&[("access", Some("100"))])).unwrap();
@@ -795,10 +786,7 @@ mod tests {
         .unwrap();
         assert_eq!(region.region_secret, None);
         let pairs = region.to_key_value_pairs().unwrap();
-        assert!(pairs.contains(&(
-            "regionSecret".to_owned(),
-            None
-        )));
+        assert!(pairs.contains(&("regionSecret".to_owned(), None)));
         let default = GridRegion::from_cells(&BTreeMap::new()).unwrap();
         assert_eq!(default.region_secret.as_deref(), Some(""));
         assert_eq!(default.token, "");
@@ -809,7 +797,8 @@ mod tests {
         // The setter appends one slash; the getter generates from the host and
         // port while the stored value is null or empty, and a null host
         // concatenates as the empty string.
-        let mut region = GridRegion::from_cells(&cells(&[("serverURI", Some("http://host"))])).unwrap();
+        let mut region =
+            GridRegion::from_cells(&cells(&[("serverURI", Some("http://host"))])).unwrap();
         assert_eq!(region.server_uri.as_deref(), Some("http://host/"));
         assert_eq!(region.server_uri_text(), "http://host/");
 
@@ -849,7 +838,10 @@ mod tests {
             ("serverIP", Some("10.0.0.1")),
             ("serverHttpPort", Some("9000")),
             ("serverPort", Some("8002")),
-            ("regionMapTexture", Some("6ba7b810-9dad-11d1-80b4-00c04fd430c9")),
+            (
+                "regionMapTexture",
+                Some("6ba7b810-9dad-11d1-80b4-00c04fd430c9"),
+            ),
             ("parcelMapTexture", None),
             ("access", Some("13")),
             ("regionSecret", Some("secret")),
@@ -885,10 +877,8 @@ mod tests {
         );
         // A refused texture parse leaves the zero, and a null parcel cell does
         // too; the pair still exists.
-        assert!(pairs
-            .iter()
-            .any(|(key, value)| key == "parcelMapTexture"
-                && value.as_deref() == Some("00000000-0000-0000-0000-000000000000")));
+        assert!(pairs.iter().any(|(key, value)| key == "parcelMapTexture"
+            && value.as_deref() == Some("00000000-0000-0000-0000-000000000000")));
 
         // No flags cell: the key is absent, and the count is the sixteen.
         let bare = GridRegion::from_cells(&cells(&[("serverPort", Some("8002"))])).unwrap();

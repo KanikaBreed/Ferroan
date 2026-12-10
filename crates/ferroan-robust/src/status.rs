@@ -234,7 +234,10 @@ impl RobustMeters {
                     .as_ref()
                     .map(ExperienceHttp::pool_occupancy),
             ),
-            ("grid", self.pools.grid.as_ref().map(GridHttp::pool_occupancy)),
+            (
+                "grid",
+                self.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+            ),
         ] {
             match http {
                 Some((open, idle)) => {
@@ -622,7 +625,10 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .as_ref()
                 .map(ExperienceHttp::pool_occupancy),
         ),
-        ("grid", meters.pools.grid.as_ref().map(GridHttp::pool_occupancy)),
+        (
+            "grid",
+            meters.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+        ),
     ] {
         if let Some((open, idle)) = http {
             text.push_str(&format!(
