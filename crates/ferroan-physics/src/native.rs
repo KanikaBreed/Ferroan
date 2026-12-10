@@ -637,6 +637,14 @@ struct HeldPrim {
     /// What a weld reads from a dynamic part's actor. `None` for a static or
     /// kinematic part.
     weld: Option<WeldPart>,
+    /// The actor's `_velocity` and `_rotationalVelocity` as the last dynamic
+    /// phase left them (`JoltPrim.cs` 573–574, 717–721, 1571–1605): what
+    /// `CreateBodyInternal` hands to the next body a recreate makes, and what
+    /// the readout answers for a part whose body never moves and never drains.
+    /// Placement and a delink start it at the zero the body is born with; the
+    /// spin setter writes it whatever the part's kind; the toggle to
+    /// non-physical writes it from the body it removes.
+    motion: RetainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
     /// The descriptor the part was placed with. `RecreateBody` re-cooks from
@@ -656,6 +664,31 @@ struct HeldPrim {
     /// and rotation from the carried pose, so the box is the live pose when
     /// a static part's material setter reads it.
     place: PlacedBox,
+}
+
+/// The motion the actor keeps between bodies: the pin's `_velocity` and
+/// `_rotationalVelocity` fields, which the drain leaves behind (`JoltPrim.cs`
+/// 717–721), the setters write whatever the part's kind (1571–1605), and
+/// `CreateBodyInternal` hands to the next body it makes (573–574). A static
+/// body is never drained, so this is what survives a part's static phase: the
+/// motion of the body the toggle to non-physical removed, which `toggle-cells`
+/// 's static2 phase lines record (`C0635D6E` while the static body reads
+/// zero).
+#[derive(Clone, Copy, Debug)]
+struct RetainedMotion {
+    /// `_velocity`.
+    velocity: [f32; 3],
+    /// `_rotationalVelocity`.
+    angular: [f32; 3],
+}
+
+impl Default for RetainedMotion {
+    fn default() -> Self {
+        Self {
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+        }
+    }
 }
 
 /// The cook facts a part's actor keeps: `_shapeKind`'s side, `HullCount`,
@@ -1199,14 +1232,21 @@ pub struct PrimBodyState {
 
 /// What a physical toggle read from the old body and wrote into the new
 /// body's descriptor: `RecreateBody` keeps the transform and the velocity
-/// (`JoltPrim.cs` 1196–1221, `CreateBodyInternal` 569–574).
+/// (`JoltPrim.cs` 1196–1221, `CreateBodyInternal` 569–574). The pose is the
+/// old body's; the motion is the actor's retained `_velocity` and
+/// `_rotationalVelocity` for a toggle to physical — the cache
+/// `CreateBodyInternal` hands the next body it makes, which a static phase
+/// left holding the removed body's motion, because a drain never writes a
+/// static one — and the old body's own reads for a toggle to non-physical.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CarriedPose {
     /// The old body's position.
     pub position: [f32; 3],
-    /// The old body's linear velocity.
+    /// The linear velocity the new body is created with: the retained motion
+    /// for a toggle to physical, the old body's for a toggle to non-physical.
     pub velocity: [f32; 3],
-    /// The old body's angular velocity.
+    /// The angular velocity the new body is created with, from the same two
+    /// sources as [`CarriedPose::velocity`].
     pub angular: [f32; 3],
     /// The old body's rotation, `(x, y, z, w)`.
     pub rotation: [f32; 4],
@@ -1226,7 +1266,8 @@ pub struct PrimToggle {
     pub applied: bool,
     /// The new body's state, or `None` when the toggle was not applied.
     pub state: Option<PrimBodyState>,
-    /// What the recreate carried from the old body, or `None` when the toggle
+    /// What the recreate carried — the old body's pose and the motion the new
+    /// body is created with (see [`CarriedPose`]) — or `None` when the toggle
     /// was not applied.
     pub carried: Option<CarriedPose>,
 }
@@ -2838,6 +2879,9 @@ impl RegionScene {
                             children: Vec::new(),
                             pending: prim.dynamics.is_some(),
                             weld,
+                            // A placed part's body is born at rest, and the
+                            // actor's cache starts at the same zero.
+                            motion: RetainedMotion::default(),
                             link_root: prim.link_root,
                             prim: *prim,
                             cook: CookFacts {
@@ -3449,7 +3493,7 @@ impl RegionScene {
             state: None,
             carried: None,
         };
-        let (old_id, old_shape, stored_prim, mut actor) = {
+        let (old_id, old_shape, stored_prim, mut actor, retained) = {
             let Some(held) = self.prims.get(&local) else {
                 return Ok(untouched());
             };
@@ -3473,7 +3517,7 @@ impl RegionScene {
             if held.prim.physical == physical {
                 return Ok(untouched());
             }
-            (held.id, held.shape, held.prim, held.actor)
+            (held.id, held.shape, held.prim, held.actor, held.motion)
         };
         let (friction, restitution) = stored_prim.material();
         let gravity_z = self.settings.gravity_z;
@@ -3566,9 +3610,11 @@ impl RegionScene {
         // Jolt copies before the create returns.
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
         // Bounds: the body count does not grow (one leaves before one is
-        // made), so no admission is due; the carried values come from a live
-        // body and are finite. The sizes are the stored part's, validated at
-        // placement, and a mesher cook checks every triangle index.
+        // made), so no admission is due; the carried pose comes from a live
+        // body and the carried motion from the actor's retained fields — a
+        // body read or the setter's finite guard — and both are finite. The
+        // sizes are the stored part's, validated at placement, and a mesher
+        // cook checks every triangle index.
         let (carried, state) = unsafe {
             // `CookOwnShape` first, while the old body is still in the scene.
             let (shape, mass_volume, hulls, cook_kind) = match kind {
@@ -3600,8 +3646,17 @@ impl RegionScene {
             // one when its cells cook scales. The read takes no reference.
             let scaled_base =
                 oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated;
-            // The carried pose: the old body's transform and velocity, which
-            // Pin9's drain had written into the prim's fields.
+            // The carried pose: the old body's transform, and the motion the
+            // recreate puts on the new body. `CreateBodyInternal` hands the
+            // actor's `_velocity`/`_rotationalVelocity` cache to the body it
+            // makes (573–574), and the cache outlives the body: a drain never
+            // writes a static one, so the toggle to non-physical left the
+            // removed body's motion in it, and `toggle-cells.txt`'s static2
+            // phase lines record it — the drained velocity `C0635D6E` while
+            // the new static body's own velocity reads zero. A toggle to
+            // physical therefore carries the retained motion, and a toggle to
+            // non-physical carries the old body's own reads, which is what
+            // the entry stores back below.
             let mut position = zero_vec();
             let mut rotation = identity_quat();
             let mut velocity = zero_vec();
@@ -3610,10 +3665,18 @@ impl RegionScene {
             JPH_BodyInterface_GetRotation(self.bodies, old_id, &mut rotation);
             JPH_BodyInterface_GetLinearVelocity(self.bodies, old_id, &mut velocity);
             JPH_BodyInterface_GetAngularVelocity(self.bodies, old_id, &mut angular);
+            let (carried_velocity, carried_angular) = if physical {
+                (retained.velocity, retained.angular)
+            } else {
+                (
+                    [velocity.x, velocity.y, velocity.z],
+                    [angular.x, angular.y, angular.z],
+                )
+            };
             let carried = CarriedPose {
                 position: [position.x, position.y, position.z],
-                velocity: [velocity.x, velocity.y, velocity.z],
-                angular: [angular.x, angular.y, angular.z],
+                velocity: carried_velocity,
+                angular: carried_angular,
                 rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
             };
             // `RemoveBody`: the old body and its handle slot leave before the
@@ -3723,6 +3786,17 @@ impl RegionScene {
                         // static one is never woken (`JoltPrim.cs` 632–640).
                         held.pending = physical;
                         held.weld = weld;
+                        // The actor's motion follows the recreate: a toggle
+                        // to physical rewrites the retained values the new
+                        // body was born with (the same values, a no-op), and
+                        // a toggle to non-physical stores the removed body's
+                        // motion, which the next toggle to physical carries
+                        // and the readout answers while the part is static
+                        // (`JoltPrim.cs` 573–574, 717–721).
+                        held.motion = RetainedMotion {
+                            velocity: carried.velocity,
+                            angular: carried.angular,
+                        };
                         // The actor and the descriptor hold one material, as
                         // the pin's actor is the body's only store: the
                         // descriptor mirrors the actor the new body was built
@@ -4150,6 +4224,10 @@ impl RegionScene {
                 // Asleep until the drain wakes it, as a created body is.
                 pending: true,
                 weld: Some(moved),
+                // The delinked part is dynamic from here, and a dynamic
+                // part's answer is its body's, never the cache; the first
+                // toggle to non-physical writes the removed body's into it.
+                motion: RetainedMotion::default(),
                 link_root: local,
                 prim,
                 cook,
@@ -4196,6 +4274,13 @@ impl RegionScene {
         if let Some(part) = held.weld.as_mut() {
             part.angular = angular;
         }
+        // The pin's field is the actor's alone and takes the value whatever
+        // the part's kind; only the push is gated on `_isPhysical`
+        // (`JoltPrim.cs` 1594–1605). For a part with no dynamic body this is
+        // the retained motion a later toggle to physical carries onto the new
+        // body — a spin set while static reaches the body when the part turns
+        // physical again.
+        held.motion.angular = angular;
         let id = held.id;
         let _guard = system_lock();
         // SAFETY:
@@ -4753,20 +4838,32 @@ impl RegionScene {
             // exact, so reading the body there would answer a rotation the
             // actor does not hold: one ULP off the identity for an upright
             // cylinder, and one ULP off the pose a `delink` gave the part back.
-            // Every other part has been drained, so its cache is the body's and
-            // the correction is undone here, from the entry's own copy, as it is
-            // for a part with no dynamics — whose body never moves and never
-            // drains.
+            // A dynamic part has been drained, so its cache is the body's and
+            // the correction is undone here, from the entry's own copy. A
+            // static part's body never moves and never drains: its answer is
+            // the retained motion the toggle to non-physical left behind —
+            // `toggle-cells.txt`'s static2 phase lines hold the drained
+            // velocity `C0635D6E` while the new static body's own velocity
+            // reads zero — and a kinematic part keeps the body read, because
+            // the drain skips it (681–682) and Jolt holds the move's velocity
+            // there, which is the speed a rider would take.
             let (position, rotation, linear, angular) = match part {
                 Some(part) if held.pending => {
                     (part.position, part.prim_rotation, part.linear, part.angular)
                 }
-                _ => (
-                    body_position,
-                    crate::physical_limits::quaternion_mul(conjugate(axis), body),
-                    linear,
-                    angular,
-                ),
+                _ => {
+                    let (lin, ang) = if held.prim.physical {
+                        (linear, angular)
+                    } else {
+                        (held.motion.velocity, held.motion.angular)
+                    };
+                    (
+                        body_position,
+                        crate::physical_limits::quaternion_mul(conjugate(axis), body),
+                        lin,
+                        ang,
+                    )
+                }
             };
             let density = part.map_or(DEFAULT_PART_DENSITY, |part| part.density);
             let mass_volume = part.map_or(0.0, |part| part.mass_volume);
@@ -16198,6 +16295,166 @@ mod tests {
                 scene.prims[&8201].place.rotation,
                 prim_rotation,
                 "the wake box holds the prim frame",
+            );
+            Ok(())
+        })
+    }
+
+    /// Q136: the motion the toggle carries across the static phase. The pin's
+    /// `CreateBodyInternal` hands the actor's `_velocity`/`_rotationalVelocity`
+    /// cache to the next body it makes (`JoltPrim.cs` 573–574), and the cache
+    /// outlives the body: a drain never writes a static one, so the toggle to
+    /// non-physical leaves the removed body's motion in it — `toggle-cells`'s
+    /// static2 phase lines record exactly that, the drained velocity
+    /// `C0635D6E` while the new static body's own velocity reads zero. Every
+    /// part the recording toggles is placed at rest, so a suite of rest-placed
+    /// toggles cannot tell the retained motion from none; this one spins and
+    /// falls a dynamic body first, then runs it off and on again and holds the
+    /// recreated body to exactly what the removed one held, bit for bit — and
+    /// the actor readout to the same values while the part is static. A second
+    /// part covers the setter's own write: a spin set while the part is static
+    /// is not pushed (the `_isPhysical` gate), is retained, and reaches the
+    /// body the toggle to physical makes, because the pin's field is the
+    /// actor's alone (`JoltPrim.cs` 1594–1605).
+    #[test]
+    fn a_toggle_carries_the_motion_the_static_phase_retained() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let part = crate::ScenePrim {
+                local: 8202,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [136.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 8202,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
+            // A script's spin on the dynamic body: pushed through, as the
+            // setter's `_isPhysical` gate allows.
+            assert!(
+                scene.set_prim_angular(8202, [0.0, 0.0, 2.0]),
+                "the spin lands"
+            );
+            let spun = scene.prim_body_state(8202).expect("the placed body");
+            assert_eq!(spun.angular, [0.0, 0.0, 2.0], "the spin reaches the body");
+            // Four beats of free flight, so the body also carries a linear
+            // velocity when the toggle to non-physical removes it.
+            step_more(scene, 4);
+            let fell = scene.prim_body_state(8202).expect("the falling body");
+            assert!(
+                fell.velocity[2] < -1.0,
+                "four beats of fall give the body speed: {:?}",
+                fell.velocity
+            );
+            assert_ne!(fell.angular, [0.0; 3], "the spin survives the fall");
+            // Off: the static body holds none of the motion, and the actor's
+            // readout answers the retained values while it does.
+            let off = scene
+                .set_prim_physical(8202, false, None)
+                .expect("the toggle");
+            assert!(off.applied, "the falling part toggles");
+            let off_carried = off.carried.expect("the off toggle carried a pose");
+            assert_eq!(
+                off_carried.velocity, fell.velocity,
+                "the off toggle carries the body's velocity"
+            );
+            assert_eq!(
+                off_carried.angular, fell.angular,
+                "the off toggle carries the body's spin"
+            );
+            let static_body = scene.prim_body_state(8202).expect("the static body");
+            assert_eq!(
+                static_body.velocity, [0.0; 3],
+                "a static body holds no velocity"
+            );
+            assert_eq!(static_body.angular, [0.0; 3], "a static body holds no spin");
+            let actor = scene.prim_state(8202).expect("the placed part");
+            assert_eq!(
+                actor.velocity, fell.velocity,
+                "the readout answers the retained velocity"
+            );
+            assert_eq!(
+                actor.angular, fell.angular,
+                "the readout answers the retained spin"
+            );
+            // On: the retained motion goes onto the new dynamic body, exactly.
+            let on = scene
+                .set_prim_physical(8202, true, None)
+                .expect("the toggle");
+            assert!(on.applied, "the static part toggles back");
+            let on_carried = on.carried.expect("the recreate carried a pose");
+            assert_eq!(
+                on_carried.velocity, fell.velocity,
+                "the recreate carries the retained velocity"
+            );
+            assert_eq!(
+                on_carried.angular, fell.angular,
+                "the recreate carries the retained spin"
+            );
+            let recreated = on.state.expect("the recreated body's state");
+            assert_eq!(
+                recreated.velocity, fell.velocity,
+                "the new dynamic body answers the retained velocity"
+            );
+            assert_eq!(
+                recreated.angular, fell.angular,
+                "the new dynamic body answers the retained spin"
+            );
+            // The setter's own cache: a spin set while the part is static is
+            // not pushed, is retained, and reaches the body the toggle makes.
+            let still = crate::ScenePrim {
+                local: 8203,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [140.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: 8203,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[still]), 1, "the static box places");
+            assert!(
+                scene.set_prim_angular(8203, [0.0, 0.0, 1.5]),
+                "the spin lands"
+            );
+            let static_spun = scene.prim_body_state(8203).expect("the static body");
+            assert_eq!(
+                static_spun.angular, [0.0; 3],
+                "the static body is not pushed"
+            );
+            let actor_spun = scene.prim_state(8203).expect("the placed part");
+            assert_eq!(
+                actor_spun.angular,
+                [0.0, 0.0, 1.5],
+                "the readout answers the spin the setter retained"
+            );
+            let on_still = scene
+                .set_prim_physical(8203, true, None)
+                .expect("the toggle");
+            assert!(on_still.applied, "the static part toggles");
+            let recreated_still = on_still.state.expect("the recreated body's state");
+            assert_eq!(
+                recreated_still.angular,
+                [0.0, 0.0, 1.5],
+                "the new dynamic body answers the setter's retained spin"
             );
             Ok(())
         })
