@@ -451,7 +451,23 @@ static class Program
         }
         else
         {
-            string stored = File.ReadAllText(path).ReplaceLineEndings("\n");
+            // The comparison reads the whole file, so the read is bounded before it
+            // allocates: the expected text's UTF-8 bytes, plus the most `ReplaceLineEndings`
+            // could add back - one byte for every line ending the file wrote as CRLF - plus
+            // one more. A document that compares equal can therefore never be refused for its
+            // length, and an oversized one is never read whole. One open stream and a running
+            // total, so a file that grows underneath the read is stopped at the bound too.
+            // `tools/script-oracle`'s `SameBytes` carries the same bound for the same
+            // comparison; this `verify` read a whole candidate file before comparing it, which
+            // is the shape the oracle-tooling lesson names.
+            long cap = Encoding.UTF8.GetByteCount(json) + CountLineEndings(json) + 1;
+            string stored;
+            string refusal;
+            if (!ReadFixture(path, cap, out stored, out refusal))
+            {
+                Console.Error.WriteLine($"oar-settings: fixture {path} {refusal}");
+                return 1;
+            }
             if (stored != json)
             {
                 Console.Error.WriteLine("oar-settings: fixture differs from the Pin10 observation");
@@ -461,6 +477,71 @@ static class Program
 
         Console.WriteLine($"oar-settings: {cases.Count} cases {args[0]} passed");
         return 0;
+    }
+
+    /// <summary>
+    /// The line endings <paramref name="text"/> carries, which is the most a file could gain
+    /// back by writing each of them as CRLF - the expansion `ReplaceLineEndings` undoes, so a
+    /// document that compares equal is never longer in bytes than the cap allows.
+    /// </summary>
+    static int CountLineEndings(string text)
+    {
+        int n = 0;
+        foreach (char c in text)
+        {
+            if (c == '\n') n++;
+        }
+        return n;
+    }
+
+    /// <summary>
+    /// The text at <paramref name="path"/> with its line endings normalised the way `verify`
+    /// normalises them, or false with <paramref name="refusal"/> when the file is past
+    /// <paramref name="cap"/> bytes and is therefore never read whole. It reads through one
+    /// open stream and a `StreamReader`, which is the decode `File.ReadAllText` applies -
+    /// UTF-8, with a leading byte order mark taken as the mark's and not the document's - and
+    /// it stops at the bound however the file grows underneath it.
+    /// </summary>
+    static bool ReadFixture(string path, long cap, out string text, out string refusal)
+    {
+        text = null;
+        refusal = null;
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length > cap)
+            {
+                refusal = $"is {file.Length} bytes, past the {cap}-byte verification cap";
+                return false;
+            }
+            using var reader = new StreamReader(file, Encoding.UTF8, true);
+            var builder = new StringBuilder();
+            var buffer = new char[1 << 16];
+            long read = 0;
+            int n;
+            while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                read += n;
+                if (read > cap)
+                {
+                    refusal = $"grew past the {cap}-character verification cap while it was read";
+                    return false;
+                }
+                builder.Append(buffer, 0, n);
+            }
+            text = builder.ToString().ReplaceLineEndings("\n");
+            return true;
+        }
+        catch (IOException e)
+        {
+            refusal = $"could not be read: {e.Message}";
+            return false;
+        }
+        catch (UnauthorizedAccessException e)
+        {
+            refusal = $"could not be read: {e.Message}";
+            return false;
+        }
     }
 
     sealed record CaseMember(string Path, string Text, byte[] Bytes);
