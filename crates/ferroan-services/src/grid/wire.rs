@@ -75,9 +75,13 @@ pub const REGION_SIZE: i32 = 256;
 pub const SUCCESS_XML: &[u8] =
     b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Success</Result>\n</ServerResponse>";
 
-/// `Util.DocToBytes` of a bare `FailureResult` (709–712): the empty `<Message>`
-/// element the pin's `CreateTextNode(String.Empty)` writes.
-pub const FAILURE_XML: &[u8] = b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n  <Message></Message>\n</ServerResponse>";
+/// `Util.DocToBytes` of a bare `FailureResult` (709–712). The pin appends a
+/// `CreateTextNode(String.Empty)` child to `<Message>`, and the indented
+/// `XmlTextWriter` `DocToBytes` uses writes that empty text node as a newline
+/// and the element's own indent before the closing tag, so the element is
+/// `<Message>\n  </Message>` and not an empty one. The recording in
+/// `fixtures/grid/service.json` carries these exact bytes.
+pub const FAILURE_XML: &[u8] = b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n  <Message>\n  </Message>\n</ServerResponse>";
 
 /// One `GridRegion`, with the pin's field defaults and the constructor's
 /// failure shapes. A field the dictionary constructor never reaches keeps its
