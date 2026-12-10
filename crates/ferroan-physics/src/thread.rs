@@ -819,6 +819,26 @@ impl Physics {
         })
     }
 
+    /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
+    /// forwarded to the actor: the flag goes to the actor only. Under Jolt
+    /// the actor's `FloatOnWater` setter is the base virtual that does
+    /// nothing (`PhysicsActor.cs` 541), so the call stores the flag nowhere
+    /// and leaves every body bit-identical, submerged or not, at any water
+    /// level (P3.88, Q575; the recording is
+    /// `fixtures/jolt-record/float-on-water.txt`). The pin's
+    /// `floatYN == 1` conversion, the script gate and the refusals are
+    /// P4.G18.4's (Q533), which wires this seam.
+    pub fn set_scene_prim_float_on_water(
+        &self,
+        local: u32,
+        on: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_float_on_water(local, on);
+            Ok(())
+        })
+    }
+
     /// `JoltPrim.Friction` (`JoltPrim.cs` 1382–1390) per entry: a part's
     /// local id and its friction. A non-finite value is refused and the
     /// stored one stays; a finite one clamps to 0..=255. Returns how many

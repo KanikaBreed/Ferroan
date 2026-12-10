@@ -2858,6 +2858,30 @@ impl RegionScene {
         self.settings.basic_forces = behaviour;
     }
 
+    /// `PhysicsActor.FloatOnWater` (`PhysicsActor.cs` 541 at Pin10, 523 at
+    /// Pin9): the virtual setter that does nothing.
+    /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
+    /// sends the flag to the part's actor only —
+    /// `pa.FloatOnWater = (floatYN == 1)` — and the Jolt module overrides
+    /// neither this setter nor the character's; Ferroan runs Jolt only (D9).
+    /// The BulletS implementations (`BSPrim.cs` 1113, `BSCharacter.cs` 630)
+    /// and ubODE's (`ODEPrim.cs` 3311) are not ported, and that is the
+    /// reason P3.88 (Q575) is a no-op: the flag is stored nowhere and
+    /// persisted nowhere, so a call — a second call, a clear, or a non-one
+    /// int — leaves every body bit-identical to the same prim without it,
+    /// submerged or not, at any water level
+    /// (`fixtures/jolt-record/float-on-water.txt`). The `floatYN == 1`
+    /// conversion, the script gate and the refusals are P4.G18.4's (Q533),
+    /// which wires [`crate::thread::Physics::set_scene_prim_float_on_water`].
+    pub(crate) fn set_prim_float_on_water(&mut self, local: u32, on: bool) {
+        // The pin's setter discards the flag (`{ set { return; } }`), and a
+        // part whose `PhysActor` is null runs no setter at all
+        // (`SceneObjectPart.cs` 3791–3797). Both branches change nothing;
+        // that is the measured behavior the replay pins.
+        let actor = self.stored_actor(local);
+        let _ = (actor, on);
+    }
+
     /// `JoltPrim.Density` (`JoltPrim.cs` 1292–1309) on a placed part: a
     /// non-finite value is refused and the stored one stays, a finite one
     /// clamps to 1..=22587, and an unchanged one runs nothing. A child or a
@@ -8969,6 +8993,425 @@ mod tests {
                 "the box woke on the recorded heartbeat"
             );
         }
+    }
+
+    /// One float-on-water case's scene, as the recording's harness ran it:
+    /// the terrain, the course init water, the warm-up step, the case water
+    /// through `SetWaterLevel`'s counterpart, the box placed the way the
+    /// frame places it, the optional call schedule — the setup call before
+    /// the first step and one per beat — and the trace of placed prims.
+    /// Returns the trace and the mass the backend holds for the box before
+    /// the calls and after them: a call that changed the mass without
+    /// moving the trace — density or buoyancy stored and applied — fails
+    /// the second read, and free fall does not depend on the mass.
+    #[allow(clippy::too_many_arguments)]
+    fn float_on_water_run(
+        scene: &mut RegionScene,
+        prim: &crate::ScenePrim,
+        heartbeat: f32,
+        water_init: f32,
+        water: f32,
+        water_backend: u32,
+        ground: f32,
+        calls: &[(Option<usize>, bool)],
+        beats: usize,
+    ) -> Result<(Vec<(SceneBodyState, bool)>, f32, f32), NativeError> {
+        scene.set_height_map(&level_map(ground))?;
+        // The course init water, then the warm-up step the harness runs
+        // before Setup, then the case water as its own input, before the
+        // box's first step.
+        scene.set_water_height(water_init)?;
+        scene.update(heartbeat, 6)?;
+        scene.set_water_height(water)?;
+        assert_eq!(
+            scene.water_height().to_bits(),
+            water_backend,
+            "the water reads back at the recorded backend level"
+        );
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(prim)),
+            1,
+            "the box is placed"
+        );
+        let created = scene
+            .prim_read(prim.local)
+            .and_then(|read| read.mass)
+            .expect("the placed box has a backend mass");
+        // The setup call, before the first step, as the harness's Setup ran
+        // the real `SceneObjectPart.SetFloatOnWater`.
+        for (beat, on) in calls {
+            if beat.is_none() {
+                scene.set_prim_float_on_water(prim.local, *on);
+            }
+        }
+        let mut out = Vec::with_capacity(beats);
+        for beat in 0..beats {
+            for (call_beat, on) in calls {
+                if *call_beat == Some(beat) {
+                    scene.set_prim_float_on_water(prim.local, *on);
+                }
+            }
+            scene.activate_more();
+            scene.update(heartbeat, 6)?;
+            let states = scene.read_prims()?;
+            assert_eq!(states.len(), 1, "one placed prim");
+            out.push((states[0].1, states[0].2));
+        }
+        let ended = scene
+            .prim_read(prim.local)
+            .and_then(|read| read.mass)
+            .expect("the placed box has a backend mass");
+        Ok((out, created, ended))
+    }
+
+    /// The recording's box as a placed prim: the analytic box at the
+    /// recorded half extents, the recorded dynamics and material.
+    fn float_on_water_prim(recording: &str) -> crate::ScenePrim {
+        let local: u32 = fixture_word(recording, "box_local")
+            .parse()
+            .expect("box local");
+        let size = fixture_bits(recording, "size");
+        let start = fixture_bits(recording, "pos");
+        let mut rotation_words = fixture_word(recording, "rotation").split_whitespace();
+        let rotation: [u32; 4] = std::array::from_fn(|_| {
+            u32::from_str_radix(rotation_words.next().expect("a rotation word"), 16)
+                .expect("hex float")
+        });
+        let bits = |word: u32| f32::from_bits(word);
+        crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [bits(size[0]) / 2.0, bits(size[1]) / 2.0, bits(size[2]) / 2.0],
+            }),
+            position: [bits(start[0]), bits(start[1]), bits(start[2])],
+            rotation: [
+                bits(rotation[0]),
+                bits(rotation[1]),
+                bits(rotation[2]),
+                bits(rotation[3]),
+            ],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: hex_f32(fixture_word(recording, "density")),
+                gravity_modifier: hex_f32(fixture_word(recording, "gravity_modifier")),
+                buoyancy: hex_f32(fixture_word(recording, "buoyancy")),
+            }),
+            link_root: local,
+            friction: hex_f32(fixture_word(recording, "friction")),
+            restitution: hex_f32(fixture_word(recording, "restitution")),
+        }
+    }
+
+    /// P3.88 (Q575): float on water — the call the pin's Jolt module leaves
+    /// a no-op, measured. The recording (`float-on-water.txt`, Pin9) runs
+    /// the real compiled `SceneObjectPart.SetFloatOnWater`
+    /// (`SceneObjectPart.cs` 3791-3797) against the harness's own `JoltPrim`
+    /// actor: a part from the region-restore constructor holds the box's
+    /// actor, and the method runs before the first step (1), at beat 10 (0,
+    /// the clear), beat 20 (1, the second call), beat 30 (2, a non-one int
+    /// the pin's `== 1` conversion makes false) and beat 45 (1, at rest).
+    /// The control run never receives a call; C# verified the two are bit
+    /// identical sample by sample before writing (`identical 1`), and the
+    /// probes pin the runtime facts of the no-op setter: `FloatOnWater`
+    /// resolves to the `PhysicsActor` base virtual
+    /// (`PhysicsActor.cs` 523, no override in the Jolt chain), the setter
+    /// has no getter, and `SceneObjectPart` holds no member named for the
+    /// flag — it is stored nowhere and persisted nowhere, so a second call
+    /// and a clear change nothing.
+    ///
+    /// The replay mirrors the chain: the box is placed through `sync_prims`
+    /// as the frame places it, the water goes in through `set_water_height`
+    /// (`SetWaterLevel`, the P3.2e runtime input) at the course init level
+    /// and then the case level, and the calls go in through
+    /// `set_prim_float_on_water`, the ported actor setter the worker seam
+    /// forwards to. Both geometries replay: submerged (water 27 m, above
+    /// the box) and not submerged (water 21.5 m, the P3.2e swap value,
+    /// below the ground). The called run and the control run must equal
+    /// each other bit for bit — the host independent claim — and the
+    /// control must match the recorded trace: exact bits on the linux-x64
+    /// matched build (D150), the drop's envelope elsewhere for the
+    /// contact-solver beats, the rule the field-swap replay carries. The
+    /// mass the backend holds reads back at the recorded bits, so the
+    /// placed box is the recording's box.
+    #[test]
+    fn the_float_on_water_call_leaves_the_body_bit_identical() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/float-on-water.txt");
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(fixture_word(recording, "format"), "1");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "scenario"), "float-on-water");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "warmup"), "1");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        assert_eq!(
+            hex_f32(fixture_word(recording, "heartbeat")).to_bits(),
+            heartbeat.to_bits(),
+            "the recording's heartbeat is 1/11"
+        );
+        assert_eq!(
+            hex_f32(fixture_word(recording, "gravity_z")).to_bits(),
+            GRAVITY_Z.to_bits(),
+            "the shipped gravity"
+        );
+        let beats: usize = fixture_word(recording, "beats").parse().expect("beats");
+        assert_eq!(beats, 66, "the recording ran 6 s at 11 Hz");
+        // The probes: the no-op setter facts the recording measured.
+        assert_eq!(fixture_word(recording, "part_stores"), "none");
+        assert_eq!(fixture_word(recording, "setter_base"), "1");
+        assert_eq!(fixture_word(recording, "setter_owner"), "PhysicsActor");
+        assert_eq!(fixture_word(recording, "setter_get"), "none");
+        assert_eq!(fixture_word(recording, "calls_made"), "5");
+        // The call schedule: the setup call before the first step, then one
+        // per beat. The pin's part method converts with `floatYN == 1`.
+        let mut calls: Vec<(Option<usize>, bool)> = Vec::new();
+        for line in recording.lines().filter(|line| line.starts_with("call ")) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(words.len(), 3, "{line}");
+            let beat = if words[1] == "setup" {
+                None
+            } else {
+                Some(words[1].parse().expect("call beat"))
+            };
+            let value: i32 = words[2].parse().expect("call value");
+            calls.push((beat, value == 1));
+        }
+        assert_eq!(
+            calls,
+            vec![(None, true), (Some(10), false), (Some(20), true), (Some(30), false), (Some(45), true)],
+            "the recorded schedule"
+        );
+        let ground = hex_f32(fixture_word(recording, "ground_z"));
+        let mass = hex_f32(fixture_word(recording, "mass"));
+        let prim = float_on_water_prim(recording);
+        for case in ["submerged", "above"] {
+            let block = case_block(recording, case);
+            let water = hex_f32(fixture_word(block, "water"));
+            let water_init = hex_f32(fixture_word(block, "water_init"));
+            let water_backend = hex_f32(fixture_word(block, "water_backend")).to_bits();
+            assert_eq!(fixture_word(block, "identical"), "1", "{case}");
+            assert_eq!(fixture_word(block, "slept"), "1", "{case}");
+            // One line per heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
+            type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
+            let trace: Vec<Beat> = block
+                .lines()
+                .filter_map(|line| line.strip_prefix("beat "))
+                .map(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    assert_eq!(words.len(), 16, "{line}");
+                    assert_eq!(words[1], "pos");
+                    assert_eq!(words[5], "vel");
+                    assert_eq!(words[9], "quat");
+                    assert_eq!(words[14], "awake");
+                    let group = |from: usize, count: usize| -> Vec<u32> {
+                        words[from..from + count]
+                            .iter()
+                            .map(|word| u32::from_str_radix(word, 16).expect("hex"))
+                            .collect()
+                    };
+                    let pos = group(2, 3);
+                    let vel = group(6, 3);
+                    let quat = group(10, 4);
+                    (
+                        words[0].parse().expect("beat index"),
+                        [pos[0], pos[1], pos[2]],
+                        [vel[0], vel[1], vel[2]],
+                        [quat[0], quat[1], quat[2], quat[3]],
+                        words[15].parse().expect("awake"),
+                    )
+                })
+                .collect();
+            assert_eq!(trace.len(), beats, "{case}: the trace is the run");
+            // The control never receives a call; the called run receives
+            // the recorded schedule.
+            let control = run_scene(move |scene| {
+                float_on_water_run(
+                    scene,
+                    &prim,
+                    heartbeat,
+                    water_init,
+                    water,
+                    water_backend,
+                    ground,
+                    &[],
+                    beats,
+                )
+            });
+            let called = run_scene({
+                let calls = calls.clone();
+                move |scene| {
+                    float_on_water_run(
+                        scene,
+                        &prim,
+                        heartbeat,
+                        water_init,
+                        water,
+                        water_backend,
+                        ground,
+                        &calls,
+                        beats,
+                    )
+                }
+            });
+            // The closing claim, host independent: the calls changed no bit
+            // of any sample, and the box is the recording's box in both —
+            // the mass at the creation read and at the end read, since free
+            // fall does not depend on the mass and a trace alone cannot see
+            // a stored-and-applied density.
+            assert_eq!(
+                control.1.to_bits(),
+                mass.to_bits(),
+                "{case}: the created mass"
+            );
+            assert_eq!(
+                control.2.to_bits(),
+                mass.to_bits(),
+                "{case}: the control mass at the end"
+            );
+            assert_eq!(
+                called.1.to_bits(),
+                mass.to_bits(),
+                "{case}: the called created mass"
+            );
+            assert_eq!(
+                called.2.to_bits(),
+                mass.to_bits(),
+                "{case}: the called mass at the end"
+            );
+            assert_eq!(control.0.len(), beats, "{case}: the control trace");
+            assert_eq!(called.0.len(), beats, "{case}: the called trace");
+            for (index, (a, b)) in control.0.iter().zip(&called.0).enumerate() {
+                assert_eq!(
+                    a.0.position.map(f32::to_bits),
+                    b.0.position.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the position"
+                );
+                assert_eq!(
+                    a.0.velocity.map(f32::to_bits),
+                    b.0.velocity.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the velocity"
+                );
+                assert_eq!(
+                    a.0.rotation.map(f32::to_bits),
+                    b.0.rotation.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the rotation"
+                );
+                assert_eq!(
+                    a.0.angular.map(f32::to_bits),
+                    b.0.angular.map(f32::to_bits),
+                    "{case} beat {index}: the call moved the spin"
+                );
+                assert_eq!(a.1, b.1, "{case} beat {index}: the call changed the awake count");
+            }
+            // The control against the recording: exact bits on the matched
+            // build, the drop's envelope elsewhere, the rule the field-swap
+            // replay above carries for a box that woke and went through the
+            // contact solver.
+            let exact = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+            for (index, want) in trace.iter().enumerate() {
+                let (state, active) = &control.0[index];
+                assert_eq!(want.0, index, "{case}: the beats are consecutive");
+                if exact {
+                    assert_eq!(
+                        state.position.map(f32::to_bits),
+                        want.1,
+                        "{case} beat {index} position"
+                    );
+                    assert_eq!(
+                        state.velocity.map(f32::to_bits),
+                        want.2,
+                        "{case} beat {index} velocity"
+                    );
+                    assert_eq!(
+                        state.rotation.map(f32::to_bits),
+                        want.3,
+                        "{case} beat {index} rotation"
+                    );
+                    assert_eq!(
+                        *active as usize, want.4,
+                        "{case} beat {index} awake count"
+                    );
+                } else {
+                    for axis in 0..3 {
+                        assert!(
+                            (state.position[axis] - f32::from_bits(want.1[axis])).abs() <= 0.001,
+                            "{case} beat {index} position {axis} was {}",
+                            state.position[axis]
+                        );
+                        assert!(
+                            (state.velocity[axis] - f32::from_bits(want.2[axis])).abs() <= 0.01,
+                            "{case} beat {index} velocity {axis} was {}",
+                            state.velocity[axis]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// P3.88 (Q575): the worker seam forwards the call to the scene and
+    /// answers for a placed part and one that is not placed alike — the
+    /// pin's part method runs nothing for a part with no actor
+    /// (`SceneObjectPart.cs` 3791-3797), and the actor's setter discards
+    /// the flag (`PhysicsActor.cs` 523). The placed prim is untouched by
+    /// both calls — same mass, same pose, same velocity — and still falls
+    /// on the next heartbeat, so a seam that froze the body, corrupted the
+    /// part or refused a call fails here.
+    #[test]
+    fn the_float_on_water_seam_answers_and_leaves_the_prim_serving() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/float-on-water.txt");
+        let prim = float_on_water_prim(recording);
+        let local = prim.local;
+        let start_z = prim.position[2];
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        physics
+            .sync_scene_prims(Vec::new(), vec![prim])
+            .expect("the box is placed");
+        let before = physics
+            .scene_prim_state(local)
+            .expect("reads")
+            .expect("the placed box");
+        physics
+            .set_scene_prim_float_on_water(local, true)
+            .expect("the placed call answers");
+        physics
+            .set_scene_prim_float_on_water(local.wrapping_add(1), false)
+            .expect("the unplaced call answers");
+        let after = physics
+            .scene_prim_state(local)
+            .expect("reads")
+            .expect("the placed box");
+        assert_eq!(before.mass.to_bits(), after.mass.to_bits(), "the mass");
+        assert_eq!(
+            before.body_mass.to_bits(),
+            after.body_mass.to_bits(),
+            "the backend mass"
+        );
+        assert_eq!(before.position, after.position, "the pose");
+        assert_eq!(before.velocity, after.velocity, "the velocity");
+        // The body still serves: one heartbeat wakes it and steps it down.
+        physics
+            .heartbeat(1.0 / 11.0)
+            .expect("the heartbeat");
+        let fallen = physics
+            .scene_prim_state(local)
+            .expect("reads")
+            .expect("the placed box");
+        assert!(
+            fallen.position[2] < start_z - 0.01,
+            "the box fell: {} < {}",
+            fallen.position[2],
+            start_z
+        );
     }
 
     /// P3.2e (Q114): the refusal of `set_height_map`'s `add_static_body`,
