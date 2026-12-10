@@ -332,6 +332,8 @@ pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
 pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
 /// Bytes one of the four regex calls' incoming subject, pattern or replacement may hold.
 pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
+/// Estimated heap bytes a list match and edit result may hold.
+pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
