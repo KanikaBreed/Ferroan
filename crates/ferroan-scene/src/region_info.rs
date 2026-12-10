@@ -130,7 +130,7 @@ mod bit {
 
 /// Bytes of text one `RegionInfo` text field carries. The template gives both
 /// `RegionInfo.SimName` and `RegionInfo2.ProductName` a one-byte length
-/// (`message_template.msg` 2982 and 3001-3002), so 254 text bytes and the NUL
+/// (`message_template.msg` 2983 and 3002-3003), so 254 text bytes and the NUL
 /// is all the field holds.
 pub(super) const TEXT_MAX_WITH_NUL: usize = 255;
 
@@ -804,7 +804,7 @@ mod tests {
     /// (`crates/ferroan-client/src/handshake.rs` 124–137) is documented "Bits
     /// `GetRegionFlags` takes from region settings", and it is this module's
     /// thirteen settings bits plus `SunFixed` (1 << 4) — the one condition
-    /// `EstateManagementModule.cs` 166–167 comments out and this port
+    /// `EstateManagementModule.cs` 165–166 comments out and this port
     /// therefore does not have. The two sets agreeing except for that one bit
     /// is evidence the bit assignments below are the enum's, not a plausible
     /// lookalike: the handshake's mask and this module were written from two
