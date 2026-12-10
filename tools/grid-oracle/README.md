@@ -92,9 +92,10 @@ so a machine whose canonical port belongs to another run can point this one
 somewhere else. The account needs permission to run the `GridStore` migration
 on an empty database. Credentials stay in the environment and are not printed.
 
-The command may be repeated: the Rust side clears the rows of `regions` before
-the plugin seeds it, and drops and recopies the second realm, so a leftover row
-cannot make a name search answer twice. The schema is left alone.
+The command may be repeated: the Rust side truncates `regions` before the plugin seeds it —
+`TRUNCATE`, not `DELETE`, because the unordered reads answer in heap order and a `DELETE`
+leaves dead rows a later insert can slot into — and drops and recopies the second realm, so
+a leftover row cannot make a name search answer twice. The schema is left alone.
 
 The plugin writes and the Rust provider reads. The first store holds a `bigint`
 column as a text cell: the pin's parameter pairs a `Varchar` type with an
@@ -116,8 +117,8 @@ output behaves as it does under MySQL's `escape x'5C'`. The rest matches the
 MySQL cross-read: `GetSpecific`, both position searches (the widened one
 answers only through the `MaximumRegionSize` widening), the range search, the
 five flag lists, and a delete that hits and one that misses. The lists carry no
-`ORDER BY`, so both sides read them in the server's heap order, which the fixed
-seed sequence makes the insertion order.
+`ORDER BY`, so both sides read them in the server's heap order, which the
+`TRUNCATE` the Rust side runs before the seed makes the insertion order.
 
 The Rust provider then writes rows of its own: `Rust One` and a 128-character
 name, a 129-character name and an evil-named field that both answer true with
