@@ -128,11 +128,12 @@ internal static partial class Program
         "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n";
 
     /// <summary>
-    /// The 143 cases, in the order the script says them: 33 for the two RSA functions (16 sign, 17
+    /// The 145 cases, in the order the script says them: 33 for the two RSA functions (16 sign, 17
     /// verify), 23 for the sRGB conversions and the round trip between them (12 linear, 9 sRGB, 2 round
-    /// trip), 11 for the blackbody fit, 34 for the colour-space conversions and 42 for the name table
+    /// trip), 11 for the blackbody fit, 34 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
-    /// show). Every input is a literal or made at run time like the vector cases; no case calls a
+    /// show, plus the two code points whose case fold is an ASCII letter and which the pin's lookup
+    /// does not fold). Every input is a literal or made at run time like the vector cases; no case calls a
     /// function this row does not deliver, so the Rust compare can replay each one.
     /// </summary>
     private static readonly (string Name, string Expr)[] RsaColourCases =
@@ -287,6 +288,18 @@ internal static partial class Program
         ("name_slategray", "V(iwNameToColor(\"SlateGray\"))"),
         ("name_turquoise", "V(iwNameToColor(\"Turquoise\"))"),
         ("name_buttonhighlight", "V(iwNameToColor(\"ButtonHighlight\"))"),
+        // The two code points whose invariant case fold is an ASCII letter and which
+        // the pin's lookup does not fold, so both answer the unknown-name vector.
+        // `Color.FromName` and `StringComparison.OrdinalIgnoreCase` agree on every
+        // substitution measured, and a scan of all 1,112,064 code points finds
+        // exactly these two folding to a letter without resolving: U+017F
+        // upper-cases to S and U+212A lower-cases to k. A port that folded Unicode
+        // case instead of ASCII answers Sienna and Khaki here and nothing else in
+        // the row would notice, so this pair is what tells the two apart. llChar
+        // builds each at run time so the generated script stays ASCII; 383 is
+        // U+017F and 8490 is U+212A.
+        ("name_long_s_sienna", "V(iwNameToColor(llChar(383) + \"ienna\"))"),
+        ("name_kelvin_khaki", "V(iwNameToColor(llChar(8490) + \"haki\"))"),
     };
 
     /// <summary>

@@ -185,5 +185,7 @@ default
         llSay(0, "name_slategray " + (string)(V(iwNameToColor("SlateGray"))));
         llSay(0, "name_turquoise " + (string)(V(iwNameToColor("Turquoise"))));
         llSay(0, "name_buttonhighlight " + (string)(V(iwNameToColor("ButtonHighlight"))));
+        llSay(0, "name_long_s_sienna " + (string)(V(iwNameToColor(llChar(383) + "ienna"))));
+        llSay(0, "name_kelvin_khaki " + (string)(V(iwNameToColor(llChar(8490) + "haki"))));
     }
 }

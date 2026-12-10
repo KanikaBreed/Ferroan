@@ -2735,10 +2735,16 @@ const KnownColour kKnownColours[] = {
 // trimming and no alias, and a name it does not know answers ARGB 0. The table
 // keeps the canonical `KnownColor` spelling so a reader can check a row against
 // the runtime, and A-Z folds on the entry side against the input the caller has
-// already lower-cased. Every table name is ASCII letters. The pin's fold is
-// Unicode simple case, which also maps the Kelvin sign and the ligatures; no
-// simple-case fold of a non-ASCII scalar reaches one of these 175 names, and
-// the measurement is in docs/found/Q344.md.
+// already lower-cased. Every table name is ASCII letters, and the pin's lookup
+// folds ASCII A-Z and nothing else, which is not the same as Unicode simple case:
+// a scan of all 1,112,064 code points finds exactly two non-ASCII scalars whose
+// invariant case fold is an ASCII letter, U+017F which upper-cases to `S` and
+// U+212A which lower-cases to `k`, and `Color.FromName` resolves neither in any
+// of the 1,650 substitutions made for each of them. The recording pins that with
+// `name_long_s_sienna` and `name_kelvin_khaki`, both answering the unknown-name
+// vector, so a port folding case the Unicode way answers Sienna and Khaki there
+// and fails; the measurement, and two earlier probes of it that were wrong, are
+// in docs/found/Q344.md.
 const KnownColour *find_known_colour(const char *folded, size_t len) {
     for (const KnownColour &entry : kKnownColours) {
         size_t at = 0;
