@@ -80,6 +80,10 @@ const TEXTURE_COUNT: usize = ferroan_types::MAX_FACES;
 /// One `AgentSetAppearance` as `HandlerAgentSetAppearance` reads it. The
 /// texture entry is the packet's payload (the `Variable 2` field without its
 /// length prefix), empty when the viewer sent none of more than one byte.
+/// Where C#'s decoder reads an absent variable entirely as `null` and the
+/// `NullReferenceException` its handler catches skips the whole update, this
+/// empty list applies the size and visual parameters with no texture change
+/// (D166).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetAppearanceInput {
     /// `AgentData.Size`, the avatar size the viewer asks for.

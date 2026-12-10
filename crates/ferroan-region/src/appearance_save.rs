@@ -54,9 +54,12 @@
 //! first (`SetAppearanceAssets`). Ferroan keeps no per-agent record, so it reads
 //! the stored row at save time instead; for the default wearable set the
 //! inventory resolution changes nothing, and the row it writes is the row C#
-//! writes. A failed read or write is logged and the worker keeps draining, as
-//! C# ignores the `SetAppearance` result. Shutdown abandons a write in flight,
-//! as it abandons a take copy.
+//! writes. The two flows part company when the presence's outfit differs from
+//! the stored row — an agent who changed outfit on a C# region and teleported
+//! here — and D166 records that gap and the rest of the appearance path's
+//! unported pin behaviour. A failed read or write is logged and the worker keeps
+//! draining, as C# ignores the `SetAppearance` result. Shutdown abandons a write
+//! in flight, as it abandons a take copy.
 
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::set_appearance::AppearanceSave;

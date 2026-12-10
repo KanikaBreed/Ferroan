@@ -171,11 +171,11 @@ pub const SCENE_INBOUND: usize = 256;
 
 /// `AvatarFactoryModule.m_sendtime`: seconds before `QueueAppearanceSend`'s
 /// broadcast fires. The shipped default; `[Appearance] DelayBeforeAppearanceSend`
-/// overrides it in C# and is not read here.
+/// overrides it in C# and is not read here (D166).
 pub const APPEARANCE_SEND_DELAY: Duration = Duration::from_secs(2);
 /// `AvatarFactoryModule.m_savetime`: seconds before `QueueAppearanceSave`'s
 /// row write fires. The shipped default; `[Appearance] DelayBeforeAppearanceSave`
-/// overrides it in C# and is not read here.
+/// overrides it in C# and is not read here (D166).
 pub const APPEARANCE_SAVE_DELAY: Duration = Duration::from_secs(5);
 /// Appearance save jobs the frame has made due and the region's save worker has
 /// not taken (`region.appearance-saves`). One job is one agent's deferred row

@@ -1420,7 +1420,7 @@ impl State {
     /// visual-parameter bytes and the texture entry, and post them to the frame
     /// as `Client_OnSetAppearance`. `SerialNum` is not read (C# ignores it) and
     /// `WearableData` is not read here (it feeds `UpdateBakedTextureCache`,
-    /// which is not ported; see `docs/found/Q52.md`). The packet is bounded by
+    /// which is not ported — D166; see `docs/found/Q52.md`). The packet is bounded by
     /// the datagram and zero-expansion limits, and the texture entry again by
     /// `texture.bytes` when the frame applies it.
     ///
