@@ -34,9 +34,18 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScriptThread,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
+    ScriptThread, StartRouting,
 };
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -381,10 +390,17 @@ fn the_held_sha256_entry_is_not_installed() {
 /// routing lands, which is what pins the removed `FERROAN_EXTRA_BUILTINS`
 /// line — a declaration back in place without its entry would compile the
 /// script and fail at run time instead, and both back with the entry would
-/// answer the recorded hex. The pin's C# engine answers the call through the
-/// OSSL surface (LSLSystemAPI.cs 12436-12439) and the engine patch queued as
-/// Q418 declares the name in the compiler's builtins; until then the refused
-/// compile is this row's held behavior (docs/found/Q343.md).
+/// answer the recorded hex. The refusal arrives as [`ExecError::Compile`], the
+/// variant a refused compile carries now that the compile phase is told from
+/// the run phase (Q294, `executor.rs` `run_script`: the shim's code 3 is the
+/// compile phase and every other non-zero code the run phase). Naming the
+/// variant is what keeps the two apart here: a declaration back in place
+/// without its entry compiles and then fails at run time, which arrives as
+/// [`ExecError::Engine`] and lands in the catch-all arm below. The pin's C#
+/// engine answers the call through the OSSL surface (LSLSystemAPI.cs
+/// 12436-12439) and the engine patch queued as Q418 declares the name in the
+/// compiler's builtins; until then the refused compile is this row's held
+/// behavior (docs/found/Q343.md).
 #[test]
 fn an_os_sha256_script_is_refused_at_compile_until_the_ossl_routing() {
     let source = "default{state_entry(){llSay(0, (string)(osSHA256(\"abc\")));}}";
@@ -395,13 +411,13 @@ fn an_os_sha256_script_is_refused_at_compile_until_the_ossl_routing() {
             run.channel,
             String::from_utf8_lossy(&run.message)
         ),
-        Err(ExecError::Engine(message)) => {
+        Err(ExecError::Compile(message)) => {
             assert!(
                 message.contains("osSHA256") && message.contains("undeclared"),
                 "the refusal is not the engine's undeclared diagnostic: {message}"
             );
         }
-        Err(other) => panic!("the refusal is not the engine's compile error: {other:?}"),
+        Err(other) => panic!("the refusal is not the engine's compile refusal: {other:?}"),
     }
     worker.stop().unwrap();
 }
@@ -579,6 +595,7 @@ fn a_region_start_sees_the_phlox_hash_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -675,6 +692,7 @@ fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
