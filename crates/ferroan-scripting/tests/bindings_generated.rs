@@ -344,20 +344,25 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
     );
 }
 
-// The three script environments the shim makes, and the table each fills with
-// the pure bindings: the default-script run (`populate_say`), the region start
-// (`populate_start`) and the quanta sessions (`populate_print`). Each calls
-// `register_pure(L, "ll")` beside `register_iw(L)`, and executor.cpp's own
-// comments name the three. The list is this test's statement of where the
-// bindings install, and the comparison against the call sites is per site
-// rather than per set: all three sites pass the one table, so a set still
-// reads `["ll"] == ["ll"]` when a setup stops calling `register_pure` — the
-// omission the past reviews keep re-finding, where a scheduled and a
-// region-start setup each dropped bindings and `ll.Log(0)` diverged.
+// The three script environments the shim makes, and the tables each fills
+// with the pure bindings: the default-script run (`populate_say`), the region
+// start (`populate_start`) and the quanta sessions (`populate_print`). Each
+// calls `register_pure(L, "ll")` beside `register_iw(L)` and, since Q353,
+// `register_pure(L, "ossl")` after `register_ossl` for the four `osAES`
+// entries, and executor.cpp's own comments name the three. The list is this
+// test's statement of where the bindings install, and the comparison against
+// the call sites is per site rather than per set: each environment is one
+// row per table, so a set still reads `["ll"] == ["ll"]` when a setup stops
+// calling `register_pure` — the omission the past reviews keep re-finding,
+// where a scheduled and a region-start setup each dropped bindings and
+// `ll.Log(0)` diverged.
 const REGISTRATION_SITES: &[(&str, &str)] = &[
     ("populate_print", "ll"),
+    ("populate_print", "ossl"),
     ("populate_say", "ll"),
+    ("populate_say", "ossl"),
     ("populate_start", "ll"),
+    ("populate_start", "ossl"),
 ];
 
 // The shim the generated registration is called from.
@@ -592,15 +597,23 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     // A setup that drops `register_iw` leaves its SLua scripts without the
     // `iw` names the markers carry, in the same three environments the pure
     // bindings install.
+    // Each environment installs two tables since Q353 (the four `osAES`
+    // entries ride `ossl`), so a function appears once per `register_pure`
+    // call; the tie is over environments, not calls. A setup that drops
+    // `register_iw` while keeping both `register_pure` calls still diverges,
+    // and a dropped call is the per-site tie of
+    // `the_markers_tables_are_the_tables_the_call_sites_fill`.
     let iw_sites = call_sites(&lines, "register_iw(L)");
     let mut iw_functions: Vec<&str> = iw_sites.iter().map(|site| site.function.as_str()).collect();
     iw_functions.sort();
+    iw_functions.dedup();
     let pure_sites = call_sites(&lines, "register_pure(L, \"");
     let mut pure_functions: Vec<&str> = pure_sites
         .iter()
         .map(|site| site.function.as_str())
         .collect();
     pure_functions.sort();
+    pure_functions.dedup();
     assert_eq!(
         iw_functions, pure_functions,
         "the environments installing the pure bindings are {pure_functions:?} and the environments installing the `iw` table are {iw_functions:?}"
