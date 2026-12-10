@@ -348,6 +348,11 @@ pub const CONFIG_EXPAND_STEPS: &str = "config.expand-steps";
 /// Distinct files one configuration load reads, master and includes together.
 pub const CONFIG_INCLUDE_FILES: &str = "config.include-files";
 
+/// Bytes in one `*.migrations` resource read from a directory.
+pub const DB_MIGRATION_FILE_BYTES: &str = "db.migration-file-bytes";
+/// Bytes one directory scan of `*.migrations` resources reads in total.
+pub const DB_MIGRATION_TOTAL_BYTES: &str = "db.migration-total-bytes";
+
 /// Bytes in one OSSL gate function name.
 pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
 

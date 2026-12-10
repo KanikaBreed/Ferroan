@@ -11,17 +11,42 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+
+/// Bytes in one migration resource.
+///
+/// Tranquillity reads these out of its own assembly as embedded resources
+/// (`Source/OpenSim.Data/Migration.cs` 358, `GetManifestResourceStream`), so at
+/// the pin they are the sizes it ships: the largest is `RegionStore.migrations`
+/// at 46,961 bytes, and the three backends' resource directories hold 60 files
+/// totalling 195,639 bytes. [`store_versions_in_dir`] re-reads a directory on
+/// disk instead, and a hand-edited or corrupt directory holds any size. 1 MiB
+/// is 22 times the largest file at the pin.
+const MAX_MIGRATION_BYTES: u64 = 1024 * 1024;
+
+/// Bytes one [`store_versions_in_dir`] call reads across every resource.
+///
+/// The per-file bound does not add up: a directory of 8,192 files at the
+/// per-file bound is 8 GiB. The pin's three directories together hold 195,639
+/// bytes, so 8 MiB is 42 times what a real one reads.
+const MAX_MIGRATION_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Highest migration version for each store file in `dir`.
 ///
 /// Names are sorted. A file that is neither `*.migrations` nor `NNN_Store.sql`
 /// is ignored. A store that appears in both styles keeps the higher version.
+///
+/// A resource over [`MAX_MIGRATION_BYTES`], or a directory whose resources
+/// together pass [`MAX_MIGRATION_TOTAL_BYTES`], is refused before it is read
+/// and reported through `ferroan-diag` as `db.migration-file-bytes` or
+/// `db.migration-total-bytes`.
 pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
     let entries =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
     let mut versions = BTreeMap::<String, i32>::new();
     let mut saw_file = false;
+    let mut spent = 0u64;
     for entry in entries {
         let entry = entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
         let path = entry.path();
@@ -37,8 +62,8 @@ pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
             continue;
         }
         if let Some(store) = new_style_store(name) {
-            let text = fs::read_to_string(&path)
-                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            let (text, read) = read_resource(&path, spent)?;
+            spent = spent.saturating_add(read);
             let version = max_version_marker(&text)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             let Some(version) = version else {
@@ -54,6 +79,67 @@ pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
         return Err(format!("{} has no store migrations", dir.display()));
     }
     Ok(versions.into_iter().collect())
+}
+
+/// Reads one `*.migrations` resource, bounded.
+///
+/// Returns the text and the bytes it charged against
+/// [`MAX_MIGRATION_TOTAL_BYTES`]. The declared length is checked before the
+/// buffer is grown, and the reader is capped again so a file that grows while
+/// it is read cannot pass the bound.
+fn read_resource(path: &Path, spent: u64) -> Result<(String, u64), String> {
+    let file =
+        fs::File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let declared = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if declared > MAX_MIGRATION_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::DB_MIGRATION_FILE_BYTES,
+            ferroan_diag::Kind::Hard,
+            MAX_MIGRATION_BYTES,
+            declared,
+            "db.migrations",
+        );
+        return Err(format!(
+            "{} is {declared} bytes, past the {MAX_MIGRATION_BYTES}-byte migration resource bound",
+            path.display()
+        ));
+    }
+    if spent.saturating_add(declared) > MAX_MIGRATION_TOTAL_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::DB_MIGRATION_TOTAL_BYTES,
+            ferroan_diag::Kind::Hard,
+            MAX_MIGRATION_TOTAL_BYTES,
+            spent.saturating_add(declared),
+            "db.migrations",
+        );
+        return Err(format!(
+            "{} would take the directory past the {MAX_MIGRATION_TOTAL_BYTES}-byte migration \
+             resource bound ({spent} already read, this file is {declared})",
+            path.display()
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_MIGRATION_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > MAX_MIGRATION_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::DB_MIGRATION_FILE_BYTES,
+            ferroan_diag::Kind::Hard,
+            MAX_MIGRATION_BYTES,
+            bytes.len() as u64,
+            "db.migrations",
+        );
+        return Err(format!(
+            "{} grew past the {MAX_MIGRATION_BYTES}-byte migration resource bound while it was \
+             read",
+            path.display()
+        ));
+    }
+    let read = bytes.len() as u64;
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8", path.display()))?;
+    Ok((text, read))
 }
 
 fn insert_max(versions: &mut BTreeMap<String, i32>, store: String, version: i32) {
@@ -101,6 +187,12 @@ fn new_style_store(file_name: &str) -> Option<String> {
 ///
 /// An invalid marker is an error. Tranquillity stops at the first invalid
 /// marker, so a later valid marker must not raise the result.
+///
+/// The error names the line's number and never its text. A resource is read as
+/// one line when it holds no newline, and embedding the line would return an
+/// error larger than the file: a 64 MiB resource produced a 67,109,058-byte
+/// error string on the unfixed tree (Q587). `Migration.cs` 389 logs the file
+/// and the line number for the same reason.
 pub fn max_version_marker(text: &str) -> Result<Option<i32>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut highest: Option<i32> = None;
@@ -118,7 +210,7 @@ pub fn max_version_marker(text: &str) -> Result<Option<i32>, String> {
         let rest = rest.trim();
         let version: i32 = rest
             .parse()
-            .map_err(|_| format!("invalid version marker on line {}: {line}", index + 1))?;
+            .map_err(|_| format!("invalid version marker on line {}", index + 1))?;
         if version <= 0 {
             return Err(format!(
                 "version marker on line {} is not positive",
