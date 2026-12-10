@@ -59,9 +59,30 @@ static class Program
         public List<string> Lines { get; set; } = new();
     }
 
+    /// The header facts of the packet `SendWindData` sends, measured on the
+    /// pinned assembly rather than read off the call site: the constructed
+    /// `LayerDataPacket` carries `Reliable = true`, `SendWindData` sets only
+    /// `Zerocoded`, and the flag byte `LLUDPServer.SendPacketData` tests for
+    /// `MSG_RELIABLE` then reads 64.
+    sealed class WindHeaderFacts
+    {
+        public bool Reliable { get; set; }
+        public bool ZerocodedAsConstructed { get; set; }
+        public bool Resent { get; set; }
+        public bool AppendedAcks { get; set; }
+        public int Id { get; set; }
+        public string Frequency { get; set; }
+        public int FlagsAfterZerocodeLine { get; set; }
+        public int MsgReliable { get; set; }
+        public int MsgZerocoded { get; set; }
+        public int MsgResent { get; set; }
+        public int MsgAppendedAcks { get; set; }
+    }
+
     sealed class Round
     {
         public string Revision { get; set; }
+        public WindHeaderFacts WindHeader { get; set; }
         public List<PacketCase> Packets { get; set; } = new();
         public List<Scenario> Store { get; set; } = new();
         public List<Scenario> Console { get; set; } = new();
@@ -184,6 +205,7 @@ static class Program
     static Round Build(string revision)
     {
         var round = new Round { Revision = revision };
+        round.WindHeader = HeaderFacts();
         round.Packets = PacketCases();
         round.Store = StoreScenarios();
         round.Console = ConsoleScenarios();
@@ -256,6 +278,55 @@ static class Program
     #endregion
 
     #region packets
+
+    /// The header of the packet `SendWindData` puts on the wire, measured on
+    /// the pinned assembly. `CreateLayerDataPacketStandardSize`
+    /// (TerrainCompressor.cs 67–69) news a `LayerDataPacket` whose generated
+    /// header carries `Reliable = true` and `Zerocoded = false`;
+    /// `SendWindData` (LLClientView.cs 1935–1937) sets only the zero-code bit
+    /// and never clears the reliable one; `LLUDPServer.SendPacketData` then
+    /// reads `MSG_RELIABLE` out of the flag byte and installs `ResendUnacked`
+    /// (LLUDPServer.cs 820–821). The flag byte below is `ToBytes()[0]` after
+    /// that one line: `MSG_RELIABLE | MSG_ZEROCODED` (192) for a body whose
+    /// zero runs make the coded form no longer than the raw one, which is the
+    /// rule `LLUDPServer.SendPacketData` applies and `build_raw` mirrors.
+    static WindHeaderFacts HeaderFacts()
+    {
+        var xs = new float[256];
+        var ys = new float[256];
+        for (var i = 0; i < 256; i++)
+        {
+            xs[i] = i * 0.01f;
+            ys[i] = -i * 0.013f;
+        }
+
+        var patches = new TerrainPatch[2]
+        {
+            new TerrainPatch { Data = xs },
+            new TerrainPatch { Data = ys },
+        };
+        var packet = OpenSimTerrainCompressor.CreateLayerDataPacketStandardSize(
+            patches, (byte)TerrainPatch.LayerType.Wind);
+
+        var facts = new WindHeaderFacts
+        {
+            Reliable = packet.Header.Reliable,
+            ZerocodedAsConstructed = packet.Header.Zerocoded,
+            Resent = packet.Header.Resent,
+            AppendedAcks = packet.Header.AppendedAcks,
+            Id = packet.Header.ID,
+            Frequency = packet.Header.Frequency.ToString(),
+        };
+
+        // SendWindData's one header line, then the byte LLUDPServer tests.
+        packet.Header.Zerocoded = true;
+        facts.FlagsAfterZerocodeLine = packet.ToBytes()[0];
+        facts.MsgReliable = Helpers.MSG_RELIABLE;
+        facts.MsgZerocoded = Helpers.MSG_ZEROCODED;
+        facts.MsgResent = Helpers.MSG_RESENT;
+        facts.MsgAppendedAcks = Helpers.MSG_APPENDED_ACKS;
+        return facts;
+    }
 
     static List<PacketCase> PacketCases()
     {

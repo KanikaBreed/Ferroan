@@ -352,10 +352,10 @@ fn wind_layers(sent: &[Vec<u8>]) -> Vec<ferroan_protocol::IncomingPacket> {
         .collect()
 }
 
-/// `SendWindData`'s packet: LayerData type 0x37, unreliable and zero-coded,
-/// on the wind bucket.
+/// `SendWindData`'s packet: LayerData type 0x37, reliable and zero-coded,
+/// on the wind bucket, and left in the retry window.
 #[tokio::test]
-async fn the_wind_packet_leaves_unreliable_and_zero_coded() {
+async fn the_wind_packet_leaves_reliable_and_zero_coded() {
     let expect = identity(Uuid::from_u128(1));
     let source = Arc::new(WindSource::default());
     let mut state = State::new(captured_config(), wind_arrival(Arc::clone(&source)));
@@ -389,11 +389,117 @@ async fn the_wind_packet_leaves_unreliable_and_zero_coded() {
     );
     let wind = wind_layers(&io.sent.lock().unwrap());
     assert_eq!(wind.len(), 1);
-    // The pin's wind packet carries no `MSG_RELIABLE` and does set
-    // `Header.Zerocoded`, so it leaves without a retry slot.
-    assert!(!wind[0].reliable());
+    // The pin constructs the `LayerDataPacket` with a header carrying
+    // `Reliable = true` (TerrainCompressor.cs 69) and `SendWindData` sets only
+    // `Header.Zerocoded` (LLClientView.cs 1937), so the datagram leaves with
+    // both flags and enters the retry window.
+    assert!(wind[0].reliable());
     assert_ne!(wind[0].flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+    // It waits for its ack among the handshake's own reliable packets.
+    assert!(
+        state.unacked.payload(wind[0].sequence).is_some(),
+        "a reliable wind packet waits for its ack"
+    );
     let layer = wind[0]
+        .decode::<ferroan_protocol::msgs::LayerData>()
+        .unwrap();
+    assert_eq!(layer.layer_data.data, data);
+}
+
+/// A wind update the viewer never acknowledges is resent, as the pin's
+/// reliable wind packet is (`LLUDPServer.cs` 820–821 installs
+/// `ResendUnacked` from the flag byte). An unreliable wind packet would leave
+/// once and be gone.
+#[tokio::test(start_paused = true)]
+async fn a_lost_wind_update_is_resent_until_the_viewer_acks() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(WindSource::default());
+    let mut state = State::new(captured_config(), wind_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    state.advance_throttle(Duration::from_secs(1));
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    let mut data = vec![0x08u8, 0x01, 16, 0x37];
+    data.extend_from_slice(&[0u8; 64]);
+    source
+        .packet
+        .lock()
+        .unwrap()
+        .replace(ferroan_scene::wind::WindPacket {
+            kind: 0x37,
+            data: data.clone(),
+        });
+    state.maintain(&io).await.unwrap();
+    let sent = io.sent.lock().unwrap().clone();
+    let first = wind_layers(&sent);
+    assert_eq!(first.len(), 1, "the wind packet did not leave");
+    assert!(first[0].reliable());
+    let sequence = first[0].sequence;
+    assert!(
+        state.unacked.payload(sequence).is_some(),
+        "a reliable wind packet waits for its ack"
+    );
+
+    // The viewer acknowledges the handshake's own reliable packets and loses
+    // the wind update, so the wind packet is the only one the resend pass can
+    // take: the resend bucket carries one packet's credit under this config,
+    // and the pass spends it on the lowest due sequence first.
+    let acknowledged: Vec<u32> = sent
+        .iter()
+        .map(|bytes| parse_packet(bytes).unwrap())
+        .filter(|packet| packet.reliable() && packet.sequence != sequence)
+        .map(|packet| packet.sequence)
+        .collect();
+    assert!(
+        !acknowledged.is_empty(),
+        "the handshake left nothing to ack"
+    );
+    let ack = PacketAck {
+        omitted_trailing_blocks: 0,
+        packets: acknowledged
+            .iter()
+            .map(|id| packet_ack::Packets { id: *id })
+            .collect(),
+    };
+    let request = wire(&ack, 99, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&request).unwrap(),
+            request.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        state.unacked.len(),
+        1,
+        "only the lost wind update is left waiting"
+    );
+    io.sent.lock().unwrap().clear();
+
+    // Past the resend deadline.
+    tokio::time::advance(RESEND_AFTER + Duration::from_millis(20)).await;
+    state.advance_throttle(Duration::from_secs(1));
+    state.maintain(&io).await.unwrap();
+
+    let resent = wind_layers(&io.sent.lock().unwrap());
+    assert_eq!(resent.len(), 1, "the wind packet was not resent");
+    assert_eq!(resent[0].sequence, sequence, "a resend keeps its sequence");
+    assert_ne!(
+        resent[0].flags & ferroan_protocol::PacketFlags::RESENT,
+        0,
+        "the resend must carry the resent flag"
+    );
+    assert!(resent[0].reliable());
+    assert_ne!(
+        resent[0].flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0
+    );
+    let layer = resent[0]
         .decode::<ferroan_protocol::msgs::LayerData>()
         .unwrap();
     assert_eq!(layer.layer_data.data, data);

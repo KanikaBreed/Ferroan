@@ -201,6 +201,96 @@ fn the_wind_layer_bytes_match_the_pinned_compressor() {
     }
 }
 
+/// The header of the packet `SendWindData` sends, recorded from the pinned
+/// assembly rather than read off the call site: `CreateLayerDataPacketStandardSize`
+/// constructs a `LayerDataPacket` whose header is reliable and not zero-coded,
+/// `SendWindData`'s one line leaves the flag byte at `MSG_RELIABLE` alone, the
+/// header is Ferroan's own `LayerData` message, and the pin's `MSG_*` constants
+/// are the bits Ferroan's wire layer writes. The circuit test asserts the same
+/// two flags on the datagram that leaves
+/// (`the_wind_packet_leaves_reliable_and_zero_coded`), and
+/// `a_lost_wind_update_is_resent_until_the_viewer_acks` on the resend the
+/// reliable bit buys.
+#[test]
+fn the_wind_packet_header_is_reliable_like_the_pins() {
+    let header = &round()["windHeader"];
+    assert!(
+        header["reliable"]
+            .as_bool()
+            .expect("the recorded reliable bit"),
+        "the pin's wind LayerData is reliable"
+    );
+    assert!(
+        !header["zerocodedAsConstructed"]
+            .as_bool()
+            .expect("the recorded zero-code bit"),
+        "the constructor leaves the zero-code bit off; SendWindData sets it"
+    );
+    assert!(
+        !header["resent"].as_bool().expect("the recorded resent bit"),
+        "a fresh packet is not a resend"
+    );
+    assert!(
+        !header["appendedAcks"]
+            .as_bool()
+            .expect("the recorded appended-acks bit"),
+        "a fresh packet carries no appended acks"
+    );
+    // The recorded header is Ferroan's own LayerData message: the template
+    // declares `LayerData High 11` (`crates/ferroan-protocol/
+    // message_template.msg` 3226) and the pin's constructed packet carries id
+    // 11 at High, which is the message Ferroan writes.
+    assert_eq!(header["id"].as_u64().expect("the recorded packet id"), 11);
+    assert_eq!(
+        header["frequency"]
+            .as_str()
+            .expect("the recorded frequency"),
+        "High",
+        "the template's `LayerData High`"
+    );
+    assert_eq!(
+        <ferroan_protocol::msgs::LayerData as ferroan_protocol::Msg>::ID,
+        ferroan_protocol::MsgId::High(11),
+        "Ferroan's LayerData is the message the pin's header names"
+    );
+    // The flag byte after that one line: the header's reliable bit and the
+    // zero-code bit `SendWindData` asks for, which the send path keeps because
+    // the coded form is not longer than the raw one for this body
+    // (`LLUDPServer.SendPacketData`, and Ferroan's `build_raw` applies the same
+    // rule). The reliable bit is what this fix turns on: an unreliable wind
+    // packet leaves at `ZEROCODED` alone and never enters the retry window.
+    let flags = header["flagsAfterZerocodeLine"]
+        .as_u64()
+        .expect("the recorded flag byte") as u8;
+    assert_ne!(
+        flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "the pin's wind packet carries MSG_RELIABLE"
+    );
+    assert_eq!(
+        flags,
+        ferroan_protocol::PacketFlags::RELIABLE | ferroan_protocol::PacketFlags::ZEROCODED
+    );
+    assert_eq!(
+        header["msgReliable"].as_u64().expect("MSG_RELIABLE") as u8,
+        ferroan_protocol::PacketFlags::RELIABLE
+    );
+    assert_eq!(
+        header["msgZerocoded"].as_u64().expect("MSG_ZEROCODED") as u8,
+        ferroan_protocol::PacketFlags::ZEROCODED
+    );
+    assert_eq!(
+        header["msgResent"].as_u64().expect("MSG_RESENT") as u8,
+        ferroan_protocol::PacketFlags::RESENT
+    );
+    assert_eq!(
+        header["msgAppendedAcks"]
+            .as_u64()
+            .expect("MSG_APPENDED_ACKS") as u8,
+        ferroan_protocol::PacketFlags::ACK
+    );
+}
+
 #[test]
 fn the_store_disabled_scenario_matches_the_pin() {
     let (clock, _cell) = clock_cell(1000);

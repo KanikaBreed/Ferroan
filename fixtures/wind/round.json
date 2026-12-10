@@ -1,5 +1,18 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "windHeader": {
+    "reliable": true,
+    "zerocodedAsConstructed": false,
+    "resent": false,
+    "appendedAcks": false,
+    "id": 11,
+    "frequency": "High",
+    "flagsAfterZerocodeLine": 192,
+    "msgReliable": 64,
+    "msgZerocoded": 128,
+    "msgResent": 32,
+    "msgAppendedAcks": 16
+  },
   "packets": [
     {
       "name": "zeros",

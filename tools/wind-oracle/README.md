@@ -18,6 +18,12 @@ not on the .NET patch level.
 
 What the fixture records:
 
+- `windHeader` — the header of the `LayerDataPacket` the pin's own construction path produces:
+  `Header.Reliable`, `Zerocoded`, `Resent` and `AppendedAcks`, the packet `ID` and `Frequency`, the flag
+  byte `ToBytes()[0]` after `SendWindData`'s one `Header.Zerocoded = true` line, and the four
+  `Helpers.MSG_*` constants. It is measured on the assembly the pin ships
+  (UtopiaSkye.OpenMetaverse 1.2.9, libopenmetaverse `a3596616`), so the wind packet's reliability comes
+  from the pinned code and not from a reading of `SendWindData` alone.
 - `packets` — for nine fixed 16x16 X/Y matrices (zeros, flat, gradient, spike, negatives, precision,
   wide, ramp, huge_range), the exact `LayerDataPacket.LayerData.Data` bytes the pinned compressor produces with
   `TerrainPatch.LayerType.Wind`: the group header, the per-patch quantized encoding, the end marker and

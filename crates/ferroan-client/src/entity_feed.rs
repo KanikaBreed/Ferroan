@@ -238,7 +238,7 @@ pub trait EntityUpdates: Send + Sync {
     }
     /// The wind `LayerData` the frame produced for this viewer since the last
     /// take. `SendWindData` writes the cached packet on every wind update; the
-    /// packet is unreliable and zero-coded. A feed that never reaches the wind
+    /// packet is reliable and zero-coded. A feed that never reaches the wind
     /// gate leaves this `None`.
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         None
