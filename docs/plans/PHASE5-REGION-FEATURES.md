@@ -395,8 +395,8 @@ queued.
 
 3. **Four rows depend on a question this plan has not answered.** P5.57 (Q672), P5.61
 (Q602), P5.61a (Q603) and P5.60a (Q605) each name "Section 5 item 1" as a dependency.
-Item 1 is "Image tolerance, and the encoders", which section 5 lists as undecided with a
-recommendation. None of the four is gated on that question in the queue, because a
+Item 1 is "Image tolerance, and the encoders", which section 5 listed as undecided with a
+recommendation when Q582 wrote it and which the maintainer has since decided. None of the four is gated on that question in the queue, because a
 question is not a row: Q672 reads a plain `READY`, and Q602, Q603 and Q605 each carry
 an `after` list from dependencies that do resolve (Q333, Q602 and Q604). **Question:** are those four held until item 1 is answered,
 or worked with the recommendation as section 5 states it? Decided by the maintainer on 10 December 2026: the recommendation. Item 1 is answered, so the four
