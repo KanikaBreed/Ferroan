@@ -190,6 +190,23 @@ fn is_xml_char(ch: char) -> bool {
         || ('\u{10000}'..='\u{10FFFF}').contains(&ch)
 }
 
+/// One character of character data or of an attribute value.
+///
+/// Tranquillity's reader enforces the XML 1.0 `Char` production in both places,
+/// so a control character makes the whole document unreadable and
+/// `ParseXmlResponse` returns an empty map. The same check already runs on a
+/// character a numeric reference produces; this extends it to the characters
+/// written in the document. The pin's answers for text, CDATA and a reference
+/// are recorded in [docs/found/Q583.md](../../../docs/found/Q583.md).
+fn push_xml_char(text: &mut String, ch: char) -> Result<(), Fail> {
+    if is_xml_char(ch) {
+        text.push(ch);
+        Ok(())
+    } else {
+        Err(Fail::Bad)
+    }
+}
+
 fn push_escaped(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
@@ -592,7 +609,7 @@ impl<'a> Cursor<'a> {
             if ch == '&' {
                 value.push(self.read_entity()?);
             } else {
-                value.push(ch);
+                push_xml_char(&mut value, ch)?;
             }
         }
         Err(Fail::Bad)
@@ -611,7 +628,7 @@ impl<'a> Cursor<'a> {
                         self.byte += 3;
                         break;
                     }
-                    text.push(self.bump().ok_or(Fail::Bad)?);
+                    push_xml_char(&mut text, self.bump().ok_or(Fail::Bad)?)?;
                 }
                 continue;
             }
@@ -626,7 +643,7 @@ impl<'a> Cursor<'a> {
             if ch == '&' {
                 text.push(self.read_entity()?);
             } else {
-                text.push(ch);
+                push_xml_char(&mut text, ch)?;
             }
         }
         Err(Fail::Bad)

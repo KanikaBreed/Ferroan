@@ -22,12 +22,19 @@ Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwe
 | Limit | Value | Tranquillity |
 | --- | --- | --- |
 | XML characters | 50_000_000 | `XmlReaderSettings.MaxCharactersInDocument` |
-| XML depth | 64 | none; the reader recurses |
+| XML depth | 64 | none; the reader recurses and the root scan would too |
 | Query bytes | 1 MiB | none |
 | Fields in one map | 4096 | none |
+| Built query | 2 MiB (`http.built-bytes`) | none; `BuildQueryString` appends without a cap |
 | HTTP body | 50_000_000 bytes | the server's own buffering |
 
-Over a limit, Ferroan returns `HttpError::Limit`. Tranquillity's XML parser returns an empty dictionary when the reader throws, including when the character cap is hit. A malformed document still becomes an empty map here, matching that swallow. Depth is the extra refusal: a 64-deep reply is not a document a connector sends.
+Over a limit, Ferroan returns `HttpError::Limit`. Tranquillity's XML parser returns an empty dictionary when the reader throws, including when the character cap is hit. A malformed document still becomes an empty map here, matching that swallow. Depth is the extra refusal, in both places that walk nesting — the reader's `type="List"` children and the scan that looks for the `ServerResponse` root: a 64-deep reply is not a document a connector sends, and following the nesting without a bound uses the stack without one.
+
+Two rules of the pin's are enforced where the Rust side used to be looser, and `fixtures/http` now records each. A character written in a form body is already a complete one, so a surrogate pair is assembled only from `%uXXXX` and a character above U+FFFF is kept rather than narrowed to 16 bits. And the XML 1.0 `Char` production rejects a control character in text, in CDATA and in an attribute value, which makes the whole document unreadable and the answer an empty map; a numeric reference was already refused, and the characters written in the document now are too.
+
+One difference is kept. The scan looks for the root at the top level and after each element it skips, so a `ServerResponse` nested inside another element is not found and the document answers an empty map, where the pin's `ReadToFollowing` finds it at any depth. No connector nests it — `BuildXmlResponse` always emits the root — and the measured pin answers are in [docs/found/Q583.md](../../docs/found/Q583.md).
+
+`crates/ferroan-http/tests/robust_forms_fuzz.rs` is the deterministic bounded campaign behind those two and behind the depth bound: six fixed seeds, a fixed iteration count per family, generated from splitmix64, no socket, about eight seconds in debug. It drives the form entry points, both builders, the reply parser and `FormBody`/`read_body`, and accepts a result only as `Ok` or as the structured refusal documented here. The findings, the measured pin answers and the mutation proofs are in [docs/found/Q583.md](../../docs/found/Q583.md).
 
 `BuildQueryString` throws on a null value (`NullReferenceException`). `BuildXmlResponse` skips nulls and throws `ArgumentException` on an empty element name. Both are errors here.
 

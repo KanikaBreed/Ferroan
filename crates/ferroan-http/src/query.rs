@@ -80,11 +80,17 @@ fn hex_value(ch: char) -> Option<u32> {
 
 /// `HttpUtility.UrlDecode` on a string: `+` is a space, `%HH` is a UTF-8 byte,
 /// `%uXXXX` is a UTF-16 code unit. Invalid `%` sequences stay as text.
+///
+/// A unit above U+FFFF is kept. `push_unit` takes a `u32` because a character
+/// written in the input is already a complete one and is not a surrogate pair
+/// to assemble: narrowing it to a `u16` turned U+1F98A into U+F98A, where the
+/// pin's `ParseQueryString` returns U+1F98A. The probe that measured this is
+/// recorded in [docs/found/Q583.md](../../../docs/found/Q583.md).
 pub fn url_decode(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let mut bytes: Vec<u8> = Vec::new();
     let mut out = String::new();
-    let mut pending_high: Option<u16> = None;
+    let mut pending_high: Option<u32> = None;
     let mut pos = 0;
 
     let flush_bytes = |bytes: &mut Vec<u8>, out: &mut String| {
@@ -94,12 +100,11 @@ pub fn url_decode(value: &str) -> String {
         }
     };
     let push_unit =
-        |unit: u16, bytes: &mut Vec<u8>, out: &mut String, pending: &mut Option<u16>| {
+        |unit: u32, bytes: &mut Vec<u8>, out: &mut String, pending: &mut Option<u32>| {
             flush_bytes(bytes, out);
             if let Some(high) = pending.take() {
                 if (0xDC00..=0xDFFF).contains(&unit) {
-                    let scalar = 0x1_0000
-                        + (((u32::from(high) - 0xD800) << 10) | (u32::from(unit) - 0xDC00));
+                    let scalar = 0x1_0000 + (((high - 0xD800) << 10) | (unit - 0xDC00));
                     out.push(char::from_u32(scalar).unwrap_or('\u{FFFD}'));
                     return;
                 }
@@ -110,7 +115,7 @@ pub fn url_decode(value: &str) -> String {
             } else if (0xDC00..=0xDFFF).contains(&unit) {
                 out.push('\u{FFFD}');
             } else {
-                out.push(char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'));
+                out.push(char::from_u32(unit).unwrap_or('\u{FFFD}'));
             }
         };
 
@@ -130,7 +135,7 @@ pub fn url_decode(value: &str) -> String {
                     hex_value(chars[pos + 5]),
                 ];
                 if let [Some(a), Some(b), Some(c), Some(d)] = digits {
-                    let unit = ((a << 12) | (b << 8) | (c << 4) | d) as u16;
+                    let unit = (a << 12) | (b << 8) | (c << 4) | d;
                     pos += 6;
                     push_unit(unit, &mut bytes, &mut out, &mut pending_high);
                     continue;
@@ -146,7 +151,7 @@ pub fn url_decode(value: &str) -> String {
         if (ch as u32) < 0x80 {
             bytes.push(ch as u8);
         } else {
-            push_unit(ch as u32 as u16, &mut bytes, &mut out, &mut pending_high);
+            push_unit(ch as u32, &mut bytes, &mut out, &mut pending_high);
         }
         pos += 1;
     }

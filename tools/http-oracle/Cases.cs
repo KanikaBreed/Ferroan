@@ -105,6 +105,23 @@ static class Cases
         XmlParse("xml-cdata", "<ServerResponse><a><![CDATA[x<y]]></a></ServerResponse>");
         XmlParse("xml-space-text", "<ServerResponse><a> a </a></ServerResponse>");
 
+        // Q583. A character written in the form body is already complete, so a
+        // surrogate pair is only assembled from `%uXXXX`; the pin returns both.
+        QueryParse("query-astral-raw", "n=\U0001F98A");
+        QueryParse("query-astral-percent", "n=%F0%9F%A6%8A");
+        QueryParse("query-surrogate-pair", "n=%uD83E%uDD8A");
+        QueryParse("query-lone-high-surrogate", "n=%uD800");
+        QueryParse("query-lone-low-surrogate", "n=%uDC00");
+        QueryParse("query-bmp-raw", "n=\u00E9\u00FC");
+        // Q583. The XML 1.0 `Char` production rejects a control character in
+        // text, in CDATA and in a numeric reference, and the pin answers an
+        // empty map for each.
+        XmlParse("xml-control-text", "<ServerResponse><a>\u0001x</a></ServerResponse>");
+        XmlParse("xml-cdata-control", "<ServerResponse><a><![CDATA[\u0001]]></a></ServerResponse>");
+        XmlParse("xml-entity-control", "<ServerResponse><a>&#1;</a></ServerResponse>");
+        XmlParse("xml-comment-in-text", "<ServerResponse><a>x<!-- c -->y</a></ServerResponse>");
+        XmlParse("xml-cdata-then-sibling", "<ServerResponse><a><![CDATA[x<y]]></a><b>2</b></ServerResponse>");
+
         return cases;
     }
 

@@ -60,3 +60,14 @@ xml-empty-input
 xml-sibling-after-list
 xml-cdata
 xml-space-text
+query-astral-raw
+query-astral-percent
+query-surrogate-pair
+query-lone-high-surrogate
+query-lone-low-surrogate
+query-bmp-raw
+xml-control-text
+xml-cdata-control
+xml-entity-control
+xml-comment-in-text
+xml-cdata-then-sibling
