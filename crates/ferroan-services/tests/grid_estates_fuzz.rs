@@ -1306,18 +1306,26 @@ async fn the_estate_http_survives_fuzzed_requests() {
     let read_back = to_bytes(response.into_body(), MAX_REPLY_BYTES)
         .await
         .unwrap();
+    // The name element and not the whole document: every key of the estate's
+    // map starts with "Estate", so a substring of the reply is there whatever
+    // the stored name is, and proves nothing about it.
     let read_text = String::from_utf8_lossy(&read_back);
+    let stored_name = read_text
+        .split("<EstateName>")
+        .nth(1)
+        .and_then(|rest| rest.split("</EstateName>").next())
+        .unwrap_or_default();
     assert!(
-        read_text.contains("Fuzz"),
-        "the stored name lost the half before the bad bytes: {read_text}"
+        stored_name.starts_with("Fuzz"),
+        "the stored name does not start where the body did: {stored_name:?}"
     );
     assert!(
-        read_text.contains("Estate"),
-        "the stored name lost the half after the bad bytes: {read_text}"
+        stored_name.ends_with("Estate"),
+        "the stored name does not end where the body did: {stored_name:?}"
     );
-    assert!(
-        !read_text.contains("Fuzz Estate"),
-        "the write did not take effect and the round trip's name is stored: {read_text}"
+    assert_ne!(
+        stored_name, "Fuzz Estate",
+        "the write did not take effect and the round trip's name is stored"
     );
 
     // The settings-text bound on the read side, directed: every write the fuzz
@@ -1480,6 +1488,10 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         .unwrap();
     assert_eq!(&bytes, EXPERIENCE_FAILURE);
 
+    // The bytes below are the pin's, not this crate's: `fixtures/experience/service-mysql.json`
+    // step "kv unknown action" posts `METHOD=accesskvdatabase&EXPERIENCE=<the same id>&ACTION=PURGE`
+    // at Pin10 on MySQL and recorded status 200, `application/xml` and exactly
+    // these bytes.
     let request = Request::builder()
         .method("POST")
         .uri("/experience")
