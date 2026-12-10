@@ -128,7 +128,8 @@
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
 //! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
-//! tables on SQLite. None of these starts a server or the live harness.
+//! tables on SQLite, and `groups cross postgres` over the version 6 schema on
+//! PostgreSQL. None of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -270,6 +271,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross sqlite
        cargo xtask presence generate
        cargo xtask presence verify
+       cargo xtask grid generate|verify
+       cargo xtask grid cross mysql
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -291,6 +294,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
+       cargo xtask groups cross postgres
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -536,6 +540,19 @@ fn main() -> ExitCode {
         ["jolt", "record-verify"] => jolt::record(false),
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
+        ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "generate"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "generate",
+        ),
+        ["grid", "verify"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "verify",
+        ),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
@@ -590,6 +607,7 @@ fn main() -> ExitCode {
         ["avatar", "connector-verify"] => asset_oracle::avatar_connector(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
+        ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),

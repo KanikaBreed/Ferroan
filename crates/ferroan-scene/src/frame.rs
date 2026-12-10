@@ -876,6 +876,21 @@ enum Request {
         fly_slow: bool,
         reply: oneshot::Sender<()>,
     },
+    /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
+    UseTrashOnDelete {
+        use_trash: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
+    /// region's copy worker after the item was added
+    /// (`InventoryAccessModule.cs` 623–640). The frame resolves the recipient
+    /// — the deleter when it owns the item, the item owner's presence
+    /// otherwise — and seats the packet. No answer: the worker does not wait
+    /// on the delivery.
+    InventoryCreateUpdate {
+        deleter: Uuid,
+        item: crate::create_update::CreateUpdateItem,
+    },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
     Interest {
@@ -1016,8 +1031,12 @@ enum Inbound {
         local_ids: Vec<u32>,
     },
     /// `DeRezObject` Delete. Owner, root, and not an attachment.
+    /// `destination_id` is the packet's `DestinationID`, which a delete's
+    /// folder decision reads twice (`CreateItemForObject` 813–818 and
+    /// 869–871); a delete with no destination carries the zero uuid.
     DeRezDelete {
         agent: Uuid,
+        destination_id: Uuid,
         local_ids: Vec<u32>,
     },
     /// `DeRezObject` Take or TakeCopy. `destination_id` is the packet's
@@ -1147,6 +1166,12 @@ struct Scene {
     objects: Arc<StoredScene>,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
+    /// `Scene.m_useTrashOnDelete`, `[Startup] UseTrashOnDelete`, true by
+    /// default (`Scene.cs` 272). A `Delete` joins the deleter queue with
+    /// trash on, or when a god deletes another owner's object
+    /// (`Scene.Inventory.cs` 2962); with the key off and neither holding,
+    /// `DeleteSceneObject(g, false)` removes the group at once.
+    use_trash_on_delete: bool,
     /// `[InterestManagement]`. Off unless the ini turns culling on.
     interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
@@ -1540,6 +1565,7 @@ impl TerrainFrame {
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
+            use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
@@ -1758,6 +1784,30 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `Scene.m_useTrashOnDelete`: `startupConfig.GetBoolean("UseTrashOnDelete",
+    /// true)` (`Scene.cs` 1069), as `RegionConfig` checked it. With it, a
+    /// `Delete` joins the deleter queue; without it, only a god deleting
+    /// another owner's object does, and every other delete removes at once.
+    /// True until the region calls this; the region calls it once at startup,
+    /// before logins.
+    pub fn set_use_trash_on_delete(&self, use_trash: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::UseTrashOnDelete { use_trash, reply })?;
+        Ok(answer)
+    }
+
+    /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
+    /// region's copy worker after the item was added. The frame resolves the
+    /// recipient and seats the packet; the worker does not wait
+    /// (docs/found/Q213.md). A stopped frame refuses the post.
+    pub fn inventory_create_update(
+        &self,
+        deleter: Uuid,
+        item: crate::create_update::CreateUpdateItem,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
     /// `Scene.PhysicalPrims`: `[Startup] physical_prim`, default true
     /// (`Scene.cs` 1010), as `RegionConfig` checked it. Off, a flag edit
     /// that sets physics leaves the active part count alone. The region
@@ -1886,9 +1936,25 @@ impl TerrainFrame {
         self.push(Inbound::ObjectSelect { agent, local_ids })
     }
 
-    /// `DeRezObject` Delete for roots this agent may delete. The store row stays.
-    pub fn derez_delete(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
-        self.push(Inbound::DeRezDelete { agent, local_ids })
+    /// `DeRezObject` Delete for roots this agent may delete. With trash the
+    /// admitted groups join the copy queue and their store rows go with the
+    /// copy; without it they are removed and their rows deleted at once.
+    /// `destination_id` is the packet's `DestinationID`. It rides into the
+    /// copy job because a delete reads it: the second Trash lookup at
+    /// `CreateItemForObject` 813–818 fires only when it is zero, and the
+    /// folder at 869–871 is it when the type lookup finds nothing. A caller
+    /// with no destination passes [`Uuid::nil`].
+    pub fn derez_delete(
+        &self,
+        agent: Uuid,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::DeRezDelete {
+            agent,
+            destination_id,
+            local_ids,
+        })
     }
 
     /// `DeRezObject` with destination Take or TakeCopy. One inbound slot, no
@@ -2705,13 +2771,29 @@ fn apply(post: Inbound, scene: &mut Scene) {
             request_flags,
         } => scene.enqueue_family(agent, object_id, request_flags),
         Inbound::ObjectSelect { agent, local_ids } => scene.enqueue_selected(&agent, &local_ids),
-        Inbound::DeRezDelete { agent, local_ids } => scene.delete_owned_roots(agent, &local_ids),
+        Inbound::DeRezDelete {
+            agent,
+            destination_id,
+            local_ids,
+        } => scene.derez_objects(
+            agent,
+            crate::take::DerezAction::Delete,
+            destination_id,
+            &local_ids,
+        ),
         Inbound::DeRezTake {
             agent,
             take_copy,
             destination_id,
             local_ids,
-        } => scene.take_objects(agent, take_copy, destination_id, &local_ids),
+        } => {
+            let action = if take_copy {
+                crate::take::DerezAction::TakeCopy
+            } else {
+                crate::take::DerezAction::Take
+            };
+            scene.derez_objects(agent, action, destination_id, &local_ids)
+        }
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.link.rights = rights;
@@ -3137,6 +3219,13 @@ fn answer(
                 avatar.body.set_fly_slow(fly_slow);
             }
             let _ = reply.send(());
+        }
+        Request::UseTrashOnDelete { use_trash, reply } => {
+            scene.use_trash_on_delete = use_trash;
+            let _ = reply.send(());
+        }
+        Request::InventoryCreateUpdate { deleter, item } => {
+            scene.deliver_create_update(deleter, &item);
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
@@ -4891,6 +4980,27 @@ impl Scene {
         }
     }
 
+    /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
+    /// the item owner is the deleter — every Take and TakeCopy, and a delete
+    /// of the deleter's own object — and the item owner's presence otherwise,
+    /// the god delete of another's object. C#'s `notifyUser?.` swallows the
+    /// absent presence the same way [`Self::send`] swallows the absent viewer.
+    fn deliver_create_update(&self, deleter: Uuid, item: &crate::create_update::CreateUpdateItem) {
+        let to = if item.owner_id == deleter {
+            deleter
+        } else if self.presences.contains_key(&item.owner_id) {
+            item.owner_id
+        } else {
+            return;
+        };
+        self.send(
+            &to,
+            AvatarPacket::CreateUpdate(Box::new(crate::create_update::create_update_packet(
+                to, item,
+            ))),
+        );
+    }
+
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
     /// the avatar. A child, or no parcel, sends nothing and leaves the stored
     /// id alone. The circuit posts this after `AgentMovementComplete`, and
@@ -6260,105 +6370,40 @@ impl Scene {
         Some(body(&target))
     }
 
-    /// `DeRezObjects` Delete: `CanDeleteObject`, the root, and not an attachment.
-    /// The group leaves the in-memory scene. The store row stays.
-    fn delete_owned_roots(&self, agent: Uuid, local_ids: &[u32]) {
-        let Some(rights) = self
-            .viewers
-            .get(&agent)
-            .map(|viewer| viewer.link.rights.clone())
-        else {
-            return;
-        };
-        for &local_id in local_ids {
-            let Some(facts) = self.objects.describe(local_id) else {
-                continue;
-            };
-            if !facts.is_root || facts.attachment || !self.can_delete(agent, local_id, &rights) {
-                continue;
-            }
-            if !self.objects.remove_group(facts.root_local_id) {
-                continue;
-            }
-            self.kill_object_everywhere(facts.root_local_id);
-        }
-    }
-
-    /// `PermissionsModule.CanDeleteObject` for a live client: god, the owner,
-    /// a friend modify grant on the root, or group powers.
-    fn can_delete(&self, agent: Uuid, local_id: u32, rights: &DeleteRights) -> bool {
-        let Some(live) = self.objects.live_linkset(local_id) else {
-            return false;
-        };
-        let presence = if self.presences.contains_key(&agent) {
-            PresenceState::Active
-        } else {
-            PresenceState::Missing
-        };
-        let group = live.root.group_id;
-        let membership = rights.groups.get(&group).map(|powers| (group, *powers));
-        let masks = LinksetPermissions::from_parts(live.root, live.children);
-        let target = ActionTarget {
-            root: live.root,
-            part: live.part,
-            masks,
-            attachment: false,
-            deleted: false,
-        };
-        let root_id = live.root.uuid;
-        let owner = live.root.owner_id;
-        let permissions = ActionPermissions {
-            agent,
-            is_god: rights.is_god,
-            mode: PermissionMode::Enforce,
-            membership,
-            presence,
-            administrator: false,
-            bypass_value: true,
-            service_group_powers: &|_| None,
-            friend_grant: &|grantee, grant_owner| {
-                grant_owner == owner && grantee == root_id && rights.friend_roots.contains(&root_id)
-            },
-        };
-        permissions.allows(ObjectAction::Delete, Some(&target))
-    }
-
-    /// Immediate kill, then the delayed kill, on every open viewer.
-    fn kill_object_everywhere(&self, local_id: u32) {
-        for (other, _) in self.viewer_order() {
-            if self.is_open(&other)
-                && let Some(viewer) = self.viewers.get(&other)
-            {
-                viewer.link.feed.kill_object(local_id);
-            }
-        }
-    }
-
-    /// `Scene.DeRezObjects` for Take and TakeCopy (`Scene.Inventory.cs`
+    /// `Scene.DeRezObjects` for Take, TakeCopy and Delete (`Scene.Inventory.cs`
     /// 2870–3033). One packet carries one action, so this is one
     /// `DeleteToInventory` enqueue at most. A missing part joins `deleteIDs`,
     /// and `SendKillObject` filters it out, so nothing is sent (TB183). A
-    /// child part is skipped (2913). An attachment never reaches the check:
-    /// the condition at 2915–2921 is a tautology (TB184) and `describe`
-    /// reports none. `AdjustChildPrimPermissions(false)` (2924) runs on every
-    /// admitted candidate before its check, scheduling the root's full update
-    /// whatever changed. A denied TakeCopy names the group in one alert
-    /// (2997–3013); a denied Take is silent. Each admitted group is prepared
-    /// by [`StoredScene::take_copy_prepare`], which narrows the root's
-    /// next-owner mask the way `CopyBundleToInventory` does (538–545) and
-    /// snapshots the group; the snapshots ride one [`crate::take::TakeJob`] to
-    /// the region's copy worker. C# enqueues before `DeleteGroupFromScene`, so
-    /// the refusal here precedes any copy and any kill: a [`TakeSlot`] is
-    /// reserved before the first group is snapshotted, so a refused caller
-    /// allocates nothing, and an overloaded region leaves the prims in the
-    /// world with the adjust's full update still queued. The narrowing lands
-    /// on the live part only once the queue admits the job, so a refused job
-    /// strips nothing. A Take then removes
-    /// each root and kills it everywhere (the immediate kill drops the adjust's queued
-    /// full update, as `SendKillObject` drops the queued updates); a TakeCopy
-    /// leaves the prim and its revised full update for the viewer. The
-    /// snapshot comes from `StoredScene::take_copy_prepare`.
-    fn take_objects(&self, agent: Uuid, take_copy: bool, destination: Uuid, local_ids: &[u32]) {
+    /// child part is skipped (2913). An attachment never reaches the check for
+    /// a take: the condition at 2915–2921 is a tautology (TB184); a delete
+    /// skips one too (2915–2919, the non-god half), and `describe` reports
+    /// none for either action. `AdjustChildPrimPermissions(false)` (2924) runs
+    /// on every admitted-or-not candidate before its check, scheduling the
+    /// root's full update whatever changed. A denied TakeCopy names the group
+    /// in one alert (2997–3013); a denied Take or Delete is silent.
+    ///
+    /// An admitted Take, TakeCopy or Delete-with-trash joins the C# queue the
+    /// same way (2944–2966): the snapshots ride one [`crate::take::TakeJob`]
+    /// to the region's copy worker. A Delete joins it only with trash —
+    /// `m_useTrashOnDelete` (2962, the shipped default true) or a god deleting
+    /// another owner's object — and otherwise joins `deleteGroups`, which
+    /// [`Self::delete_without_trash`] removes at once (3027–3030). C# enqueues
+    /// before `DeleteGroupFromScene`, so the refusal here precedes any copy
+    /// and any kill: a [`TakeSlot`] is reserved before the first group is
+    /// snapshotted, so a refused caller allocates nothing, and an overloaded
+    /// region leaves the prims in the world with the adjust's full update
+    /// still queued. The narrowing lands on the live part only once the queue
+    /// admits the job, so a refused job strips nothing. The worker deletes
+    /// every copied group's store row once the copy ran
+    /// (`AsyncSceneObjectGroupDeleter.cs` 131–135), as a trashed delete's row
+    /// goes. The snapshot comes from `StoredScene::take_copy_prepare`.
+    fn derez_objects(
+        &self,
+        agent: Uuid,
+        action: crate::take::DerezAction,
+        destination: Uuid,
+        local_ids: &[u32],
+    ) {
         let Some(rights) = self
             .viewers
             .get(&agent)
@@ -6367,12 +6412,13 @@ impl Scene {
             return;
         };
         let mut admitted: Vec<u32> = Vec::new();
+        let mut plain: Vec<u32> = Vec::new();
         let mut denied: Vec<String> = Vec::new();
         for &local_id in local_ids {
             let Some(facts) = self.objects.describe(local_id) else {
                 continue;
             };
-            if !facts.is_root {
+            if !facts.is_root || facts.attachment {
                 continue;
             }
             let root = facts.root_local_id;
@@ -6380,18 +6426,62 @@ impl Scene {
                 .objects
                 .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
             self.offer_flag_effect(&effect);
-            if self.can_take(agent, root, &rights, take_copy) {
-                admitted.push(root);
-            } else if take_copy && let Some((_, root_part)) = self.objects.parts_of(root) {
+            let allowed = if action == crate::take::DerezAction::Delete {
+                self.can_delete(agent, root, &rights)
+            } else {
+                self.can_take(
+                    agent,
+                    root,
+                    &rights,
+                    action == crate::take::DerezAction::TakeCopy,
+                )
+            };
+            if allowed {
+                // The trash decision (2962): the setting, or a god deleting
+                // another owner's object, sends the group down the copy path;
+                // a plain delete of one's own object removes without a copy.
+                let trashes =
+                    self.use_trash_on_delete || (rights.is_god && facts.owner_id != agent);
+                if action == crate::take::DerezAction::Delete && !trashes {
+                    plain.push(root);
+                } else {
+                    admitted.push(root);
+                }
+            } else if action == crate::take::DerezAction::TakeCopy
+                && let Some((_, root_part)) = self.objects.parts_of(root)
+            {
                 denied.push(root_part.name.clone());
             }
         }
         if !denied.is_empty() {
             self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
         }
-        if admitted.is_empty() {
-            return;
+        if !admitted.is_empty() {
+            self.enqueue_derez_copies(agent, action, destination, admitted);
         }
+        // The `deleteGroups` loop runs after the enqueues, as C# orders them
+        // (3015–3030), and a refused job above does not stop it.
+        for root in plain {
+            self.delete_without_trash(root);
+        }
+    }
+
+    /// The job half of [`Self::derez_objects`]: reserve the slot, snapshot the
+    /// admitted groups with their narrowed masks, and send one job. The
+    /// removal and the two kills for a Take or a trashed Delete follow the
+    /// send, as `DeleteToInventory`'s `DeleteGroupFromScene` does
+    /// (`AsyncSceneObjectGroupDeleter.cs` 84–88): the immediate kill drops the
+    /// adjust's queued full update, as `SendKillObject` drops the queued
+    /// updates. A TakeCopy leaves the prim and its revised full update for the
+    /// viewer. A refused send leaves the prims in the world; the slot frees on
+    /// the return.
+    fn enqueue_derez_copies(
+        &self,
+        agent: Uuid,
+        action: crate::take::DerezAction,
+        destination: Uuid,
+        admitted: Vec<u32>,
+    ) {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
         // full updates above are already queued, as C#'s per-candidate work
@@ -6401,8 +6491,8 @@ impl Scene {
         };
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
-        // no copy, and for a Take no kill either. The narrowing lands on the
-        // live part only once the queue admits the job.
+        // no copy, and for a Take or a trashed Delete no kill either. The
+        // narrowing lands on the live part only once the queue admits the job.
         let mut kept: Vec<(u32, crate::stored_scene::TakePrepare)> =
             Vec::with_capacity(admitted.len());
         for root in admitted {
@@ -6417,7 +6507,7 @@ impl Scene {
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
         let job = crate::take::TakeJob {
             agent,
-            take_copy,
+            action,
             destination,
             groups: kept
                 .iter()
@@ -6457,13 +6547,13 @@ impl Scene {
                 // and an invented observed value. The slot drops and frees on
                 // the return.
                 tracing::error!(
-                    "ferroan-scene: the take queue is closed; the admitted take job was dropped without a copy worker"
+                    "ferroan-scene: the take queue is closed; the admitted derez job was dropped without a copy worker"
                 );
                 drop(job);
                 return;
             }
         }
-        if !take_copy {
+        if action != crate::take::DerezAction::TakeCopy {
             for root in roots {
                 if self.objects.remove_group(root) {
                     self.kill_object_everywhere(root);
@@ -6472,9 +6562,78 @@ impl Scene {
         }
     }
 
+    /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: god,
+    /// the owner, a friend modify grant on the root, or group powers. Like
+    /// [`Self::can_take`] this also answers for a freshly rezzed prim:
+    /// [`Self::with_target`] resolves the runtime part as its own root, and
+    /// the stored group through its parts.
+    fn can_delete(&self, agent: Uuid, local_id: u32, rights: &DeleteRights) -> bool {
+        let presence = if self.presences.contains_key(&agent) {
+            PresenceState::Active
+        } else {
+            PresenceState::Missing
+        };
+        self.with_target(local_id, |target| {
+            let group = target.root.group_id;
+            let membership = rights.groups.get(&group).map(|powers| (group, *powers));
+            let root_id = target.root.uuid;
+            let owner = target.root.owner_id;
+            let permissions = ActionPermissions {
+                agent,
+                is_god: rights.is_god,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator: false,
+                bypass_value: true,
+                service_group_powers: &|_| None,
+                friend_grant: &|grantee, grant_owner| {
+                    grant_owner == owner
+                        && grantee == root_id
+                        && rights.friend_roots.contains(&root_id)
+                },
+            };
+            permissions.allows(ObjectAction::Delete, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `DeleteSceneObject(g, false)` for a Delete without trash (3027–3030):
+    /// `UnlinkSceneObject` takes the group out of the scene graph and
+    /// `SimulationDataService.RemoveObject` its store row with it, then
+    /// `DeleteGroupFromScene` kills it — the immediate kill and the delayed
+    /// one, two per viewer, as a prim delete always sends (2983–2986).
+    /// Ferroan's row delete rides the backup batch
+    /// ([`Self::flush_storage_deletes`]: `DeleteFromStorage` does not wait for
+    /// the backup frame), and the row stays gone because a removed group is
+    /// hidden from every later backup.
+    fn delete_without_trash(&self, root: u32) {
+        let Some((_, root_part)) = self.objects.parts_of(root) else {
+            return;
+        };
+        let uuid = root_part.uuid;
+        if !self.objects.remove_group(root) {
+            return;
+        }
+        self.objects.queue_storage_delete(uuid);
+        self.flush_storage_deletes();
+        self.kill_object_everywhere(root);
+    }
+
+    /// Immediate kill, then the delayed kill, on every open viewer.
+    fn kill_object_everywhere(&self, local_id: u32) {
+        for (other, _) in self.viewer_order() {
+            if self.is_open(&other)
+                && let Some(viewer) = self.viewers.get(&other)
+            {
+                viewer.link.feed.kill_object(local_id);
+            }
+        }
+    }
+
     /// `PermissionsModule.CanTakeObject` (1964–2003) and
     /// `CanTakeCopyObject` (2005–2027) for a live client. The taker is the
-    /// agent on the packet. Unlike the delete check this also answers for a
+    /// agent on the packet. Like [`Self::can_delete`] this also answers for a
     /// freshly rezzed prim: [`Self::with_target`] resolves the runtime part
     /// as its own root, and the stored group through its parts.
     fn can_take(&self, agent: Uuid, local_id: u32, rights: &DeleteRights, take_copy: bool) -> bool {
@@ -6778,6 +6937,7 @@ mod tests {
             parcel_seq: HashMap::new(),
             objects,
             fly_slow: false,
+            use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
@@ -8211,7 +8371,7 @@ mod tests {
             .unwrap();
         assert_eq!(next_camera_plane(&feed).map(f32::to_bits), hit);
         // Deleted: a camera the wall would still block is clear.
-        frame.derez_delete(agent, vec![wall]).unwrap();
+        frame.derez_delete(agent, Uuid::nil(), vec![wall]).unwrap();
         frame
             .agent_update(agent, camera_update(now + 150, 4, [124.0, 127.5, 26.0]))
             .unwrap();
@@ -8732,8 +8892,8 @@ mod tests {
         assert_eq!(local_ids(&feed.take_terse(0)), [local_id]);
     }
 
-    /// The agent ids of the full updates, appearances and animations, and
-    /// the kills, in the order a feed holds them.
+    /// The agent ids of the full updates, appearances, animations, kills and
+    /// create-update replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -8742,6 +8902,9 @@ mod tests {
                 AvatarPacket::Appearance { agent, .. } => Some(('A', agent.as_u128())),
                 AvatarPacket::Animations { agent, .. } => Some(('M', agent.as_u128())),
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
+                AvatarPacket::CreateUpdate(packet) => {
+                    Some(('C', packet.agent_data.agent_id.as_u128()))
+                }
                 // The frame thread's clock decides when a minimap list or a
                 // stats report falls.
                 AvatarPacket::CameraConstraint(_)
@@ -9022,6 +9185,7 @@ mod tests {
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
+            use_trash_on_delete: true,
             interest: crate::culling::CullSettings {
                 enabled: false,
                 interval_ms: 5000.0,
@@ -11761,8 +11925,12 @@ mod tests {
 
     /// `DeRezObjects`: the owner, a root, and `IsAttachment` (false for a stored
     /// group). Both open viewers get the immediate kill and the delayed kill.
+    /// With trash on (the shipped default) every admitted delete journals a
+    /// copy job; this test pins the check, the kills and the removal, and the
+    /// silent denial — a denied delete names nothing, as only a denied
+    /// TakeCopy alerts (2997–3013).
     #[test]
-    fn delete_owned_roots_fans_out_two_kills_and_refuses_the_rest() {
+    fn delete_fans_out_two_kills_and_refuses_the_rest() {
         use std::sync::Arc;
 
         use crate::client_flags::OBJECT_MANIPULATE;
@@ -11860,29 +12028,42 @@ mod tests {
         }
 
         let stranger_root = local(0x41);
-        frame.derez_delete(stranger, vec![stranger_root]).unwrap();
+        frame
+            .derez_delete(stranger, Uuid::nil(), vec![stranger_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], stranger_root), (0, 0));
         assert_eq!(kills(&feeds[1], stranger_root), (0, 0));
         assert!(frame.objects.describe(stranger_root).is_some());
+        assert!(
+            alert_texts(&feeds[0]).is_empty(),
+            "a denied delete is silent"
+        );
+        assert!(alert_texts(&feeds[2]).is_empty());
 
         let link_root = local(0x21);
         let link_child = local(0x22);
-        frame.derez_delete(owner, vec![link_child]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![link_child])
+            .unwrap();
         let _ = frames(&frame);
         assert!(frame.objects.describe(link_root).is_some());
         assert!(frame.objects.describe(link_child).is_some());
         assert_eq!(kills(&feeds[0], link_root), (0, 0));
         assert_eq!(kills(&feeds[1], link_root), (0, 0));
 
-        frame.derez_delete(owner, vec![link_root]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![link_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], link_root), (1, 1));
         assert_eq!(kills(&feeds[1], link_root), (1, 1));
         assert!(frame.objects.describe(link_root).is_none());
 
         let worn_root = local(0x31);
-        frame.derez_delete(owner, vec![worn_root]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![worn_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], worn_root), (1, 1));
         assert_eq!(kills(&feeds[1], worn_root), (1, 1));
@@ -11898,7 +12079,9 @@ mod tests {
                 },
             )
             .unwrap();
-        frame.derez_delete(god, vec![god_root]).unwrap();
+        frame
+            .derez_delete(god, Uuid::nil(), vec![god_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], god_root), (1, 1));
         assert_eq!(kills(&feeds[1], god_root), (1, 1));
@@ -11908,7 +12091,9 @@ mod tests {
         let mut friend_rights = DeleteRights::default();
         friend_rights.friend_roots.insert(Uuid::from_u128(0x61));
         frame.set_delete_rights(friend, friend_rights).unwrap();
-        frame.derez_delete(friend, vec![friend_root]).unwrap();
+        frame
+            .derez_delete(friend, Uuid::nil(), vec![friend_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], friend_root), (1, 1));
         assert_eq!(kills(&feeds[1], friend_root), (1, 1));
@@ -11918,11 +12103,417 @@ mod tests {
         let mut member_rights = DeleteRights::default();
         member_rights.groups.insert(group_id, OBJECT_MANIPULATE);
         frame.set_delete_rights(member, member_rights).unwrap();
-        frame.derez_delete(member, vec![deeded_root]).unwrap();
+        frame
+            .derez_delete(member, Uuid::nil(), vec![deeded_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], deeded_root), (1, 1));
         assert_eq!(kills(&feeds[1], deeded_root), (1, 1));
         assert!(frame.objects.describe(deeded_root).is_none());
+    }
+
+    /// A Delete with trash (Q213): the admitted group joins the copy queue the
+    /// way an admitted Take does (`takeDeleteGroups`, `Scene.Inventory.cs`
+    /// 2962–2966). The job carries the Delete action and the destination this
+    /// call passed (zero here; `a_delete_carries_the_packet_destination_into_
+    /// the_job` passes one), the root leaves the scene, and both viewers hold
+    /// the immediate and the delayed kill. The adjust's full update is gone —
+    /// the immediate kill drops it, as `SendKillObject` drops the queued
+    /// updates.
+    #[test]
+    fn a_trashed_delete_journals_the_action_and_kills_and_removes() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame.derez_delete(owner, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        assert_eq!(take_kills(&feeds[0], root), (1, 1));
+        assert_eq!(take_kills(&feeds[1], root), (1, 1));
+        assert!(frame.objects.describe(root).is_none());
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert_eq!(job.action, crate::take::DerezAction::Delete);
+        assert_eq!(job.destination, Uuid::nil());
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// A delete carries the packet's `DestinationID` into the copy job, the way
+    /// a take does. `CreateItemForObject` reads it for a delete twice — the
+    /// guard on the second Trash lookup at 813–818 and the folder itself at
+    /// 869–871 — so a frame that zeroed it would send every delete down the
+    /// zero-destination arm and put the copy where the viewer did not ask.
+    #[test]
+    fn a_delete_carries_the_packet_destination_into_the_job() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let owner = Uuid::from_u128(1);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x51);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Trashed Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feed = attach(&frame, owner).1;
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let root = take_local(&frame, 0x51);
+        let destination = Uuid::from_u128(0x77);
+        frame.derez_delete(owner, destination, vec![root]).unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert_eq!(job.action, crate::take::DerezAction::Delete);
+        assert_eq!(
+            job.destination, destination,
+            "the viewer's destination reaches the job instead of zero"
+        );
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x51));
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// A Delete without trash (Q213): the setting is off and the deleter owns
+    /// the object, so the group joins `deleteGroups` (2964–2965) and is removed
+    /// at once — no copy job rides, the store row is queued for deletion
+    /// through the backup channel (`DeleteSceneObject`'s `RemoveObject`), and
+    /// both viewers hold the two kills. A removed group is hidden from every
+    /// later backup, so the row stays gone.
+    #[test]
+    fn a_delete_without_trash_queues_the_row_delete_without_a_job() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        frame.set_use_trash_on_delete(false).unwrap();
+        let _ = frames(&frame);
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame.derez_delete(owner, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        assert!(
+            inbox.try_recv().is_err(),
+            "no copy job rides a plain delete"
+        );
+        assert_eq!(take_kills(&feeds[0], root), (1, 1));
+        assert_eq!(take_kills(&feeds[1], root), (1, 1));
+        assert!(frame.objects.describe(root).is_none());
+        let mut backup = frame.take_backup_inbox().unwrap();
+        let queued = backup.try_recv().unwrap();
+        assert_eq!(queued.batch.delete, vec![Uuid::from_u128(0x41)]);
+        assert!(queued.batch.save.is_empty());
+        assert!(!queued.finish);
+    }
+
+    /// The god arm of the trash decision (2962): `sp.IsGod &&
+    /// grp.OwnerID.NotEqual(sp.UUID)` sends another owner's object down the
+    /// copy path even with the setting off — the item goes to the object
+    /// owner's Lost and Found, and the prim leaves with the two kills on every
+    /// open viewer, the god included.
+    #[test]
+    fn a_god_delete_trashes_another_s_object_even_without_the_setting() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let god = Uuid::from_u128(4);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let owner_feed = attach(&frame, owner).1;
+        let watcher_feed = attach(&frame, watcher).1;
+        let god_feed = attach(&frame, god).1;
+        for agent in [owner, watcher, god] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        frame
+            .set_delete_rights(
+                god,
+                DeleteRights {
+                    is_god: true,
+                    ..DeleteRights::default()
+                },
+            )
+            .unwrap();
+        frame.set_use_trash_on_delete(false).unwrap();
+        let _ = frames(&frame);
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in [&owner_feed, &watcher_feed, &god_feed] {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame.derez_delete(god, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, god);
+        assert_eq!(job.action, crate::take::DerezAction::Delete);
+        for feed in [&owner_feed, &watcher_feed, &god_feed] {
+            assert_eq!(take_kills(feed, root), (1, 1));
+        }
+        assert!(frame.objects.describe(root).is_none());
+    }
+
+    /// A freshly rezzed prim can be deleted (Q213 closes the gap the P2.5c1
+    /// record handed over): the delete check resolves the runtime part as its
+    /// own root, the way the take check does. Before it did, `live_linkset`
+    /// never answered for a runtime part and the delete was refused.
+    #[test]
+    fn a_freshly_rezzed_prim_can_be_deleted() {
+        use crate::rez;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |f| !f.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        drain_feed(&feed);
+
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![local_id])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.action, crate::take::DerezAction::Delete);
+        assert_eq!(job.groups[0].parts[0].local_id, local_id);
+        assert!(frame.objects.describe(local_id).is_none());
+        assert!(!frame.objects.runtime_ids().contains(&local_id));
+        assert_eq!(take_kills(&feed, local_id), (1, 1));
+    }
+
+    /// A Delete without trash on a freshly rezzed prim (Q213): the review
+    /// asked for the one combination the two delete tests left open. The
+    /// uuid resolves through `parts_of`, which answers a runtime part as its
+    /// own root, the row delete rides the backup queue for that uuid, the
+    /// prim leaves the scene with both kills, and no copy job rides.
+    #[test]
+    fn a_rezzed_prim_deleted_without_trash_leaves_the_scene_and_the_store() {
+        use crate::rez;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        let mut backup = frame.take_backup_inbox().unwrap();
+        frame.set_use_trash_on_delete(false).unwrap();
+        let _ = frames(&frame);
+        drain_feed(&feed);
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |f| !f.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let uuid = frame
+            .objects
+            .parts_of(local_id)
+            .map(|(_, root)| root.uuid)
+            .expect("the runtime part resolves");
+        drain_feed(&feed);
+
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![local_id])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            inbox.try_recv().is_err(),
+            "no copy job rides a plain delete"
+        );
+        assert!(frame.objects.describe(local_id).is_none());
+        assert!(!frame.objects.runtime_ids().contains(&local_id));
+        assert_eq!(take_kills(&feed, local_id), (1, 1));
+        let queued = backup.try_recv().expect("the row delete rides the queue");
+        assert_eq!(queued.batch.delete, vec![uuid]);
+        assert!(queued.batch.save.is_empty());
+        assert!(!queued.finish);
+    }
+
+    /// The `UpdateCreateInventoryItem` reply's recipient
+    /// (`CopyBundleToInventory` 623–640): the deleter's own client when the
+    /// item owner is the deleter, the item owner's presence otherwise, and
+    /// nobody when that presence is gone — C#'s `notifyUser?.` swallows the
+    /// absent presence the way the frame swallows an absent viewer.
+    #[test]
+    fn the_create_update_reply_reaches_the_resolved_recipient() {
+        let owner = Uuid::from_u128(1);
+        let stranger = Uuid::from_u128(2);
+        let absent = Uuid::from_u128(9);
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, stranger).1];
+        for agent in [owner, stranger] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let item = |owner_id: Uuid| crate::CreateUpdateItem {
+            item_id: Uuid::from_u128(0x100),
+            asset_id: Uuid::from_u128(0x200),
+            folder: Uuid::from_u128(0x300),
+            creator_id: Uuid::from_u128(3),
+            owner_id,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: 0x8e00f,
+            owner_mask: 0x8e00f,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0x80000,
+            asset_type: 6,
+            inv_type: 6,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "box".into(),
+            description: String::new(),
+            creation_date: 1_700_000_000,
+        };
+        let replies = |feed: &crate::terse::ViewerFeed| {
+            feed.take_avatar_packets(64)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::CreateUpdate(update) => Some((
+                        update.agent_data.agent_id,
+                        update.inventory_data[0].owner_id,
+                        update.inventory_data[0].item_id,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        // The deleter's own delete: the item owner is the deleter, and the
+        // reply rides the deleter's feed.
+        frame.inventory_create_update(owner, item(owner)).unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            replies(&feeds[0]),
+            vec![(owner, owner, Uuid::from_u128(0x100))]
+        );
+        assert!(replies(&feeds[1]).is_empty());
+        // Another owner's delete: the item owner's presence gets the reply,
+        // addressed to that presence.
+        frame
+            .inventory_create_update(owner, item(stranger))
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(replies(&feeds[0]).is_empty());
+        assert_eq!(
+            replies(&feeds[1]),
+            vec![(stranger, stranger, Uuid::from_u128(0x100))]
+        );
+        // The absent owner: nobody is told, as `notifyUser?.` does nothing.
+        frame.inventory_create_update(owner, item(absent)).unwrap();
+        let _ = frames(&frame);
+        assert!(replies(&feeds[0]).is_empty());
+        assert!(replies(&feeds[1]).is_empty());
     }
 
     /// A stored scene of four boxes for the take tests: the owner's own default
@@ -12175,7 +12766,7 @@ mod tests {
         // The job carries the taker, the action and the narrowed snapshot.
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, owner);
-        assert!(job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
         assert_eq!(job.destination, Uuid::nil());
         assert_eq!(job.groups.len(), 1);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
@@ -12234,7 +12825,7 @@ mod tests {
         assert!(full_flags(&feeds[0], owner).is_empty());
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, owner);
-        assert!(!job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::Take);
         assert_eq!(job.groups.len(), 1);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
         assert!(inbox.try_recv().is_err());
@@ -12269,7 +12860,7 @@ mod tests {
         assert!(alert_texts(&feeds[0]).is_empty());
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, owner);
-        assert!(job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
         assert!(frame.objects.describe(copy_box).is_some());
 
@@ -12283,7 +12874,7 @@ mod tests {
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, god);
-        assert!(!job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::Take);
         assert_eq!(job.destination, Uuid::from_u128(0x50));
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x43));
         assert!(frame.objects.describe(locked).is_none());
@@ -12299,7 +12890,7 @@ mod tests {
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, god);
-        assert!(job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x44));
         assert!(frame.objects.describe(another).is_some());
         assert!(inbox.try_recv().is_err());
@@ -12356,7 +12947,7 @@ mod tests {
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, friend);
-        assert!(!job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::Take);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x43));
         assert!(frame.objects.describe(locked).is_none());
         for feed in feeds.iter().chain(std::iter::once(&friend_feed)) {
@@ -12421,7 +13012,7 @@ mod tests {
             .unwrap();
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
-        assert!(job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
         assert_eq!(job.groups.len(), 1);
         assert_eq!(job.groups[0].parts[0].local_id, local_id);
         assert!(frame.objects.describe(local_id).is_some());
@@ -12433,7 +13024,7 @@ mod tests {
             .unwrap();
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
-        assert!(!job.take_copy);
+        assert_eq!(job.action, crate::take::DerezAction::Take);
         assert!(frame.objects.describe(local_id).is_none());
         assert!(!frame.objects.runtime_ids().contains(&local_id));
         assert_eq!(take_kills(&feed, local_id), (1, 1));
