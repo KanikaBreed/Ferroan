@@ -142,7 +142,9 @@ mod tests {
         .expect("parses");
         let throttles = EngineThrottles::from_config(&config).expect("reads");
         assert!(!throttles.format_string_throttle);
-        assert!(throttles.chat_throttle);
+        // The upper-case `FALSE` reads as false: Nini's `GetBoolean` is
+        // case-insensitive after the trim, and so is the read.
+        assert!(!throttles.chat_throttle);
         let config = Config::parse("[InWorldz.Phlox]\nChatThrottle = true\n").expect("parses");
         let throttles = EngineThrottles::from_config(&config).expect("reads");
         assert!(throttles.format_string_throttle);
