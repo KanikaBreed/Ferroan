@@ -533,6 +533,27 @@ internal static partial class Program
             }, true);
             WriteTail(sb, twice, twiceClient, raises, kills, killed);
 
+            // Two entries that each leave health at or below zero. The walk at
+            // 5831-5836 keeps the last one whose local id is not 0, so the killer
+            // is 78; an implementation that kept the first would answer 77, and
+            // `death-two-prims` above cannot tell the two apart because only its
+            // second entry crosses zero.
+            var (over, overClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005761"));
+            Clear(overClient, raises, kills, killed);
+            Case(sb, "death-two-over");
+            Line(sb, "announce true");
+            Line(sb, "entry " + Batch(new List<DamageEntry>
+            {
+                Entry(Source, Owner, 77, 120f, 0),
+                Entry(Source, Owner, 78, 10f, 0),
+            }));
+            over.ApplyDamage(new List<DamageEntry>
+            {
+                Entry(Source, Owner, 77, 120f, 0),
+                Entry(Source, Owner, 78, 10f, 0),
+            }, true);
+            WriteTail(sb, over, overClient, raises, kills, killed);
+
             // 5853-5854: the collision path's rule against per-frame spam. A hit of
             // 0.5 with announce false sends nothing; 4.0 with announce false sends.
             var (quiet, quietClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005754"));
