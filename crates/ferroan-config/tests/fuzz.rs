@@ -405,7 +405,10 @@ fn fuzz_expand() {
         match outcome {
             Ok(Ok(_)) => expanded += 1,
             Ok(Err(error)) => check_code(&error, "expand", &describe(&text)),
-            Err(()) => panic!("iteration {iteration}: expand panicked on {:?}", describe(&text)),
+            Err(()) => panic!(
+                "iteration {iteration}: expand panicked on {:?}",
+                describe(&text)
+            ),
         }
     }
     for (index, text) in EDGE_TEXTS.iter().enumerate() {
@@ -415,10 +418,7 @@ fn fuzz_expand() {
         });
         match outcome {
             Ok(Ok(())) | Ok(Err(_)) => {}
-            Err(()) => panic!(
-                "edge text {index} {:?}: expand panicked",
-                describe(text)
-            ),
+            Err(()) => panic!("edge text {index} {:?}: expand panicked", describe(text)),
         }
     }
     assert!(
@@ -475,7 +475,11 @@ fn fuzz_loaders() {
         // Reset the tree each iteration: a leftover file would change the next
         // iteration's includes.
         clear_dir(dir.path());
-        let master = if rng.chance(70) { "Master.ini" } else { "absent-master.ini" };
+        let master = if rng.chance(70) {
+            "Master.ini"
+        } else {
+            "absent-master.ini"
+        };
         let files: [(&str, &str); 4] = [
             (
                 "Master.ini",
@@ -493,7 +497,10 @@ fn fuzz_loaders() {
                     "[Startup]\nInclude-One = absent-extra.ini\n[Environment]\nname = from-ini\n"
                 },
             ),
-            ("extra.ini", "[Extra]\npath = ${Startup|key}\nenv = ${Environment|name}\n"),
+            (
+                "extra.ini",
+                "[Extra]\npath = ${Startup|key}\nenv = ${Environment|name}\n",
+            ),
             (
                 "config/nested.ini",
                 if rng.chance(80) {
@@ -581,8 +588,9 @@ fn fuzz_directory_names() {
     for iteration in 0..NAME_ITERATIONS {
         clear_dir(&config_dir);
         let name = generated_name(&mut rng);
-        std::fs::write(config_dir.join(&name), b"[Startup]\nkey=value\n")
-            .unwrap_or_else(|error| panic!("iteration {iteration}: could not create {name:?}: {error}"));
+        std::fs::write(config_dir.join(&name), b"[Startup]\nkey=value\n").unwrap_or_else(|error| {
+            panic!("iteration {iteration}: could not create {name:?}: {error}")
+        });
         let mut argv = Config::default();
         argv.set("Startup", "inimaster", "none");
         argv.set("Startup", "inifile", "absent.ini");

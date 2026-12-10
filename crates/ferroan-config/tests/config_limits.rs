@@ -28,7 +28,11 @@ fn the_merge_stops_at_the_section_cap() {
     let extra = Config::parse("[one-too-many]\nk=v\n").expect("parse");
     let error = base.merge(&extra).expect_err("the section cap");
     assert_eq!(error, ConfigError::Limit { what: "sections" });
-    assert_eq!(base.section_names().count(), 8_192, "the refused section was stored");
+    assert_eq!(
+        base.section_names().count(),
+        8_192,
+        "the refused section was stored"
+    );
     assert!(
         ferroan_diag::metrics()
             .contains("ferroan_limit_hits_total{limit=\"config.sections\",action=\"refuse\"}"),
@@ -44,7 +48,11 @@ fn the_merge_stops_at_the_key_cap() {
     let extra = Config::parse("[sec]\nk8192=v\n").expect("parse");
     let error = base.merge(&extra).expect_err("the key cap");
     assert_eq!(error, ConfigError::Limit { what: "keys" });
-    assert_eq!(base.keys("sec").count(), 8_192, "the refused key was stored");
+    assert_eq!(
+        base.keys("sec").count(),
+        8_192,
+        "the refused key was stored"
+    );
     assert!(
         ferroan_diag::metrics()
             .contains("ferroan_limit_hits_total{limit=\"config.keys\",action=\"refuse\"}"),
@@ -59,7 +67,8 @@ fn the_merge_stops_at_the_key_cap() {
 fn a_merge_that_updates_is_not_refused() {
     let mut base = Config::parse(&section_text(64)).expect("parse");
     let extra = Config::parse("[s0]\nk=v\n[brand-new]\nk=v\n").expect("parse");
-    base.merge(&extra).expect("an update inside the caps was refused");
+    base.merge(&extra)
+        .expect("an update inside the caps was refused");
     assert_eq!(base.get("s0", "k"), Some("v"));
     assert_eq!(base.section_names().count(), 65);
 }

@@ -88,8 +88,8 @@ pub fn store_versions_in_dir(dir: &Path) -> Result<Vec<(String, i32)>, String> {
 /// buffer is grown, and the reader is capped again so a file that grows while
 /// it is read cannot pass the bound.
 fn read_resource(path: &Path, spent: u64) -> Result<(String, u64), String> {
-    let file =
-        fs::File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let file = fs::File::open(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     let declared = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     if declared > MAX_MIGRATION_BYTES {
         ferroan_diag::refuse(

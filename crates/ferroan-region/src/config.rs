@@ -2547,8 +2547,10 @@ mod tests {
         let mut multiple = regions();
         multiple
             .merge(
-                &Config::parse("[Second Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n")
-                    .unwrap(),
+                &Config::parse(
+                    "[Second Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n",
+                )
+                .unwrap(),
             )
             .expect("merge");
         assert!(matches!(

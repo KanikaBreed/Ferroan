@@ -29,9 +29,7 @@ use ferroan_config::{Config, ConfigError};
 /// every step's result is the payload's length plus one token.
 fn oscillating(payload_bytes: usize) -> Config {
     let payload = "x".repeat(payload_bytes);
-    let text = format!(
-        "[Startup]\nkey={payload}${{T1|a}}\n[T1]\na=${{T2|a}}\n[T2]\na=${{T1|a}}\n"
-    );
+    let text = format!("[Startup]\nkey={payload}${{T1|a}}\n[T1]\na=${{T2|a}}\n[T2]\na=${{T1|a}}\n");
     Config::parse(&text).expect("parse")
 }
 
@@ -111,7 +109,9 @@ fn a_configuration_that_substitutes_a_lot_is_not_refused() {
     }
     let mut config = Config::parse(&text).expect("parse");
     let started = Instant::now();
-    config.expand().expect("a legitimate configuration was refused");
+    config
+        .expand()
+        .expect("a legitimate configuration was refused");
     let elapsed = started.elapsed();
     for index in 0..512 {
         assert_eq!(

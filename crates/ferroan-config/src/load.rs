@@ -501,11 +501,13 @@ mod tests {
             push_unique(&mut sources, format!("file{index}.ini")).expect("under the cap");
         }
         assert_eq!(sources.len(), MAX_SOURCES);
-        let error =
-            push_unique(&mut sources, "one-too-many.ini".to_string()).expect_err("the cap");
-        assert_eq!(error, ConfigError::Limit {
-            what: "include files"
-        });
+        let error = push_unique(&mut sources, "one-too-many.ini".to_string()).expect_err("the cap");
+        assert_eq!(
+            error,
+            ConfigError::Limit {
+                what: "include files"
+            }
+        );
         assert_eq!(sources.len(), MAX_SOURCES, "the refused path was stored");
         assert!(
             ferroan_diag::metrics().contains(

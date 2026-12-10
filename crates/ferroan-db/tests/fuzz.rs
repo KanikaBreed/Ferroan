@@ -75,11 +75,21 @@ impl Rng {
 /// Name fragments. The two recognised styles are `NNN_Store.sql` and
 /// `Store.migrations[.NNN]`; everything else must be ignored, and a name that
 /// is half of either must not panic or invent a store.
-const NAME_PREFIX: &[&str] = &["", "0", "00", "007", "1", "999", "1000", "a", "Store", "é", "中"];
+const NAME_PREFIX: &[&str] = &[
+    "", "0", "00", "007", "1", "999", "1000", "a", "Store", "é", "中",
+];
 const NAME_MIDDLE: &[&str] = &["", "_", "__", "Store", "_Store", " ", "-"];
 const NAME_SUFFIX: &[&str] = &[
-    ".sql", ".migrations", ".migrations.001", ".migrations.", ".migrations.x", ".migrations.1000",
-    ".MIGRATIONS", ".txt", "", ".sql.migrations",
+    ".sql",
+    ".migrations",
+    ".migrations.001",
+    ".migrations.",
+    ".migrations.x",
+    ".migrations.1000",
+    ".MIGRATIONS",
+    ".txt",
+    "",
+    ".sql.migrations",
 ];
 
 /// Marker fragments. `Migration.cs` 367-391 at Pin10 skips an empty line and a
@@ -156,7 +166,10 @@ fn clear(dir: &Path) {
 
 /// The invariants an `Ok` store list must satisfy.
 fn check_versions(store: &str, versions: &[(String, i32)]) {
-    assert!(!versions.is_empty(), "{store}: an empty store list was accepted");
+    assert!(
+        !versions.is_empty(),
+        "{store}: an empty store list was accepted"
+    );
     let mut previous: Option<&str> = None;
     for (name, version) in versions {
         assert!(!name.is_empty(), "{store}: an empty store name");
@@ -272,8 +285,7 @@ fn edge_migration_directories() {
     let dir = ferroan_testkit::TempDir::new("ferroan-q587-edge-migrations");
     for (index, text) in texts.iter().enumerate() {
         clear(dir.path());
-        std::fs::write(dir.path().join("AssetStore.migrations"), text)
-            .expect("write the resource");
+        std::fs::write(dir.path().join("AssetStore.migrations"), text).expect("write the resource");
         match run(|| store_versions_in_dir(dir.path())) {
             Ok(Ok(versions)) => check_versions(&format!("text {index}"), &versions),
             Ok(Err(message)) => assert!(
@@ -330,8 +342,9 @@ fn the_oversized_resource_is_refused_before_it_is_read() {
         message.len()
     );
     assert!(
-        ferroan_diag::metrics()
-            .contains("ferroan_limit_hits_total{limit=\"db.migration-file-bytes\",action=\"refuse\"}"),
+        ferroan_diag::metrics().contains(
+            "ferroan_limit_hits_total{limit=\"db.migration-file-bytes\",action=\"refuse\"}"
+        ),
         "the refusal was not reported through ferroan-diag"
     );
 }
@@ -372,8 +385,7 @@ fn the_directory_total_is_bounded() {
     }
     text.truncate(1024 * 1024 - 1);
     for index in 0..9 {
-        std::fs::write(dir.path().join(format!("Store{index}.migrations")), &text)
-            .expect("write");
+        std::fs::write(dir.path().join(format!("Store{index}.migrations")), &text).expect("write");
     }
     let outcome = run(|| store_versions_in_dir(dir.path()));
     match outcome {
@@ -392,10 +404,11 @@ fn the_directory_total_is_bounded() {
         Err(()) => panic!("store_versions_in_dir panicked"),
     }
     assert!(
-        ferroan_diag::metrics()
-            .contains("ferroan_limit_hits_total{limit=\"db.migration-total-bytes\",action=\"refuse\"}")
-            || ferroan_diag::metrics()
-                .contains("ferroan_limit_hits_total{limit=\"db.migration-file-bytes\",action=\"refuse\"}"),
+        ferroan_diag::metrics().contains(
+            "ferroan_limit_hits_total{limit=\"db.migration-total-bytes\",action=\"refuse\"}"
+        ) || ferroan_diag::metrics().contains(
+            "ferroan_limit_hits_total{limit=\"db.migration-file-bytes\",action=\"refuse\"}"
+        ),
         "neither total bound was reported"
     );
 }
