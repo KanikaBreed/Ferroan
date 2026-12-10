@@ -191,6 +191,14 @@ impl InventoryStore {
         self.pool.close().await;
     }
 
+    pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
         self.pool
             .sqlite()

@@ -3,8 +3,8 @@
 
 //! The grid-services process. This build listens for the asset, user-account,
 //! user-alias, authentication, authorization, avatar, agent-preferences,
-//! estate, Experience, friends, mute-list and grid-user routes whose ini
-//! sections are present. It also serves the configured XBakes connector on
+//! estate, Experience, friends, inventory, mute-list and grid-user routes whose
+//! ini sections are present. It also serves the configured XBakes connector on
 //! this listener. When the appearance connector is selected, the viewer bake
 //! read is served on the connector's public port. A port of 0, or
 //! `[Network] port`, shares this listener. Any other port is its own
@@ -25,7 +25,9 @@
 //! PostgreSQL version 1. A friends database must already be a FriendsStore:
 //! SQLite version 2, MySQL version 4, or PostgreSQL version 3. A mute-list
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
-//! or PostgreSQL version 2. This program does not create or migrate those
+//! or PostgreSQL version 2. An inventory database must already be a
+//! XInventoryStore: SQLite version 3, the only backend the inventory service
+//! reads have. This program does not create or migrate those
 //! files. User aliases need a table the pin does not ship for SQLite; the
 //! process refuses to start that section until the table exists.
 //! Authorization does not open a database. The estate and
@@ -46,8 +48,8 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, MuteListHttp, PresenceHttp,
-    authorization_router, listen_address, network_port, open_authorization,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, InventoryHttp, MuteListHttp,
+    PresenceHttp, authorization_router, listen_address, network_port, open_authorization,
 };
 
 mod status;
@@ -111,6 +113,9 @@ fn run() -> Result<(), String> {
         let friends = config
             .section_names()
             .any(|name| name == "FriendsService");
+        let inventory = config
+            .section_names()
+            .any(|name| name == "InventoryService");
         let mutelist = config
             .section_names()
             .any(|name| name == "MuteListService");
@@ -127,6 +132,7 @@ fn run() -> Result<(), String> {
             && !avatars
             && !agentprefs
             && !friends
+            && !inventory
             && !mutelist
             && !estates
             && !experiences
@@ -134,7 +140,7 @@ fn run() -> Result<(), String> {
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, FriendsService or MuteListService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, FriendsService, InventoryService or MuteListService section"
                     .to_string(),
             );
         }
@@ -244,6 +250,14 @@ fn run() -> Result<(), String> {
             pools = pools.friends(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: friends service on {listen}:{port}");
+        }
+        if inventory {
+            let http = InventoryHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.inventory(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: inventory service on {listen}:{port}");
         }
         if mutelist {
             let http = MuteListHttp::open(config)

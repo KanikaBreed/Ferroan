@@ -5,16 +5,18 @@
 //! service (including user aliases), authentication, the grid-user service,
 //! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
 //! stores, the agent preferences service, the raw avatar service, the viewer
-//! bake read, the Groups V2 store on SQLite, and the Null and MySQL regions
-//! store.
+//! bake read, the Groups V2 store on SQLite, the Null and MySQL regions
+//! store, and the inventory service reads and their `POST /xinventory` forms
+//! on SQLite.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
-//! The inventory service and the other Robust services are later work; the
-//! SQLite inventory stores are in. Asset HTTP bodies
+//! The inventory service writes and the other Robust services are later work;
+//! the SQLite inventory stores are in. Asset HTTP bodies
 //! are compared with `fixtures/asset`. Account HTTP is compared with
 //! `cargo xtask live compare accounts`. Authentication HTTP is compared with
 //! `cargo xtask live compare auth`. Friends and mute-list HTTP are compared
-//! with `fixtures/friends` and `fixtures/mutelist`.
+//! with `fixtures/friends` and `fixtures/mutelist`. Inventory service reads
+//! are compared with `fixtures/inventory`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -55,6 +57,7 @@ pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use griduser::GridUserHttp;
 pub use groups::{GroupData, GroupsStore};
+pub use inventory::{InventoryError, InventoryHttp};
 pub use mutelist::MuteListHttp;
 pub use presence::PresenceHttp;
 
