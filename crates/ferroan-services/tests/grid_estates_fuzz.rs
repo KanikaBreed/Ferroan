@@ -1264,15 +1264,16 @@ async fn the_estate_http_survives_fuzzed_requests() {
         "the stored estate is not listed: {text}"
     );
 
-    // A body carrying bytes that are not UTF-8. The pin reads one through a
-    // `StreamReader` (`EstateDataRobustConnector.cs` 281-282), whose default
-    // decoder replaces the bytes it cannot decode, and this handler lossy
-    // decodes the same way, so the estate stores the replacement text and a
-    // read-back shows it. A refusal, a drop at the bad byte or a different
-    // replacement character would not. The expected text is measured against
-    // the runtime the pin runs on, not derived from this crate: a lone `0xFF`
-    // reads back as one U+FFFD, and `C3 28 FF 80` reads back as U+FFFD, `(`,
-    // U+FFFD, U+FFFD (docs/found/Q578.md records both).
+    // A body carrying bytes that are not UTF-8. The fuzz asserts the
+    // structural contract for one and nothing more: the handler answers 200,
+    // the estate is stored, the write took effect, and both halves of the name
+    // survive a read-back, so the body was neither refused, nor fatal, nor cut
+    // at the bad byte. It does not claim which character replaced them, because
+    // no committed capture can: the pin builds the body's text with a
+    // `StreamReader` (`EstateDataRobustConnector.cs` 281-282), and no pin-built
+    // oracle can post bytes that are not UTF-8 — `tools/estate-experience-oracle/Steps.cs`
+    // 24 sends every body as a string in `Encoding.UTF8` — while D13 bars a C#
+    // probe outside `tools/*-oracle`.
     let broken: &[u8] = b"Fuzz\xc3(\xff\x80Estate";
     // The guard on the fixture itself. A `str::from_utf8` call here would warn
     // `invalid_from_utf8` — rustc already proves the literal is not valid UTF-8
@@ -1283,7 +1284,6 @@ async fn the_estate_http_survives_fuzzed_requests() {
         broken.contains(&0xc3) && broken.contains(&0xff) && broken.contains(&0x80),
         "the fixture lost the bytes that are not UTF-8"
     );
-    let replaced = "Fuzz\u{FFFD}(\u{FFFD}\u{FFFD}Estate";
     let mut body = format!("OP=STORE&EstateID={}&EstateName=", es.estate_id).into_bytes();
     body.extend_from_slice(broken);
     let request = Request::builder()
@@ -1308,8 +1308,16 @@ async fn the_estate_http_survives_fuzzed_requests() {
         .unwrap();
     let read_text = String::from_utf8_lossy(&read_back);
     assert!(
-        read_text.contains(replaced),
-        "the stored name is not the replacement text: {read_text}"
+        read_text.contains("Fuzz"),
+        "the stored name lost the half before the bad bytes: {read_text}"
+    );
+    assert!(
+        read_text.contains("Estate"),
+        "the stored name lost the half after the bad bytes: {read_text}"
+    );
+    assert!(
+        !read_text.contains("Fuzz Estate"),
+        "the write did not take effect and the round trip's name is stored: {read_text}"
     );
 
     // The settings-text bound on the read side, directed: every write the fuzz
