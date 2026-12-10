@@ -163,7 +163,16 @@ impl Rules {
 mod tests {
     use super::*;
 
-    /// The pin's own `GroupPowers` values, read out of the shipped assembly.
+    /// The pin's own `GroupPowers` values, read out of the shipped assembly and
+    /// recorded in `docs/found/Q33d.md`, which carries the 52 names the dump
+    /// printed. These literals are the constants' own bits written out, so what
+    /// they pin is that the constants keep their values and not that the values
+    /// are the pin's; that half is the dump. Of the two, `MEMBER_VISIBLE` is also
+    /// pinned by the recorded replay, because the seed's `Public` role carries
+    /// exactly `1 << 47` and `retain_visible` filters roles on it, while
+    /// `GROUP_BAN_ACCESS` is pinned by nothing in the repository but the dump: no
+    /// seeded role carries it and the owners role answers `ALL_POWERS`, which
+    /// covers every bit. Both mutations are measured in the found record.
     #[test]
     fn the_two_powers_the_reads_name_are_the_pins_bits() {
         assert_eq!(MEMBER_VISIBLE, 140_737_488_355_328);
