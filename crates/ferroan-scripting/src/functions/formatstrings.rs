@@ -97,13 +97,24 @@
 //!
 //! # Bounds
 //!
-//! The member list crosses the shim's boundary charged against
-//! `script.format-bytes` before it is copied (docs/LIMITS.md); the format
-//! text and the rendered result carry the ferroan-format crate's own bounds
-//! (`format.chars`, `format.precision`, `format.output-chars`). The walk's
-//! own sizes are the pin's: a cut value is at most 1023 units, and the
-//! 32768-unit check stops the result at one replacement past the bound, so
-//! the loop cannot grow the string without limit.
+//! The member list and the format text cross the shim's boundary charged
+//! against `script.format-bytes` before either is copied (docs/LIMITS.md),
+//! so the walk's input is at most that budget. `osFormatString`'s format and
+//! result carry the ferroan-format crate's own bounds as well
+//! (`format.chars`, `format.precision`, `format.output-chars`); the
+//! replacement walk carries none of them, so its own sizes are the pin's.
+//!
+//! A cut value is at most 1023 units, and the 32768-unit bound holds
+//! *before* each pass rather than only after it: [`replace_passes_the_bound`]
+//! estimates the length `Replace` would leave and the walk takes the
+//! over-limit path when that estimate is past the bound. The order matters
+//! because `Replace` substitutes every occurrence in one pass, so one pass
+//! over a format of `{i}` repeats leaves the string 341 times its own
+//! length — a check placed after the pass bounds the result the pin returns
+//! and nothing at all about what the pass allocated to build it
+//! (docs/found/Q348.md measures both sides). The walk's peak is therefore
+//! the charged format text plus the bound, and no replacement can allocate
+//! past the bound plus one cut value.
 //!
 //! # Divergences
 //!
@@ -258,6 +269,7 @@ pub fn iw_format_string_with(
     let mut work = String::with_capacity(format.len());
     work.push_str(format);
     let mut last_sleep_ms = None;
+    let mut over_limit = false;
     for (index, entry) in values.iter().enumerate() {
         let pattern = format!("{{{index}}}");
         // `values.GetLSLStringItem(i)` (15743) then the cut (15744).
@@ -265,33 +277,33 @@ pub fn iw_format_string_with(
         if utf16_len(&value) > VALUE_CUT_UNITS {
             value = cut_units(&value, VALUE_CUT_TO);
         }
-        if work.contains(&pattern) {
-            // An empty value leaves `{i}` in place (15747-15748); the walk
-            // goes on either way.
-            if !value.is_empty() {
-                work = work.replace(&pattern, &value);
-            }
-        } else {
+        if !work.contains(&pattern) {
             // The loop breaks only when that `{i}` is missing (15750).
             break;
         }
+        // An empty value leaves `{i}` in place (15747-15748); the walk
+        // goes on either way.
+        if !value.is_empty() {
+            if replace_passes_the_bound(&work, &pattern, &value) {
+                // This one pass would leave the result past the bound, so
+                // 15751-15754 is the outcome and the walk reaches it without
+                // allocating the string that outcome discards: `Replace`
+                // substitutes every occurrence in a single pass, and one
+                // pass over a format of `{i}` repeats leaves the string 341
+                // times its own length (docs/found/Q348.md measures both
+                // sides of that). The estimate is the walk's own arithmetic
+                // in the units 15751 counts, and it is exact — a test reads
+                // its verdict against the length a real replacement leaves.
+                over_limit = true;
+                break;
+            }
+            work = work.replace(&pattern, &value);
+        }
         if utf16_len(&work) > RESULT_LIMIT_UNITS {
-            // LSLError (15753) and `String.Empty` (15754): the return
-            // happens before the throttle sleep of that iteration. The
-            // ChatSleep (258-262, 269-272) writes its 15 ms under
-            // ChatThrottle and does nothing without it: with the switch on,
-            // the 15 is the last ScriptSleep and replaces any 100 ms already
-            // written (a later ScriptSleep overwrites `NextWakeup`); with it
-            // off, the walk's last sleep stands as the throttle wrote it.
-            return IwFormatOutcome {
-                result: String::new(),
-                over_limit: true,
-                last_sleep_ms: if chat_throttle {
-                    Some(CHAT_SLEEP_MS)
-                } else {
-                    last_sleep_ms
-                },
-            };
+            // The pin's own check, reached when the value was empty and no
+            // pass ran (15751).
+            over_limit = true;
+            break;
         }
         if throttle {
             let time2 = now_ms();
@@ -301,10 +313,60 @@ pub fn iw_format_string_with(
             }
         }
     }
+    if over_limit {
+        // LSLError (15753) and `String.Empty` (15754): the return happens
+        // before the throttle sleep of that iteration. The ChatSleep
+        // (258-262, 269-272) writes its 15 ms under ChatThrottle and does
+        // nothing without it: with the switch on, the 15 is the last
+        // ScriptSleep and replaces any 100 ms already written (a later
+        // ScriptSleep overwrites `NextWakeup`); with it off, the walk's last
+        // sleep stands as the throttle wrote it.
+        return IwFormatOutcome {
+            result: String::new(),
+            over_limit: true,
+            last_sleep_ms: if chat_throttle {
+                Some(CHAT_SLEEP_MS)
+            } else {
+                last_sleep_ms
+            },
+        };
+    }
     IwFormatOutcome {
         result: work,
         over_limit: false,
         last_sleep_ms,
+    }
+}
+
+/// Whether `work.replace(pattern, value)` would leave the string past the
+/// pin's bound, so the walk takes the over-limit path (15751-15754) before
+/// the pass allocates the string that path discards.
+///
+/// `Replace` substitutes every non-overlapping occurrence in one pass, so
+/// the length it leaves is the old one less the pattern's units for each
+/// occurrence plus the value's — the walk's own arithmetic, in the UTF-16
+/// code units 15751 counts. Two properties make that count exact: the
+/// occurrences cannot overlap, since a `{i}` pattern starts with `{` and
+/// ends with `}` so no suffix of one is a prefix of another; and the count
+/// `matches` takes is the count `replace` substitutes, both being
+/// non-overlapping left-to-right scans of the same text.
+///
+/// Every step saturates or is checked, so an estimate too large for a
+/// `usize` reads as past the bound rather than wrapping, and no profile of
+/// the build — including release under `-C overflow-checks=on` — can turn a
+/// large input into a panic here.
+fn replace_passes_the_bound(work: &str, pattern: &str, value: &str) -> bool {
+    let occurrences = work.matches(pattern).count();
+    if occurrences == 0 {
+        // Nothing to substitute, so the pass leaves `work` as it is.
+        return false;
+    }
+    let kept = utf16_len(work).saturating_sub(occurrences.saturating_mul(utf16_len(pattern)));
+    let added = occurrences.saturating_mul(utf16_len(value));
+    match kept.checked_add(added) {
+        Some(units) => units > RESULT_LIMIT_UNITS,
+        // More units than a `usize` holds: past the bound by any reading.
+        None => true,
     }
 }
 
@@ -672,6 +734,96 @@ mod tests {
         let outcome = iw_format_string_with(&astral, &[], &frozen, true, false);
         assert!(!outcome.over_limit);
         assert_eq!(utf16_len(&outcome.result), utf16_len(&astral));
+    }
+
+    #[test]
+    fn one_pass_of_repeats_cannot_allocate_past_the_bound() {
+        // A format of `{0}` repeats is 341 times longer after one pass than
+        // before it — 3 units in, 1023 out, every occurrence at once — so
+        // the bound has to hold before the pass, not after it. Both sizes
+        // below are reachable from outside: the first is what a script under
+        // the engine's 128 KiB memory budget can hold, the second what
+        // `script.format-bytes` charges for (docs/found/Q348.md measures the
+        // allocation each costs, and `tests/format_bound.rs` reads the peak).
+        let value = LslValue::Str("a".repeat(1023));
+        for reps in [43_000usize, 349_000] {
+            let format = "{0}".repeat(reps);
+            let outcome =
+                iw_format_string_with(&format, std::slice::from_ref(&value), &frozen, true, false);
+            assert!(
+                outcome.over_limit,
+                "{reps} repeats of one hole took the result path"
+            );
+            assert_eq!(outcome.result, "");
+            // The chat throttle off: the shout takes no sleep, so the walk
+            // wrote none before the bound stopped it.
+            assert_eq!(outcome.last_sleep_ms, None);
+        }
+        // The control: the same value behind 32 holes stays under the bound
+        // (32736 units) and is answered, so the estimate is not simply always
+        // past it and a guard that fired on every input would fail here.
+        let format = "{0}".repeat(32);
+        let outcome = iw_format_string_with(&format, &[value], &frozen, true, false);
+        assert!(!outcome.over_limit);
+        assert_eq!(utf16_len(&outcome.result), 32_736);
+    }
+
+    #[test]
+    fn the_estimate_reads_the_length_the_replacement_really_leaves() {
+        // The guard decides from an estimate and the pin decides from the
+        // string it built, so the two must never disagree: a shape below
+        // that they split on is a bound the walk enforces on one reading and
+        // allocates on the other. Each case is a way the estimate could be
+        // wrong — the count of occurrences, bytes read for units, a
+        // multi-digit index, a pattern mid-text, a value that is itself the
+        // pattern, an absent pattern, an empty value.
+        let astral = "\u{1F980}";
+        let cases: Vec<(String, String, String)> = vec![
+            // Exactly at the bound: 32768 units is not past it (15751 tests
+            // `> 32768`), and one unit more is.
+            ("{0}".repeat(32), "{0}".to_owned(), "a".repeat(1024)),
+            ("{0}".repeat(32), "{0}".to_owned(), "a".repeat(1025)),
+            // Astral characters: 16384 of them are 32768 units and 65536
+            // bytes, so a guard counting bytes reads this one as past the
+            // bound and a guard counting units does not.
+            ("{0}".repeat(16_384), "{0}".to_owned(), astral.to_owned()),
+            ("{0}".repeat(16_385), "{0}".to_owned(), astral.to_owned()),
+            // A two-digit index: `{10}` is four units, not three.
+            ("{10}".repeat(8_192), "{10}".to_owned(), "a".repeat(3)),
+            ("{10}".repeat(10_923), "{10}".to_owned(), "a".repeat(3)),
+            // The pattern mid-text, both sides of the bound.
+            (
+                "x".repeat(31_742) + "{0}",
+                "{0}".to_owned(),
+                "a".repeat(1023),
+            ),
+            (
+                "x".repeat(32_000) + "{0}" + &"y".repeat(700),
+                "{0}".to_owned(),
+                "a".repeat(1023),
+            ),
+            // A value that is itself the pattern: the pass substitutes once
+            // and does not rescan what it inserted, so the length is the
+            // value's and not a second generation of it.
+            ("{0}".to_owned(), "{0}".to_owned(), "{0}".repeat(20_000)),
+            // Many occurrences of one hole and a value that adds nothing.
+            ("{0}".repeat(20_000), "{0}".to_owned(), "a".to_owned()),
+            // A pattern the text does not hold, and an empty value.
+            ("abc".to_owned(), "{0}".to_owned(), "a".repeat(1023)),
+            ("{0}{0}".to_owned(), "{0}".to_owned(), String::new()),
+        ];
+        for (work, pattern, value) in &cases {
+            let real = utf16_len(&work.replace(pattern, value));
+            let guard = replace_passes_the_bound(work, pattern, value);
+            assert_eq!(
+                guard,
+                real > RESULT_LIMIT_UNITS,
+                "the estimate split from the replacement for {pattern} over \
+                 {} units of work and a {}-unit value (real {real} units)",
+                utf16_len(work),
+                utf16_len(value),
+            );
+        }
     }
 
     #[test]
