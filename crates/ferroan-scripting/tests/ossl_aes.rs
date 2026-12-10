@@ -4,9 +4,12 @@
 //! The four `osAES` functions (P4.F1.15, Q353) through the patched engine.
 //!
 //! Each call reaches `ossl.osAESEncrypt` and its three siblings under their
-//! full names (D167's OSSL routing), bound by the shim ahead of
-//! `register_ossl`'s placeholder, and answers through the pure-function
-//! trampoline to the Rust body in `functions/ossl_aes.rs`. These runs check
+//! full names (D167's OSSL routing), bound by the generated registration of
+//! the `ossl` table: each populate site calls `register_pure(L, "ossl")`
+//! after `register_ossl`, replacing the four unported placeholders before
+//! any script runs. Each answer crosses the binding's trampoline and the
+//! pure-function boundary to the Rust body in `functions/ossl_aes.rs`.
+//! These runs check
 //! the wiring: the fixed-IV text the pin's own `Util.AESEncryptString` wrote,
 //! a decrypt that returns the plaintext, a `ShoutError` that speaks and lets
 //! the script go on, a kill the pin's `TerminateWithError` would stop the
