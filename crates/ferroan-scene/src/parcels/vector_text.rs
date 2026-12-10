@@ -310,14 +310,18 @@ mod tests {
     /// answers, so the recording decides the question instead of the port:
     /// `derived_w(0.5, 0.5, 0.5)` is `sqrt(0.25)` = `0.5` = `0x3f000000`, and
     /// the text supplies `0.25` = `0x3e800000`. The pin keeps the `0.25`. Every
-    /// value here was measured against the 1.2.9 assemblies, as were 4,000
-    /// random four-component rotations, every one of which kept its own `W`; the
+    /// value here was measured against the 1.2.9 assemblies, as were two
+    /// batteries of 4,000 random four-component rotations, every one of which
+    /// kept its own `W`: 8,000 texts between them and no refusal in either. The
     /// two recorded reads `sun-rotation-four-supplied-w` and
     /// `moon-rotation-four-supplied-w` say the same thing through `ViewerSky.cs`
-    /// 437 and 411. The closing loop is what keeps the rows from going vacuous:
-    /// it fails if a row's supplied `W` ever equals the derived one, which is
-    /// how `<0, 0, 0, 1>` and `<1, 0, 0, 0>` — Q222's two — would pass a parser
-    /// that overwrote a `W` it was given.
+    /// 437 and 411. The closing loop is what keeps the rows from going vacuous,
+    /// and the second battery is why it is not decoration: 405 of its 4,000
+    /// carried a `W` equal to the derived value, against none in the first, so a
+    /// row whose supplied `W` is the derived one is common enough in a real draw.
+    /// The loop fails if a row's supplied `W` ever equals the derived one, which
+    /// is how `<0, 0, 0, 1>` and `<1, 0, 0, 0>` — Q222's two — would pass a
+    /// parser that overwrote a `W` it was given.
     #[test]
     fn a_four_component_rotation_keeps_the_w_the_text_supplies() {
         let rows: [(&str, [u32; 4]); 6] = [
@@ -372,16 +376,18 @@ mod tests {
     }
 
     /// `Vector4.Parse` is not `Vector3.Parse` with a fourth component. Measured
-    /// against the 1.2.9 assemblies over 2,015 texts, of which the port answered
-    /// every one: the text after the first `<` loses everything from the first
-    /// `>` on, the remainder has to split on `,` into exactly four parts, and
-    /// each part is a trimmed float. So the last component is **not** stopped at
+    /// against the 1.2.9 assemblies over 2,015 texts: the rule below explains
+    /// every one of the pin's 2,015 answers but three rows, the two `-nan`
+    /// spellings its own number reader refuses and the pin reads as a `NaN`. The
+    /// rule: the text after the first `<` loses everything from the first `>` on,
+    /// the remainder has to split on `,` into exactly four parts, and each part
+    /// is a trimmed float. So the last component is **not** stopped at
     /// an ASCII space, which is what `<1,  2,  3,  4>` measures, and a fifth
     /// component is refused rather than dropped, which is what
     /// `<1 , 2 , 3 , 4 , 5>` measures. The three `Vector3` rows at the end are
     /// the control: that cast does stop at a space and does refuse a fourth
     /// component, and the recording's `glow-spaced` and `cloud-pos-density2-four`
-    /// pin it. `cloud-color-four-spaced` and `sunlight-color-five-string` are
+    /// pin it. `ambient-four-spaced` and `sunlight-color-five-string` are
     /// the recorded reads.
     #[test]
     fn the_vector4_rule_is_exactly_four_parts_and_stops_nowhere() {
