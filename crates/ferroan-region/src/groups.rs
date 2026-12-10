@@ -1453,8 +1453,39 @@ mod tests {
         assert!(ferroan_diag::render().contains("groups.membership-rows"));
     }
 
+    /// How many times a limit id has refused in this process, read from
+    /// `ferroan_diag::metrics()` — the same shape as the services groups tests'
+    /// helper (`crates/ferroan-services/src/groups/tests.rs`).
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The two tests below are the only ones in this crate that move the
+    /// `groups.column-bytes` counter, and libtest runs their bodies in parallel
+    /// against one process-global diagnostics state, so they share this mutex:
+    /// a refusal from one landing between another's `before` snapshot and its
+    /// re-read would satisfy the counter delta even when that read never
+    /// reported. Each holds the guard for its whole body.
+    ///
+    /// The rendered ring is not evidence for either: `ferroan_diag` logs at most
+    /// one line per id per `RATE_INTERVAL` (60 s, `crates/ferroan-diag/src/lib.rs`
+    /// 27) and counts the rest as suppressed without logging them (`take_log`,
+    /// 479-505), while `count_hit` (474-477) runs before that check in
+    /// `finish_record` (442-458) and always increments. So the second refusal of
+    /// the pair leaves no line to find, which is why both tests read the counter.
+    static COLUMN_BYTES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
     #[tokio::test]
     async fn a_ten_megabyte_role_id_is_refused() {
+        let _serial = COLUMN_BYTES_SERIAL.lock().await;
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
         apply_sql(
@@ -1483,11 +1514,16 @@ mod tests {
         ferroan_db::close_sqlx_pool(&pool).await;
         drop(role_id);
         let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
-        assert!(matches!(
-            client.memberships(Uuid::from_u128(1)).await,
-            Err(GridError::Store(_))
-        ));
-        assert!(ferroan_diag::render().contains("groups.column-bytes"));
+        let before = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
+        let read = client.memberships(Uuid::from_u128(1)).await;
+        assert!(
+            matches!(read, Err(GridError::Store(_))),
+            "a 10 MiB selected value refuses: {read:?}"
+        );
+        assert!(
+            limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES) > before,
+            "the refusal reports through groups.column-bytes"
+        );
     }
 
     // ------------------------------------------------------------- Q577 fuzz
@@ -1817,10 +1853,15 @@ mod tests {
     }
 
     /// The column-byte bound at its edge: a selected value of exactly
-    /// `groups.column-bytes` bytes is read, one byte more refuses the read
-    /// with a structured store error and the limit readout.
+    /// `groups.column-bytes` bytes is read without reporting, one byte more
+    /// refuses the read with a structured store error and moves that id's
+    /// refusal counter. Both halves are attributable to this read: the counter
+    /// delta is taken under `COLUMN_BYTES_SERIAL`, and the ring's rendered line
+    /// is not evidence because the second refusal of an id inside
+    /// `RATE_INTERVAL` is suppressed.
     #[tokio::test]
     async fn the_column_byte_bound_admits_1024_and_refuses_1025() {
+        let _serial = COLUMN_BYTES_SERIAL.lock().await;
         for (size, admitted) in [(1024usize, true), (1025, false)] {
             let scratch = Scratch::new();
             let db = scratch.groups("groups.db");
@@ -1844,18 +1885,32 @@ mod tests {
             );
             apply_sql(&db, &sql).await;
             let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+            let before = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
             let read = client.memberships(agent).await;
+            let after = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
             if admitted {
                 assert_eq!(
                     read.expect("a value at the bound is read"),
                     BTreeMap::from([(gid, 8)])
+                );
+                assert_eq!(
+                    after, before,
+                    "a value at the bound is read without reporting"
                 );
             } else {
                 assert!(
                     matches!(read, Err(GridError::Store(_))),
                     "a value one byte past the bound refuses: {read:?}"
                 );
-                assert!(ferroan_diag::render().contains("groups.column-bytes"));
+                // The delta, not the ring: `a_ten_megabyte_role_id_is_refused`
+                // refuses the same id, and whichever of the two reports second
+                // has its line suppressed, so a rendered-line assertion here
+                // passed or failed on that test's schedule rather than on this
+                // read's behaviour. The counter increments on every refusal.
+                assert!(
+                    after > before,
+                    "the 1,025-byte read reports through groups.column-bytes"
+                );
             }
         }
     }
