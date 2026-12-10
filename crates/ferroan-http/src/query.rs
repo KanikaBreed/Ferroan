@@ -350,9 +350,11 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
             Field::Map(map) => {
                 // The JSON is built before its length can be charged, which is
                 // the residual the `http.built-bytes` row of `docs/LIMITS.md`
-                // records: its size is the map's own, bounded by the
-                // `http.xml-chars` or `http.query-bytes` of whatever parsed it.
-                // Both encodes of it are charged before they allocate.
+                // records: its size is the map's own. `parse_query_string`
+                // builds no map at all, so the deepest one an outside input
+                // reaches here is a reply's, bounded by `http.xml-chars` and
+                // `http.xml-depth`. Both encodes of it are charged before they
+                // allocate.
                 let json = write_json_map(map);
                 let mut projected = out.len() + encoded_len(key) + "=".len() + encoded_len(&json);
                 if !out.is_empty() {
@@ -410,10 +412,11 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
 /// `BuildQueryString` appends to a `StringBuilder` with no limit of its own;
 /// this is Ferroan's, and it is `http.built-bytes`. A `Field::Map` value is
 /// written to JSON before its length can be charged, so that one intermediate
-/// is built at the size of the map's own content — bounded by
-/// `http.xml-chars` or `http.query-bytes` at the source that parsed it, and
-/// recorded as a residual in the `http.built-bytes` row of `docs/LIMITS.md` —
-/// while both of its encodes are charged before they allocate.
+/// is built at the size of the map's own content, and recorded as a residual in
+/// the `http.built-bytes` row of `docs/LIMITS.md` while both of its encodes are
+/// charged before they allocate. The size is bounded where the map comes from:
+/// a reply's map is bounded by `http.xml-chars` and `http.xml-depth`, and
+/// `parse_query_string` builds no map at all.
 fn over_built_budget(length: usize) -> Result<(), HttpError> {
     if length > MAX_BUILT_BYTES {
         ferroan_diag::refuse(

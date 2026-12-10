@@ -1479,3 +1479,70 @@ fn a_scalar_term_is_charged_at_the_byte_it_names_too() {
         Err(other) => panic!("the value past the cap was refused with {other:?}"),
     }
 }
+
+/// A nested map is charged at the byte it names too, separator included.
+///
+/// The third arm's boundary, and the one that also pins the `&`. A
+/// `Field::Map` value is written to compact JSON and both of its encodes are
+/// charged before either allocates, so a map whose JSON fills the cap exactly
+/// builds and one byte more is refused at the byte it names. The map is the
+/// second of two fields on purpose: the first leaves a `&` behind, so the
+/// projection has to count the separator too. One that over-counted it turns
+/// down a map that fits and one that forgot it lets a query past the cap,
+/// because the exact case is the boundary and either error moves it.
+///
+/// The numbers are derived from `write_json_map` and `encoded_len`, not read
+/// back from a run. The JSON of one entry whose string is `n` bytes of `z` is
+/// `{"m":"` followed by the `n` bytes and `"}`: `n` + 8 bytes, seven of them
+/// url-unsafe — `{`, the four quotes, `:` and `}` — so encoding adds two
+/// characters to each and gives `n` + 22. The term is the key, the `=`, the
+/// separator and that, so 25 + `n`; the first field, `k=z`, leaves three bytes.
+/// The boundary is `n` = 2,097,124 and the query is 2,097,152 bytes, the cap
+/// filled exactly, with one byte more refused at 2,097,153.
+#[test]
+fn a_nested_map_is_charged_at_the_byte_it_names_too() {
+    const KEY: &str = "m";
+    /// The JSON's own characters: `{`, the quoted key, `:`, the value's two
+    /// quotes and `}`.
+    const JSON_RAW: usize = 8;
+    /// Seven of those are not url-safe, and each becomes three characters.
+    const JSON_UNSAFE: usize = 7;
+    /// The first field, `k=z`, and the three bytes it leaves in the query.
+    const FIRST: usize = "k".len() + "=".len() + "z".len();
+    /// One term: the key, the `=`, the separator, and the encoded JSON.
+    const TERM: usize = KEY.len() + "=".len() + 1 + JSON_RAW + 2 * JSON_UNSAFE;
+    /// The JSON value length that fills the cap exactly.
+    const FITS: usize = BUILT_QUERY_BUDGET - FIRST - TERM;
+
+    let mut map = FieldMap::new();
+    map.insert("k".to_string(), Field::Str("z".to_string()));
+    map.insert(
+        KEY.to_string(),
+        Field::Map(FieldMap::from([(
+            "m".to_string(),
+            Field::Str("z".repeat(FITS)),
+        )])),
+    );
+    match build_query_string(&map) {
+        Ok(text) => assert_eq!(text.len(), BUILT_QUERY_BUDGET),
+        Err(error) => panic!("a map filling the cap was refused with {error:?}"),
+    }
+
+    let mut over = FieldMap::new();
+    over.insert("k".to_string(), Field::Str("z".to_string()));
+    over.insert(
+        KEY.to_string(),
+        Field::Map(FieldMap::from([(
+            "m".to_string(),
+            Field::Str("z".repeat(FITS + 1)),
+        )])),
+    );
+    match build_query_string(&over) {
+        Ok(text) => panic!("a map one byte past the cap built {} bytes", text.len()),
+        Err(HttpError::Limit { got, .. }) => {
+            assert_eq!(got, BUILT_QUERY_BUDGET + 1);
+            assert!(got > BUILT_QUERY_BUDGET);
+        }
+        Err(other) => panic!("the map past the cap was refused with {other:?}"),
+    }
+}
