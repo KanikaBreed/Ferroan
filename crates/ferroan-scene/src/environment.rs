@@ -401,6 +401,15 @@ pub enum EnvironmentError {
     /// `llsd_settings` is longer than [`ENVIRONMENT_BYTES`].
     #[error("region environment settings exceed {ENVIRONMENT_BYTES} bytes")]
     TooLarge,
+    /// The day cycle carries more than [`MAX_ENVIRONMENT_FRAMES`] frames.
+    ///
+    /// Its own variant because the byte-cap message would name a limit the
+    /// value did not reach: 2,049 minimal frames serialize to about 4.4 MB,
+    /// well under [`ENVIRONMENT_BYTES`], and the bound that refused was
+    /// `region.environment-frames`. Returning `TooLarge` here hid that bound
+    /// behind one the caller could not have hit.
+    #[error("region environment day cycle exceeds {MAX_ENVIRONMENT_FRAMES} frames")]
+    TooManyFrames,
 }
 
 fn refuse_settings(observed: u64) {
@@ -414,9 +423,9 @@ fn refuse_settings(observed: u64) {
 }
 
 /// Report a day cycle above [`MAX_ENVIRONMENT_FRAMES`]. The refusal surfaces
-/// as [`EnvironmentError::TooLarge`], the same variant the byte cap uses: the
-/// value would not fit the column, and this is the bound that says so before
-/// the tree and the notation are built.
+/// as [`EnvironmentError::TooManyFrames`], not the byte cap's `TooLarge`: the
+/// value is refused by the frame bound before it can be measured against the
+/// byte one, so naming the byte cap would state a limit it did not exceed.
 fn refuse_frames(observed: usize) {
     ferroan_diag::refuse(
         REGION_ENVIRONMENT_FRAMES,
@@ -568,8 +577,9 @@ pub struct StoreOnRegionOutcome {
     pub stored: Option<String>,
     /// The row was removed.
     pub removed: bool,
-    /// The caught store failure: [`EnvironmentError::Store`] or
-    /// [`EnvironmentError::TooLarge`].
+    /// The caught store failure: [`EnvironmentError::Store`],
+    /// [`EnvironmentError::TooLarge`] or
+    /// [`EnvironmentError::TooManyFrames`].
     pub error: Option<EnvironmentError>,
 }
 
@@ -621,7 +631,7 @@ pub async fn store_on_region(
             version,
             stored: None,
             removed: false,
-            error: Some(EnvironmentError::TooLarge),
+            error: Some(EnvironmentError::TooManyFrames),
         };
     }
     let text = environment.to_osd_string();
@@ -876,7 +886,18 @@ mod tests {
         let mut over = framed_environment(MAX_ENVIRONMENT_FRAMES + 1);
         assert_eq!(over.frame_count(), MAX_ENVIRONMENT_FRAMES + 1);
         let outcome = store_on_region(&pool, REGION, Some(&mut over), 7).await;
-        assert!(matches!(outcome.error, Some(EnvironmentError::TooLarge)));
+        assert!(
+            matches!(outcome.error, Some(EnvironmentError::TooManyFrames)),
+            "{:?}",
+            outcome.error
+        );
+        // The message names the bound that fired. The byte cap is not it:
+        // 2,049 minimal frames serialize to about 4.4 MB, well under
+        // `ENVIRONMENT_BYTES`, so a message citing the byte cap would state a
+        // limit the value never reached and hide this one.
+        let message = outcome.error.unwrap().to_string();
+        assert!(message.contains("frames"), "{message}");
+        assert!(!message.contains("bytes"), "{message}");
         assert!(outcome.stored.is_none());
         assert!(!outcome.removed);
         assert_eq!(outcome.version, 8);
