@@ -69,6 +69,20 @@ const MAX_DEPTH: usize = 256;
 // ones OpenMetaverse reads are `<binary encoding="base64">` and xmlns
 // declarations.
 const MAX_XML_ATTRS: usize = 256;
+// The total xmlns declarations the open elements of one document carry
+// together with the start tag being read (`llsd.xml-ns-decls`). Resolving
+// a prefixed qualified name walks the declarations in scope once per name,
+// so one tag's cost grows with the product of its attribute count and this
+// total: the `llsd.xml-attrs` and `llsd.xml-depth` bounds keep each factor
+// small but not the product. The unfixed reader took 3.8 s on a 1.2 MB
+// debug-build document — a 250-level chain of arrays declaring 128 xmlns
+// attributes per level, each level carrying 128 attributes prefixed with
+// that level's last declaration — with the attribute bound already in
+// place. The pin's reader keeps declarations natively and has no cap
+// (`XmlTextReader`). A document whose open elements carry more than this
+// many declarations is refused. The encoder writes no xmlns declarations,
+// and no oracle LLSD or CAPS fixture carries one.
+const MAX_NS_DECLS: usize = 64;
 
 /// Why `DeserializeLLSDXml` would have caught an exception.
 #[derive(Debug)]
@@ -702,6 +716,19 @@ impl<'a> Reader<'a> {
                 return Err(self.xml("duplicate attribute"));
             }
             if let Some(prefix) = key.strip_prefix("xmlns:") {
+                // Resolving a prefixed qualified name walks the
+                // declarations in scope, so the count is refused before
+                // the list grows (docs/LIMITS.md, `llsd.xml-ns-decls`).
+                if self.prefixes.len() >= MAX_NS_DECLS {
+                    ferroan_diag::refuse(
+                        ferroan_diag::LLSD_XML_NS_DECLS,
+                        ferroan_diag::Kind::Hard,
+                        MAX_NS_DECLS as u64,
+                        (self.prefixes.len() + 1) as u64,
+                        "llsd.xml",
+                    );
+                    return Err(self.xml("too many namespace declarations"));
+                }
                 self.budget.reserve(&mut self.prefixes, 1)?;
                 self.prefixes.push(prefix);
             }
@@ -2050,6 +2077,56 @@ mod tests {
         // Every refusal reports the id (docs/LIMITS.md).
         assert!(ferroan_diag::metrics().contains(
             "ferroan_limit_hits_total{limit=\"llsd.xml-attrs\",action=\"refuse\"}"
+        ));
+    }
+
+    /// Resolving a prefixed qualified name walks the declarations in scope
+    /// once per name, so one tag's cost grew with the product of its
+    /// attribute count and that total: the unfixed reader took 3.8 s on a
+    /// 1.2 MB debug-build document (a 250-level chain, 128 declarations
+    /// per level, 128 attributes per level prefixed with the level's last
+    /// declaration) with the attribute bound in place. The pin's reader
+    /// keeps declarations natively and has no cap. The open elements and
+    /// the start tag being read now carry at most 64 declarations.
+    #[test]
+    fn namespace_declarations_past_the_cap_are_refused() {
+        let decls = |n: usize, extra: &str| {
+            let mut out = String::from("<llsd");
+            for i in 0..n {
+                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+            }
+            out.push_str(&format!(">{extra}</llsd>"));
+            out
+        };
+        // The cap itself parses; the value keeps its text.
+        assert_eq!(
+            from_xml(decls(64, "<string>x</string>").as_bytes()).unwrap(),
+            Llsd::String("x".into())
+        );
+        // One past is refused, and reports.
+        assert!(matches!(
+            from_xml(decls(65, "<string>x</string>").as_bytes()),
+            Err(LlsdError::Xml(_))
+        ));
+        assert!(matches!(
+            from_xml(decls(4096, "<string>x</string>").as_bytes()),
+            Err(LlsdError::Xml(_))
+        ));
+        // The count spans the open elements: 40 on the root and 25 on the
+        // child refuse the 65th.
+        let root: String = (0..40)
+            .map(|i| format!(" xmlns:p{i}=\"urn:x\""))
+            .collect();
+        let child: String = (0..25)
+            .map(|i| format!(" xmlns:q{i}=\"urn:x\""))
+            .collect();
+        let nested = format!("<llsd{root}><string{child}>x</string></llsd>");
+        assert!(matches!(
+            from_xml(nested.as_bytes()),
+            Err(LlsdError::Xml(_))
+        ));
+        assert!(ferroan_diag::metrics().contains(
+            "ferroan_limit_hits_total{limit=\"llsd.xml-ns-decls\",action=\"refuse\"}"
         ));
     }
 

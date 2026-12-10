@@ -496,6 +496,17 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
         },
     );
     add(
+        "xml-ns-decls-at-cap",
+        {
+            let mut out = String::from("<llsd");
+            for i in 0..64 {
+                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+            }
+            out.push_str("><string>x</string></llsd>");
+            out.into_bytes()
+        },
+    );
+    add(
         "xml-ns-decls-past-cap",
         {
             let mut out = String::from("<llsd");
@@ -503,6 +514,23 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
                 out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
             }
             out.push_str("><string>x</string></llsd>");
+            out.into_bytes()
+        },
+    );
+    // A two-level chain at the declaration cap, with prefixed attributes
+    // on the child: the walk the cap bounds, kept small by it.
+    add(
+        "xml-ns-chain-under-cap",
+        {
+            let mut out = String::from("<llsd><array");
+            for i in 0..32 {
+                out.push_str(&format!(" xmlns:p{i}=\"urn:x\""));
+            }
+            out.push_str("><array");
+            for i in 0..32 {
+                out.push_str(&format!(" xmlns:q{i}=\"urn:x\""));
+            }
+            out.push_str("><string p0_0:a=\"\" p31_31:b=\"\">x</string></array></array></llsd>");
             out.into_bytes()
         },
     );
