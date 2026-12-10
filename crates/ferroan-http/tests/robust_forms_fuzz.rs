@@ -1391,3 +1391,55 @@ fn a_built_query_past_its_cap_is_refused_reported_and_stops_inside_the_list() {
         Err(error) => panic!("a list that fits was refused with {error:?}"),
     }
 }
+
+/// The cap is charged at the byte it names, and a list inside it is not refused.
+///
+/// `query.rs` projects a term's encoded length with `encoded_len` and charges it
+/// before the term is allocated, so the boundary is the cap itself and not a
+/// fraction of it. This is the test that tells an exact projection from a
+/// conservative one. The charge is the length built so far plus the term, so a
+/// count that over-estimates a term moves the boundary earlier by exactly the
+/// over-estimate: bounding a term by three times its raw length, which is what
+/// encoding can expand to, over-estimates these url-safe items by 1,024 bytes
+/// each and refuses this list at 4,025 terms with 2,097,527 reported against a
+/// cap of 2,097,152, where the exact count builds it at 2,097,024. With a
+/// five-character url-safe key and 512-byte items every term costs `TERM` bytes,
+/// the `&` included, and the largest list that builds holds `FITS` of them.
+#[test]
+fn the_built_query_cap_is_charged_at_the_byte_it_names() {
+    const KEY: &str = "uuids";
+    const ITEM_LEN: usize = 512;
+    /// One term: the key, the `[]=`, the item, and the `&` before every term but
+    /// the first. `z` is url-safe, so an item encodes to itself.
+    const TERM: usize = KEY.len() + 3 + ITEM_LEN + 1;
+    /// The largest number of terms whose query stays inside the cap.
+    const FITS: usize = (BUILT_QUERY_BUDGET + 1) / TERM;
+
+    let item = "z".repeat(ITEM_LEN);
+    let mut map = FieldMap::new();
+    map.insert(
+        KEY.to_string(),
+        Field::List((0..FITS).map(|_| item.clone()).collect()),
+    );
+    match build_query_string(&map) {
+        Ok(text) => {
+            assert_eq!(text.len(), TERM * FITS - 1);
+            assert!(text.len() <= BUILT_QUERY_BUDGET);
+        }
+        Err(error) => panic!("a list of {FITS} terms inside the cap was refused with {error:?}"),
+    }
+
+    let mut over = FieldMap::new();
+    over.insert(
+        KEY.to_string(),
+        Field::List((0..=FITS).map(|_| item.clone()).collect()),
+    );
+    match build_query_string(&over) {
+        Ok(text) => panic!("{} terms built {} bytes past the cap", FITS + 1, text.len()),
+        Err(HttpError::Limit { got, .. }) => {
+            assert_eq!(got, TERM * (FITS + 1) - 1);
+            assert!(got > BUILT_QUERY_BUDGET);
+        }
+        Err(other) => panic!("the list past the cap was refused with {other:?}"),
+    }
+}
