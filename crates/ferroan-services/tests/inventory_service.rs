@@ -274,6 +274,87 @@ async fn a_multi_id_read_past_the_bound_is_refused() {
     dir.assert_removed();
 }
 
+/// `inventory.multi-ids` accepts a request AT the bound, not past it: a `COUNT`
+/// of exactly `MAX_MULTI_IDS` and an `ITEMS` list of exactly `MAX_MULTI_IDS`
+/// ids are served, where flipping either check from `>` to `>=` refuses them and
+/// turns this red on the document. `a_multi_id_read_past_the_bound_is_refused`
+/// covers the refusal one id past, which `>=` would still answer, so the
+/// acceptance at the bound is what pins the comparison.
+#[tokio::test]
+async fn a_multi_id_read_at_the_bound_is_served() {
+    let (http, pool, dir) = open().await;
+    let principal = "11111111-1111-4111-8111-111111111111";
+    let root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    seed_folder(&pool, root, "My Inventory", 8, 1, principal).await;
+    let router = http.clone().into_router();
+    // COUNT exactly at the bound. The one parseable id fills slot 0 and the
+    // other MAX_MULTI_IDS - 1 slots stay at the zero UUID, whose content the
+    // service answers like any folder's, so the served document carries the
+    // zero folder's collection and is not the Failure document.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL={principal}&FOLDERS={root}&COUNT={}",
+                    ferroan_services::inventory::MAX_MULTI_IDS
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_ne!(
+        body,
+        ferroan_services::inventory::FAILURE_XML,
+        "a COUNT at the bound is served, not refused"
+    );
+    let zero_slot: &[u8] = b"F_00000000-0000-0000-0000-000000000000";
+    assert!(
+        body.windows(zero_slot.len())
+            .any(|window| window == zero_slot),
+        "the zero-UUID slots a COUNT past the parseable ids leaves are answered"
+    );
+    // The ITEMS list of exactly MAX_MULTI_IDS ids, none of them present: every
+    // slot takes its place and answers NULL, and the last slot proves the whole
+    // list was fetched and encoded rather than the read refused.
+    let ids = (0..ferroan_services::inventory::MAX_MULTI_IDS)
+        .map(|index| format!("11111111-2222-4222-8222-22222222{index:04x}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let response = router
+        .oneshot(
+            Request::post("/xinventory")
+                .body(Body::from(format!(
+                    "METHOD=GETMULTIPLEITEMS&PRINCIPAL={principal}&ITEMS={ids}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_ne!(
+        body,
+        ferroan_services::inventory::FAILURE_XML,
+        "an ITEMS list at the bound is served, not refused"
+    );
+    let last_slot: &[u8] = b"item_4095";
+    assert!(
+        body.windows(last_slot.len())
+            .any(|window| window == last_slot),
+        "the MAX_MULTI_IDS-th item slot is served"
+    );
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
 /// `inventory.reply-rows`: a reply carrying more rows than one store read may
 /// keep is refused, where the pin would build it. Two folders of 60,000 items
 /// each stay under the per-read `inventory.rows` bound and pass its sum, so

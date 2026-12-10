@@ -90,10 +90,17 @@ pub const MAX_MULTI_IDS: usize = 4096;
 
 /// The folder and item rows one reply may carry (`inventory.reply-rows`),
 /// counted across every read the request performs and over the rows a repeated
-/// `F_<id>` key discards. The store's `inventory.rows` bounds one read; this
-/// bounds the reply, which `GETMULTIPLEFOLDERSCONTENT` builds from up to
-/// `MAX_MULTI_IDS` of them. Equal to `inventory.rows`, so a single-read reply
-/// is bounded by whichever fires first.
+/// `F_<id>` key discards. The store's `inventory.rows` bounds one read, so a
+/// reply built from a single read is bounded by the store alone and carries no
+/// guard here: `GETROOTFOLDER` and `GETFOLDERFORTYPE` answer one folder,
+/// `GETITEM` and `GETFOLDER` one row, and `GETINVENTORYSKELETON`,
+/// `GETFOLDERITEMS` and `GETACTIVEGESTURES` one result set, while
+/// `GETMULTIPLEITEMS` is bounded by `MAX_MULTI_IDS` before it fetches. This
+/// guard sits on the two replies built from more than one read, where the
+/// rows can pass one read's cap: `GETFOLDERCONTENT`, which sums a folder's
+/// children and its items, and `GETMULTIPLEFOLDERSCONTENT`, which streams up to
+/// `MAX_MULTI_IDS` collections. It refuses past the same count `inventory.rows`
+/// does.
 pub const MAX_REPLY_ROWS: usize = 100_000;
 
 /// `Util.DocToBytes` of `BoolResult(false)`: the Failure document, indented,
@@ -211,7 +218,6 @@ async fn get_inventory_skeleton(service: &InventoryService, request: &FieldMap) 
     let folders = service.get_inventory_skeleton(principal).await.ok()?;
     let mut skeleton = FieldMap::new();
     if let Some(folders) = folders {
-        reply_rows(folders.len())?;
         for (index, folder) in folders.iter().enumerate() {
             skeleton.insert(format!("folder_{index}"), Field::Map(encode_folder(folder)));
         }
@@ -349,7 +355,6 @@ async fn get_folder_items(service: &InventoryService, request: &FieldMap) -> Opt
     let principal = required_uuid(request, "PRINCIPAL")?;
     let folder = required_uuid(request, "FOLDER")?;
     let items = service.get_folder_items(principal, folder).await.ok()?;
-    reply_rows(items.len())?;
     let mut result = FieldMap::new();
     result.insert("ITEMS".into(), Field::Map(encode_items(&items)));
     build(&result)
@@ -364,7 +369,6 @@ async fn get_item(service: &InventoryService, request: &FieldMap) -> Option<Vec<
     let item = service.get_item(user, id).await.ok()?;
     let mut result = FieldMap::new();
     if let Some(item) = item {
-        reply_rows(1)?;
         result.insert("item".into(), Field::Map(encode_item(&item)));
     }
     build(&result)
@@ -401,11 +405,9 @@ async fn get_multiple_items(service: &InventoryService, request: &FieldMap) -> O
         .collect();
     let items = service.get_multiple_items(principal, &fids).await.ok()?;
     let mut result_set = FieldMap::new();
-    let mut found = 0usize;
     for (index, item) in items.iter().enumerate() {
         match item {
             Some(item) => {
-                found += 1;
                 result_set.insert(format!("item_{index}"), Field::Map(encode_item(item)));
             }
             None => {
@@ -413,7 +415,6 @@ async fn get_multiple_items(service: &InventoryService, request: &FieldMap) -> O
             }
         }
     }
-    reply_rows(found)?;
     build(&result_set)
 }
 
@@ -425,7 +426,6 @@ async fn get_folder(service: &InventoryService, request: &FieldMap) -> Option<Ve
     let folder = service.get_folder(user, id).await.ok()?;
     let mut result = FieldMap::new();
     if let Some(folder) = folder {
-        reply_rows(1)?;
         result.insert("folder".into(), Field::Map(encode_folder(&folder)));
     }
     build(&result)
@@ -436,7 +436,6 @@ async fn get_folder(service: &InventoryService, request: &FieldMap) -> Option<Ve
 async fn get_active_gestures(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let principal = required_uuid(request, "PRINCIPAL")?;
     let gestures = service.get_active_gestures(principal).await.ok()?;
-    reply_rows(gestures.len())?;
     let mut result = FieldMap::new();
     result.insert("ITEMS".into(), Field::Map(encode_items(&gestures)));
     build(&result)
