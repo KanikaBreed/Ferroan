@@ -740,7 +740,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q566 | P4.G27.10: Wind and ground edits | BLOCKED (waits on P5.18k, not queued); then READY after Q232, Q256, Q432, Q418 and Q463 |
 | Q567 | P4.G27.11: Local time | READY after Q232, Q256, Q432 and Q418 |
 | Q568 | P4.36: XML-RPC remote-data module | READY after Q333 |
-| Q569 | P5.80: Environment module | SPLIT into Q569a to Q569g |
+| Q569 | P5.80: Environment module | SPLIT into Q569a to Q569g (the AdvEnv refresh branch stays outstanding until P5.13b lands) |
 | Q569a | P5.80a: the sky and water frames | READY |
 | Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | READY after Q226 and Q569a |
 | Q569c | P5.80c: the module's gates, the stored row, the lookup and the getters | READY after Q226 and Q569b |
