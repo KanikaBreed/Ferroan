@@ -16,12 +16,13 @@ while no process `Instance` exists, which the pin answers with a
 read under a second scope, a read of a row the caller changed after storing it,
 a 200-character name that is not truncated, the position and box searches, eight
 name patterns, `GetSpecific`, the five flag lists, a delete that misses and one
-that hits, the slot a removal frees for the next insert, and the two flag lists
-the pin answers with an exception: one over a row with no `flags` cell
-(`KeyNotFoundException`) and, after that row is deleted and a row whose `flags`
-cell is not an integer is stored, one over the malformed cell (`FormatException`).
-The replay checks both pinned exceptions before returning Ferroan's own lists
-(D161, TB268).
+that hits, the slot a removal frees for the next insert, and the flag lists
+over malformed cells, which carry the pin's own exception names — `KeyNotFoundException`
+over a row with no `flags` cell, `FormatException` over a cell that is not an integer, and
+`OverflowException` over each cell outside `Int32`, every throwing row deleted before the
+next is stored — beside the pin's list answers for the padded, negative and null cells,
+which the replay compares whole. The replay checks each pinned exception before returning
+Ferroan's own lists (D161, TB268).
 
 `three_null_providers_match_the_pin10_sequence` in
 `crates/ferroan-services/tests/regions_null.rs` replays the file. The MySQL

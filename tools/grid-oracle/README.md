@@ -22,10 +22,11 @@ read by id under a second scope, a read of a row the caller changed after
 storing it, a 200-character name, the position and box searches, the eight name
 patterns that tell an escaped percent from a wildcard, `GetSpecific`, the five
 flag lists, a delete that misses and one that hits, the slot a removal frees
-for the next insert, and the two flag lists the pin answers with an exception —
-one over a row with no `flags` cell and one over a row whose cell is not an
-integer, the row without a cell deleted first so the recorded `FormatException`
-is the value form's (D161).
+for the next insert, and the flag lists over malformed cells, which carry the
+pin's exception names for every shape the port folds — `KeyNotFoundException`,
+`FormatException` and two `OverflowException`s, each throwing row deleted before
+the next is stored — beside the pin's list answers for the padded, negative and
+null cells (D161).
 
 `three_null_providers_match_the_pin10_sequence` in
 `crates/ferroan-services/tests/regions_null.rs` replays those calls through the
