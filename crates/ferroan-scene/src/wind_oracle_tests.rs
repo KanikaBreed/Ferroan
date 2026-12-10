@@ -1773,20 +1773,13 @@ fn the_module_param_gate_matches_the_pin() {
     }
 }
 
-#[test]
-fn the_weather_reads_match_the_pin() {
-    let round = round();
-    let fixture = scenario(&round, "weather", "limits");
-    // The same `[Weather]` text the oracle writes. The three underscore values
-    // are the digit separators Rust's `parse` rejects as .NET's does, so each
-    // takes the key's default with the pin's warning; the other three parse.
-    // The config carries no `[Wind]` section, so the module stops right after
-    // `CreateWindVolumes` and every captured warning is the reader's own.
-    let config = Config::parse(
-        "[Weather]\nenabled = true\nmax_volumes_region = 1_0\nmax_volumes_object = 9\n\
-         max_radius = 1_0.5\nmax_height = 64\nmax_speed = 1_0e1\nmax_lifetime = 120\n",
-    )
-    .expect("the weather ini parses");
+/// One `[Weather]` section through `WindModule::new`, line for line against the
+/// fixture's scenario of that name. The config carries no `[Wind]` section, so
+/// the module stops right after `CreateWindVolumes` and every captured warning
+/// is the reader's own.
+fn weather_read_case(round: &Value, name: &str, ini: &str, done: &str) {
+    let fixture = scenario(round, "weather", name);
+    let config = Config::parse(ini).expect("the weather ini parses");
     let store = WarnStore::default();
     let module =
         tracing::subscriber::with_default(store.clone(), || WindModule::new(&config, "R", None));
@@ -1805,10 +1798,164 @@ fn the_weather_reads_match_the_pin() {
         ),
     ];
     let warnings = store.drain();
-    out.push(format!("weather reads done warnings {}", warnings.len()));
+    out.push(format!("{done} warnings {}", warnings.len()));
     for warning in warnings {
         out.push(format!("warning|{warning}"));
     }
 
-    assert_eq!(&fixture, &out, "the [Weather] reads are the pin's");
+    assert_eq!(&fixture, &out, "the [Weather] reads are the pin's ({name})");
+}
+
+#[test]
+fn the_weather_reads_match_the_pin() {
+    // The same `[Weather]` text the oracle writes. The three underscore values
+    // are the digit separators Rust's `parse` rejects as .NET's does, so each
+    // takes the key's default with the pin's warning; the other three parse.
+    weather_read_case(
+        &round(),
+        "limits",
+        "[Weather]\nenabled = true\nmax_volumes_region = 1_0\nmax_volumes_object = 9\n\
+         max_radius = 1_0.5\nmax_height = 64\nmax_speed = 1_0e1\nmax_lifetime = 120\n",
+        "weather reads done",
+    );
+}
+
+/// `ReadNumber`'s second condition, `float.IsFinite` (WindModule.cs 477), which
+/// the `limits` scenario cannot reach because every value there parses. The pin
+/// refuses NaN and both infinities with the warning of a text it cannot parse,
+/// because a cap that is not a finite number would make every comparison with
+/// it false and so would cap nothing; the finite check is the pin's own and not
+/// a Ferroan addition, and this measures it. The lower-case `nan` is the same
+/// word .NET reads case-insensitively, and the two count keys stay finite, so
+/// every warning below is the float reader's.
+#[test]
+fn the_weather_non_finite_reads_match_the_pin() {
+    weather_read_case(
+        &round(),
+        "limits_non_finite",
+        "[Weather]\nenabled = true\nmax_volumes_region = 40\nmax_volumes_object = 3\n\
+         max_radius = NaN\nmax_height = Infinity\nmax_speed = -Infinity\n\
+         max_lifetime = nan\n",
+        "weather non-finite reads done",
+    );
+}
+
+/// What Ferroan answers for the text, in the fixture's three tokens.
+/// `parse_console_float` decides accept and refuse; the second parse only tells
+/// the two refusals apart, because the handler answers the same "Invalid value"
+/// line for both and the fixture records which one the pin meant.
+fn console_verdict(text: &str) -> String {
+    match parse_console_float(text) {
+        Ok(value) => format!("set {}", f32_hex(value)),
+        Err(()) => {
+            if text.trim().parse::<f32>().is_ok() {
+                "not_finite".to_string()
+            } else {
+                "refused".to_string()
+            }
+        }
+    }
+}
+
+/// The grammar of the console parameter value (WindModule.cs 379-383),
+/// replayed text by text. The fixture records what the pin's single-argument
+/// `float.TryParse` and `float.IsFinite` do under the invariant culture the
+/// oracle fixes; the line the operator sees is pinned by
+/// `the_console_value_refuses_the_group_separator_the_pin_reads` in `wind.rs`.
+///
+/// The assertions separate the two things the fixture records. The outcome -
+/// does the value store - has to agree on every text without a group separator
+/// and has to disagree on every text with one, in one direction only: the pin
+/// stores, Ferroan refuses. The reason may differ where the record says it
+/// does, and says it for exactly one text, `"inf"`. The three counts at the end
+/// pin all the groups, so a text the record does not name cannot diverge
+/// quietly and a pin whose grammar moved turns this red.
+#[test]
+fn the_console_value_grammar_matches_the_pin() {
+    // The matrix the oracle walks, in the same order; the label assertion below
+    // catches a drift on either side.
+    const TEXTS: [&str; 22] = [
+        "1,024",
+        "1,0",
+        "12,34,567",
+        "1,024.5",
+        "1_000",
+        "7",
+        " 7 ",
+        "1e1",
+        "1.5",
+        ".5",
+        "5.",
+        "+7",
+        "NaN",
+        "nan",
+        "Infinity",
+        "-Infinity",
+        "inf",
+        "abc",
+        "",
+        "0x10",
+        "1 024",
+        "1;024",
+    ];
+    let round = round();
+    let fixture = scenario(&round, "param", "console_grammar");
+    assert_eq!(fixture.len(), TEXTS.len(), "the oracle walked every text");
+
+    let mut grouped = 0;
+    let mut reason_only = 0;
+    let mut agreed = 0;
+    for (line, text) in fixture.iter().zip(&TEXTS) {
+        let (head, verdict) = line.split_once(" |").expect("a label and a verdict");
+        assert_eq!(head.trim_end(), format!("grammar \"{text}\""), "the label");
+        let mine = console_verdict(text);
+        if text.contains(',') {
+            // The recorded divergence: the pin's culture reads the group
+            // separator, Ferroan's parse does not, so the pin stores and
+            // Ferroan refuses. One direction only, and only for these texts.
+            grouped += 1;
+            assert!(
+                verdict.starts_with("set "),
+                "the pin's culture reads the grouped text as one number: {line}"
+            );
+            assert_eq!(
+                mine, "refused",
+                "Ferroan's parse takes no group separator, so {text:?} is refused"
+            );
+        } else {
+            // The outcome is what the operator sees, so that is what has to
+            // agree token for token. The token also records the reason, and the
+            // record names the one text whose reason differs: "inf" does not
+            // parse at the pin, which refuses it, and parses to infinity here,
+            // which the finite check refuses. Both answer "Invalid value inf".
+            assert_eq!(
+                verdict.starts_with("set "),
+                mine.starts_with("set "),
+                "every text without a group separator answers the same way: {text:?}"
+            );
+            if verdict == mine {
+                agreed += 1;
+            } else {
+                assert_eq!(
+                    (verdict, mine.as_str()),
+                    ("refused", "not_finite"),
+                    "the one differing reason, for {text:?}"
+                );
+                assert_eq!(*text, "inf", "the record names that text and no other");
+                reason_only += 1;
+            }
+        }
+    }
+    let commas = TEXTS.iter().filter(|text| text.contains(',')).count();
+    assert_eq!(
+        grouped, commas,
+        "the divergence is the group separator and nothing else"
+    );
+    assert_eq!(grouped, 4, "the matrix carries four grouped texts");
+    assert_eq!(reason_only, 1, "one text differs in its reason alone");
+    assert_eq!(
+        agreed,
+        TEXTS.len() - grouped - reason_only,
+        "the rest agree in outcome and in reason"
+    );
 }

@@ -1062,13 +1062,15 @@ static class Program
     #region module param
 
     /// <summary>
+    /// Two scenarios about the module's parameter path. `wind_param_set` is
     /// `WindModule.WindParamSet` (WindModule.cs 600-618): the module refuses a
     /// non-finite value with its own warning and leaves the stored value
     /// unchanged, above the plugin's `WindParamSet` (SimpleRandomWind.cs
     /// 147-155), which stores whatever it is handed. The console path cannot
     /// reach the gate (`float.TryParse` plus `IsFinite` answer first,
     /// WindModule.cs 379-383), so the scenario calls the method directly, as
-    /// `OSSL_Api.cs` 1706 does.
+    /// `OSSL_Api.cs` 1706 does. `console_grammar` measures the two conditions
+    /// that gate is reached through, over the text matrix below.
     /// </summary>
     static List<Scenario> ParamScenarios()
     {
@@ -1135,7 +1137,76 @@ static class Program
             LoggerProvider.LoggerFactory = previous;
         }
 
-        return new List<Scenario> { scenario };
+        return new List<Scenario> { scenario, ConsoleGrammar() };
+    }
+
+    /// <summary>
+    /// The grammar of the console parameter value. `HandleConsoleParamCommand`
+    /// (WindModule.cs 379) calls the single-argument `float.TryParse` and then
+    /// `float.IsFinite`, and the single-argument overload is
+    /// `NumberStyles.Float | NumberStyles.AllowThousands` under
+    /// `CultureInfo.CurrentCulture`, so a value whose group separator is the
+    /// culture's reads as one number. Measured on .NET 10.0.15 linux-x64:
+    /// invariant's group separator is "," and its decimal is ".", so "1,024"
+    /// reads as 1024, "12,34,567" as 1234567 and "1,024.5" as 1024.5, while
+    /// `NumberStyles.Float` alone — the style `ReadNumber` uses (477) — refuses
+    /// all three. The same text reads differently under another culture: de-DE
+    /// and fr-FR take "1,024" as 1.024, and fr-FR takes "1 024" as 1024. This
+    /// process fixes the culture to invariant (Program.cs 151-152), so the
+    /// recorded verdicts are the invariant ones, and the record in
+    /// `docs/found/Q570.md` names the culture as part of the divergence.
+    /// "inf" is refused here and "Infinity" parses to a non-finite value, which
+    /// the finite check then refuses: the handler answers "Invalid value" for
+    /// both, as it does for a text that does not parse at all.
+    /// </summary>
+    static Scenario ConsoleGrammar()
+    {
+        var scenario = new Scenario { Name = "console_grammar" };
+        foreach (var text in ConsoleGrammarTexts)
+        {
+            scenario.Lines.Add($"grammar \"{text}\" |{ConsoleValueVerdict(text)}");
+        }
+
+        return scenario;
+    }
+
+    /// The matrix `ConsoleGrammar` walks, in order. The replay carries the same
+    /// list, so a text added here has to be answered on the Rust side too.
+    static readonly string[] ConsoleGrammarTexts =
+    {
+        "1,024",
+        "1,0",
+        "12,34,567",
+        "1,024.5",
+        "1_000",
+        "7",
+        " 7 ",
+        "1e1",
+        "1.5",
+        ".5",
+        "5.",
+        "+7",
+        "NaN",
+        "nan",
+        "Infinity",
+        "-Infinity",
+        "inf",
+        "abc",
+        "",
+        "0x10",
+        "1 024",
+        "1;024",
+    };
+
+    /// What the handler does with the text: the parse, then the finite check,
+    /// then the bits it would store.
+    static string ConsoleValueVerdict(string text)
+    {
+        if (!float.TryParse(text, out float value))
+            return "refused";
+        if (!float.IsFinite(value))
+            return "not_finite";
+        return "set " + F32(value);
     }
 
     /// One line plus however many warnings the call wrote, then a cleared log.
@@ -1166,14 +1237,10 @@ static class Program
     /// </summary>
     static List<Scenario> WeatherScenarios()
     {
-        var scenario = new Scenario { Name = "limits" };
-        var log = new CapturingLog();
-        var previous = LoggerProvider.LoggerFactory;
-        LoggerProvider.LoggerFactory = new SingleLoggerFactory(log);
-        try
+        return new List<Scenario>
         {
-            var ini = string.Join(
-                "\n",
+            WeatherReads(
+                "limits",
                 new[]
                 {
                     "[Weather]",
@@ -1184,8 +1251,49 @@ static class Program
                     "max_height = 64",
                     "max_speed = 1_0e1",
                     "max_lifetime = 120",
-                });
-            var config = new IniConfigSource(WriteIni(ini)).Configs["Weather"];
+                },
+                "weather reads done"
+            ),
+
+            // `ReadNumber`'s second condition, `float.IsFinite`
+            // (WindModule.cs 477), refuses NaN and both infinities with the
+            // warning of a text it cannot parse, because a cap that is not a
+            // finite number would make every comparison with it false and so
+            // would cap nothing. Every value in `limits` parses, so that
+            // scenario cannot reach this branch; the two count keys here stay
+            // finite and parse, so each warning below is the float reader's.
+            // The four spellings are the ones .NET's `float.TryParse` accepts
+            // as non-finite, lower case included, and both signs of infinity.
+            WeatherReads(
+                "limits_non_finite",
+                new[]
+                {
+                    "[Weather]",
+                    "enabled = true",
+                    "max_volumes_region = 40",
+                    "max_volumes_object = 3",
+                    "max_radius = NaN",
+                    "max_height = Infinity",
+                    "max_speed = -Infinity",
+                    "max_lifetime = nan",
+                },
+                "weather non-finite reads done"
+            ),
+        };
+    }
+
+    /// One `[Weather]` section through `WindModule.CreateWindVolumes`: the
+    /// enabled verdict, the six resolved limits and every warning the reads
+    /// wrote, in the order the replay compares them.
+    static Scenario WeatherReads(string name, string[] ini, string done)
+    {
+        var scenario = new Scenario { Name = name };
+        var log = new CapturingLog();
+        var previous = LoggerProvider.LoggerFactory;
+        LoggerProvider.LoggerFactory = new SingleLoggerFactory(log);
+        try
+        {
+            var config = new IniConfigSource(WriteIni(string.Join("\n", ini))).Configs["Weather"];
             var store = WindModule.CreateWindVolumes(config);
             var limits = store.Limits;
             scenario.Lines.Add("weather enabled " + Verdict(store.Enabled));
@@ -1195,14 +1303,14 @@ static class Program
             scenario.Lines.Add("weather max_height " + F32(limits.MaxHeight));
             scenario.Lines.Add("weather max_speed " + F32(limits.MaxSpeed));
             scenario.Lines.Add("weather max_lifetime " + F32(limits.MaxLifetimeSeconds));
-            Warned(scenario, log, "weather reads done");
+            Warned(scenario, log, done);
         }
         finally
         {
             LoggerProvider.LoggerFactory = previous;
         }
 
-        return new List<Scenario> { scenario };
+        return scenario;
     }
 
     #endregion

@@ -5039,6 +5039,33 @@
         "rate 7 |wind_update_rate set to 7",
         "rate 0 |wind_update_rate must be at least 1 frame; the rate stays 7."
       ]
+    },
+    {
+      "name": "console_grammar",
+      "lines": [
+        "grammar \u00221,024\u0022 |set 44800000",
+        "grammar \u00221,0\u0022 |set 41200000",
+        "grammar \u002212,34,567\u0022 |set 4996b438",
+        "grammar \u00221,024.5\u0022 |set 44801000",
+        "grammar \u00221_000\u0022 |refused",
+        "grammar \u00227\u0022 |set 40e00000",
+        "grammar \u0022 7 \u0022 |set 40e00000",
+        "grammar \u00221e1\u0022 |set 41200000",
+        "grammar \u00221.5\u0022 |set 3fc00000",
+        "grammar \u0022.5\u0022 |set 3f000000",
+        "grammar \u00225.\u0022 |set 40a00000",
+        "grammar \u0022\u002B7\u0022 |set 40e00000",
+        "grammar \u0022NaN\u0022 |not_finite",
+        "grammar \u0022nan\u0022 |not_finite",
+        "grammar \u0022Infinity\u0022 |not_finite",
+        "grammar \u0022-Infinity\u0022 |not_finite",
+        "grammar \u0022inf\u0022 |refused",
+        "grammar \u0022abc\u0022 |refused",
+        "grammar \u0022\u0022 |refused",
+        "grammar \u00220x10\u0022 |refused",
+        "grammar \u00221 024\u0022 |refused",
+        "grammar \u00221;024\u0022 |refused"
+      ]
     }
   ],
   "weather": [
@@ -5056,6 +5083,23 @@
         "warning|[WEATHER] [Weather] max_volumes_region = 1_0 is not a whole number; using 16.",
         "warning|[WEATHER] [Weather] max_radius = 1_0.5 is not a finite number; using 128.",
         "warning|[WEATHER] [Weather] max_speed = 1_0e1 is not a finite number; using 50."
+      ]
+    },
+    {
+      "name": "limits_non_finite",
+      "lines": [
+        "weather enabled true",
+        "weather max_volumes_region 40",
+        "weather max_volumes_object 3",
+        "weather max_radius 43000000",
+        "weather max_height 44000000",
+        "weather max_speed 42480000",
+        "weather max_lifetime 45610000",
+        "weather non-finite reads done warnings 4",
+        "warning|[WEATHER] [Weather] max_radius = NaN is not a finite number; using 128.",
+        "warning|[WEATHER] [Weather] max_height = Infinity is not a finite number; using 512.",
+        "warning|[WEATHER] [Weather] max_speed = -Infinity is not a finite number; using 50.",
+        "warning|[WEATHER] [Weather] max_lifetime = nan is not a finite number; using 3600."
       ]
     }
   ]

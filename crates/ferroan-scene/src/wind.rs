@@ -1020,9 +1020,23 @@ fn console_region_is_mine(target: ConsoleTarget) -> bool {
 }
 
 /// `float.TryParse` with the default styles, then the finite check the pin's
-/// console handler makes. The `inf` abbreviation does not parse at the pin and
-/// parses to infinity here; both answer "Invalid value", so the outcome
-/// matches.
+/// console handler makes (WindModule.cs 379-383). The single-argument overload
+/// is `NumberStyles.Float | NumberStyles.AllowThousands` under
+/// `CultureInfo.CurrentCulture`, so the group separator is the server's and the
+/// accepted text is not fixed by the pin: measured on .NET 10.0.15 linux-x64,
+/// invariant reads "1,024" as 1024, "12,34,567" as 1234567 and "1,024.5" as
+/// 1024.5, de-DE and fr-FR read "1,024" as 1.024, and fr-FR reads "1 024" as
+/// 1024. Ferroan's `parse` takes no group separator under any culture, so the
+/// grouped texts are refused here and stored there. That is the one divergence
+/// this function makes, it is recorded in `docs/found/Q570.md` beside the Nini
+/// getter's, and the oracle's `console_grammar` scenario measures both sides
+/// text by text rather than assuming the agreement.
+///
+/// The rest of the matrix agrees in outcome, and one text differs in its reason
+/// alone: "inf" does not parse at the pin, which refuses it, and parses to
+/// infinity here, which the finite check refuses. "NaN", "nan", "Infinity" and
+/// "-Infinity" parse at both sides and fail the finite check at both, so all of
+/// them answer the pin's "Invalid value" line as well.
 fn parse_console_float(text: &str) -> Result<f32, ()> {
     let value = text.trim().parse::<f32>().map_err(|_| ())?;
     if value.is_finite() {
@@ -1958,6 +1972,47 @@ mod tests {
                 .wind_param_get("SimpleRandomWind", "strength")
                 .unwrap(),
             4.25
+        );
+    }
+
+    /// The console value grammar's one divergence, pinned on both sides. The
+    /// pin's single-argument `float.TryParse` allows the culture's group
+    /// separator (WindModule.cs 379), so `wind SimpleRandomWind strength 1,024`
+    /// stores 1024 on a server whose culture groups with a comma; Ferroan
+    /// refuses the text, answers the pin's line and leaves the stored value
+    /// alone. The unseparated form of the same number still sets, so the
+    /// separator is what the refusal is about and not the magnitude. The
+    /// recorded verdicts for all 22 texts are in the fixture's `console_grammar`
+    /// scenario and replayed by `the_console_value_grammar_matches_the_pin`.
+    #[test]
+    fn the_console_value_refuses_the_group_separator_the_pin_reads() {
+        let mut module = WindModule::new(&live_config(), "R", None);
+        let command = |text: &str| {
+            vec![
+                "wind".to_string(),
+                "SimpleRandomWind".to_string(),
+                "strength".to_string(),
+                text.to_string(),
+            ]
+        };
+
+        let out = module.handle_console_param(&command("1,024"), ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["Invalid value 1,024"]);
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            1.0,
+            "the refusal leaves the stored value alone"
+        );
+
+        let out = module.handle_console_param(&command("1024"), ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["strength set to 1024"]);
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            1024.0
         );
     }
 
