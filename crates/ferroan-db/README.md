@@ -10,6 +10,10 @@ The versions come from `Source/OpenSim.Data/Migration.cs` and the `Resources/*.m
 
 sqlx pools for SQLite, MySQL and PostgreSQL. Checks Tranquillity's `migrations` versions and refuses to start when they differ. Does not migrate. Sessions use the server zone or Npgsql's `Timezone=` (D104).
 
+## Reading a resource directory
+
+`store_versions_in_dir` re-reads a directory of `*.migrations` resources, which is how the catalog test above checks the committed table against the pin. Tranquillity itself reads these out of its own assembly as embedded resources (`Migration.cs` 358), so at Pin10 they are the sizes it ships: the largest is `RegionStore.migrations` at 46,961 bytes and the three backends' directories hold 60 files totalling 195,639 bytes. A directory on disk is not, so the read is bounded before the buffer grows, on the declared length and again on the bytes read: 1 MiB per resource (`db.migration-file-bytes`) and 8 MiB per directory (`db.migration-total-bytes`). An invalid `:VERSION` marker names the line's number and never its text, as `Migration.cs` 389 does; a resource with no newline is one line, and embedding it returned a 67,109,058-byte error for a 64 MiB file.
+
 ## Connection strings
 
 The parser accepts the forms in Tranquillity's shipped INI examples.
