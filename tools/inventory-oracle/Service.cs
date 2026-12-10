@@ -92,7 +92,7 @@ static class InventoryServiceCases
     // the AllowDelete record's untouched tree; H is the trash tree the deletes
     // walk; I is the folder and item tree the adds, updates and moves write;
     // J has a root-level folder that is not named "My Inventory"; K is the
-    // Lost And Found tree the TB278 cases walk.
+    // Lost And Found tree the TB281 cases walk.
     const string AgentE = "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1";
     const string AgentF = "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2";
     const string AgentG = "a7a7a7a7-a7a7-4a7a-8a7a-a7a7a7a7a7a7";
@@ -1142,7 +1142,7 @@ static class InventoryServiceCases
         Item(sql, ItemPlainCreatorI, ObjI, AgentI, "Plain Creator", "", OtherCreator, 1, 0, 0, 0, 0, 1700000226);
         // J's stray root-level folder, which is not named "My Inventory".
         Folder(sql, StrayJ, "Stray Root", 8, 1, AgentJ, Zero);
-        // K's Lost And Found tree, the TB278 cases walk.
+        // K's Lost And Found tree, the TB281 cases walk.
         Folder(sql, RootK, "My Inventory", 8, 1, AgentK, Zero);
         Folder(sql, LostK, "Lost And Found", 16, 1, AgentK, RootK);
         Folder(sql, UnderLostK, "Under Lost", 8, 1, AgentK, LostK);
@@ -1322,7 +1322,7 @@ static class InventoryServiceCases
         // That read throws mid-row in the pin's DoQuery (SQLiteGenericTableHandler.cs
         // 208, the field assignment), and the reader it leaves open holds the item
         // connection's read lock on the file until a finalizer resets the
-        // statement (TB279). Every write after this point would be answered
+        // statement (TB282). Every write after this point would be answered
         // "database is locked" until that happens, and when it happens is the
         // garbage collector's, not the fixture's. The finalizer pass releases the
         // reader deterministically, so the write steps below record the pin's
@@ -1536,11 +1536,11 @@ static class InventoryServiceCases
         post("delete folders with no FOLDERS key", "METHOD=DELETEFOLDERS&PRINCIPAL=" + AgentH, tableAgent: AgentH);
         post("delete folders with no principal", "METHOD=DELETEFOLDERS&FOLDERS%5B%5D=" + RootH, tableAgent: AgentH);
 
-        // ---- DELETEFOLDERS on K, the Lost And Found tree (TB278) ----
+        // ---- DELETEFOLDERS on K, the Lost And Found tree (TB281) ----
         // The default delete refuses a folder under Lost And Found: the walk's
         // Lost-And-Found test reads the starting folder, not the parent, so a
         // Lost And Found ancestor is never seen. The answer is still Success
-        // (skipped) and the rows are unchanged. This is TB278, and the trash
+        // (skipped) and the rows are unchanged. This is TB281, and the trash
         // folder above is the contrast — under trash the same walk admits.
         post("delete the folder under lost and found", "METHOD=DELETEFOLDERS&PRINCIPAL=" + AgentK + "&FOLDERS%5B%5D=" + UnderLostK, tableAgent: AgentK);
         // A list-valued ONLYIFTRASH is read as its type name, which is neither
