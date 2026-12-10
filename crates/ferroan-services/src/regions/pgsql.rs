@@ -423,8 +423,10 @@ impl RegionStore for PgsqlRegionData {
             // column carries `Int64` under a `Varchar` type, Npgsql refuses
             // it inside `ExecuteNonQuery`, and the outer catch swallows it,
             // so the store answers true without writing. Rust's map holds
-            // text only, so every value for such a column is the string that
-            // throws.
+            // text only, and measured, PostgreSQL refuses a text parameter
+            // in a `bigint` column too — the statement would fail and the
+            // same swallow answer the same true, so the refusal is the
+            // early exit that mirrors the pin.
             for (name, _) in &fields {
                 if self
                     .field_types

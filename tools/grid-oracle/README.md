@@ -120,7 +120,9 @@ seed sequence makes the insertion order.
 The Rust provider then writes rows of its own: `Rust One` and a 128-character
 name, a 129-character name and an evil-named field that both answer true with
 nothing written (TB274), a row under a scope that is re-stored under another, a
-row whose caller map still carries the nine reserved keys, and a coercion row.
+row whose caller map still carries the nine reserved keys, a coercion row, and
+a fresh row whose map holds the `bigint` handle as text, which answers true and
+stays unwritten, as the pin's does (TB273).
 Two rows are written behind its back with raw SQL. The plugin reads them all,
 throws `InvalidCastException` out of `RunCommand` for the row with no position
 while Ferroan answers `RegionStoreError::Row` (TB271), reads the `NULL`

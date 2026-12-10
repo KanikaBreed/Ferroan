@@ -576,6 +576,37 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
             .unwrap()
     );
 
+    // A fresh row whose map holds the `bigint` handle column as text: the
+    // pin's store throws while writing its parameters, and nothing is
+    // written (TB273 — the plugin's first store checks the same shape from
+    // the other side). Ferroan refuses before it builds any statement.
+    // Without the refusal the statement would still write nothing —
+    // PostgreSQL refuses a text parameter in a `bigint` column, measured —
+    // and the store would swallow it, so the check pins the shape both
+    // roads share: true, and the row absent.
+    let mut with_handle = fields("0");
+    with_handle.insert("regionHandle".to_owned(), Some(HANDLE.to_owned()));
+    assert!(
+        store
+            .store(row(
+                id(25),
+                "Handle Rust Region",
+                9600,
+                4200,
+                256,
+                256,
+                Uuid::nil(),
+                with_handle
+            ))
+            .await
+            .unwrap(),
+        "the refused store still answers true"
+    );
+    assert!(
+        store.get_by_id(id(25), Uuid::nil()).await.unwrap().is_none(),
+        "the refused store wrote nothing"
+    );
+
     // A field name that is not one identifier: the pin interpolates it into
     // the statement, the statement fails, the catch swallows it, and Store
     // answers true with nothing written. Ferroan refuses to build the
