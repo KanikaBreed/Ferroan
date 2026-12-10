@@ -648,31 +648,62 @@ fn the_engine_throttle_switch_reaches_the_binding() {
     // exactly the chat pause. The walk's own 100 ms never enters it — the
     // over-limit path answers before the throttle block (15751-15756), and
     // the ChatSleep replaces what came before it.
-    let mut worker = ScriptThread::start().unwrap();
-    worker
-        .set_engine_throttles(EngineThrottles::defaults())
-        .unwrap();
-    let start = worker
-        .region_start(
-            item,
-            asset,
-            source,
-            CHANGED_REGION_START,
-            true,
-            Box::new(|_| {}),
-            routing(),
-        )
-        .unwrap();
+    //
+    // Both halves drive until the observation they need is the one they
+    // assert, because `REGION_START_SLICES` (8 windows of 2.5 ms,
+    // `src/executor.rs` 181) can stop a drive first and the engine then
+    // reports its slowness punishment in place of the script's own sleep:
+    // strictly over 10 x 0.0025 = 25 ms, `Script.cpp` 1042-1047 multiplying
+    // the overrun by 5 and 1071-1076 raising it only above 3 x quanta. That
+    // rules out loosening either assertion into an inequality instead — the
+    // punishment has no upper bound, so an inequality would admit any larger
+    // sleep a wrong binding left, which is the discrimination this test
+    // exists for — and it rules out driving a held session to its end, which
+    // discards the first drive's record, the only observable that separates a
+    // chat pause from a preemption. A host that cannot produce the observation
+    // in `DRIVE_ATTEMPTS` drives fails loudly rather than passing vacuously
+    // (docs/found/Q348.md). The bound is a count and not a duration: a
+    // preempted drive returns as soon as the cap stops it, so an attempt is
+    // cheap and the worst case is bounded by the count, not by the clock.
+    const DRIVE_ATTEMPTS: usize = 256;
+
+    // The on half takes the drive whose park is the chat pause: a preempted
+    // drive is not finished either, so `finished` alone does not tell the two
+    // apart, and only the sleep value does.
+    let mut attempt = 0;
+    let start = loop {
+        attempt += 1;
+        let mut worker = ScriptThread::start().unwrap();
+        worker
+            .set_engine_throttles(EngineThrottles::defaults())
+            .unwrap();
+        let driven = worker
+            .region_start(
+                item,
+                asset,
+                source,
+                CHANGED_REGION_START,
+                true,
+                Box::new(|_| {}),
+                routing(),
+            )
+            .unwrap();
+        worker.stop().unwrap();
+        if (driven.sleep - 0.015).abs() < 1e-6 {
+            break driven;
+        }
+        assert!(
+            attempt < DRIVE_ATTEMPTS,
+            "the chat-throttle-on start reported a park of {} s on {attempt} \
+             drives and never ChatSleep's 15 ms",
+            driven.sleep
+        );
+    };
     assert!(
         !start.ran_state_entry,
         "the over-limit handler ran to its end with the chat throttle on"
     );
     assert!(!start.finished, "the parked start reported itself finished");
-    assert!(
-        (start.sleep - 0.015).abs() < 1e-6,
-        "the park is not ChatSleep's 15 ms: {}",
-        start.sleep
-    );
     let says: Vec<(i32, Vec<u8>)> = start
         .says
         .iter()
@@ -683,30 +714,46 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         section.says[..2],
         "the first drive does not carry the recording's first two says"
     );
-    worker.stop().unwrap();
 
     // ChatThrottle off (and the walk's throttle off, so the real clock's
     // movement cannot write the 100 ms): the ChatSleep does nothing, the
     // call writes no sleep, and the same script finishes with all three
-    // recorded says.
-    let mut worker = ScriptThread::start().unwrap();
-    worker
-        .set_engine_throttles(EngineThrottles {
-            format_string_throttle: false,
-            chat_throttle: false,
-        })
-        .unwrap();
-    let start = worker
-        .region_start(
-            item,
-            asset,
-            source,
-            CHANGED_REGION_START,
-            true,
-            Box::new(|_| {}),
-            routing(),
-        )
-        .unwrap();
+    // recorded says. A binding that never read the switch holds the pin's
+    // default and parks instead, so it never finishes and this half fails on
+    // the attempt bound rather than on a sleep value it could not tell from a
+    // preemption.
+    attempt = 0;
+    let start = loop {
+        attempt += 1;
+        let mut worker = ScriptThread::start().unwrap();
+        worker
+            .set_engine_throttles(EngineThrottles {
+                format_string_throttle: false,
+                chat_throttle: false,
+            })
+            .unwrap();
+        let driven = worker
+            .region_start(
+                item,
+                asset,
+                source,
+                CHANGED_REGION_START,
+                true,
+                Box::new(|_| {}),
+                routing(),
+            )
+            .unwrap();
+        worker.stop().unwrap();
+        if driven.finished {
+            break driven;
+        }
+        assert!(
+            attempt < DRIVE_ATTEMPTS,
+            "the chat-throttle-off start was stopped before its end on \
+             {attempt} drives (sleep {} s) and never finished inside the slice cap",
+            driven.sleep
+        );
+    };
     assert_eq!(start.sleep, 0.0, "the chat-throttle-off start parked");
     assert!(
         start.ran_state_entry,
@@ -722,7 +769,6 @@ fn the_engine_throttle_switch_reaches_the_binding() {
         says, section.says,
         "the region replay of iw-over does not match the recording"
     );
-    worker.stop().unwrap();
 }
 
 /// The quanta session's entry: the scheduled and quanta runs build their
