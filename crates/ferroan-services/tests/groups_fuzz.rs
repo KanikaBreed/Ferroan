@@ -1118,6 +1118,10 @@ async fn the_postgres_rounds_answer_structured() {
     pool.require_stores(&["os_groups_Store"])
         .await
         .expect("the os_groups_Store version");
+    // Rows a run interrupted inside the bound probe left in the shared database
+    // behind it: this test's unfiltered scan would refuse on them and so fail on
+    // somebody else's leftovers. See `pg_clear_probe_leftovers`.
+    pg_clear_probe_leftovers(&url).await;
     let store = PgGroupsStore::open(pool).expect("the PG store");
     let mut rng = Rng(SEED ^ 0x577);
     // One run-unique prefix, so a round's `Name` cannot collide with a row an
@@ -1574,6 +1578,51 @@ async fn pg_clear_bound_ids(seed: &sqlx::postgres::PgPool, group: Uuid) {
         .execute(seed)
         .await
         .expect("clear the group row of a bound probe id");
+}
+
+/// The four name prefixes the bound probes give their group rows. None of them
+/// can be a round's own name: a round's is `q577-pg-{run}-{round:04}`, and `run`
+/// is thirty-two hexadecimal characters, so the character after `q577-pg-` is
+/// hexadecimal and never `h`, `b` or `x`.
+const PROBE_NAME_PREFIXES: [&str; 4] = [
+    "q577-pg-huge-",
+    "q577-pg-half-",
+    "q577-pg-batch-",
+    "q577-pg-xchunk-",
+];
+
+/// Delete the group rows the bound probes leave in the shared database when a
+/// run fails an assertion or is killed inside one. `PG_SERIAL` serialises the
+/// two PostgreSQL tests against each other but does not order them, and each
+/// probe case clears its own ids after it asserts, so a run that stops between
+/// the seed and that clear leaves a row past the byte bound — a 64 MiB
+/// `Charter`, or two at half of it — behind. The rounds test's unfiltered scan
+/// would then keep one and refuse on a row it never seeded, and fail on someone
+/// else's leftovers.
+///
+/// Only `os_groups_groups` is cleaned. The one family that seeds membership
+/// rows, the row bomb, seeds no group row and so carries no name to match, and
+/// the scan reads no membership table; the probe clears those ids itself before
+/// it seeds them again.
+async fn pg_clear_probe_leftovers(url: &str) {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(url)
+        .await
+        .expect("connect to clear the bound probes' leftovers");
+    sqlx::query("SET synchronous_commit = OFF")
+        .execute(&pool)
+        .await
+        .expect("the cleanup skips the WAL flush");
+    let predicate = PROBE_NAME_PREFIXES
+        .iter()
+        .map(|prefix| format!(r#""Name" LIKE '{prefix}%'"#))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    sqlx::query(&format!("DELETE FROM os_groups_groups WHERE {predicate}"))
+        .execute(&pool)
+        .await
+        .expect("clear the bound probes' leftover group rows");
 }
 
 /// The PostgreSQL bound probes, when `FERROAN_POSTGRES_URL` names a database
