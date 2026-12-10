@@ -241,6 +241,32 @@ fn the_default_run_answers_the_family() {
     worker.stop().unwrap();
 }
 
+/// The engine's own table declares `llOpenFloater` `integer`
+/// (`builtins.txt` 324) where the pin declares it void (`ISystemAPI.cs` 1066,
+/// `Defaults.cs` 4510-4516), so an expression that uses the call's value
+/// compiles here and not at the pin, and the VM reads a result slot the
+/// binding has to fill. The binding answers the declared type's zero, so the
+/// say below carries `value 0` and not whatever the stack held; the
+/// recording's statement form discards the value either way and is unchanged.
+/// `docs/found/Q481.md` records the divergence.
+#[test]
+fn an_expression_form_reads_the_floater_call_as_zero() {
+    let source = b"default\n{\n    state_entry()\n    {\n\
+        llSay(0, \"value \" + (string)llOpenFloater(\"floater\", \"\", []));\n\
+    }\n}\n";
+    let mut worker = ScriptThread::start().unwrap();
+    let (say, _) = worker.run_script(source, true).unwrap();
+    assert_eq!(
+        say,
+        HostSay {
+            channel: 0,
+            message: b"value 0".to_vec(),
+        },
+        "the expression form did not read a defined value"
+    );
+    worker.stop().unwrap();
+}
+
 /// The quanta (scheduled) environment resolves the family on both builtin
 /// tables, and a not-implemented call neither faults nor stops the script
 /// there: that environment installs no `ll.Say`, so the shout is dropped the
