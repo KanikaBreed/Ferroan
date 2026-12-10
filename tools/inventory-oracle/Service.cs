@@ -168,7 +168,7 @@ static class InventoryServiceCases
         /// overwriting), and with the flag true and the default `AuthType` of
         /// None it adds no authenticator, so `Create` returns null and
         /// `BaseStreamHandler.Handle` runs no authentication at all
-        /// (`BaseStreamHandler.cs` 55-70). The handler is the one the pin's own
+        /// (`BaseStreamHandler.cs` 54-70). The handler is the one the pin's own
         /// `Initialise` builds from that config, replaced on the running server
         /// through its own `RemoveStreamHandler`, as a second server would need
         /// a second port.
