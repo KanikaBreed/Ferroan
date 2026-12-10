@@ -15394,6 +15394,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: words[at("convex")] == "1",
+                            shape_none: false,
                             // Buoyancy 1 is asserted above: the body feels
                             // (1 - buoyancy) of the region's gravity
                             // (`JoltPrim.cs` 1614, 1818), so it holds the place
@@ -16053,6 +16054,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -16125,6 +16127,7 @@ mod tests {
                     phantom: false,
                     physical: false,
                     convex: false,
+                    shape_none: false,
                     dynamics: None,
                     link_root: 7701,
                     friction: 0.6,
@@ -16145,6 +16148,7 @@ mod tests {
                     phantom: false,
                     physical: true,
                     convex: false,
+                    shape_none: false,
                     dynamics: Some(crate::PrimDynamics {
                         density: 1000.0,
                         gravity_modifier: 1.0,
@@ -16242,6 +16246,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             // Buoyancy 1 leaves each part at the place it was placed at, so the
             // ray reads the geometry and not a fall.
             dynamics: Some(crate::PrimDynamics {
@@ -16386,6 +16391,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             // Buoyancy 1 leaves each part at the place it was placed at.
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
@@ -17195,6 +17201,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 0.0,
@@ -17324,6 +17331,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             // Buoyancy 1 leaves each part at the place it was placed at, so
             // the ray reads the geometry and not a fall.
             dynamics: Some(crate::PrimDynamics {
@@ -17351,6 +17359,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: false,
+                            shape_none: false,
                             dynamics: Some(crate::PrimDynamics {
                                 density: 1000.0,
                                 gravity_modifier: 0.0,
@@ -17626,6 +17635,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: line[field(line, "convex")] == "1",
+                            shape_none: false,
                             // The material the recording read back from the
                             // harness's actor after its add.
                             dynamics: Some(PrimDynamics {
@@ -18269,6 +18279,7 @@ mod tests {
                         phantom: false,
                         physical: true,
                         convex: false,
+                        shape_none: false,
                         // The material and the rotation the recording read
                         // back from the harness's own actor after its add
                         // (`JoltPrim.cs` 1292, 1382, 1392, 1436; the
