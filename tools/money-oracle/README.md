@@ -15,7 +15,7 @@ The reference root for the build must hold a **full** `OpenSim-Tranquillity`
 clone at the pin: the pin's `Directory.Build.props` injects
 Nerdbank.GitVersioning, which stops a shallow checkout with "Shallow clone
 lacks the objects required to calculate version height" — the shared
-`/home/cinder/Git/reference` checkout is depth-1 and cannot build. A local
+`~/Git/reference` checkout is depth-1 and cannot build. A local
 `git clone` of any full clone of the pin works, and the oracle verifies the
 root: its `OpenSim-Tranquillity` HEAD must equal the `REFERENCES.md` pin and
 be clean.
