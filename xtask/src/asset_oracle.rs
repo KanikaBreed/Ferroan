@@ -158,6 +158,87 @@ pub fn grid_mysql_cross() -> ExitCode {
     }
 }
 
+/// The same cross-read against the pinned PostgreSQL plugin: Rust writes
+/// `regions` rows and the plugin reads them, then the reverse, in the default
+/// `regions` realm and in a configured one. The C# constructor runs the
+/// `GridStore` migration.
+///
+/// The two connection strings default to the containers
+/// `cargo xtask schema servers` uses. A value already in the environment wins,
+/// so a machine whose canonical PostgreSQL port belongs to another run can
+/// point this one at its own container.
+///
+/// After the cross-read the same task runs the two database-bound tests that
+/// need the database but nothing the plugin wrote, the way `inventory cross
+/// postgres` runs its three further tests. They read the `regions` table the
+/// plugin's constructor migrates, so they run after it and not beside it.
+pub fn grid_postgres_cross() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if !run_regions(&root, &dll, &["postgres_regions_plugins_cross_read"]) {
+        return ExitCode::FAILURE;
+    }
+    if !run_regions(
+        &root,
+        &dll,
+        &[
+            "postgres_regions_lookup_bound_refuses_the_extra_row",
+            "postgres_regions_store_of_an_empty_field_list_writes_nothing",
+        ],
+    ) {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// One selection of the PostgreSQL regions tests: a fresh `cargo test` carrying
+/// the task's environment, so the cross-read finishes and migrates the table
+/// before the two tests that read it start.
+fn run_regions(root: &Path, dll: &Path, filters: &[&str]) -> bool {
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONS_PG_CROSS", "1")
+        .env(GRID_CROSS.oracle_env, dll);
+    for (name, default) in [
+        (
+            "FERROAN_POSTGRES_URL",
+            "postgres://ferroan:ferroan@127.0.0.1:15432/ferroan?sslmode=disable",
+        ),
+        (
+            &format!("{}_POSTGRES", GRID_CROSS.ado_prefix),
+            "Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false",
+        ),
+    ] {
+        if env::var_os(name).is_none() {
+            command.env(name, default);
+        }
+    }
+    // The filters go after `--`: `cargo test` takes one test name of its own,
+    // while libtest takes any number and runs the tests matching any of them.
+    command.args(["test", "-p", "ferroan-services", "--lib", "--"]);
+    command.args(filters);
+    command.args(["--nocapture"]);
+    println!(
+        "$ cargo test -p ferroan-services --lib -- {} --nocapture",
+        filters.join(" ")
+    );
+    match command.status() {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!("grid: {} exited with {status}", filters.join(" "));
+            false
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            false
+        }
+    }
+}
+
 const GROUPS_CROSS: PluginCross = PluginCross {
     label: "groups",
     artifacts: ".scratch/groups-oracle/artifacts",
