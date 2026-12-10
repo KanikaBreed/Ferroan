@@ -1238,6 +1238,10 @@ mod tests {
         speeds: [[f32; 2]; 256],
         changes: bool,
         updates: u32,
+        /// A matrix held constant instead of counting the updates, for a test
+        /// that needs the module's packet to carry a matrix the fixture
+        /// records, so the assertion can compare against the pin's bytes.
+        constant: Option<[f32; 2]>,
     }
 
     impl FixedWind {
@@ -1246,6 +1250,21 @@ mod tests {
                 speeds: [[0.0; 2]; 256],
                 changes,
                 updates: 0,
+                constant: None,
+            }
+        }
+
+        /// The fixture's `flat_21` matrix: every cell at 21 on both axes. A
+        /// packet the module builds from it is the packet `tools/wind-oracle`
+        /// recorded from the pinned compressor for that matrix, so a test can
+        /// assert the switch reached this plugin without running the encoder
+        /// twice and calling the result an expectation.
+        fn flat_21() -> Self {
+            Self {
+                speeds: [[21.0, 21.0]; 256],
+                changes: true,
+                updates: 0,
+                constant: Some([21.0, 21.0]),
             }
         }
     }
@@ -1265,6 +1284,14 @@ mod tests {
         }
         fn wind_update(&mut self, _frame: u32) -> bool {
             self.updates += 1;
+            if let Some(value) = self.constant {
+                // The held matrix, reported as changed so the version bumps
+                // and the module rebuilds the packet from it.
+                for cell in self.speeds.iter_mut() {
+                    *cell = value;
+                }
+                return true;
+            }
             if self.changes {
                 // A different value each update, so the packets differ.
                 let value = self.updates as f32;
@@ -1811,7 +1838,7 @@ mod tests {
         // (WindModule.cs 329–333), so the test inserts a second one.
         module
             .available_plugins
-            .insert("FixedWind".to_string(), Box::new(FixedWind::new(true)));
+            .insert("FixedWind".to_string(), Box::new(FixedWind::flat_21()));
         let params = vec![
             "wind".to_string(),
             "base".to_string(),
@@ -1825,12 +1852,26 @@ mod tests {
         // The switch took: the next due update generates the fixed plugin's
         // wind and the version bumps, as the pin's `GenWind` does when the
         // active plugin's `WindUpdate` returns true, and the packet carries
-        // the fixed matrix — cell[0] at 1.0 — the plugin reported. A module
-        // that never switched would encode SimpleRandomWind's random matrix
-        // instead. (`wind_speed` cannot show it: it asks the plugin, and the
-        // test plugin answers zeros there.)
+        // that plugin's matrix — the fixture's `flat_21`, every cell at 21 on
+        // both axes. The expectation is the bytes `tools/wind-oracle` recorded
+        // from the pinned compressor for that matrix, not a second run of the
+        // encoder this same change owns: the replay requires the encoder to
+        // produce those bytes, and this requires the switch to put that matrix
+        // in the packet, so a wrong encoder turns the replay red and a module
+        // that never switched turns this red. It would carry SimpleRandomWind's
+        // random matrix instead. (`wind_speed` cannot show it: it asks the
+        // plugin, and the test plugin answers zeros there.)
         let packet = module.wind_update().expect("the first frame is due");
-        assert_eq!(packet.data, compress::wind_layer_data(&[[1.0, 0.0]; 256]));
+        let hex: String = packet
+            .data
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            super::oracle_tests::recorded_packet_hex("flat_21"),
+            "the switched packet is the pinned compressor's bytes for the plugin's matrix"
+        );
     }
 
     #[test]

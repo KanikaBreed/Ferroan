@@ -25,6 +25,29 @@ fn round() -> Value {
     serde_json::from_str(ROUND).expect("the wind fixture parses")
 }
 
+/// The bytes the pinned compressor recorded for one named packet case.
+///
+/// A test that wants to assert on a packet compares against this and not
+/// against a second run of `compress::wind_layer_data`, which is the code the
+/// item is answerable for: the recording is the pin's, so the assertion can go
+/// red when the encoder is wrong, and `the_wind_layer_bytes_match_the_pinned_compressor`
+/// requires the encoder to produce these bytes for the matrix.
+pub(crate) fn recorded_packet_hex(name: &str) -> String {
+    let round = round();
+    let cases = round["packets"]
+        .as_array()
+        .expect("the fixture carries the packets");
+    for case in cases {
+        if case["name"].as_str() == Some(name) {
+            return case["hex"]
+                .as_str()
+                .expect("the recorded bytes")
+                .to_string();
+        }
+    }
+    panic!("the fixture carries no packet case named {name}");
+}
+
 /// One recorded scenario's lines, in order.
 fn scenario(round: &Value, section: &str, name: &str) -> Vec<String> {
     round[section]
