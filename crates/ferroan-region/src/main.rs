@@ -336,6 +336,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut cross_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -384,6 +385,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                             inventory,
                             assets,
                             backup_tx,
+                            Arc::clone(frame),
                             config.propagate_permissions,
                         ));
                     }
@@ -394,6 +396,24 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the take queue was already taken");
+            }
+        }
+        // The object crossing worker (Q77). A missing worker leaves the
+        // channel closed, so a crossing keeps its object.
+        match (
+            frame.cross_inbox(),
+            ferroan_region::simulation_client::SimulationClient::new(),
+        ) {
+            (Some(inbox), Ok(client)) => {
+                cross_drive = Some(ferroan_region::object_cross::spawn(
+                    inbox,
+                    Arc::clone(frame),
+                    ferroan_region::object_cross::CrossContext::new(&config, client),
+                ));
+            }
+            (None, _) => tracing::warn!("ferroan-region: the crossing queue was already taken"),
+            (_, Err(error)) => {
+                tracing::warn!("ferroan-region: objects will not cross: {error}");
             }
         }
         let caps_out = caps.clone();
@@ -518,6 +538,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = cross_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -599,6 +623,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // The copy worker goes with it: a copy in flight is abandoned the way the
     // pin's worker thread dies with the process.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // A crossing still being posted dies here with its worker: the task is
+    // cancelled before it answers, so the frame never hears and the object
+    // stays, as the pin's crossing thread dies with the process.
+    if let Some(task) = cross_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -952,6 +983,12 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     frame.set_physical_prims(config.physical_prims);
     frame
         .set_fly_slow(config.fly_slow)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    frame
+        .set_use_trash_on_delete(config.use_trash_on_delete)
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1344,7 +1381,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             request_flags,
         } => queued(frame.properties_family(agent, object_id, request_flags)),
         SceneCall::ObjectSelect(local_ids) => queued(frame.object_select(agent, local_ids)),
-        SceneCall::DeRezDelete(local_ids) => queued(frame.derez_delete(agent, local_ids)),
+        SceneCall::DeRezDelete {
+            destination_id,
+            local_ids,
+        } => queued(frame.derez_delete(agent, destination_id, local_ids)),
         SceneCall::DeRezTake {
             take_copy,
             destination_id,
@@ -2180,6 +2220,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
+                }
+                ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
+                    out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
                 }
             }
         }

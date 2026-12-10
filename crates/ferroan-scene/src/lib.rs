@@ -89,6 +89,8 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+pub mod create_update;
+pub mod crossing;
 mod culling;
 pub mod entity_queue;
 mod environment;
@@ -138,6 +140,8 @@ pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS,
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
+pub use create_update::{CreateUpdateItem, create_update_packet};
+pub use crossing::{CROSS_JOBS, CrossInbox, CrossJob};
 pub use entity_queue::{
     ANIMATIONS, CANCEL_KILL, ClassifiedUpdate, EntityUpdateQueue, FULL_UPDATE,
     FULL_UPDATE_WITH_ANIM, FieldPacket, KILL, MATERIAL_OVR, MAX_ENTITY_UPDATES, POSITION,
@@ -201,12 +205,12 @@ pub use store::{
     store_loaded_baked_terrain,
 };
 pub use take::{
-    ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
-    TakeInbox, TakeJob, plan_bundles,
+    ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
+    FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
-    to_original_xml, to_xml2,
+    to_original_xml, to_xml2, to_xml2_in_region,
 };
