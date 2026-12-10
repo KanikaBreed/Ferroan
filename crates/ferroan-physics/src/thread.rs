@@ -329,6 +329,15 @@ enum Job {
         flags: u32,
         reply: Sender<Result<crate::ray_casts::WorldCast, Refusal>>,
     },
+    /// `SitAvatar` (`JoltScene.cs` 2345–2354): the untargeted sit ray against
+    /// one part and the callback's answer (P3.25).
+    SitRay {
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+        reply: Sender<Result<crate::sit_ray::SitResponse, Refusal>>,
+    },
     /// Both budgets' counters, as the capacity report reads them.
     RayBudgetReport {
         reply: Sender<Result<crate::ray_budget::RayBudgetReport, Refusal>>,
@@ -790,9 +799,10 @@ impl Physics {
     /// `RaycastActor` (P3.17b): a ray against one part only, as ubODE's is. The
     /// part's kind must be in `flags`, back faces count unless
     /// `FILTER_BACK_FACE_CULL` is set, and the depth is from the caller's start
-    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is not answered,
-    /// nor is the root whose body holds the weld's compound; the sit rays that
-    /// use this, welded child and root alike, are P3.25.
+    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is answered on
+    /// its root's compound and keeps the hits on its own sub-shape alone, and
+    /// the root on sub-shape 0 alone (P3.25; the recording is
+    /// `fixtures/jolt-record/sit-ray.txt`).
     pub fn raycast_actor(
         &self,
         local: u32,
@@ -804,6 +814,27 @@ impl Physics {
     ) -> Result<crate::ray_casts::WorldCast, Refusal> {
         self.share
             .actor_ray(local, origin, direction, length, count, flags)
+    }
+
+    /// `SitAvatar` (P3.25): where an avatar sits on a part with no sit target —
+    /// the untargeted actor ray and the callback's statuses, run through the
+    /// queue as the pin runs it off the caller's thread
+    /// (`JoltScene.cs` 2345–2354, `JoltSitAvatar.cs` 68–348). `local` is the
+    /// part's local id and 0 for no actor; `camera` the avatar's camera
+    /// position; `offset` the clicked point on the part relative to the
+    /// avatar's position; `av_offset` the avatar's sit offset, core's
+    /// `(0.35, 0, 0.65)` (`ScenePresence.cs` 3684). The answer is what
+    /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
+    /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
+    /// gate and core's own seating are the sit rows' (P3.78, P3.79).
+    pub fn sit_ray(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Result<crate::sit_ray::SitResponse, Refusal> {
+        self.share.sit_ray(local, camera, offset, av_offset)
     }
 
     /// Both ray-cast budgets' counters, as `GetCapacityStats`' ray fields answer
@@ -1691,6 +1722,22 @@ impl Share {
         })
     }
 
+    fn sit_ray(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Result<crate::sit_ray::SitResponse, Refusal> {
+        self.call(|reply| Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply,
+        })
+    }
+
     fn ray_budget_report(&self) -> Result<crate::ray_budget::RayBudgetReport, Refusal> {
         self.call(|reply| Job::RayBudgetReport { reply })
     }
@@ -2080,6 +2127,26 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 &mut account,
             );
             let _ = reply.send(Ok(cast));
+        }
+        Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let (scene, limits, mut account) = worker_cast(engine);
+            let answer = crate::sit_ray::sit_scene(
+                scene,
+                local,
+                camera,
+                offset,
+                av_offset,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(answer));
         }
         Job::RayBudgetReport { reply } => {
             debug_assert!(on_physics_thread());
