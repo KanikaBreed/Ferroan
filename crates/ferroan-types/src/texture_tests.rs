@@ -271,3 +271,251 @@ fn bitfields_use_seven_bits_per_byte() {
     write_bitfield(&mut out, 0);
     assert_eq!(hex(&out), "7f8100");
 }
+
+/// One of the probe's synthetic ids, `00000000-0000-4000-8000-0000000000nn`.
+fn id(n: u8) -> Uuid {
+    Uuid::parse_str(&format!("00000000-0000-4000-8000-0000000000{n:02x}")).unwrap()
+}
+
+/// The `GetBakesBytes` literals below were produced by the pinned OpenMetaverse
+/// 1.2.9 assembly the viewer-bakes oracle builds — the NuGet build of
+/// libopenmetaverse a3596616c1 the pin ships — on .NET 10 (x86-64), not by
+/// this module. Each case pins one part of the encoder the appearance path
+/// depends on: the per-face writes and the index order, the set a `maxfaces`
+/// picks, the sections below the texture, the NaN rule and the empty answer
+/// for a null default.
+
+#[test]
+fn bakes_write_each_baked_face_on_its_own() {
+    // Faces 8..=11 carrying four different ids, as a viewer's bake entry does.
+    // This is the shape the fixture's shipped entry has, and the one shape
+    // where the pin's two encoders agree.
+    let mut te = entry();
+    for offset in 0..4u8 {
+        te.apply_face(
+            8 + usize::from(offset),
+            &TextureFaceSet {
+                texture_id: Some(id(8 + offset)),
+                ..set()
+            },
+        )
+        .unwrap();
+    }
+    let bakes = "00112233445566778899aabbccddeeff90000000000000004000800000000000000b88000000000000004000800000000000000a8400000000000000400080000000000000098200000000000000400080000000000000080000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000";
+    assert_eq!(hex(&te.to_bakes_bytes()), bakes);
+    // Highest face first: 11 (90), 10 (88), 9 (84), 8 (82), each with its id.
+    assert_eq!(bakes.len() / 2, 136);
+    assert_eq!(hex(&te.to_bytes()), bakes);
+}
+
+#[test]
+fn bakes_never_group_and_never_write_a_non_baked_face() {
+    // The four baked faces carry one id and a non-baked pair (0 and 3)
+    // another. `GetBakesBytes` writes each baked face on its own and never
+    // writes the pair; `GetBytes` groups the run of equal ids and writes the
+    // pair, so the two answers differ. This is the difference the appearance
+    // path turns on: a receiver decodes the unwritten faces as the default.
+    let mut te = entry();
+    for index in [8, 9, 10, 11] {
+        te.apply_face(
+            index,
+            &TextureFaceSet {
+                texture_id: Some(id(0xb)),
+                ..set()
+            },
+        )
+        .unwrap();
+    }
+    for index in [0, 3] {
+        te.apply_face(
+            index,
+            &TextureFaceSet {
+                texture_id: Some(id(1)),
+                ..set()
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        hex(&te.to_bakes_bytes()),
+        "00112233445566778899aabbccddeeff90000000000000004000800000000000000b88000000000000004000800000000000000b84000000000000004000800000000000000b82000000000000004000800000000000000b0000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+    );
+    assert_eq!(
+        hex(&te.to_bytes()),
+        "00112233445566778899aabbccddeeff9e000000000000004000800000000000000b09000000000000400080000000000000010000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+    );
+    assert_ne!(te.to_bakes_bytes(), te.to_bytes());
+    // The stored form is a fixed point: decoding the bakes bytes and encoding
+    // them again gives the same bytes. That is what lets the frame store one
+    // and send it, as the pin's copy constructor re-decodes through it.
+    let decoded = TextureEntry::from_bytes(&te.to_bakes_bytes()).unwrap();
+    assert_eq!(decoded.to_bakes_bytes(), te.to_bakes_bytes());
+    // The decoded entry keeps the four baked faces and none of the pair.
+    for index in [8, 9, 10, 11] {
+        assert_eq!(
+            decoded.face_view(index).unwrap().texture_id,
+            id(0xb),
+            "face {index}"
+        );
+    }
+    for index in [0, 3] {
+        assert!(!decoded.has_face(index), "face {index}");
+    }
+}
+
+#[test]
+fn bakes_write_every_section_the_probe_covered() {
+    // One difference per section the appearance path can carry, each on its
+    // own baked face: repeat U (9), colour (10), offset U (11), rotation (20),
+    // glow (44), material byte (8), media byte (19) and material id (40).
+    // None carries a texture id, so the texture section stays empty and each
+    // group below it shows its own section's write.
+    let mut te = entry();
+    te.apply_face(
+        9,
+        &TextureFaceSet {
+            repeat_u: Some(2.5),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        10,
+        &TextureFaceSet {
+            rgba: Some(Color4::from_floats(0.0, 0.0, 0.0, 1.0)),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        11,
+        &TextureFaceSet {
+            offset_u: Some(0.5),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        20,
+        &TextureFaceSet {
+            rotation: Some(90.0),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        44,
+        &TextureFaceSet {
+            glow: Some(0.5),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        8,
+        &TextureFaceSet {
+            bump: Some(2),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        19,
+        &TextureFaceSet {
+            media_flags: Some(true),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        40,
+        &TextureFaceSet {
+            material_id: Some(id(7)),
+            ..set()
+        },
+    )
+    .unwrap();
+    let bakes = "00112233445566778899aabbccddeeff00000000008800ffffff00000000803f840000002040000000803f00000090000040000000000000c08000772900008200020000a08000010000848080808080007f0000000000000000000000000000000000a080808080000000000000004000800000000000000700";
+    assert_eq!(hex(&te.to_bakes_bytes()), bakes);
+    // One face per section: grouping changes nothing here, and the two
+    // encoders agree, as the probe recorded.
+    assert_eq!(hex(&te.to_bytes()), bakes);
+    let decoded = TextureEntry::from_bytes(&te.to_bakes_bytes()).unwrap();
+    assert_eq!(decoded.to_bakes_bytes(), te.to_bakes_bytes());
+}
+
+#[test]
+fn bakes_write_a_nan_repeat() {
+    // A NaN repeat is never equal, so the section writes it, and the value
+    // written is the face's stored bits. The probe's entry used .NET's
+    // `float.NaN`, which carries the sign bit on this runtime (0xffc00000)
+    // where Rust's `f32::NAN` does not; the test stores the bits C# stored,
+    // so the expected bytes are the probe's.
+    let mut te = entry();
+    te.apply_face(
+        10,
+        &TextureFaceSet {
+            repeat_u: Some(f32::from_bits(0xffc0_0000)),
+            ..set()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        hex(&te.to_bakes_bytes()),
+        "00112233445566778899aabbccddeeff0000000000000000803f88000000c0ff000000803f000000000000000000000000000000000000000000000000000000000000000000"
+    );
+}
+
+#[test]
+fn bakes_of_a_null_default_are_empty() {
+    // Fewer than 16 bytes leave no default face, and `GetBakesBytes` answers
+    // an empty array — the form a stub entry never stores or sends.
+    let te = TextureEntry::from_bytes(&[0; 8]).unwrap();
+    assert!(te.default_view().is_none());
+    assert!(te.to_bakes_bytes().is_empty());
+    assert!(te.to_bakes_bytes_max(45).is_empty());
+}
+
+#[test]
+fn bakes_pick_the_legacy_set_at_or_below_21_faces() {
+    // Faces 44 and 8 carry distinct ids. With 45 faces the full set writes
+    // both, 44 first; with 21 the legacy six {20, 19, 11, 10, 9, 8} leave out
+    // face 44. `maxfaces` never truncates the set it picked: C# writes the
+    // set's faces even past `maxfaces`.
+    let mut te = entry();
+    te.apply_face(
+        44,
+        &TextureFaceSet {
+            texture_id: Some(id(2)),
+            ..set()
+        },
+    )
+    .unwrap();
+    te.apply_face(
+        8,
+        &TextureFaceSet {
+            texture_id: Some(id(3)),
+            ..set()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        hex(&te.to_bakes_bytes()),
+        "00112233445566778899aabbccddeeff84808080808000000000000000400080000000000000028200000000000000400080000000000000030000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+    );
+    assert_eq!(
+        hex(&te.to_bakes_bytes_max(21)),
+        "00112233445566778899aabbccddeeff8200000000000000400080000000000000030000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000"
+    );
+}
+
+#[test]
+fn bakes_of_the_default_entry_agree_with_getbytes() {
+    // The entry a presence holds before its first bake: no faces, and the two
+    // encoders agree at the 64-byte default bake the frame seeds a look with.
+    let te = entry();
+    let bakes = "00112233445566778899aabbccddeeff0000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000";
+    assert_eq!(hex(&te.to_bakes_bytes()), bakes);
+    assert_eq!(hex(&te.to_bytes()), bakes);
+    assert_eq!(bakes.len() / 2, 64);
+}

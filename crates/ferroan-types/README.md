@@ -68,7 +68,7 @@ The setters in `TextureFaceSet` behave as the C# properties. A value equal to th
 
 The decoder clamps a face bitfield to 45 faces in every attribute except repeat V and offset V, where C# throws in `CreateFace` for a face of 45 or more; Ferroan refuses that index (`texture.faces`). Where the C# reader reads past the array without a check (most multi-byte values), Ferroan returns `WireError::Short` ([TB254](../../docs/TRANQUILLITY_BUGS.md)). A face bitfield of more than eight 7-bit groups is refused (`texture.bitfield`); C# accepts it.
 
-`GetBakesBytes` is a different encoder and is not implemented. Object updates use `GetBytes`.
+`GetBakesBytes` is a different encoder, implemented as `to_bakes_bytes`: it writes the default face and then the baked indexes `{44, 43, 42, 41, 40, 20, 19, 11, 10, 9, 8}` — or the legacy six `{20, 19, 11, 10, 9, 8}` when `maxfaces` is 21 or less — in that order, each present face whose value differs from the default's on its own with a one-face bitfield, never grouped, and never a face outside the set. `maxfaces` only picks the set; the faces of the set it picked are written even past `maxfaces`, as in C#. The texture, colour and repeat sections read the property getters, so a face without the attribute bit reads the default's value and is skipped; the sections from OffsetU down read the face's stored field. Object updates use `GetBytes`; the avatar appearance path uses `GetBakesBytes`, and its bytes are a fixed point: decoding them and encoding again gives the same bytes.
 
 ## Extra parameters
 

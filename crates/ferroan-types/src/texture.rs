@@ -30,7 +30,8 @@
 //   OpenMetaverse/Primitives/TextureEntry.cs: TextureAttributes,
 //     TextureEntryFace (fields, constructor, property getters and setters),
 //     TextureEntry (MAX_FACES, WHITE_TEXTURE, the constructors, CreateFace,
-//     FromBytes, GetBytes, ReadFaceBitfield, WriteFaceBitfieldBytes)
+//     FromBytes, GetBytes, GetBakesBytes, AllBakedIndexes, LegacyBakedIndexes,
+//     ReadFaceBitfield, WriteFaceBitfieldBytes)
 //   OpenMetaverse/Helpers.cs: TEOffsetShort, TEOffsetFloat, TERotationShort,
 //     TERotationFloat, TEGlowByte, TEGlowFloat
 //   OpenMetaverse.Types/Utils.cs: Clamp(float, float, float)
@@ -54,6 +55,19 @@
 //! that differs from the default: a 7-bit face bitfield and the value. Faces
 //! without the attribute bit, and missing faces, are left out. Colours are
 //! written inverted. Each attribute ends with a zero byte.
+//!
+//! `GetBakesBytes` is the appearance path's encoder — the form the pin's
+//! `AvatarAppearance` broadcasts, packs as `te8` and re-decodes when it copies
+//! an appearance. It writes the default face and then the baked indexes
+//! `{44, 43, 42, 41, 40, 20, 19, 11, 10, 9, 8}`, or the legacy six
+//! `{20, 19, 11, 10, 9, 8}` when `maxfaces` is 21 or less, each present face
+//! whose value differs from the default's on its own, in that order, with a
+//! one-face bitfield and never grouped. Faces outside the set are never
+//! written, so a receiver decodes them as the default. The texture, colour
+//! and repeat sections read the C# property getters, so a face without the
+//! attribute bit reads the default's value and is skipped; the sections from
+//! OffsetU down read the face's stored field. A null default face encodes as
+//! an empty buffer, as `GetBytes` does.
 //!
 //! The setters on [`TextureFaceSet`] behave as the C# properties do. A value
 //! equal to the inherited one does not set the attribute bit. Bump, shiny and
@@ -92,6 +106,13 @@ pub const WHITE_TEXTURE: Uuid = Uuid::from_bytes([
 
 /// Groups of seven face bits read before the bitfield is refused.
 const MAX_BITFIELD_GROUPS: usize = 8;
+
+/// `GetBakesBytes`'s baked face indexes: `AllBakedIndexes` and
+/// `LegacyBakedIndexes`. C# picks the set by `maxfaces` (more than 21 takes
+/// the full set) and writes the faces of the set it took in this order, 44
+/// first.
+const ALL_BAKED_INDEXES: [usize; 11] = [44, 43, 42, 41, 40, 20, 19, 11, 10, 9, 8];
+const LEGACY_BAKED_INDEXES: [usize; 6] = [20, 19, 11, 10, 9, 8];
 
 // `TextureAttributes`.
 const ATTR_TEXTURE_ID: u32 = 1 << 0;
@@ -415,6 +436,38 @@ fn write_bitfield(out: &mut Vec<u8>, bits: u64) {
     out.push((bits & 0x7f) as u8);
 }
 
+/// One `GetBakesBytes` section: the default face's value, then, in the baked
+/// index order, each present face whose value differs from the default's,
+/// written with its own one-face bitfield and never grouped. `read` is the
+/// C# property getter for the texture, colour and repeat sections, so a face
+/// without the attribute bit reads the default face's value and is skipped;
+/// the sections from OffsetU down read the face's stored field, as C#'s `m_`
+/// fields do. Values compare as C# `==` does, so a NaN is never skipped as
+/// equal.
+fn baked_section<T: PartialEq + Copy>(
+    out: &mut Vec<u8>,
+    faces: &[Option<Face>; MAX_FACES],
+    default: &Face,
+    baked: &[usize],
+    read: impl Fn(&Face, &Face) -> T,
+    write: impl Fn(&mut Vec<u8>, T),
+) {
+    let inherited = read(default, default);
+    write(out, inherited);
+    for &index in baked {
+        let Some(face) = faces[index].as_ref() else {
+            continue;
+        };
+        let own = read(face, default);
+        if own == inherited {
+            continue;
+        }
+        write_bitfield(out, 1u64 << index);
+        write(out, own);
+    }
+    out.push(0);
+}
+
 /// The state `GetBytes` carries from one attribute to the next.
 struct Encoder<'a> {
     faces: &'a [Option<Face>; MAX_FACES],
@@ -626,6 +679,129 @@ impl TextureEntry {
             |a, b| a.material_id == b.material_id,
         );
         encoder.out
+    }
+
+    /// `GetBakesBytes()`: the appearance path's encoder. The pin's
+    /// `AvatarAppearance` broadcasts it, packs it as `te8` and re-decodes it
+    /// when it copies an appearance, and the viewer's bake entry arrives in
+    /// this form.
+    pub fn to_bakes_bytes(&self) -> Vec<u8> {
+        self.to_bakes_bytes_max(MAX_FACES)
+    }
+
+    /// `GetBakesBytes(maxfaces)`. `maxfaces` only picks the index set: C#
+    /// takes the full baked set above 21 and the legacy six at or below it,
+    /// and then writes the faces of the set it took even at indexes past
+    /// `maxfaces`, because `FaceTextures` is always 45 long. A null default
+    /// face encodes as an empty buffer.
+    pub fn to_bakes_bytes_max(&self, max_faces: usize) -> Vec<u8> {
+        let Some(default) = self.default.as_ref() else {
+            return Vec::new();
+        };
+        let baked = if max_faces.min(MAX_FACES) > 21 {
+            ALL_BAKED_INDEXES.as_slice()
+        } else {
+            LEGACY_BAKED_INDEXES.as_slice()
+        };
+        let mut out = Vec::with_capacity(320);
+        // The texture, colour and repeat sections read the C# property
+        // getters, through `source`; the sections from OffsetU down read the
+        // face's stored field. Colours are written inverted, as `GetBytes`
+        // writes them, and the offsets, rotation and glow stay as the stored
+        // short or byte.
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, default| source(face, Some(default), ATTR_TEXTURE_ID).texture_id,
+            |out, id| out.extend_from_slice(id.as_bytes()),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, default| source(face, Some(default), ATTR_RGBA).rgba,
+            |out, rgba| {
+                let mut bytes = [0u8; 4];
+                layout_ok(write_color4(rgba, true, &mut bytes));
+                out.extend_from_slice(&bytes);
+            },
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, default| source(face, Some(default), ATTR_REPEAT_U).repeat_u,
+            |out, repeat| out.extend_from_slice(&repeat.to_le_bytes()),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, default| source(face, Some(default), ATTR_REPEAT_V).repeat_v,
+            |out, repeat| out.extend_from_slice(&repeat.to_le_bytes()),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.offset_u,
+            |out, offset| out.extend_from_slice(&offset.to_le_bytes()),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.offset_v,
+            |out, offset| out.extend_from_slice(&offset.to_le_bytes()),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.rotation,
+            |out, rotation| out.extend_from_slice(&rotation.to_le_bytes()),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.material,
+            |out, material| out.push(material),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.media,
+            |out, media| out.push(media),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.glow,
+            |out, glow| out.push(glow),
+        );
+        baked_section(
+            &mut out,
+            &self.faces,
+            default,
+            baked,
+            |face, _| face.material_id,
+            |out, id| out.extend_from_slice(id.as_bytes()),
+        );
+        out
     }
 
     /// `new TextureEntry(data, 0, data.Length)`. Fewer than 16 bytes is an
