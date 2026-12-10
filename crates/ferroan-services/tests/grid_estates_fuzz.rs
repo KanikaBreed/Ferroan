@@ -1431,6 +1431,10 @@ async fn the_experience_http_survives_fuzzed_bodies() {
         );
     }
     eprintln!("experience fuzz: {answered} answered, {refused} refused past the bound");
+    assert!(
+        answered > 0,
+        "no fuzzed Experience body was ever answered; the loop proves nothing"
+    );
 
     // The body bound, both sides.
     let over = vec![b'a'; MAX_QUERY_BYTES + 1];
