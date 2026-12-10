@@ -190,6 +190,23 @@ fn is_xml_char(ch: char) -> bool {
         || ('\u{10000}'..='\u{10FFFF}').contains(&ch)
 }
 
+/// One character of character data or of an attribute value.
+///
+/// Tranquillity's reader enforces the XML 1.0 `Char` production in both places,
+/// so a control character makes the whole document unreadable and
+/// `ParseXmlResponse` returns an empty map. The same check already runs on a
+/// character a numeric reference produces; this extends it to the characters
+/// written in the document. The pin's answers for text, CDATA and a reference
+/// are recorded in [docs/found/Q583.md](../../../docs/found/Q583.md).
+fn push_xml_char(text: &mut String, ch: char) -> Result<(), Fail> {
+    if is_xml_char(ch) {
+        text.push(ch);
+        Ok(())
+    } else {
+        Err(Fail::Bad)
+    }
+}
+
 fn push_escaped(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
@@ -469,11 +486,25 @@ impl<'a> Cursor<'a> {
             }
             // Not the response. Step back and skip the whole element, then keep looking.
             self.byte = saved;
-            self.skip_element()?;
+            self.skip_element(1)?;
         }
     }
 
-    fn skip_element(&mut self) -> Result<(), Fail> {
+    /// Skip one element and everything inside it.
+    ///
+    /// `depth` is the nesting level of this element, the first element in the
+    /// document being 1. Tranquillity's `ReadToFollowing` does not recurse and
+    /// so has no cap of its own; following the nesting here without one uses
+    /// the stack without one, so this refuses past `max_depth` with the same
+    /// `http.xml-depth` the reader reports for list nesting. Neither this site
+    /// nor the reader's calls `ferroan_diag::refuse`: both return `Fail::Limit`,
+    /// and `parse_xml_response_limited` reports the id in the one match arm that
+    /// turns it into the error. `crates/ferroan-http/tests/xml_depth_readout.rs`
+    /// measures one readout per refusal.
+    fn skip_element(&mut self, depth: usize) -> Result<(), Fail> {
+        if depth > self.max_depth {
+            return Err(Fail::Limit);
+        }
         let (name, _, empty) = self.read_start()?;
         if empty {
             return Ok(());
@@ -487,7 +518,7 @@ impl<'a> Cursor<'a> {
             if self.eof() || !self.starts_with("<") {
                 return Err(Fail::Bad);
             }
-            self.skip_element()?;
+            self.skip_element(depth + 1)?;
         }
     }
 
@@ -582,7 +613,7 @@ impl<'a> Cursor<'a> {
             if ch == '&' {
                 value.push(self.read_entity()?);
             } else {
-                value.push(ch);
+                push_xml_char(&mut value, ch)?;
             }
         }
         Err(Fail::Bad)
@@ -601,7 +632,7 @@ impl<'a> Cursor<'a> {
                         self.byte += 3;
                         break;
                     }
-                    text.push(self.bump().ok_or(Fail::Bad)?);
+                    push_xml_char(&mut text, self.bump().ok_or(Fail::Bad)?)?;
                 }
                 continue;
             }
@@ -616,7 +647,7 @@ impl<'a> Cursor<'a> {
             if ch == '&' {
                 text.push(self.read_entity()?);
             } else {
-                text.push(ch);
+                push_xml_char(&mut text, ch)?;
             }
         }
         Err(Fail::Bad)

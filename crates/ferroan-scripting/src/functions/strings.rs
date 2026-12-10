@@ -61,12 +61,12 @@
 //! the length added once, and an index that wraps stays wrapped.
 //!
 //! The shim (`executor.cpp`) registers these on the engine's `ll` table under
-//! the name the LSL compiler imports, and on the `iw` table for SLua scripts
-//! (D124). `iwSubStringIndex` arrives through the same `ll.SubStringIndex`
-//! entry as `llSubStringIndex`, because the compiler strips the first two
-//! characters of a builtin name; the entry dispatches on arity. The four
-//! `iw` declarations are not in the engine's embedded builtins file, so the
-//! shim loads an extended symbol table before the first compile.
+//! the name the LSL compiler imports, and on the `iw` table (D124) under both
+//! the cut name SLua scripts call (`iw.ReverseString`) and the full name the
+//! patched LSL compiler imports (`iw.iwReverseString`, D167).
+//! `iwSubStringIndex` and `llSubStringIndex` share one entry, which
+//! dispatches on arity. The four `iw` declarations are among the `iw*`
+//! signatures D167's patch adds to the engine's builtins file.
 //!
 //! The C entry the shim calls (`ferroan_pure_call`) is in the executor
 //! module, the crate's D123 boundary; every function here is safe Rust.
