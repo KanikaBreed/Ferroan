@@ -11452,6 +11452,90 @@ mod tests {
         }
     }
 
+    /// Q186 (P3.66): the two C# recordings of the one engine drop agree at both
+    /// impacts. The harness `drop` recording carries the dispatched
+    /// `ContactPoint`s - the full engine's `DispatchContacts` - and the
+    /// `scene-contacts` `terrain` case carries the reports the backend's
+    /// callbacks built, the seam that dispatch reads. This binds the two
+    /// fixtures together: each dispatched `land-start` carries the same point
+    /// bits and the same relative-speed bits as the terrain case's Begin at
+    /// that heartbeat, its normal the report's negated as `JoltScene.cs`
+    /// 3329-3338 delivers side B, and its penetration the `0f` the dispatch
+    /// writes. The dispatched record carries the script actor and collider ids
+    /// rather than the body handles, so the pair itself is not comparable and
+    /// the four fields the dispatch does carry are. Both files are recordings
+    /// of the pinned engine, so nothing here is a Ferroan round trip; a
+    /// regeneration on either side, or a pin move that separates the two
+    /// accounts, fails here instead of leaving the agreement as prose.
+    #[test]
+    fn the_two_recordings_of_the_drop_agree_at_both_impacts() {
+        let events = include_str!("../../../fixtures/jolt-record/drop/events.txt");
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        let terrain = case_block(recording, "terrain");
+        let beats: usize = fixture_word(terrain, "beats").parse().expect("beats");
+        let recorded = parse_contact_beats(terrain, "terrain", beats);
+        fn field<'a>(line: &'a str, key: &str) -> &'a str {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix(key))
+                .unwrap_or_else(|| panic!("the drop events carry no {key}"))
+        }
+        let starts: Vec<&str> = events
+            .lines()
+            .filter(|line| line.starts_with("raw ") && field(line, "phase=") == "land-start")
+            .collect();
+        assert_eq!(
+            starts.len(),
+            2,
+            "the harness drop does not record exactly two land-starts"
+        );
+        for (line, beat) in starts.into_iter().zip([11usize, 17]) {
+            let index: usize = field(line, "i=").parse().expect("the land-start index");
+            assert_eq!(
+                index, beat,
+                "the dispatched land-start is not at this heartbeat"
+            );
+            let held = &recorded[beat].1;
+            assert!(
+                !held.is_empty(),
+                "terrain beat {beat}: the recording holds no report"
+            );
+            let report = &held[0];
+            assert!(
+                !report.persist,
+                "terrain beat {beat}: the first report is not the impact Begin"
+            );
+            for (axis, key) in [(0usize, "px="), (1, "py="), (2, "pz=")] {
+                let dispatched = u32::from_str_radix(field(line, key), 16).expect("the point bits");
+                assert_eq!(
+                    dispatched, report.point[axis],
+                    "heartbeat {beat}: the dispatched point's axis {axis} is not the report's"
+                );
+            }
+            let speed = u32::from_str_radix(field(line, "speed="), 16).expect("the speed bits");
+            assert_eq!(
+                speed, report.speed,
+                "heartbeat {beat}: the dispatched speed is not the report's"
+            );
+            for (axis, key) in [(0usize, "nx="), (1, "ny="), (2, "nz=")] {
+                let dispatched =
+                    u32::from_str_radix(field(line, key), 16).expect("the normal bits");
+                // Negating a float flips its sign bit, and the dispatch hands
+                // side B the report's normal negated, so the dispatched bits
+                // are the report's with the sign bit set.
+                let negated = report.normal[axis] ^ 0x8000_0000;
+                assert_eq!(
+                    dispatched, negated,
+                    "heartbeat {beat}: the dispatched normal's axis {axis} is not the report's negated"
+                );
+            }
+            assert_eq!(
+                field(line, "pen="),
+                "00000000",
+                "heartbeat {beat}: the dispatch did not write the penetration 0"
+            );
+        }
+    }
+
     /// The frame path delivers reports: the worker's heartbeat steps the
     /// region scene and `scene_contacts` drains what the callbacks built. A
     /// wood box over the level map, created without a watcher: every report
