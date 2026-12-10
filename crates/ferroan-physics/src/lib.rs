@@ -61,6 +61,13 @@
 //! text from fixed counts. Process RSS and the process thread count are
 //! masked. `charframe` keeps a step window. Body queries are later rows. No
 //! command is added to the Ferroan console.
+//! P3.80 closes `jolt sensortest`, the avatar query marker diagnostic
+//! (`JoltScene.cs` 963–994): the missing backend and the missing subject,
+//! the two `Avatar`-filter overlap queries at the avatar and 100 m away,
+//! every hit's identity through the body state's user data, the seated
+//! verdict order, and the 32-hit window, where Pin9 truncates silently and
+//! Ferroan reports `physics.sensor-query-hits`. No wall-clock field is in
+//! the text. The replay is `fixtures/jolt-file/sensor`.
 //! P3.58 records an interval with physics disabled. The constructor reads the
 //! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
 //! debug request and the console physics key change it later. `UpdatePhysics`
@@ -100,7 +107,9 @@ mod hull_cells;
 mod jolt_config;
 #[cfg(test)]
 mod keyframed;
+mod landing_ray;
 mod live_flags;
+mod materials;
 mod mesh;
 mod mesh_cache;
 #[allow(unsafe_code)]
@@ -111,7 +120,9 @@ mod physics_enabled;
 #[cfg(test)]
 mod pose;
 mod prim_rings;
+mod rez_ray;
 mod sculpt;
+mod sensor_query;
 mod substep;
 mod target_body;
 mod targets;
@@ -176,6 +187,11 @@ pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
     startup_physics_warning,
 };
+pub use landing_ray::{
+    Arrival, LANDING_FILTER_BITS, Landing, LandingHit, PHYS_MIN_SKIP_GAP, PHYS_NUMBER_COLLISIONS,
+    PHYS_SEARCH_HEIGHT, PHYS_SKIP_GAP_DELTA, TELEPORT_VIA_HG_LOGIN, TELEPORT_VIA_LOCATION,
+    TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, arrival_landing,
+};
 pub use live_flags::{
     collision_layer, layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
 };
@@ -188,7 +204,8 @@ pub use mesh_cache::{
 pub use native::{
     AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
     NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneContactPhase,
-    SceneContactReport, ScenePrim, ScenePrimShape, SceneRayHit, ShapeId, ShapeStore,
+    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
+    ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{
@@ -198,9 +215,14 @@ pub use physics_enabled::{
 pub use prim_rings::{
     CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
 };
+pub use rez_ray::{REZ_FILTER_BITS, REZ_HIT_COUNT, RezHit, rez_block, rez_placement};
 pub use sculpt::{
     SCULPT_LOD, SculptImage, SculptKind, SculptMesh, missing_sculpt_box, sculpt_from_type_byte,
     sculpt_mesh,
+};
+pub use sensor_query::{
+    AVATAR_QUERY_FILTER, AvatarOverlap, FAR_OFFSET, MAX_QUERY_HITS, QUERY_RADIUS, ScenePresence,
+    SensorAvatar, SensorWindow, far_center, first_root_avatar, near_center, sensor_test,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{

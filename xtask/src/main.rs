@@ -58,6 +58,10 @@
 //! `session-zone` checks MySQL and PostgreSQL session zones against Pin8 on
 //! throwaway servers.
 //!
+//! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
+//! inventory store read each other's `inventoryfolders` and `inventoryitems`
+//! rows on one SQLite file, in both directions. No HTTP and no live harness.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -100,6 +104,12 @@
 //! fixture. Neither starts the live harness, and neither is part of
 //! `cargo xtask check`.
 //!
+//! `script-engine generate` rebuilds the `ResolveScriptEngine` routing oracle
+//! at the pin and writes `fixtures/script-engine`. `script-engine verify`
+//! diffs that fixture. It compiles the pinned `ScriptCompileTarget.cs` flag
+//! decode and mirrors `Scene.ResolveScriptEngine`. Neither starts a region, and
+//! neither is part of `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -116,8 +126,10 @@
 //! FSAssets plugins the same way. `asset fsassets-files` compares FSAssets
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
-//! new SQLite file. `avatar cross` runs the avatar plugins the same way. None
-//! of these starts a server or the live harness.
+//! new SQLite file. `avatar cross` runs the avatar plugins the same way.
+//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! tables on SQLite, and `groups cross postgres` over the version 6 schema on
+//! PostgreSQL. None of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -161,6 +173,7 @@ mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
@@ -168,6 +181,7 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod http_oracle;
+mod inventory_pg;
 mod inventory_probe;
 mod jolt;
 mod licence;
@@ -232,6 +246,10 @@ usage: cargo xtask check [--docs-only]
        cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask viewer-cache generate
+       cargo xtask viewer-cache verify
+       cargo xtask script-engine generate
+       cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -247,8 +265,15 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask estate service-generate|service-verify
+       cargo xtask experience service-generate|service-verify
+       cargo xtask friends service-generate|service-verify
+       cargo xtask mutelist service-generate|service-verify
+       cargo xtask inventory cross sqlite
        cargo xtask presence generate
        cargo xtask presence verify
+       cargo xtask grid generate|verify
+       cargo xtask grid cross mysql
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -260,11 +285,16 @@ usage: cargo xtask check [--docs-only]
        cargo xtask asset fsassets-files
        cargo xtask griduser cross
        cargo xtask griduser service
+       cargo xtask library generate
+       cargo xtask library verify
+       cargo xtask library compare
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
+       cargo xtask groups cross sqlite
+       cargo xtask groups cross postgres
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -464,6 +494,30 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/compressed-split"),
             "verify",
         ),
+        ["viewer-cache", "generate"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "generate",
+        ),
+        ["viewer-cache", "verify"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "verify",
+        ),
+        ["script-engine", "generate"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "generate",
+        ),
+        ["script-engine", "verify"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "verify",
+        ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
@@ -486,6 +540,19 @@ fn main() -> ExitCode {
         ["jolt", "record-verify"] => jolt::record(false),
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
+        ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "generate"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "generate",
+        ),
+        ["grid", "verify"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "verify",
+        ),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
@@ -498,6 +565,16 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["estate", "service-generate"] => asset_oracle::estate_service(true),
+        ["estate", "service-verify"] => asset_oracle::estate_service(false),
+        ["experience", "service-generate"] => asset_oracle::experience_service(true),
+        ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["friends", "service-generate"] => friends_oracle::friends_service(true),
+        ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
+        ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
+        ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -516,6 +593,9 @@ fn main() -> ExitCode {
         ["asset", "fsassets-files"] => asset_oracle::fsassets_files(),
         ["griduser", "cross"] => asset_oracle::griduser_cross(),
         ["griduser", "service"] => asset_oracle::griduser_service(),
+        ["library", "generate"] => asset_oracle::library_generate(),
+        ["library", "verify"] => asset_oracle::library_verify(),
+        ["library", "compare"] => asset_oracle::library_compare(),
         ["avatar", "appearance-generate"] => asset_oracle::avatar_appearance(true),
         ["avatar", "appearance-verify"] => asset_oracle::avatar_appearance(false),
         ["avatar", "bakes-generate"] => asset_oracle::avatar_bakes(true),
@@ -525,6 +605,8 @@ fn main() -> ExitCode {
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
+        ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
+        ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
@@ -907,6 +989,7 @@ mod tests {
         let help = ferroan_bot::register::live_run_help();
         let expected = concat!(
             "       cargo xtask live run object-cross grid --physics basicphysics\n",
+            "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live object-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seated-cross grid --physics basicphysics\n",
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
@@ -929,6 +1012,8 @@ mod tests {
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run prim-arrival grid --region ferroan\n",
             "       cargo xtask live run prim-arrival grid --physics basicphysics\n",
             "       cargo xtask live run material-override grid --physics basicphysics\n",
@@ -943,6 +1028,8 @@ mod tests {
             "       cargo xtask live run rez-prim grid --physics basicphysics\n",
             "       cargo xtask live run rez-ray grid --region ferroan\n",
             "       cargo xtask live run rez-ray grid --physics basicphysics\n",
+            "       cargo xtask live run perm-deny grid --region ferroan\n",
+            "       cargo xtask live run perm-deny grid --physics basicphysics\n",
             "       cargo xtask live run edit-transform grid --region ferroan\n",
             "       cargo xtask live run edit-transform grid --physics basicphysics\n",
             "       cargo xtask live run edit-linkset grid --region ferroan\n",
