@@ -592,6 +592,20 @@ pub fn iw_match_string(str_: &[u8], pattern: &[u8], match_type: i32) -> RegexCal
 /// total: the pattern's [`culture_target`] build against the source, and the
 /// work bound's refusal when the total passes the cap.
 fn iw_culture_match(source_units: &[u16], pattern_units: &[u16], match_type: i32) -> RegexCall {
+    iw_culture_match_capped(source_units, pattern_units, match_type, MATCH_SEARCH_STEPS)
+}
+
+/// The same walk with the work bound as a parameter, so a test can drive the
+/// refusal past a cap small enough to reach and read the id and the text the
+/// bound reports (Q347). The body passes [`MATCH_SEARCH_STEPS`], and the
+/// readout's configured value is the cap this walk ran under, which for the
+/// body is the `docs/LIMITS.md` row `script.match-search-steps`.
+fn iw_culture_match_capped(
+    source_units: &[u16],
+    pattern_units: &[u16],
+    match_type: i32,
+    cap: u64,
+) -> RegexCall {
     let target = culture_target(pattern_units);
     let mut steps = 0u64;
     let found = match match_type {
@@ -604,19 +618,13 @@ fn iw_culture_match(source_units: &[u16], pattern_units: &[u16], match_type: i32
         // nothing but ignorables, where the runtime answers 0 for both
         // (docs/found/Q347.md records the shape and the probe).
         -2 if target.is_empty() => true,
-        -2 => culture_search(source_units, &target, &mut steps, MATCH_SEARCH_STEPS).is_some(),
-        0 => culture_starts_with(source_units, &target, &mut steps, MATCH_SEARCH_STEPS),
+        -2 => culture_search(source_units, &target, &mut steps, cap).is_some(),
+        0 => culture_starts_with(source_units, &target, &mut steps, cap),
         // 1, the switch's only other culture-aware type.
-        _ => culture_ends_with(source_units, &target, &mut steps, MATCH_SEARCH_STEPS),
+        _ => culture_ends_with(source_units, &target, &mut steps, cap),
     };
-    if steps > MATCH_SEARCH_STEPS {
-        refuse(
-            SCRIPT_MATCH_SEARCH_STEPS,
-            Kind::Hard,
-            MATCH_SEARCH_STEPS,
-            steps,
-            ROUTE,
-        );
+    if steps > cap {
+        refuse(SCRIPT_MATCH_SEARCH_STEPS, Kind::Hard, cap, steps, ROUTE);
         return RegexCall {
             shout: None,
             outcome: RegexOutcome::Die(over_budget(steps)),
@@ -1361,6 +1369,38 @@ mod tests {
             u64::MAX
         ));
         assert!(steps <= MATCH_SEARCH_STEPS);
+    }
+
+    /// The work bound's own refusal (Q347): past the cap the call stops the
+    /// script with the limit's text and the readout fires, which is what the
+    /// `docs/LIMITS.md` row promises. The cap is a parameter of the walk the
+    /// body calls, so this reaches the refusal the body reaches without a
+    /// 67-million-step subject; the id and the text are the body's own, and the
+    /// configured value the readout carries is the cap the walk ran under.
+    #[test]
+    fn the_work_bound_stops_the_call_and_reports_the_id() {
+        let source = units(b"abcdef");
+        let target = units(b"abcdef");
+        let text = die(iw_culture_match_capped(&source, &target, 0, 3));
+        let prefix = format!("the call was refused: {SCRIPT_MATCH_SEARCH_STEPS} observed ");
+        assert!(text.starts_with(&prefix), "the refusal text is {text:?}");
+        let observed: u64 = text[prefix.len()..]
+            .parse()
+            .expect("the observed steps are a number");
+        assert!(
+            observed > 3,
+            "the bound reported {observed} past a cap of 3"
+        );
+        assert!(
+            ferroan_diag::metrics().contains(SCRIPT_MATCH_SEARCH_STEPS),
+            "the refusal left no readout"
+        );
+        // The same inputs under a cap they stay inside answer, so the refusal
+        // above is the cap's and not the walk's.
+        assert_eq!(
+            answer(iw_culture_match_capped(&source, &target, 0, u64::MAX)),
+            1
+        );
     }
 
     // ── The text conversion ───────────────────────────────────────────────
