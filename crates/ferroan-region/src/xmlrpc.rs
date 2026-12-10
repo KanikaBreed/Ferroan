@@ -232,6 +232,17 @@ impl XmlRpcConfig {
 /// where the runtime's INI reader is not, and the text is read as a plain signed
 /// integer, so a group separator the runtime would accept is refused here. The
 /// same simplification is `crates/ferroan-region/src/config.rs`'s `csharp_int`.
+///
+/// The trim is `str::trim`, which is `char::is_whitespace` and so also accepts
+/// the eleven Unicode spaces the runtime's number parser refuses on the path this
+/// row measured. That direction is left as it is and not narrowed: the pin reads
+/// this key through `IConfigSource.Configs["XMLRPC"].GetInt` (115) and not through
+/// `Convert.ToInt32`, `IniConfigSource` is used by 383 files of the pin's tree and
+/// defined by none of them, so what it trims is neither readable from the source
+/// nor measured, and the seventeen `.trim()` calls in
+/// `crates/ferroan-region/src/config.rs`, `csharp_int` (928-930) among them, are
+/// the convention this read follows. Recorded in
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
 pub fn port_from(config: &ferroan_config::Config) -> i32 {
     config
         .get("XMLRPC", "XmlRpcPort")
@@ -1329,9 +1340,20 @@ impl XmlRpcModule {
     /// A destination the filter refuses answers `UUID.Zero` and nothing is sent
     /// (385-389). A destination `Uri.TryCreate` cannot read is not filtered at
     /// all, because the pin's `&&` short-circuits and the request is sent.
-    /// `send` is the transport: the pin runs it on a WorkManager thread (691),
-    /// so a caller that must not block passes one that queues. Its result is
-    /// applied here exactly as `SendRequest` (749-788) applies it.
+    /// `send` is the transport and it answers **inline**. This calls it, applies
+    /// what it returns exactly the way `SendRequest` (749-788) applies it, and
+    /// `apply_outbound_result` then marks the entry finished — so a closure that
+    /// queues and returns an empty result leaves a finished entry carrying the
+    /// caller's own `sdata` and `idata`, which `next_completed_send` would hand
+    /// to the script as a reply it never received. The pin does not have this
+    /// shape: `SendRemoteDataRequest.Process` (688-692) clears `_finished` and
+    /// hands `SendRequest` to a WorkManager thread (691), and the entry stays
+    /// unfinished until that thread writes the reply. A transport that cannot
+    /// answer inline therefore needs an API this module does not have — the
+    /// stored-entry accessor that would have let a caller correct one was removed
+    /// for having no caller and no test — and the row that mounts a transport has
+    /// to block in `send` or widen it. Nothing binds a socket today, so no caller
+    /// is affected; see [docs/found/Q568.md](../../../docs/found/Q568.md).
     #[allow(clippy::too_many_arguments)]
     pub fn send_remote_data(
         &self,
