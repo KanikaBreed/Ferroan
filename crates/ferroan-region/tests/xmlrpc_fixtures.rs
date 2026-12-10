@@ -1351,6 +1351,11 @@ fn the_cap_reclaims_the_entries_whose_handler_has_given_up() {
     assert_eq!(refuse_hits(id), refused, "and nothing is refused");
 }
 
+/// The test fills the pending cap with one open channel per retained entry, so
+/// the channel cap has to reach the pending cap. A const, because a channel cap
+/// lowered below it should fail the build rather than the run.
+const _: () = assert!(PENDING_CAP <= CHANNEL_CAP);
+
 /// The pass takes the entries whose handler has given up and leaves every other
 /// retained entry where it was, which is the part of this change that could cost
 /// a script its reply. Both halves of the cap are filled at once — half answered
@@ -1363,11 +1368,6 @@ fn the_cap_reclaims_the_entries_whose_handler_has_given_up() {
 /// own guarantee; the two scans that read that order are `pump-drains-in-reverse-order`
 /// and `a_channel_matched_reply_takes_the_last_request_on_the_channel`, neither of
 /// which this change touches.
-/// The test fills the pending cap with one open channel per retained entry, so
-/// the channel cap has to reach the pending cap. A const, because a channel cap
-/// lowered below it should fail the build rather than the run.
-const _: () = assert!(PENDING_CAP <= CHANNEL_CAP);
-
 #[test]
 fn the_cap_reclaims_only_the_entries_no_handler_is_waiting_on() {
     let _pending = pending_tests();
@@ -2109,6 +2109,54 @@ fn a_reply_carrying_both_ends_at_the_fault() {
 /// deserializer throws before the four checks run. Ferroan refuses the document
 /// rather than choosing an end, so neither a first-wins nor a last-wins reader
 /// is a choice the pin ever makes.
+#[test]
+fn a_member_posted_twice_is_refused_rather_than_read() {
+    let call = format!(
+        "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
+         <params><param><value><struct>\
+         <member><name>Channel</name><value><string>{CHANNEL}</string></value></member>\
+         <member><name>IntValue</name><value><i4>5</i4></value></member>\
+         <member><name>IntValue</name><value><i4>6</i4></value></member>\
+         <member><name>StringValue</name><value><string>ping</string></value></member>\
+         </struct></value></param></params></methodCall>"
+    );
+    assert_eq!(
+        parse_call(call.as_bytes()).unwrap_err(),
+        XmlRpcError::DuplicateMember("IntValue".to_owned()),
+        "the second IntValue is the repeat, so that is the name the error carries"
+    );
+
+    let reply = "<methodResponse><params><param><value><struct>\
+                 <member><name>faultString</name><value><string>first</string></value></member>\
+                 <member><name>faultString</name><value><string>second</string></value></member>\
+                 </struct></value></param></params></methodResponse>";
+    assert_eq!(
+        parse_reply_members(reply.as_bytes()).unwrap_err(),
+        XmlRpcError::DuplicateMember("faultString".to_owned())
+    );
+
+    // What the pin did, recorded rather than reasoned.
+    let recorded = line_of("queue-duplicate-int-value");
+    assert!(recorded.contains("deserializer=threw"), "{recorded}");
+    assert!(recorded.contains("int-value=none"), "{recorded}");
+    let recorded = line_of("send-duplicate-fault-string");
+    assert!(recorded.contains("sdata-is-first=False"), "{recorded}");
+    assert!(recorded.contains("sdata-is-second=False"), "{recorded}");
+    assert!(recorded.contains("idata=3"), "{recorded}");
+    assert!(recorded.contains("finished=True"), "{recorded}");
+
+    // The refusal is the repeat and not the shape: the same struct without the
+    // second `IntValue` parses to three members.
+    let plain = request_body(CHANNEL, "5", "ping");
+    assert_eq!(
+        parse_call(plain.as_bytes())
+            .unwrap()
+            .param
+            .expect("a struct")
+            .len(),
+        3
+    );
+}
 /// A reply whose number `Convert.ToInt32` cannot read, pinned in the direction
 /// [`apply_outbound_result`] departs from the pin. `SendRequest` wraps the four
 /// reply checks (764-779) in one `try`, whose catch (782-788) writes the
@@ -2184,55 +2232,6 @@ fn an_unreadable_reply_number_leaves_the_field_and_still_finishes() {
         );
         assert_eq!(done.sdata, expected_sdata, "{label}");
     }
-}
-
-#[test]
-fn a_member_posted_twice_is_refused_rather_than_read() {
-    let call = format!(
-        "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
-         <params><param><value><struct>\
-         <member><name>Channel</name><value><string>{CHANNEL}</string></value></member>\
-         <member><name>IntValue</name><value><i4>5</i4></value></member>\
-         <member><name>IntValue</name><value><i4>6</i4></value></member>\
-         <member><name>StringValue</name><value><string>ping</string></value></member>\
-         </struct></value></param></params></methodCall>"
-    );
-    assert_eq!(
-        parse_call(call.as_bytes()).unwrap_err(),
-        XmlRpcError::DuplicateMember("IntValue".to_owned()),
-        "the second IntValue is the repeat, so that is the name the error carries"
-    );
-
-    let reply = "<methodResponse><params><param><value><struct>\
-                 <member><name>faultString</name><value><string>first</string></value></member>\
-                 <member><name>faultString</name><value><string>second</string></value></member>\
-                 </struct></value></param></params></methodResponse>";
-    assert_eq!(
-        parse_reply_members(reply.as_bytes()).unwrap_err(),
-        XmlRpcError::DuplicateMember("faultString".to_owned())
-    );
-
-    // What the pin did, recorded rather than reasoned.
-    let recorded = line_of("queue-duplicate-int-value");
-    assert!(recorded.contains("deserializer=threw"), "{recorded}");
-    assert!(recorded.contains("int-value=none"), "{recorded}");
-    let recorded = line_of("send-duplicate-fault-string");
-    assert!(recorded.contains("sdata-is-first=False"), "{recorded}");
-    assert!(recorded.contains("sdata-is-second=False"), "{recorded}");
-    assert!(recorded.contains("idata=3"), "{recorded}");
-    assert!(recorded.contains("finished=True"), "{recorded}");
-
-    // The refusal is the repeat and not the shape: the same struct without the
-    // second `IntValue` parses to three members.
-    let plain = request_body(CHANNEL, "5", "ping");
-    assert_eq!(
-        parse_call(plain.as_bytes())
-            .unwrap()
-            .param
-            .expect("a struct")
-            .len(),
-        3
-    );
 }
 
 // ------------------------------------------------------- uuid spellings
