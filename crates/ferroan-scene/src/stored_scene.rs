@@ -501,6 +501,29 @@ struct PreparedPart {
     snapshot: Arc<ObjectPart>,
 }
 
+/// The queue flags of a part rezzed from inventory, as admission gives a
+/// stored root: `ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)`
+/// (`InventoryAccessModule.cs` 1117) sends the animations of an animated mesh
+/// root and the material overrides only where the part has them.
+pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
+    let (mesh_flags, probe) = crate::xml::shape_update_entries(&part.shape.extra_params);
+    let mut flags = if part.animations.is_some() && mesh_flags {
+        FULL_UPDATE_WITH_ANIM
+    } else {
+        FULL_UPDATE
+    };
+    let overrides = part
+        .shape
+        .materials
+        .as_ref()
+        .and_then(|materials| materials.overrides.as_ref())
+        .is_some_and(|entries| !entries.is_empty());
+    if overrides && !probe {
+        flags |= MATERIAL_OVR;
+    }
+    flags
+}
+
 /// One rezzed prim for the parcel tally. Sitting is not tracked.
 pub(crate) struct LiveCount {
     pub position: [f32; 3],
@@ -1793,6 +1816,14 @@ impl StoredScene {
         true
     }
 
+    /// The queue flags word a runtime prim was admitted with — the word
+    /// [`rezzed_update_flags`] handed [`Self::insert_runtime`]. Tests read it
+    /// to pin what a rez leaves on the part.
+    #[cfg(test)]
+    pub(crate) fn runtime_flags(&self, local_id: u32) -> Option<u32> {
+        self.runtime().parts.get(&local_id).map(|prim| prim.flags)
+    }
+
     /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
     pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
         if let Some(limits) = self.prim_limits {
@@ -1831,6 +1862,20 @@ impl StoredScene {
             cap: self.object_cap.0.load(Ordering::Relaxed),
             kept: self.live_prim_count(),
         }
+    }
+
+    /// The rez bound for `count` new parts: refused when the kept prims plus
+    /// `count` would pass `region.objects`. A count of zero, the asset that
+    /// held no object, always has room.
+    pub(crate) fn room_for_parts(&self, count: usize) -> bool {
+        let cap = self.object_cap.0.load(Ordering::Relaxed);
+        let kept = self.live_prim_count();
+        let wanted = kept.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        if count > 0 && wanted > cap {
+            refuse(REGION_OBJECTS, Kind::Hard, cap, wanted, "rez");
+            return false;
+        }
+        true
     }
 
     /// `SceneGraph.GetActiveObjectsCount`: the live parts with a physical
