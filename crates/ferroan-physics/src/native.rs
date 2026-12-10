@@ -3649,14 +3649,20 @@ impl RegionScene {
             // The carried pose: the old body's transform, and the motion the
             // recreate puts on the new body. `CreateBodyInternal` hands the
             // actor's `_velocity`/`_rotationalVelocity` cache to the body it
-            // makes (573–574), and the cache outlives the body: a drain never
-            // writes a static one, so the toggle to non-physical left the
-            // removed body's motion in it, and `toggle-cells.txt`'s static2
-            // phase lines record it — the drained velocity `C0635D6E` while
-            // the new static body's own velocity reads zero. A toggle to
-            // physical therefore carries the retained motion, and a toggle to
-            // non-physical carries the old body's own reads, which is what
-            // the entry stores back below.
+            // makes (573–574), and the cache outlives the body: the drain
+            // writes it from the dynamic bodies the step reports (678–727,
+            // the write at 717–721) and never from a static or kinematic one
+            // (the kinematic skip at 681–682), so the toggle to non-physical
+            // left the removed body's motion in it, and `toggle-cells.txt`'s
+            // static2 phase lines record it — the drained velocity `C0635D6E`
+            // while the new static body's own velocity reads zero. The old
+            // body's motion type is therefore the key, not the flag: a
+            // dynamic old body's own reads are the cache a toggle carries,
+            // and a static or kinematic one leaves the cache to the event
+            // writes the entry retains. The flag cannot tell the two — a part
+            // synced `physical: false` with a material is a dynamic body
+            // already, because `place_prim` matches on the descriptor's
+            // dynamics, and the recreate must carry its reads.
             let mut position = zero_vec();
             let mut rotation = identity_quat();
             let mut velocity = zero_vec();
@@ -3665,13 +3671,14 @@ impl RegionScene {
             JPH_BodyInterface_GetRotation(self.bodies, old_id, &mut rotation);
             JPH_BodyInterface_GetLinearVelocity(self.bodies, old_id, &mut velocity);
             JPH_BodyInterface_GetAngularVelocity(self.bodies, old_id, &mut angular);
-            let (carried_velocity, carried_angular) = if physical {
-                (retained.velocity, retained.angular)
-            } else {
+            let old_motion = JPH_BodyInterface_GetMotionType(self.bodies, old_id);
+            let (carried_velocity, carried_angular) = if old_motion == JPH_MotionType_Dynamic {
                 (
                     [velocity.x, velocity.y, velocity.z],
                     [angular.x, angular.y, angular.z],
                 )
+            } else {
+                (retained.velocity, retained.angular)
             };
             let carried = CarriedPose {
                 position: [position.x, position.y, position.z],
@@ -4852,10 +4859,20 @@ impl RegionScene {
                     (part.position, part.prim_rotation, part.linear, part.angular)
                 }
                 _ => {
-                    let (lin, ang) = if held.prim.physical {
-                        (linear, angular)
-                    } else {
+                    // The body's motion type is the key, not the descriptor's
+                    // flag: a dynamic body's reads are the cache the drain
+                    // writes (717–721), a kinematic one keeps its move's reads
+                    // (the drain skips it, 681–682), and only a static body
+                    // answers the retained motion. A part synced
+                    // `physical: false` with a material is a dynamic body
+                    // already — `place_prim` matches on the descriptor's
+                    // dynamics — and its answer is the body's.
+                    let (lin, ang) = if JPH_BodyInterface_GetMotionType(self.bodies, held.id)
+                        == JPH_MotionType_Static
+                    {
                         (held.motion.velocity, held.motion.angular)
+                    } else {
+                        (linear, angular)
                     };
                     (
                         body_position,
@@ -16455,6 +16472,79 @@ mod tests {
                 recreated_still.angular,
                 [0.0, 0.0, 1.5],
                 "the new dynamic body answers the setter's retained spin"
+            );
+            Ok(())
+        })
+    }
+
+    /// Q136: the readouts of a part the scene's producer never makes. Synced
+    /// with `physical: false` and a material, the part is a dynamic body
+    /// already — `place_prim` matches on the descriptor's `dynamics` — and it
+    /// steps and falls behind the flag. Both readouts answer the body, not
+    /// the retained motion: the actor readout's dynamic answer is the body's
+    /// own reads, which the pin's drain leaves in the actor's cache
+    /// (`JoltPrim.cs` 678–727), and the toggle to physical carries them onto
+    /// the new body, which is what `CreateBodyInternal` hands it (573–574).
+    /// Keying either on the flag answered the retained rest the body had left
+    /// behind, and disagreed with `prim_body_state`, which reads the body
+    /// whatever the flag says.
+    #[test]
+    fn a_non_physical_part_synced_with_dynamics_answers_its_own_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let part = crate::ScenePrim {
+                local: 8204,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [144.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 8204,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
+            // The flag is not the body: the placed body is dynamic and steps.
+            let placed = scene.prim_body_state(8204).expect("the placed body");
+            assert_eq!(placed.motion, 2, "a part with dynamics is a dynamic body");
+            step_more(scene, 4);
+            let fell = scene.prim_body_state(8204).expect("the falling body");
+            assert!(
+                fell.velocity[2] < -1.0,
+                "four beats of fall give the body speed: {:?}",
+                fell.velocity
+            );
+            // The actor readout answers the body for a dynamic part whatever
+            // the flag says: the drain leaves the body's state in the cache.
+            let actor = scene.prim_state(8204).expect("the placed part");
+            assert_eq!(
+                actor.velocity, fell.velocity,
+                "the readout answers the falling body, not the retained rest"
+            );
+            // The toggle to physical carries the body's own reads onto the new
+            // body, exactly — the pin's cache is the drain-written body state.
+            let on = scene
+                .set_prim_physical(8204, true, None)
+                .expect("the toggle");
+            assert!(on.applied, "the falling part toggles");
+            let on_carried = on.carried.expect("the toggle carried a pose");
+            assert_eq!(
+                on_carried.velocity, fell.velocity,
+                "the toggle carries the falling body's velocity"
+            );
+            let recreated = on.state.expect("the recreated body's state");
+            assert_eq!(
+                recreated.velocity, fell.velocity,
+                "the new dynamic body answers the carried velocity"
             );
             Ok(())
         })
