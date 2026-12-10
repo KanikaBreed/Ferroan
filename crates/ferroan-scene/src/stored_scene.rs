@@ -4424,6 +4424,76 @@ mod inertia_tests {
         assert_eq!(got.rotation, [0.0; 4]);
     }
 
+    /// The weighted computed branch with a non-zero total mass. The ten
+    /// recorded gets all run with every part actor-less, so there the
+    /// weighting and the division answer as an unweighted sum does and no
+    /// recorded case exercises them; this case follows the pin's lines
+    /// directly — `Ptot += GetPartCenterOfMass() * m`, `totmass += m`, the
+    /// `1 / totmass` division with its zero guard, `TotalMass = GetMass()`,
+    /// minus `AbsolutePosition` and the conjugate turn (`SceneObjectGroup.cs`
+    /// 6526–6544 and 6565–6568 at Pin10). An actor-less root at (10, 20, 30)
+    /// under the identity stored rotation, two children whose worker states
+    /// carry mass 3.0 at (14, 20, 30) and 1.0 at (18, 20, 30) — each state
+    /// centre deliberately different from that child's absolute position, so
+    /// reading the fallback instead of the actor's centre moves the answer
+    /// too. The masses sum to exactly 4.0 and 1/4 is exact in f32: Ptot
+    /// (60, 80, 120) quarters to (15, 20, 30), the group position comes off
+    /// and the identity conjugate turns nothing, so every expected value is
+    /// exact and no bit noise can mask a weighting error.
+    #[test]
+    fn a_nonzero_mass_group_weights_the_centers_and_totals_the_mass() {
+        let mut root_part = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0004);
+        let mut child_a = crate::xml::blank_part();
+        child_a.uuid = Uuid::from_u128(0x5730_0005);
+        child_a.parent_id = 1;
+        let mut child_b = crate::xml::blank_part();
+        child_b.uuid = Uuid::from_u128(0x5730_0006);
+        child_b.parent_id = 1;
+        child_b.offset = [0.0, 8.0, 0.0];
+        let (scene, root) = admit(vec![root_part, child_a, child_b]);
+        let child_a_id = scene.groups[0].parts[1].local_id;
+        let child_b_id = scene.groups[0].parts[2].local_id;
+        let mut states = HashMap::new();
+        states.insert(
+            child_a_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [14.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 3.0,
+                body_mass: 3.0,
+                center_of_mass: [14.0, 20.0, 30.0],
+            },
+        );
+        states.insert(
+            child_b_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 28.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 1.0,
+                body_mass: 1.0,
+                center_of_mass: [18.0, 20.0, 30.0],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(4.0), "TotalMass is the summed mass");
+        assert_eq!(
+            got.center.map(bits),
+            [5.0f32, 0.0, 0.0].map(bits),
+            "the weighted sum over the actor centres, minus the group position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
     /// A root whose `Physics` flag is off takes the computed branch even when
     /// the worker reports an actor — and its rotation then comes from the
     /// actor, because the C# getter returns `actor.Orientation` for a root
