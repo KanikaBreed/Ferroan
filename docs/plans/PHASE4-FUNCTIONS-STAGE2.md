@@ -70,7 +70,7 @@ Section 1 of the pure-function plan and of the communication plan applies to eve
 
 ## 2. What the rows wait on in Ferroan
 
-Every row waits on P4.1c (Q232), P4.19 (Q256) and the registration refactor Q432. Q432 exists because each function row used to edit the same shared files (`executor.rs`, `executor.cpp`, `ferroan_executor.h`, `events.rs`, `chat.rs`, the oracle's `Program.cs` and its digest), and every merge sent the other open rows back for a merge round. A row in this plan adds its own files and one registration entry, under the recipe Q432 writes into [PHASE4-SCRIPTING.md](PHASE4-SCRIPTING.md). Question 6 asks whether that wait is right.
+Every row waits on P4.1c (Q232), P4.19 (Q256) and the registration refactor Q432. Q432 exists because each function row used to edit the same shared files (`executor.rs`, `executor.cpp`, `ferroan_executor.h`, `events.rs`, `chat.rs`, the oracle's `Program.cs` and its digest), and every merge sent the other open rows back for a merge round. A row in this plan adds its own files and edits no shared listing — the function body and the binding file Q432b generates the registration from, the recording set Q432 discovers — under the recipes those two write into [PHASE4-SCRIPTING.md](PHASE4-SCRIPTING.md). Question 6 asks whether that wait is right.
 
 | Area | Rows | Used by |
 | --- | --- | --- |
