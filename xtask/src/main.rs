@@ -274,6 +274,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
+       cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
@@ -282,6 +283,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence verify
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
+       cargo xtask grid cross postgres
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -340,6 +342,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
+       cargo xtask skywater generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -435,6 +438,8 @@ fn main() -> ExitCode {
         ["creator-name", "verify"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", false)
         }
+        ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
+        ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -563,6 +568,7 @@ fn main() -> ExitCode {
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
         ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "cross", "postgres"] => asset_oracle::grid_postgres_cross(),
         ["grid", "generate"] => fixture_oracle::run(
             "grid",
             "GridOracle.csproj",
@@ -593,6 +599,8 @@ fn main() -> ExitCode {
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["friends", "parse-generate"] => friends_oracle::parse(true),
+        ["friends", "parse-verify"] => friends_oracle::parse(false),
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),

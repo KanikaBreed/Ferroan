@@ -126,6 +126,7 @@ mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+mod sky;
 mod store;
 mod stored_scene;
 mod viewer_cache;
@@ -138,6 +139,7 @@ mod test_store;
 mod walk;
 #[cfg(test)]
 mod walk_capture;
+mod water;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
@@ -206,6 +208,7 @@ pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
 };
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
@@ -216,6 +219,7 @@ pub use take::{
 };
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
+pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,

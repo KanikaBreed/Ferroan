@@ -331,6 +331,8 @@ pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
+pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
+pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -398,3 +400,6 @@ pub const REGIONS_FIELDS: &str = "regions.fields";
 
 /// Bytes in one regions row: its name, ids, field keys and field values.
 pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
+
+/// Column entries one PostgreSQL regions realm's field-type map holds.
+pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
