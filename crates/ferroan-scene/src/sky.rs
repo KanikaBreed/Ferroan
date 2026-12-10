@@ -1049,7 +1049,14 @@ mod tests {
 
     #[test]
     fn normalise_keeps_the_squared_length_test_strict() {
+        // The pair that makes this test strict rather than `>=`. `(1e-3, 0, 0)`
+        // squares to `1.0000001e-6`, one float above `1e-6f`, so it divides;
+        // `(0.0008, 0.0006, 0)` squares to `1e-6f` **exactly**, so it is zeroed.
+        // A vector merely below the boundary, such as `(9.999999e-4, 0, 0)`,
+        // answers the same under both rules and proves nothing. Measured against
+        // the pinned OpenMetaverse; `docs/found/Q569a.md` records it.
         assert_eq!(normalize3([1e-3, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        assert_eq!(normalize3([0.0008, 0.0006, 0.0]), [0.0, 0.0, 0.0]);
         assert_eq!(normalize3([9.999999e-4, 0.0, 0.0]), [0.0, 0.0, 0.0]);
         assert_eq!(normalize3([0.0; 3]), [0.0, 0.0, 0.0]);
         assert_eq!(normalize3([f32::NAN, 0.0, 0.0]), [0.0, 0.0, 0.0]);
