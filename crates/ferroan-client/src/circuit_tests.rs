@@ -1053,8 +1053,10 @@ async fn the_money_answers_match_the_captured_datagrams() {
 
     // The customised section: the configured prices and a distinctive
     // capacity reach the packet.
-    let mut region = ferroan_scene::parcels::ParcelRegion::default();
-    region.object_capacity = 777;
+    let region = ferroan_scene::parcels::ParcelRegion {
+        object_capacity: 777,
+        ..Default::default()
+    };
     frame
         .set_parcel_region(region)
         .unwrap()

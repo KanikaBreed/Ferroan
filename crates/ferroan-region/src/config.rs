@@ -2109,9 +2109,9 @@ mod tests {
         assert_eq!(packets["money_balance_reply.zerocoded"], "true");
         assert_eq!(packets["economy_data.zerocoded"], "true");
         assert_eq!(packets["alert_message.zerocoded"], "false");
-        assert!(<MoneyBalanceReply as Msg>::ZEROCODED);
-        assert!(<EconomyData as Msg>::ZEROCODED);
-        assert!(!<AlertMessage as Msg>::ZEROCODED);
+        const { assert!(<MoneyBalanceReply as Msg>::ZEROCODED) };
+        const { assert!(<EconomyData as Msg>::ZEROCODED) };
+        const { assert!(!<AlertMessage as Msg>::ZEROCODED) };
     }
 
     /// The money oracle's escape, reversed: `\n`, `\r`, `\t` and `\\` become
