@@ -2698,6 +2698,71 @@ impl AgentFields {
     }
 }
 
+/// The duplicate test both readers of `children_seeds` make against the handles
+/// stored so far, and the claim the second one makes with it.
+///
+/// The pin makes the test as one `Dictionary.ContainsKey`
+/// (`AgentCircuitData.cs` 288 at Pin10) and stores with `TryAdd`
+/// (`ChildAgentDataUpdate.cs` 209 at Pin10), so an entry costs one hash lookup
+/// and the whole read is one pass over the array.
+///
+/// Both readers reach their duplicate test through one of these two functions
+/// and nowhere else, which is what makes that provable without a clock. The
+/// scan this shape replaced tested a new handle by walking every stored one,
+/// quadratic in an outside count, and a scan written anywhere but inside these
+/// two functions is not counted by [`count_seed_duplicate_test`], so the count
+/// falls below the number of entries read and
+/// `the_seed_duplicate_test_runs_once_per_entry` goes red. What the seam does
+/// not catch is a scan written *inside* one of them: that is still one call per
+/// entry, the key set holds no list to walk, and
+/// `the_seed_read_is_one_pass_over_the_array` is the backstop for that shape.
+#[inline]
+fn seed_handle_stored(seen: &HashSet<u64>, handle: u64) -> bool {
+    count_seed_duplicate_test();
+    seen.contains(&handle)
+}
+
+/// [`seed_handle_stored`] for the reader that claims the handle as it tests it.
+/// `AgentPosition.Unpack` calls `TryAdd` on both of its branches
+/// (`ChildAgentDataUpdate.cs` 209–212 at Pin10), so the key enters before the
+/// seed is read. Returns whether the handle was new.
+#[inline]
+fn seed_handle_claim(seen: &mut HashSet<u64>, handle: u64) -> bool {
+    count_seed_duplicate_test();
+    seen.insert(handle)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many duplicate tests the seed readers have performed on this thread
+    /// since the last reset. Thread-local and not process-wide because cargo
+    /// runs one binary's tests in parallel, and a shared counter would mix the
+    /// readers' counts and make the assertion below read another test's work.
+    static SEED_DUPLICATE_TESTS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+/// Counts one duplicate test in a test build, and is nothing at all in a build
+/// that is not one.
+#[inline]
+fn count_seed_duplicate_test() {
+    #[cfg(test)]
+    SEED_DUPLICATE_TESTS.with(|count| count.set(count.get() + 1));
+}
+
+/// Forgets the duplicate tests counted so far on this thread.
+#[cfg(test)]
+fn reset_seed_duplicate_tests() {
+    SEED_DUPLICATE_TESTS.with(|count| count.set(0));
+}
+
+/// How many duplicate tests this thread has counted since the last reset.
+#[cfg(test)]
+fn seed_duplicate_tests() -> usize {
+    SEED_DUPLICATE_TESTS.with(|count| count.get())
+}
+
 /// `AgentCircuitData.UnpackAgentCircuitData` of `children_seeds`. A missing or
 /// non-array value is empty. An entry that is not a map is skipped. A handle
 /// that does not parse is skipped. The first handle wins. A missing handle is
@@ -2711,8 +2776,9 @@ impl AgentFields {
 /// handle with `ContainsKey` (`AgentCircuitData.UnpackAgentCircuitData`,
 /// `AgentCircuitData.cs` 275–303 at Pin10), so its duplicate test is one hash
 /// lookup and the whole read is linear in the
-/// array. `seen` is that dictionary's key set: a handle enters it only when
-/// the entry is stored, because the pin adds the key inside the
+/// array. `seen` is that dictionary's key set and the test reaches it through
+/// [`seed_handle_stored`], the seam the count below is taken at: a handle enters
+/// it only when the entry is stored, because the pin adds the key inside the
 /// `TryGetValue("seed")` branch, so an entry with no seed leaves the handle
 /// free for a later entry that carries one. The order the list keeps is the
 /// order the array arrived in.
@@ -2738,7 +2804,7 @@ fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
             }
             None => 0,
         };
-        if seen.contains(&handle) {
+        if seed_handle_stored(&seen, handle) {
             continue;
         }
         let Some(seed) = pair.get("seed").and_then(Value::as_str) else {
@@ -2774,8 +2840,10 @@ fn osd_string(value: &Value) -> Option<String> {
 /// The pin reads this array into a `Dictionary<ulong, string>` and stores each
 /// handle with `TryAdd` (`ChildAgentDataUpdate.cs` 198–217 at Pin10), so the
 /// duplicate test is one hash lookup and the read is linear in the array.
-/// `seen` is that dictionary's key set; every parsed handle enters it, because
-/// the pin adds the key on both the seed and the no-seed branch.
+/// `seen` is that dictionary's key set and the test reaches it through
+/// [`seed_handle_claim`], the claiming half of the seam the count is taken at;
+/// every parsed handle enters it, because the pin adds the key on both the seed
+/// and the no-seed branch.
 fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
@@ -2792,7 +2860,7 @@ fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
         let Ok(handle) = handle.trim().parse::<u64>() else {
             continue;
         };
-        if !seen.insert(handle) {
+        if !seed_handle_claim(&mut seen, handle) {
             continue;
         }
         let seed = match pair.get("seed") {
@@ -6453,6 +6521,56 @@ mod tests {
     /// One reader of `children_seeds`. Both carry this shape, which is what
     /// lets one guard time them together.
     type SeedReader = fn(&Map<String, Value>) -> Vec<(u64, String)>;
+
+    /// The linearity guard, and the one that carries no clock.
+    ///
+    /// Every entry of `seed_args` carries a handle that parses, so each one
+    /// reaches the duplicate test and each test is one call of
+    /// [`seed_handle_stored`] or [`seed_handle_claim`]. The count of those calls
+    /// is therefore exactly the number of entries read, on either reader and at
+    /// either size, and it is a number the code produces rather than a time the
+    /// host produces: it does not move with the load, the profile or the shape
+    /// of the machine.
+    ///
+    /// That is what makes it the guard. The scan this replaced tested a new
+    /// handle by walking every stored one and so never called the seam at all,
+    /// and a read put back on that scan drops the count to zero against an
+    /// expectation of 34,000 and fails here on every host. The timing test below
+    /// is a backstop and not the guard: its bound is a constant fitted to
+    /// readings of the code under test, and `docs/found/Q585.md` carries the
+    /// spread those readings have.
+    ///
+    /// What this does not catch is a scan written *inside* the seam, which would
+    /// still be one call per entry. The key set there is a `HashSet<u64>` and
+    /// holds no list to walk, so that shape needs the timing backstop, and the
+    /// seam's own doc comment says so.
+    #[test]
+    fn the_seed_duplicate_test_runs_once_per_entry() {
+        let args = seed_args(SEED_ENTRIES);
+        let small_args = seed_args(SEED_ENTRIES_SMALL);
+        let readers: [(&str, SeedReader); 2] = [
+            ("child_seeds", child_seeds),
+            ("agent_position_seeds", agent_position_seeds),
+        ];
+        for (name, read) in readers {
+            for (entries, map) in [(SEED_ENTRIES, &args), (SEED_ENTRIES_SMALL, &small_args)] {
+                reset_seed_duplicate_tests();
+                let seeds = read(map);
+                let tests = seed_duplicate_tests();
+                // The read answers with every entry it was given, so the count
+                // below is about the entries read and not about a shorter one.
+                assert_eq!(seeds.len(), entries, "{name}");
+                assert_eq!(
+                    tests, entries,
+                    "{name} made {tests} duplicate tests over {entries} entries. The pin tests \
+                     each handle with one `Dictionary.ContainsKey` and this read makes one call \
+                     of the seam per entry, so a count below the entries read means the duplicate \
+                     test is somewhere else — the scan of the stored handles is what this \
+                     replaced, and it is quadratic in an outside count."
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_seed_read_is_one_pass_over_the_array() {
