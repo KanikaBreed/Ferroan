@@ -170,7 +170,7 @@ fn the_wind_layer_bytes_match_the_pinned_compressor() {
     let cases = round["packets"]
         .as_array()
         .expect("the fixture carries the packets");
-    assert_eq!(cases.len(), 8, "the eight recorded matrices");
+    assert_eq!(cases.len(), 9, "the nine recorded matrices");
     for case in cases {
         let name = case["name"].as_str().expect("a packet name");
         assert_eq!(
@@ -1274,6 +1274,12 @@ fn the_nini_getter_verdicts_match_the_pin() {
                 "2147483648",
                 "2147483647",
                 "+5",
+                // Rust's integer `parse` rejects a digit separator, as .NET's
+                // does; the underscore is a literal-only spelling.
+                "1_0",
+                "1_000",
+                "_7",
+                "7_",
             ],
         ),
         (
@@ -1292,6 +1298,8 @@ fn the_nini_getter_verdicts_match_the_pin() {
                 "abc",
                 "",
                 "0.1",
+                "1_0.5",
+                "1_0e1",
             ],
         ),
     ];
@@ -1398,6 +1406,13 @@ fn the_plugin_facts_match_the_pin() {
         && same_cell(&cells[255], plugin.wind_speed(256.0, 256.0, 0.0))
         && same_cell(&cells[0], plugin.wind_speed(0.0, 0.0, -7.0));
     out.push(format!("lookup_consistent {lookup}"));
+    // The pin's `(int)` cast saturates, so an absurd position lands on the
+    // clamped edge and a NaN on the first cell.
+    let absurd = same_cell(&cells[255], plugin.wind_speed(1e30, 1e30, 0.0))
+        && same_cell(&cells[255], plugin.wind_speed(f32::MAX, f32::MAX, 0.0))
+        && same_cell(&cells[0], plugin.wind_speed(-1e30, -1e30, 0.0))
+        && same_cell(&cells[0], plugin.wind_speed(f32::NAN, f32::NAN, 0.0));
+    out.push(format!("lookup_absurd {absurd}"));
     plugin.wind_param_set("strength", 2.5);
     out.push(format!(
         "strength {}",
@@ -1456,4 +1471,132 @@ fn the_plugin_facts_match_the_pin() {
             assert_eq!(want, got);
         }
     }
+}
+
+#[test]
+fn the_module_param_gate_matches_the_pin() {
+    let round = round();
+    let fixture = scenario(&round, "param", "wind_param_set");
+    // The ini the oracle's `[Wind]` section defaults to: no `strength` key, so
+    // the plugin keeps its own default until the scenario sets one.
+    let mut module = WindModule::new(
+        &Config::parse("[Wind]\n").expect("the wind ini parses"),
+        "R",
+        None,
+    );
+
+    fn strength(module: &WindModule) -> String {
+        f32_hex(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .expect("the shipped plugin answers"),
+        )
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    module
+        .wind_param_set("SimpleRandomWind", "strength", 2.5)
+        .expect("a finite value stores");
+    out.push(format!("set finite {} warnings 0", strength(&module)));
+
+    // WindModule.cs 604-610 refuses a non-finite value above the plugin, whose
+    // own WindParamSet (SimpleRandomWind.cs 147-155) stores anything, and logs
+    // the line below. The console path cannot reach the branch —
+    // `parse_console_float` answers "Invalid value" first — so this drives the
+    // method the way `OSSL_Api.cs` 1706 does. A dropped guard turns the stored
+    // value red; a changed renderer turns the warning line red. What no unit
+    // test can see is whether the line is emitted at all: capturing it needs a
+    // tracing subscriber, which this crate does not carry as a dev-dependency.
+    for (label, value) in [
+        ("nan", f32::NAN),
+        ("positive_infinity", f32::INFINITY),
+        ("negative_infinity", f32::NEG_INFINITY),
+    ] {
+        module
+            .wind_param_set("SimpleRandomWind", "strength", value)
+            .expect("the refusal answers Ok, as the pin's return does");
+        out.push(format!("set {label} {} warnings 1", strength(&module)));
+        out.push(format!(
+            "warning|{}",
+            param_refusal("SimpleRandomWind", "strength", value)
+        ));
+    }
+
+    module
+        .wind_param_set("SimpleRandomWind", "strength", 7.5)
+        .expect("a finite value stores after the refusals");
+    out.push(format!("set finite_again {} warnings 0", strength(&module)));
+
+    match module.wind_param_set("NoSuchWind", "strength", 1.0) {
+        Ok(()) => panic!("the pin throws for an unknown plugin; Ferroan answered Ok"),
+        Err(message) => out.push(format!("set unknown {message}")),
+    }
+
+    assert_eq!(fixture.len(), out.len(), "every fixture line was replayed");
+    for (want, got) in fixture.iter().zip(&out) {
+        if let Some(rest) = want.strip_prefix("set unknown ") {
+            // The fixture carries the exception type beside the message; the
+            // Rust side reports one error type without a name.
+            let (kind, message) = rest.split_once('|').expect("a type and a message");
+            assert!(!kind.is_empty(), "the pin threw a named exception");
+            assert_eq!(
+                message,
+                got.strip_prefix("set unknown ").expect("the message"),
+                "the unknown-plugin message"
+            );
+        } else {
+            assert_eq!(want, got);
+        }
+    }
+}
+
+#[test]
+fn the_weather_reads_match_the_pin() {
+    let round = round();
+    let fixture = scenario(&round, "weather", "limits");
+    // The same `[Weather]` text the oracle writes. The three underscore values
+    // are the digit separators Rust's `parse` rejects as .NET's does, so each
+    // takes the key's default with the pin's warning; the other three parse.
+    let config = Config::parse(
+        "[Weather]\nenabled = true\nmax_volumes_region = 1_0\nmax_volumes_object = 9\n\
+         max_radius = 1_0.5\nmax_height = 64\nmax_speed = 1_0e1\nmax_lifetime = 120\n",
+    )
+    .expect("the weather ini parses");
+    let module = WindModule::new(&config, "R", None);
+    let limits = module.wind_volumes().limits();
+    let defaults = WindVolumeLimits::default();
+
+    let mut out = vec![
+        format!("weather enabled {}", module.wind_volumes().enabled()),
+        format!("weather max_volumes_region {}", limits.max_volumes_region),
+        format!("weather max_volumes_object {}", limits.max_volumes_object),
+        format!("weather max_radius {}", f32_hex(limits.max_radius)),
+        format!("weather max_height {}", f32_hex(limits.max_height)),
+        format!("weather max_speed {}", f32_hex(limits.max_speed)),
+        format!(
+            "weather max_lifetime {}",
+            f32_hex(limits.max_lifetime_seconds)
+        ),
+    ];
+    // The three keys the pin refused, in `CreateWindVolumes`'s read order
+    // (WindModule.cs 424-430). A refusal of any other key, or the loss of one
+    // of these, changes this list and the comparison below goes red.
+    let warnings = [
+        count_warning(
+            "max_volumes_region",
+            "1_0",
+            defaults.max_volumes_region,
+        ),
+        number_warning("max_radius", "1_0.5", defaults.max_radius),
+        number_warning("max_speed", "1_0e1", defaults.max_speed),
+    ];
+    out.push(format!(
+        "weather reads done warnings {}",
+        warnings.len()
+    ));
+    for warning in warnings {
+        out.push(format!("warning|{warning}"));
+    }
+
+    assert_eq!(&fixture, &out, "the [Weather] reads are the pin's");
 }

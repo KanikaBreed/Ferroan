@@ -18,8 +18,8 @@ not on the .NET patch level.
 
 What the fixture records:
 
-- `packets` — for eight fixed 16x16 X/Y matrices (zeros, flat, gradient, spike, negatives, precision,
-  wide, ramp), the exact `LayerDataPacket.LayerData.Data` bytes the pinned compressor produces with
+- `packets` — for nine fixed 16x16 X/Y matrices (zeros, flat, gradient, spike, negatives, precision,
+  wide, ramp, huge_range), the exact `LayerDataPacket.LayerData.Data` bytes the pinned compressor produces with
   `TerrainPatch.LayerType.Wind`: the group header, the per-patch quantized encoding, the end marker and
   its `BytePos + 1` trailing byte. Each matrix value's bit pattern is recorded beside it, so the Rust
   `BitPack` output can be compared value by value, not just in length.
@@ -38,7 +38,9 @@ What the fixture records:
   spellings (`NaN`, `Infinity`) and the throws Nini propagates (`inf`, `abc`), with the default value
   substituted in the warning.
 - `nini` — `IniConfigSource.GetBoolean`, `GetInt` and `GetFloat` verdicts for the key set the wind
-  module reads, one line per key carrying all three getters; a throw records its exception type name.
+  module reads, one line per key carrying all three getters; a throw records its exception type name. The table carries 42 keys, four integer and two float of them written with `_` digit separators (`1_0`, `1_000`, `_7`, `7_`, `1_0.5`, `1_0e1`): every one throws here and is refused by Rust's `parse`, which takes `_` only in a literal.
+- `param` — `WindModule.WindParamSet` over a reflected plugin registry: the stored strength after a finite set, after each of NaN, +Infinity and -Infinity (refused, with the pin's warning line and the value unmoved), after a second finite set, and the unknown-plugin throw with its message. The module's static logger is captured through `LoggerProvider.LoggerFactory`, which `DeferredLogger` rebinds on, and restored afterwards.
+- `weather` — `WindModule.CreateWindVolumes` over a `[Weather]` section: `Enabled` and the six resolved limits, with the warning text of every key the invariant integer and float styles refuse. Three of the seven values are underscore-separated, so the section records the pin's default-and-warn path for the same text Nini's getters throw on.
 - `plugin` — `SimpleRandomWind`'s identity strings, `WindParams`, the 256-cell contract, the band and
   the cell-lookup invariants, parameter get/set including the unknown-parameter throw message, and the
   `WindConfig` strength reads. The plugin's random cells are asserted structurally only: `Random.Shared`

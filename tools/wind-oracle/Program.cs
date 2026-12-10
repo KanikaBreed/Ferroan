@@ -68,6 +68,28 @@ static class Program
         public List<Scenario> Values { get; set; } = new();
         public List<Scenario> Nini { get; set; } = new();
         public List<Scenario> Plugin { get; set; } = new();
+        public List<Scenario> Param { get; set; } = new();
+        public List<Scenario> Weather { get; set; } = new();
+    }
+
+    /// An <see cref="ILoggerFactory"/> that hands every category one capturing
+    /// logger, so `LoggerProvider.LoggerFactory` can record the warnings the
+    /// pinned module's static `DeferredLogger` writes.
+    sealed class SingleLoggerFactory : ILoggerFactory
+    {
+        private readonly ILogger logger;
+
+        public SingleLoggerFactory(ILogger logger) => this.logger = logger;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public ILogger CreateLogger(string categoryName) => logger;
+
+        public void Dispose()
+        {
+        }
     }
 
     sealed class CapturingLog : ILogger
@@ -168,6 +190,8 @@ static class Program
         round.Values = ValueScenarios();
         round.Nini = NiniScenarios();
         round.Plugin = PluginFacts();
+        round.Param = ParamScenarios();
+        round.Weather = WeatherScenarios();
         return round;
     }
 
@@ -246,6 +270,7 @@ static class Program
             "precision",
             "wide",
             "ramp",
+            "huge_range",
         })
         {
             var xs = new float[256];
@@ -283,6 +308,17 @@ static class Program
                     case "ramp":
                         xs[i] = i * 0.01f;
                         ys[i] = -i * 0.013f;
+                        break;
+                    case "huge_range":
+                        // A `[Wind] strength` past 2^31 is finite, so
+                        // WindValues.ReadFinite accepts it and WindUpdate scales
+                        // the band by it. PrescanPatch's
+                        // `header.Range = (int)((zmax - zmin) + 1.0f)` then
+                        // leaves int's range, where the C# cast answers
+                        // int.MinValue and the header carries its low 16 bits.
+                        // The two axes differ so the DC offset differs too.
+                        xs[i] = i == 0 ? 0f : 3.0e9f;
+                        ys[i] = i == 7 ? -4.0e9f : 0f;
                         break;
                 }
             }
@@ -743,6 +779,9 @@ static class Program
                 new[]
                 {
                     "7", " 200 ", "abc", "99999999999", "-3", "7.5", "0x10", "1,0", "2147483648", "2147483647", "+5",
+                    // Rust's integer `parse` rejects a digit separator, as .NET's
+                    // does: the underscore is a literal-only spelling here.
+                    "1_0", "1_000", "_7", "7_",
                 }
             ),
             (
@@ -750,6 +789,7 @@ static class Program
                 new[]
                 {
                     "1.5", "NaN", "nan", "Infinity", "-Infinity", "inf", "1e40", ".5", "5.", "1,0", "abc", "", "0.1",
+                    "1_0.5", "1_0e1",
                 }
             ),
         };
@@ -851,6 +891,17 @@ static class Program
             && Same(cells[0], plugin.WindSpeed(0f, 0f, -7f));
         scenario.Lines.Add("lookup_consistent " + Verdict(consistent));
 
+        // A position past int's range. The C# `(int)` cast at
+        // SimpleRandomWind.cs 108-109 saturates on this runtime, so the lookup
+        // lands on the clamped far edge; a MinValue answer would put it on the
+        // near one. A NaN casts to 0 and lands on the first cell.
+        var absurd =
+            Same(cells[255], plugin.WindSpeed(1e30f, 1e30f, 0f))
+            && Same(cells[255], plugin.WindSpeed(float.MaxValue, float.MaxValue, 0f))
+            && Same(cells[0], plugin.WindSpeed(-1e30f, -1e30f, 0f))
+            && Same(cells[0], plugin.WindSpeed(float.NaN, float.NaN, 0f));
+        scenario.Lines.Add("lookup_absurd " + Verdict(absurd));
+
         plugin.WindParamSet("strength", 2.5f);
         scenario.Lines.Add("strength " + F32(plugin.WindParamGet("strength")));
         plugin.WindUpdate(1);
@@ -896,6 +947,145 @@ static class Program
             ok &= cell.Y >= -strength && cell.Y < strength;
         }
         scenario.Lines.Add($"band {F32(strength)} {Verdict(ok)}");
+    }
+
+    #endregion
+
+    #region module param
+
+    /// <summary>
+    /// `WindModule.WindParamSet` (WindModule.cs 600-618): the module refuses a
+    /// non-finite value with its own warning and leaves the stored value
+    /// unchanged, above the plugin's `WindParamSet` (SimpleRandomWind.cs
+    /// 147-155), which stores whatever it is handed. The console path cannot
+    /// reach the gate (`float.TryParse` plus `IsFinite` answer first,
+    /// WindModule.cs 379-383), so the scenario calls the method directly, as
+    /// `OSSL_Api.cs` 1706 does.
+    /// </summary>
+    static List<Scenario> ParamScenarios()
+    {
+        var scenario = new Scenario { Name = "wind_param_set" };
+        var type = typeof(WindVolumeStore).Assembly.GetType(
+            "OpenSim.Region.CoreModules.World.Wind.Plugins.SimpleRandomWind");
+        var created = Activator.CreateInstance(type, nonPublic: true);
+        var plugin = (IWindModelPlugin)created;
+        var plugin_name = ((IPlugin)created).Name;
+
+        var module = new WindModule();
+        var registry = (System.Collections.IDictionary)typeof(WindModule)
+            .GetField("m_availableWindPlugins", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(module)!;
+        registry[plugin_name] = plugin;
+
+        var log = new CapturingLog();
+        var previous = LoggerProvider.LoggerFactory;
+        LoggerProvider.LoggerFactory = new SingleLoggerFactory(log);
+        try
+        {
+            module.WindParamSet(plugin_name, "strength", 2.5f);
+            Warned(scenario, log, $"set finite {F32(plugin.WindParamGet("strength"))}");
+
+            // The non-finite words are labels, not bits: .NET's `float.NaN`
+            // and Rust's `f32::NAN` differ in the sign bit, and the fixture
+            // normalises a recorded NaN anyway (docs/found/Q570.md).
+            foreach (var (name, value) in new[]
+                     {
+                         ("nan", float.NaN),
+                         ("positive_infinity", float.PositiveInfinity),
+                         ("negative_infinity", float.NegativeInfinity),
+                     })
+            {
+                module.WindParamSet(plugin_name, "strength", value);
+                Warned(scenario, log, $"set {name} {F32(plugin.WindParamGet("strength"))}");
+            }
+
+            // A finite value still stores after the refusals.
+            module.WindParamSet(plugin_name, "strength", 7.5f);
+            Warned(scenario, log, $"set finite_again {F32(plugin.WindParamGet("strength"))}");
+
+            try
+            {
+                module.WindParamSet("NoSuchWind", "strength", 1f);
+                scenario.Lines.Add("set unknown none");
+            }
+            catch (Exception error)
+            {
+                scenario.Lines.Add($"set unknown {Throw(error)}|{error.Message}");
+            }
+        }
+        finally
+        {
+            LoggerProvider.LoggerFactory = previous;
+        }
+
+        return new List<Scenario> { scenario };
+    }
+
+    /// One line plus however many warnings the call wrote, then a cleared log.
+    static void Warned(Scenario scenario, CapturingLog log, string line)
+    {
+        scenario.Lines.Add($"{line} warnings {log.Warnings.Count}");
+        foreach (var warning in log.Warnings)
+        {
+            scenario.Lines.Add("warning|" + warning);
+        }
+
+        log.Warnings.Clear();
+    }
+
+    #endregion
+
+    #region weather
+
+    /// <summary>
+    /// `WindModule.CreateWindVolumes`'s `[Weather]` reads (WindModule.cs
+    /// 424-482). `ReadCount` parses with `NumberStyles.Integer` and
+    /// `ReadNumber` with `NumberStyles.Float`, both invariant, so text neither
+    /// accepts takes the key's default with a warning. The underscore keys are
+    /// the digit separators this record's Nini section also carries: the pin
+    /// refuses them and so does Rust's `parse`, which is what the replay
+    /// compares. `enabled = true` keeps the store live, so a default that the
+    /// read never reached would still show as the default.
+    /// </summary>
+    static List<Scenario> WeatherScenarios()
+    {
+        var scenario = new Scenario { Name = "limits" };
+        var log = new CapturingLog();
+        var previous = LoggerProvider.LoggerFactory;
+        LoggerProvider.LoggerFactory = new SingleLoggerFactory(log);
+        try
+        {
+            var ini = string.Join(
+                "\n",
+                new[]
+                {
+                    "[Weather]",
+                    "enabled = true",
+                    "max_volumes_region = 1_0",
+                    "max_volumes_object = 9",
+                    "max_radius = 1_0.5",
+                    "max_height = 64",
+                    "max_speed = 1_0e1",
+                    "max_lifetime = 120",
+                });
+            var config = new IniConfigSource(WriteIni(ini)).Configs["Weather"];
+            var store = WindModule.CreateWindVolumes(config);
+            var limits = store.Limits;
+            scenario.Lines.Add("weather enabled " + Verdict(store.Enabled));
+            scenario.Lines.Add("weather max_volumes_region " + limits.MaxVolumesRegion);
+            scenario.Lines.Add("weather max_volumes_object " + limits.MaxVolumesObject);
+            scenario.Lines.Add("weather max_radius " + F32(limits.MaxRadius));
+            scenario.Lines.Add("weather max_height " + F32(limits.MaxHeight));
+            scenario.Lines.Add("weather max_speed " + F32(limits.MaxSpeed));
+            scenario.Lines.Add("weather max_lifetime " + F32(limits.MaxLifetimeSeconds));
+            Warned(scenario, log, "weather reads done");
+        }
+        finally
+        {
+            LoggerProvider.LoggerFactory = previous;
+        }
+
+        return new List<Scenario> { scenario };
     }
 
     #endregion
