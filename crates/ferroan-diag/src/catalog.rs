@@ -107,6 +107,7 @@ pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
@@ -291,6 +292,11 @@ pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
+pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
+/// The memory limit one restored payload may carry: the engine default,
+/// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
+pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
 pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
 pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
 pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
