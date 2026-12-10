@@ -356,8 +356,9 @@ fn the_flags_cell_folds_where_the_pins_convert_throws() {
     // converts the way Rust's trim and parse read it. D161 records Ferroan's
     // side of the two throwing forms: an unparseable cell folds to zero, the
     // column default, and one that parses outside i32 is masked as i64 bits.
-    // The fixture step online-regions-bad-value records the pin's throw and
-    // replays Ferroan's answer; this pins the whole matrix.
+    // The fixture keeps the pin's own answer for each of these shapes, the
+    // throws and the list answers alike; this pins the whole matrix in one
+    // annotated place.
     let five = [
         RegionFlag::DefaultRegion,
         RegionFlag::FallbackRegion,

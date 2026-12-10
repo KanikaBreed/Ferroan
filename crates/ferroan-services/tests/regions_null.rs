@@ -39,8 +39,8 @@ async fn three_null_providers_match_the_pin10_sequence() {
     let steps = fixture["steps"].as_array().unwrap();
     assert_eq!(
         steps.len(),
-        49,
-        "docs/found/Q29a.md reports 49 recorded steps"
+        61,
+        "docs/found/Q29a.md reports 61 recorded steps"
     );
     let instances: BTreeSet<u64> = steps
         .iter()
@@ -86,6 +86,18 @@ async fn three_null_providers_match_the_pin10_sequence() {
         "delete-noflags",
         "store-badflags",
         "online-regions-bad-value",
+        "delete-badflags",
+        "store-pad",
+        "store-neg",
+        "store-null",
+        "default-regions-mixed",
+        "online-regions-mixed",
+        "store-big",
+        "online-regions-big",
+        "delete-big",
+        "store-huge",
+        "online-regions-huge",
+        "delete-huge",
     ] {
         assert!(
             ops.contains(wanted),
@@ -112,9 +124,13 @@ async fn three_null_providers_match_the_pin10_sequence() {
         let input = &step["input"];
         let op = step["op"].as_str().unwrap();
         let actual = replay(store, op, input, &step["result"], wanted, &mut held).await;
-        // Every step is compared with the recording except the two documented
+        // Every step is compared with the recording except the four documented
         // divergences, whose arms check the pinned answer themselves.
-        if op != "online-regions-without-cell" && op != "online-regions-bad-value" {
+        if op != "online-regions-without-cell"
+            && op != "online-regions-bad-value"
+            && op != "online-regions-big"
+            && op != "online-regions-huge"
+        {
             assert_eq!(
                 &actual, &step["result"],
                 "step {index} ({op}) differs from the Pin10 recording"
@@ -140,7 +156,8 @@ async fn replay(
         |result: Result<Vec<Arc<RegionData>>, RegionStoreError>| recorded(result, rows_value);
     match op {
         "store" | "store-long" | "store-percent" | "store-scoped" | "store-noflags"
-        | "store-after-delete" | "store-badflags" => {
+        | "store-after-delete" | "store-badflags" | "store-pad" | "store-neg" | "store-null"
+        | "store-big" | "store-huge" => {
             let built = build_row(input);
             held[instance] = Some(Arc::clone(&built));
             outcome(store.store(built).await)
@@ -198,9 +215,8 @@ async fn replay(
         "get-specific-folded" | "get-specific-miss" => {
             one(store.get_specific(&text(input, "name"), scope(input)).await)
         }
-        "delete-miss" | "delete-hit" | "delete-middle" | "delete-noflags" => {
-            outcome(store.delete(id(input)).await)
-        }
+        "delete-miss" | "delete-hit" | "delete-middle" | "delete-noflags" | "delete-badflags"
+        | "delete-big" | "delete-huge" => outcome(store.delete(id(input)).await),
         "online-regions-without-cell" => {
             // One of the two places the port and the recording disagree.
             // NullRegionData.cs 297 reads `r.Data["flags"]` with no guard, so
@@ -268,6 +284,42 @@ async fn replay(
             assert_eq!(default_rows[0]["name"].as_str(), Some("Alpha Region"));
             found
         }
+        "online-regions-big" | "online-regions-huge" => {
+            // The out-of-range cells: the pin's Convert.ToInt32 throws
+            // OverflowException for the whole list (NullRegionData.cs 297),
+            // and the recording carries the exception name so a regeneration
+            // re-derives it. The throwing row is the only malformed one in
+            // the list, so the recorded exception is this shape's. Ferroan's
+            // side is D161's: a cell that parses outside i32 is masked as
+            // i64 bits, and one that does not parse at all folds to zero.
+            assert!(
+                pinned.get("error").and_then(Value::as_str) == Some("OverflowException"),
+                "the pin threw for a flags cell outside Int32"
+            );
+            let found = many(
+                store
+                    .get_flagged(RegionFlag::RegionOnline, scope(input))
+                    .await,
+            );
+            let mut names: Vec<&str> = found
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row["name"].as_str())
+                .collect();
+            names.sort_unstable();
+            let wanted: Vec<&str> = if op == "online-regions-big" {
+                // 4294967300 holds bit 2, so the masked row answers the
+                // online list where a fold to zero would drop it.
+                vec!["Alpha Region", "Big Flags", "Pad Flags"]
+            } else {
+                // Outside i64 the cell does not parse, folds to zero and
+                // answers no list.
+                vec!["Alpha Region", "Pad Flags"]
+            };
+            assert_eq!(names, wanted, "the out-of-range cell's online list");
+            found
+        }
         "flags-before-instance"
         | "flags-after-instance"
         | "default-regions"
@@ -275,7 +327,9 @@ async fn replay(
         | "fallback-regions"
         | "hyperlinks"
         | "online-regions"
-        | "default-regions-scoped" => {
+        | "default-regions-scoped"
+        | "default-regions-mixed"
+        | "online-regions-mixed" => {
             let flag = match text(input, "flag").as_str() {
                 "DefaultRegion" => RegionFlag::DefaultRegion,
                 "DefaultHgRegion" => RegionFlag::DefaultHgRegion,

@@ -207,11 +207,49 @@ static class NullCases
         // value form's and not the missing cell's. Ferroan folds the cell to
         // the column default; D161 records the difference.
         Call(1, "delete-noflags", new { id = noflags.ToString() }, () => shared.Delete(noflags));
-        var badflagsRow = New(Id(15), "Bad Flags", 8000, 5400, 256, 256, UUID.Zero,
+        var badflags = Id(15);
+        var badflagsRow = New(badflags, "Bad Flags", 8000, 5400, 256, 256, UUID.Zero,
             ("Token", "token-badflags"), ("flags", "abc"));
         Call(1, "store-badflags", Row(badflagsRow), () => shared.Store(badflagsRow));
         Call(1, "online-regions-bad-value", Scope("RegionOnline"),
             () => shared.GetOnlineRegions(UUID.Zero).Select(Row).ToArray());
+
+        // The remaining cell shapes, so the recording carries the pin's own
+        // answer for each and a later regeneration re-derives them: the
+        // padded, negative and null cells convert — the lists below record
+        // what they answer — and the two out-of-range cells throw
+        // OverflowException. Each throwing row is deleted before the next is
+        // stored, so the recorded exception is that row's and not the
+        // previous row's; the convertible rows stay, because they never
+        // throw. Ferroan folds and masks as D161 records.
+        Call(1, "delete-badflags", new { id = badflags.ToString() }, () => shared.Delete(badflags));
+        var padRow = New(Id(16), "Pad Flags", 8000, 5600, 256, 256, UUID.Zero,
+            ("Token", "token-pad"), ("flags", " 5 "));
+        var negRow = New(Id(17), "Neg Flags", 8000, 5800, 256, 256, UUID.Zero,
+            ("Token", "token-neg"), ("flags", "-5"));
+        var nullRow = New(Id(18), "Null Flags", 8000, 6000, 256, 256, UUID.Zero,
+            ("Token", "token-null"), ("flags", (string)null));
+        Call(1, "store-pad", Row(padRow), () => shared.Store(padRow));
+        Call(1, "store-neg", Row(negRow), () => shared.Store(negRow));
+        Call(1, "store-null", Row(nullRow), () => shared.Store(nullRow));
+        Call(1, "default-regions-mixed", Scope("DefaultRegion"),
+            () => shared.GetDefaultRegions(UUID.Zero).Select(Row).ToArray());
+        Call(1, "online-regions-mixed", Scope("RegionOnline"),
+            () => shared.GetOnlineRegions(UUID.Zero).Select(Row).ToArray());
+        var big = Id(19);
+        var bigRow = New(big, "Big Flags", 8000, 6200, 256, 256, UUID.Zero,
+            ("Token", "token-big"), ("flags", "4294967300"));
+        Call(1, "store-big", Row(bigRow), () => shared.Store(bigRow));
+        Call(1, "online-regions-big", Scope("RegionOnline"),
+            () => shared.GetOnlineRegions(UUID.Zero).Select(Row).ToArray());
+        Call(1, "delete-big", new { id = big.ToString() }, () => shared.Delete(big));
+        var huge = Id(20);
+        var hugeRow = New(huge, "Huge Flags", 8000, 6400, 256, 256, UUID.Zero,
+            ("Token", "token-huge"), ("flags", "99999999999999999999999"));
+        Call(1, "store-huge", Row(hugeRow), () => shared.Store(hugeRow));
+        Call(1, "online-regions-huge", Scope("RegionOnline"),
+            () => shared.GetOnlineRegions(UUID.Zero).Select(Row).ToArray());
+        Call(1, "delete-huge", new { id = huge.ToString() }, () => shared.Delete(huge));
 
         string json = JsonSerializer.Serialize(new { revision, steps },
             new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";

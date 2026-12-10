@@ -1031,6 +1031,251 @@
       "result": {
         "error": "FormatException"
       }
+    },
+    {
+      "instance": 1,
+      "op": "delete-badflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000f"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-pad",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000010",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Pad Flags",
+        "x": 8000,
+        "y": 5600,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 21,
+        "data": {
+          "Token": "token-pad",
+          "flags": " 5 "
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-neg",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000011",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Neg Flags",
+        "x": 8000,
+        "y": 5800,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 22,
+        "data": {
+          "Token": "token-neg",
+          "flags": "-5"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-null",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000012",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Null Flags",
+        "x": 8000,
+        "y": 6000,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 23,
+        "data": {
+          "Token": "token-null",
+          "flags": null
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "default-regions-mixed",
+      "input": {
+        "flag": "DefaultRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000010",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Pad Flags",
+          "x": 8000,
+          "y": 5600,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 21,
+          "data": {
+            "Token": "token-pad",
+            "flags": " 5 "
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000011",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Neg Flags",
+          "x": 8000,
+          "y": 5800,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 22,
+          "data": {
+            "Token": "token-neg",
+            "flags": "-5"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-mixed",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000010",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Pad Flags",
+          "x": 8000,
+          "y": 5600,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 21,
+          "data": {
+            "Token": "token-pad",
+            "flags": " 5 "
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "store-big",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000013",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Big Flags",
+        "x": 8000,
+        "y": 6200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 24,
+        "data": {
+          "Token": "token-big",
+          "flags": "4294967300"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-big",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "OverflowException"
+      }
+    },
+    {
+      "instance": 1,
+      "op": "delete-big",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000013"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-huge",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000014",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Huge Flags",
+        "x": 8000,
+        "y": 6400,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 25,
+        "data": {
+          "Token": "token-huge",
+          "flags": "99999999999999999999999"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-huge",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "OverflowException"
+      }
+    },
+    {
+      "instance": 1,
+      "op": "delete-huge",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000014"
+      },
+      "result": true
     }
   ]
 }
