@@ -13573,9 +13573,17 @@ mod tests {
     /// P3.61 (Q181), the framework cases through the worker at their recorded
     /// configurations. Each `Alerts()` read replays the table C# had folded
     /// when it read, and the refusals those placements raise must be exactly
-    /// the alerts that read added, in the case's owner's name; the state the
-    /// carry-out left carries the told mark that tells the build tool its own
-    /// message is not needed (`SceneObjectGroup.cs` 3484–3491, 3528–3534).
+    /// the alerts that read added, in the case's owner's name; every refused
+    /// group must also carry a recorded `state` line before that read with
+    /// the told mark set — the recording's own cross-check that the group the
+    /// worker refused is the group C#'s carry-out told (`SceneObjectGroup.cs`
+    /// 3484–3491, 3528–3534), and the check fails when the state is missing
+    /// rather than skipping. Ferroan models no told-mark state: the mark's
+    /// only consumer is the generic cancel alert in `SceneGraph.UpdatePrimFlags`
+    /// (`SceneGraph.cs` 1792, consuming it through `TakePhysicsTooComplexTold`,
+    /// `SceneObjectGroup.cs` 3484–3491), which D147 left unported, and on the
+    /// Ferroan side the cleared PHYSICS flag spends the refusal — the frame's
+    /// tests assert that.
     /// The shape change the object does not come back from is the row's own
     /// case: the torus crossing refuses its recorded detail and the reverted
     /// group adds no alert. The last `state` line of a group refused in some
@@ -13643,7 +13651,8 @@ mod tests {
                 }
 
                 // Each `Alerts()` read: the placements at its configuration,
-                // the alerts that read added, and the told marks they left.
+                // the alerts that read added, and the state every refused
+                // group carries before the read.
                 let mut refused: Vec<u32> = Vec::new();
                 let mut previous: Vec<(String, String)> = Vec::new();
                 for phase in &case.phases {
@@ -13691,17 +13700,26 @@ mod tests {
                         assert_eq!(refusal.limit, case.limit, "case {}", case.name);
                         let tail = refusal.root >> 8;
                         refused.push(tail);
-                        if let Some(state) = case.states[..phase.state_boundary]
+                        // The recording's cross-check: the refused group
+                        // carries a state line read before this fold, with
+                        // the told mark C#'s carry-out set last
+                        // (`SceneObjectGroup.cs` 3533). A missing state fails
+                        // the case; it is never skipped.
+                        let Some(state) = case.states[..phase.state_boundary]
                             .iter()
                             .rev()
                             .find(|state| state.tail == tail)
-                        {
-                            assert!(
-                                state.told,
-                                "case {}: the told mark of {tail:x} that the build tool reads",
+                        else {
+                            panic!(
+                                "case {}: the refused group {tail:x} carries no recorded state before the read",
                                 case.name
                             );
-                        }
+                        };
+                        assert!(
+                            state.told,
+                            "case {}: the told mark of {tail:x} that the build tool reads",
+                            case.name
+                        );
                     }
                     previous = phase.alerts.clone();
                 }
