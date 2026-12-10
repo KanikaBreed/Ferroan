@@ -865,7 +865,7 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
 
 /// Nothing drains `m_rpcPendingResponses` except a reply matched by message id,
 /// so a request whose script never answers — the row's own `Script timeout`
-/// outcome — retains its entry (TB274). The pin retains it without a cap;
+/// outcome — retains its entry (TB277). The pin retains it without a cap;
 /// Ferroan counts both dictionaries and refuses a new post past `PENDING_CAP`.
 ///
 /// Each request is queued and then drained without being answered, and the wait
@@ -1199,7 +1199,7 @@ fn the_channel_map_is_bounded() {
 
     // Closing a channel frees its slot, so the next open is not refused.
     // `CloseXMLRPCChannel` (201-210) removes by channel id; the pin's
-    // `DeleteChannels` does not, which is TB273.
+    // `DeleteChannels` does not, which is TB276.
     module.close_channel(first);
     let opened = module
         .open_channel(11, item_of(CHANNEL_CAP as u32 + 1), Uuid::nil())

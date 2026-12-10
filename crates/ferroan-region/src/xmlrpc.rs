@@ -142,7 +142,7 @@ pub const CHANNEL_CAP: usize = 4_096;
 /// script side takes leaves `m_rpcPending` and only a reply matched by message
 /// id removes it, so a request whose script never answers — the row's own
 /// `Script timeout` outcome — stays in `m_rpcPendingResponses`, as does one a
-/// channel-matched reply leaves behind (TB274). Each retained entry holds up to
+/// channel-matched reply leaves behind (TB277). Each retained entry holds up to
 /// [`VALUE_BYTE_CAP`] bytes of text an outside post supplied, so this is a bound
 /// on externally driven memory rather than a tuning knob, and bounding the queue
 /// alone would leave the leak unbounded.
@@ -1141,7 +1141,7 @@ impl XmlRpcModule {
             let mut state = self.state();
             // Both dictionaries are counted, because a request the script side
             // has taken is retained until a reply matched by message id removes
-            // it and nothing else does (TB274). `has_requests` answers for
+            // it and nothing else does (TB277). `has_requests` answers for
             // `m_rpcPending` alone, as the pin's does, so it can be false while
             // this refuses; the refusal is what reports it.
             let retained = state.pending.len() + state.responses.len();
