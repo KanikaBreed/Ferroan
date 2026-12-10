@@ -15587,8 +15587,7 @@ mod tests {
             line + 1
         );
         assert_eq!(
-            b,
-            "desc_buoyancy 00000000",
+            b, "desc_buoyancy 00000000",
             "the same line of the zero-buoyancy recording"
         );
         // The port closes each recording, its own descriptor block included.
