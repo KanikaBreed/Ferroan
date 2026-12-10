@@ -174,33 +174,17 @@ fn a_post_at_the_module_port_becomes_the_queued_request() {
         )
         .unwrap();
 
-    // The region's script engine: one thread pumping the queue under the lock,
-    // answering by the message id the drained request carries.
+    // The region's script side answers from inside the wait closure below
+    // rather than from a pump thread: `handle_request` builds the queue cell
+    // under `state()` and releases it before the wait loop, so the closure
+    // holds no lock the drain or the reply needs, and a pump thread polling a
+    // millisecond raced a handler that gave up after about thirty polls of
+    // real time — on a loaded host the pump could be scheduled later and the
+    // handler would answer `Script timeout` for a reason unrelated to the
+    // socket path this test pins, the race the fourteenth run's disposition
+    // removed from the sibling `post_and_answer`. The drained record travels
+    // out over this channel.
     let (tx, rx) = mpsc::channel();
-    {
-        let module = std::sync::Arc::clone(&module);
-        thread::spawn(move || {
-            let deadline = Duration::from_secs(20);
-            let started = std::time::Instant::now();
-            while started.elapsed() < deadline {
-                let Some(request) = module.next_completed_request() else {
-                    thread::sleep(Duration::from_millis(1));
-                    continue;
-                };
-                let matched = module
-                    .remote_data_reply(
-                        &request.channel.to_string(),
-                        &request.message.to_string(),
-                        "pong",
-                        7,
-                    )
-                    .unwrap();
-                let _ = tx.send((request, matched));
-                return;
-            }
-            panic!("the pump never saw the queued request");
-        });
-    }
 
     // The listener thread serves the module's port: read the post, hand the
     // body to the module, write the response back.
@@ -211,14 +195,39 @@ fn a_post_at_the_module_port_becomes_the_queued_request() {
             let (target, body) = read_request(&mut stream);
             let call = parse_call(&body).expect("the post body parses");
             assert_eq!(call.method, "llRemoteData");
+            let tx_wait = tx.clone();
+            let mut polls = 0_usize;
+            let mut answered = false;
             let outcome = module
-                // One millisecond per poll rather than the pin's 300: the
-                // poll count is what the assertions read, and sleeping the real
-                // interval costs nine seconds in the tests that time out.
                 .handle_request(&call, &mut |_| {
-                    thread::sleep(Duration::from_millis(1));
+                    polls += 1;
+                    if answered {
+                        return;
+                    }
+                    let Some(request) = module.next_completed_request() else {
+                        return;
+                    };
+                    let matched = module
+                        .remote_data_reply(
+                            &request.channel.to_string(),
+                            &request.message.to_string(),
+                            "pong",
+                            7,
+                        )
+                        .unwrap();
+                    answered = true;
+                    let _ = tx_wait.send((request, matched));
                 })
                 .unwrap();
+            // The loop tests the processed flag before it sleeps, so answering
+            // on the first poll ends it there. A loop that ignored the flag
+            // polls the full thirty and the count says so, which is why the
+            // count is asserted and not only the outcome; it is exact rather
+            // than a bound because nothing is racing it now.
+            assert_eq!(
+                polls, 1,
+                "the answered request must stop at the poll that set the flag"
+            );
             let XmlRpcOutcome::Reply(XmlRpcReply::Answered {
                 string_value,
                 int_value,
