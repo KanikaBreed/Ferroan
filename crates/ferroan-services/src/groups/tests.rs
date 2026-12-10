@@ -5546,6 +5546,21 @@ async fn seed_bound_members(path: &Path, group: &str, count: usize) {
     pool.close().await;
 }
 
+/// The two bounds are documented values and not tuning knobs. Every probe below,
+/// and every one of the crate's fuzz bound probes, takes its seed size and its
+/// expectation from these two constants, so a change to either would keep the
+/// whole suite green while `docs/LIMITS.md`'s `groups.store-rows` and
+/// `groups.store-row-bytes` rows, the crate's README and `docs/TESTING.md` all
+/// went stale. The region's own bound probe pins literals instead —
+/// `the_column_byte_bound_admits_1024_and_refuses_1025` — and this is the same
+/// check for the stores' pair: the numbers the documents name, written here as
+/// literals so that only a document change can make the two disagree.
+#[test]
+fn the_store_bounds_are_the_values_the_limits_row_documents() {
+    assert_eq!(MAX_STORE_ROWS, 100_000);
+    assert_eq!(MAX_STORE_ROW_BYTES, 64 * 1024 * 1024);
+}
+
 /// The row bound on one read: the pin's `DoQuery`
 /// (`SQLiteGenericTableHandler.cs` 173-233, `result.Add` at 227 inside
 /// `while (reader.Read())` at 183) keeps every row a `select` matches, so a
