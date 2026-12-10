@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.8"
+base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+crc32fast = "1"
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-db = { path = "../ferroan-db" }
@@ -29,9 +31,8 @@ uuid = { version = "1.27.0", features = ["v4"] }
 xml = "1.4.0"
 
 [dev-dependencies]
-base64 = "0.23.1"
 ferroan-testkit = { path = "../ferroan-testkit" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

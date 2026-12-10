@@ -1,0 +1,15 @@
+format 1
+scenario cut-ray
+baseline det-886e0886-linux-x64
+source JoltScene.cs 1217-1290 1546-1722 2274-2280
+rings Meshmerizer.cs 786-814 821-911
+cast JoltScene.RaycastWorld
+terrain 41C80000
+shape cut-box local 7501 profile_begin 9375 profile_end 0 path_begin 0 path_end 0 profile 1 path 16 hollow 0 sculpt 0 physical 0 convex 0 size 40000000 40400000 40800000 pos 42800000 42800000 42200000
+actor cut-box pos 42800000 42800000 42200000
+ray cut origin 427F0000 426A0000 42200000 dir 00000000 3F800000 00000000 len 41300000
+ray face origin 42818000 426A0000 42200000 dir 00000000 3F800000 00000000 len 41300000
+ray opening origin 427F0000 427C0000 42080000 dir 00000000 00000000 3F800000 len 41400000
+reply cut hits 1 consumer 7501 pos 427F0000 427E8000 42200000 normal 3F55013F BF0E00D5 00000000 depth 40A40001
+reply face hits 1 consumer 7501 pos 42818000 427A0000 42200000 normal 00000000 BF800000 00000000 depth 407FFFFC
+reply opening hits 0

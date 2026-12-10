@@ -100,33 +100,13 @@ mod tests {
     /// denial text, the empty-mask denial and the granted call.
     #[test]
     fn the_permission_recording_matches_the_p4_19h_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`permissions.sha256`, written by the
+        // oracle beside the recording), and the run is of this script.
+        let digest = include_str!("../../../fixtures/script-oracle/permissions.sha256");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
-        // The digest covers the whole recording set — default, flood,
-        // strings, overflow, reset, permissions, int, int-kill,
-        // parsestring2list, mindelay and timers, joined in that order — and the run
-        // is of this script.
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut pin = None;
         let mut engine = None;
@@ -335,35 +315,14 @@ mod tests {
     /// The expected values are the recording, not the C# lines.
     #[test]
     fn the_permission_run_matches_the_p4_19h_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The recording is the file this set's own digest (`permissions.sha256`,
+        // written by the oracle) covers, and its script line is this source:
+        // the run is matched against Q264's recording, not a copy.
+        let digest = include_str!("../../../fixtures/script-oracle/permissions.sha256");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
-        // The recording is the file the digest covers, and its script line is
-        // this source: the run is matched against Q264's recording, not a copy.
-        // The digest joins the eleven recordings in the set's order (Q341's
-        // strings and overflow, Q263's reset, Q336's int and int-kill, Q362's
-        // parsestring2list, Q262's mindelay and Q258's timers recordings
-        // joined as they landed).
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
         let rec = parse_recording(text);
         assert_eq!(rec.script_hash, sha256(script.as_bytes()));
         assert_eq!(
