@@ -1976,8 +1976,9 @@ mod tests {
                         case.name
                     );
                 }
-                let (shape, mass) = cook_profile(&case.profile, ProfileCook::Cells)
+                let (shape, cost) = cook_profile(&case.profile, ProfileCook::Cells)
                     .expect("the scene cook gives a shape");
+                let mass = cost.mass_volume;
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),
                     case.mass_volume_bits,
