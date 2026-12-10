@@ -508,9 +508,9 @@ which [TASKS.md](../../TASKS.md) records as `TODO (split into P1.10a to P1.10f)`
 Q33a to Q33f (issue #73)`. The queue id those two rows name is therefore the split
 parent, not the part that does the work. **Question:** should P5.23b and P5.23d depend on
 the specific Q33 part, or stay on the parent the way the rest of this queue names a split
-parent? Decided by the maintainer on 10 December 2026: the recommendation. P5.23b and P5.23d stay on the
-parent the way the rest of this queue names a split parent: `WORK_QUEUE.md` Q747 reads `READY
-after Q33 and Q745`, and the P5.23b row names `P1.10 (Q33)`.
+parent? Decided by the maintainer on 10 December 2026: P5.23b and P5.23d stay on the parent. This question
+states no recommendation; the answer recorded is what the queue files already carry: `WORK_QUEUE.md` Q747
+reads `READY after Q33 and Q745`, and the P5.23b row names `P1.10 (Q33)`.
 
 3. **P5.13 depends on "P2.0e", a parent id rather than a row.** It resolves to Q14
 (`P2.0e: terrain from the C# region store`, DONE), so the dependency is satisfiable
