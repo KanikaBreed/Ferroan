@@ -54,8 +54,10 @@
 //!   before the first `;`, and `CreatorData`, the rest plus `;` and a name the
 //!   value did not carry as `Unknown User`. An empty cell leaves both empty.
 //! - `Description` is empty when the cell is empty or every character is
-//!   whitespace, the rule `string.IsNullOrWhiteSpace` answers, and the cell
-//!   itself otherwise.
+//!   whitespace, the rule `string.IsNullOrWhiteSpace` answers — over the whole
+//!   BMP on the oracle's .NET 10 that is the same 25 code points Rust's
+//!   `char::is_whitespace` takes, so the Rust test stands in for it — and the
+//!   cell itself otherwise.
 //! - `Name` passes through: the setter stores an empty name as null and the
 //!   getter answers the empty string, which is the cell.
 //! - The numeric fields take the pin's unchecked casts: `(short)` and
