@@ -2317,13 +2317,16 @@ mod tests {
     ///
     /// The input's box does not reach Jolt any more. Q108b bounds the
     /// create descriptor at `FlagWorld::add_box`, and this box carries the
-    /// finding's infinite position and its negative half extent, so both
-    /// inserts are refused with `physics.body-finite` and the table stays
-    /// empty. That does not weaken what this test pins: Q413's isolation
-    /// runs already showed the sub-step count alone is the trigger, with
-    /// sane geometry at the huge count crashing and the finding's geometry
-    /// at count 6 running. The trap still comes from the `collision_steps`
-    /// guard at the line the assertion names.
+    /// finding's infinite position and its negative half extent, so the bound
+    /// refuses it. An admissible box seats first instead, filling the owner's
+    /// one slot, and the finding's two inserts are then refused by the table
+    /// bound as they were before Q108b. That keeps the finding's own
+    /// condition — a live body stepped at the fabricated sub-step count — and
+    /// does not weaken what this test pins: Q413's isolation runs already
+    /// showed the sub-step count alone is the trigger, with sane geometry at
+    /// the huge count crashing and the finding's geometry at count 6 running.
+    /// The trap still comes from the `collision_steps` guard at the line the
+    /// assertion names.
     #[cfg(debug_assertions)]
     #[test]
     fn f111_extreme_step_simulate() {
@@ -2351,9 +2354,27 @@ mod tests {
         };
         // Q108b bounds the create descriptor at `FlagWorld::add_box`, and this
         // box carries the finding's infinite position and its negative half
-        // extent, so both inserts are refused with `physics.body-finite` and
-        // nothing reaches Jolt. The finding's crash was the step, and the step
-        // is still what traps here.
+        // extent, so the bound refuses it and the table would stay empty. Seat
+        // an admissible box first. This owner is built with `max_bodies` 1, so
+        // that one body fills the table and the finding's two inserts are then
+        // refused by the table bound — the condition the finding had, a live
+        // body stepped at the fabricated sub-step count, rather than an empty
+        // table. The crash was the step, and the step is still what traps here.
+        let seated = owner.insert(PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [0.0, 0.0, 30.0],
+            half: [0.5, 0.5, 0.5],
+        });
+        assert!(
+            seated.is_ok(),
+            "F111: the admissible box did not seat, so the table stays empty"
+        );
         let _ = owner.insert(placed);
         let _ = owner.insert(placed);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
