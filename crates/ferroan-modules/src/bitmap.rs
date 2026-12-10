@@ -110,22 +110,71 @@ mod tests {
         let mut map = Bitmap::new(3, 2).unwrap();
         assert_eq!(map.as_bytes().len(), 3 * 2 * 4);
         assert!(map.as_bytes().iter().all(|&byte| byte == 0));
-        map.set_pixel(2, 1, Rgba { red: 1, green: 2, blue: 3, alpha: 4 });
+        map.set_pixel(
+            2,
+            1,
+            Rgba {
+                red: 1,
+                green: 2,
+                blue: 3,
+                alpha: 4,
+            },
+        );
         assert_eq!(
             map.get_pixel(2, 1),
-            Some(Rgba { red: 1, green: 2, blue: 3, alpha: 4 })
+            Some(Rgba {
+                red: 1,
+                green: 2,
+                blue: 3,
+                alpha: 4
+            })
         );
         // Row-major: the second row starts at byte 12, not at the last pixel.
-        assert_eq!(map.get_pixel(0, 1), Some(Rgba { red: 0, green: 0, blue: 0, alpha: 0 }));
+        assert_eq!(
+            map.get_pixel(0, 1),
+            Some(Rgba {
+                red: 0,
+                green: 0,
+                blue: 0,
+                alpha: 0
+            })
+        );
         assert_eq!(map.as_bytes()[12..16], [0, 0, 0, 0]);
     }
 
     #[test]
     fn an_out_of_range_write_and_read_leave_the_bitmap_alone() {
         let mut map = Bitmap::new(2, 2).unwrap();
-        map.set_pixel(2, 0, Rgba { red: 9, green: 9, blue: 9, alpha: 9 });
-        map.set_pixel(-1, 0, Rgba { red: 9, green: 9, blue: 9, alpha: 9 });
-        map.set_pixel(0, 2, Rgba { red: 9, green: 9, blue: 9, alpha: 9 });
+        map.set_pixel(
+            2,
+            0,
+            Rgba {
+                red: 9,
+                green: 9,
+                blue: 9,
+                alpha: 9,
+            },
+        );
+        map.set_pixel(
+            -1,
+            0,
+            Rgba {
+                red: 9,
+                green: 9,
+                blue: 9,
+                alpha: 9,
+            },
+        );
+        map.set_pixel(
+            0,
+            2,
+            Rgba {
+                red: 9,
+                green: 9,
+                blue: 9,
+                alpha: 9,
+            },
+        );
         assert_eq!(map.as_bytes(), [0u8; 16]);
         assert_eq!(map.get_pixel(2, 0), None);
         assert_eq!(map.get_pixel(0, -1), None);

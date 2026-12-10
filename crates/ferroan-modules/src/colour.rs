@@ -53,14 +53,29 @@ pub struct Rgba {
 impl Rgba {
     /// `new SKColor(r, g, b, 255)`, the only constructor either renderer uses.
     pub const fn rgb(red: u8, green: u8, blue: u8) -> Rgba {
-        Rgba { red, green, blue, alpha: 255 }
+        Rgba {
+            red,
+            green,
+            blue,
+            alpha: 255,
+        }
     }
 
     /// `SKColors.White`, the colour the blank texture maps to.
-    pub const WHITE: Rgba = Rgba { red: 255, green: 255, blue: 255, alpha: 255 };
+    pub const WHITE: Rgba = Rgba {
+        red: 255,
+        green: 255,
+        blue: 255,
+        alpha: 255,
+    };
 
     /// `SKColors.Black`, the colour a corrupted-terrain warning writes.
-    pub const BLACK: Rgba = Rgba { red: 0, green: 0, blue: 0, alpha: 255 };
+    pub const BLACK: Rgba = Rgba {
+        red: 0,
+        green: 0,
+        blue: 0,
+        alpha: 255,
+    };
 }
 
 /// `MapImageModule`'s `HtmlToSKColor` and `TexturedMapTileRenderer`'s, which
@@ -100,11 +115,7 @@ pub struct ColourError {
 
 impl fmt::Display for ColourError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "map colour {:?} is not #RRGGBB",
-            self.value
-        )
+        write!(formatter, "map colour {:?} is not #RRGGBB", self.value)
     }
 }
 
@@ -230,14 +241,10 @@ fn clamp_byte(value: i32) -> u8 {
 /// is what a region row holds when its column is zero, so a stock region's
 /// textures are fetched and averaged and only these four take a config colour
 /// without a fetch.
-pub const DEFAULT_TERRAIN_TEXTURE_1: Uuid =
-    uuid::uuid!("0bc58228-74a0-7e83-89bc-5c23464bcec5");
-pub const DEFAULT_TERRAIN_TEXTURE_2: Uuid =
-    uuid::uuid!("63338ede-0037-c4fd-855b-015d77112fc8");
-pub const DEFAULT_TERRAIN_TEXTURE_3: Uuid =
-    uuid::uuid!("303cd381-8560-7579-23f1-f0a880799740");
-pub const DEFAULT_TERRAIN_TEXTURE_4: Uuid =
-    uuid::uuid!("53a2f406-4895-1d13-d541-d2e3b86bc19c");
+pub const DEFAULT_TERRAIN_TEXTURE_1: Uuid = uuid::uuid!("0bc58228-74a0-7e83-89bc-5c23464bcec5");
+pub const DEFAULT_TERRAIN_TEXTURE_2: Uuid = uuid::uuid!("63338ede-0037-c4fd-855b-015d77112fc8");
+pub const DEFAULT_TERRAIN_TEXTURE_3: Uuid = uuid::uuid!("303cd381-8560-7579-23f1-f0a880799740");
+pub const DEFAULT_TERRAIN_TEXTURE_4: Uuid = uuid::uuid!("53a2f406-4895-1d13-d541-d2e3b86bc19c");
 
 /// `Util.BLANK_TEXTURE_UUID` (`Util.cs` 271), which the mapping seeds to white.
 pub const BLANK_TEXTURE_UUID: Uuid = uuid::uuid!("5748decc-f629-461c-9a36-a35a221fe21f");
@@ -256,7 +263,10 @@ mod tests {
             html_to_rgba("#A58976").unwrap(),
             Rgba::rgb(0xA5, 0x89, 0x76)
         );
-        assert_eq!(html_to_rgba("#a58976").unwrap(), html_to_rgba("#A58976").unwrap());
+        assert_eq!(
+            html_to_rgba("#a58976").unwrap(),
+            html_to_rgba("#A58976").unwrap()
+        );
         // The pin's own fallback: anything else is opaque black, not an error.
         assert_eq!(html_to_rgba("").unwrap(), Rgba::BLACK);
         assert_eq!(html_to_rgba("#1D475").unwrap(), Rgba::BLACK);
@@ -294,15 +304,35 @@ mod tests {
             (300.0, Rgba::rgb(255, 0, 255)),
         ];
         for (hue, expected) in arms {
-            let hsv = Hsv { h: hue, s: 1.0, v: 1.0 };
+            let hsv = Hsv {
+                h: hue,
+                s: 1.0,
+                v: 1.0,
+            };
             assert_eq!(hsv.to_rgba(), expected, "hue {hue}");
         }
         // The default arm is sector 5's arm, and a hue of -60 truncates to
         // sector -1 with a fraction of 0, which is the same colour sector 5
         // gives at a fraction of 0. A hue of 350 is *not* that colour, because
         // its fraction is 0.8333 and feeds qi and ti.
-        assert_eq!(Hsv { h: -60.0, s: 1.0, v: 1.0 }.to_rgba(), arms[5].1);
-        assert_eq!(Hsv { h: 350.0, s: 1.0, v: 1.0 }.to_rgba(), Rgba::rgb(255, 0, 42));
+        assert_eq!(
+            Hsv {
+                h: -60.0,
+                s: 1.0,
+                v: 1.0
+            }
+            .to_rgba(),
+            arms[5].1
+        );
+        assert_eq!(
+            Hsv {
+                h: 350.0,
+                s: 1.0,
+                v: 1.0
+            }
+            .to_rgba(),
+            Rgba::rgb(255, 0, 42)
+        );
     }
 
     #[test]
@@ -310,11 +340,23 @@ mod tests {
         // `interpolateHSV` adds 360 to one side's hue and the renderer never
         // re-folds it, so a negative hue reaches `toColor`. `(int)(-1.5)` is
         // -1, `-1 % 6` is -1, and the switch's default arm is sector 5's.
-        let hsv = Hsv { h: -90.0, s: 1.0, v: 1.0 };
+        let hsv = Hsv {
+            h: -90.0,
+            s: 1.0,
+            v: 1.0,
+        };
         assert_eq!(hsv.to_rgba(), Rgba::rgb(255, 0, 255));
         // The same hue folded into range is a different colour, because the
         // fraction that feeds pi, qi and ti is not the same.
-        assert_ne!(hsv.to_rgba(), Hsv { h: 270.0, s: 1.0, v: 1.0 }.to_rgba());
+        assert_ne!(
+            hsv.to_rgba(),
+            Hsv {
+                h: 270.0,
+                s: 1.0,
+                v: 1.0
+            }
+            .to_rgba()
+        );
     }
 
     #[test]
@@ -323,10 +365,30 @@ mod tests {
         // and `v * 255`, each truncated toward zero. At hue 0 the fraction is 0,
         // so these four are 63, 127, 63 and 127, and arm 0 reads them as
         // (vi, ti, pi), which is 127, 63, 63.
-        let hsv = Hsv { h: 0.0, s: 0.5, v: 0.5 };
+        let hsv = Hsv {
+            h: 0.0,
+            s: 0.5,
+            v: 0.5,
+        };
         assert_eq!(hsv.to_rgba(), Rgba::rgb(127, 63, 63));
-        assert_eq!(Hsv { h: 0.0, s: 0.0, v: 1.0 }.to_rgba(), Rgba::WHITE);
-        assert_eq!(Hsv { h: 0.0, s: 1.0, v: 0.0 }.to_rgba(), Rgba::BLACK);
+        assert_eq!(
+            Hsv {
+                h: 0.0,
+                s: 0.0,
+                v: 1.0
+            }
+            .to_rgba(),
+            Rgba::WHITE
+        );
+        assert_eq!(
+            Hsv {
+                h: 0.0,
+                s: 1.0,
+                v: 0.0
+            }
+            .to_rgba(),
+            Rgba::BLACK
+        );
     }
 
     #[test]

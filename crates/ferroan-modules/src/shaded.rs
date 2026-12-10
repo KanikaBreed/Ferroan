@@ -102,14 +102,13 @@ pub fn render(terrain: &Terrain, water: Rgba) -> Result<Bitmap, TileFailure> {
 
                     // `Math.Abs((int)(hfdiff * 4.5f)) + 1` (164), plus the
                     // fraction term only when the difference has one (165-169).
-                    let hfdiffi = shadow_term(hfdiff)
-                        .wrapping_add(if hfdiff % 1.0 != 0.0 {
-                            f32_to_i32((hfdiff % 1.0) * 5.0)
-                                .wrapping_sub(1)
-                                .wrapping_abs()
-                        } else {
-                            0
-                        });
+                    let hfdiffi = shadow_term(hfdiff).wrapping_add(if hfdiff % 1.0 != 0.0 {
+                        f32_to_i32((hfdiff % 1.0) * 5.0)
+                            .wrapping_sub(1)
+                            .wrapping_abs()
+                    } else {
+                        0
+                    });
 
                     if hfdiff < -0.3f32 {
                         // This cell is lower than the north-east one, so the
@@ -186,11 +185,7 @@ fn shadow_term(value: f32) -> i32 {
 /// difference past 255 does not clamp to 255, it wraps round.
 fn darken(component: i32, delta: i32) -> u8 {
     let difference = component.wrapping_sub(delta);
-    if difference > 0 {
-        difference as u8
-    } else {
-        0
-    }
+    if difference > 0 { difference as u8 } else { 0 }
 }
 
 #[cfg(test)]
@@ -198,7 +193,12 @@ mod tests {
     use super::*;
     use std::borrow::Cow;
 
-    const WATER: Rgba = Rgba { red: 0x1D, green: 0x47, blue: 0x5F, alpha: 255 };
+    const WATER: Rgba = Rgba {
+        red: 0x1D,
+        green: 0x47,
+        blue: 0x5F,
+        alpha: 255,
+    };
 
     /// A 4 by 4 terrain of `value` at every cell.
     fn flat(value: f32) -> Vec<f32> {
@@ -312,7 +312,10 @@ mod tests {
         for y in 0..4 {
             for x in 0..4 {
                 let expected = if (x, y) == (2, 2) { 30 } else { 20 };
-                assert_eq!(map.get_pixel(x, y), Some(Rgba::rgb(expected, 100, expected)));
+                assert_eq!(
+                    map.get_pixel(x, y),
+                    Some(Rgba::rgb(expected, 100, expected))
+                );
             }
         }
     }
