@@ -4886,8 +4886,13 @@
     {
       "name": "rounding",
       "lines": [
-        "line|Wind volumes in Test Region: 1 of at most 16.",
-        "line|  handle 1 object 00000007-0000-0000-0000-000000000000 owner 00000008-0000-0000-0000-000000000000 cylinder centre \u003C1.13, 0.13, 2.63\u003E radius 0.63 height 3.63 wind \u003C0.13, -0.63, 1.13\u003E 10 s left"
+        "create midpoint 1",
+        "create seven digits 2",
+        "create wide 3",
+        "line|Wind volumes in Test Region: 3 of at most 16.",
+        "line|  handle 1 object 00000007-0000-0000-0000-000000000000 owner 00000008-0000-0000-0000-000000000000 cylinder centre \u003C1.13, 0.13, 2.63\u003E radius 0.63 height 3.63 wind \u003C0.13, -0.63, 1.13\u003E 10 s left",
+        "line|  handle 2 object 00000007-0000-0000-0000-000000000000 owner 00000008-0000-0000-0000-000000000000 cylinder centre \u003C1.14, 2.68, 0.62\u003E radius 0.63 height 3.63 wind \u003C1, 2, 3\u003E 10 s left",
+        "line|  handle 3 object 00000007-0000-0000-0000-000000000000 owner 00000008-0000-0000-0000-000000000000 cylinder centre \u003C100000.1, 1234568, -1.14\u003E radius 0.63 height 3.63 wind \u003C1, 2, 3\u003E 10 s left"
       ]
     },
     {

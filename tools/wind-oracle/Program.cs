@@ -723,19 +723,53 @@ static class Program
         {
             long now = 1000;
             var store = new WindVolumeStore(true, null, () => now);
-            // Every value here is an exact binary midpoint of the two-decimal
-            // format (k/8), so the recorded text pins the rounding mode of the
-            // pin's "0.##" and not only its digit count: 1.125, 0.125, 2.625,
-            // 0.625, 3.625 and -0.625 all sit halfway between two results.
-            store.Create(
-                Creator7,
-                Creator8,
-                Spec(
-                    WindVolumeShape.Cylinder,
-                    center: new Vector3(1.125f, 0.125f, 2.625f),
-                    radius: 0.625f,
-                    height: 3.625f,
-                    velocity: new Vector3(0.125f, -0.625f, 1.125f)));
+            // The first volume's values are the exact binary midpoints of the
+            // two-decimal format (k/8): 1.125, 0.125, 2.625, 0.625, 3.625 and
+            // -0.625 all sit halfway between two results, so the recorded text
+            // pins the rounding mode and not only the digit count.
+            rounding.Lines.Add(
+                "create midpoint "
+                    + store.Create(
+                        Creator7,
+                        Creator8,
+                        Spec(
+                            WindVolumeShape.Cylinder,
+                            center: new Vector3(1.125f, 0.125f, 2.625f),
+                            radius: 0.625f,
+                            height: 3.625f,
+                            velocity: new Vector3(0.125f, -0.625f, 1.125f))));
+            // The next two are the values a rounding of the float's exact
+            // binary value gets wrong. 1.135f is 1.1349999904632568359375, and
+            // 2.675f and 0.615f sit below their midpoints too, but a custom
+            // pattern rounds the seven-significant-digit spelling
+            // (SinglePrecisionCustomFormat), which spells all three at their
+            // midpoint, so the pin prints 1.14, 2.68 and 0.62 where a rounding
+            // of the exact value prints 1.13, 2.67 and 0.61. The third
+            // volume's centre is past seven significant digits: the spelling
+            // cannot carry them, so 100000.13f prints "100000.1" and
+            // 1234567.9f prints "1234568", and -1.135f prints "-1.14". The
+            // centre is the one field Validate leaves unbounded
+            // (WindVolumeStore.cs 177), which is where these values live.
+            rounding.Lines.Add(
+                "create seven digits "
+                    + store.Create(
+                        Creator7,
+                        Creator8,
+                        Spec(
+                            WindVolumeShape.Cylinder,
+                            center: new Vector3(1.135f, 2.675f, 0.615f),
+                            radius: 0.625f,
+                            height: 3.625f)));
+            rounding.Lines.Add(
+                "create wide "
+                    + store.Create(
+                        Creator7,
+                        Creator8,
+                        Spec(
+                            WindVolumeShape.Cylinder,
+                            center: new Vector3(100000.13f, 1234567.9f, -1.135f),
+                            radius: 0.625f,
+                            height: 3.625f)));
             var lines = new List<string>();
             WindVolumeConsole.List(store, "Test Region", now, line => lines.Add(line));
             foreach (var line in lines)

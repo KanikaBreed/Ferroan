@@ -555,6 +555,8 @@ fn next_id(last_id: &mut i32, volumes: &[WindVolume]) -> i32 {
 /// place to write to, so the wind module's console handlers stay thin and the
 /// commands can be tested without a console.
 pub mod console {
+    use std::sync::OnceLock;
+
     use super::{Uuid, WindVolumeStore};
 
     pub const CLEAR_USAGE: &str =
@@ -654,23 +656,49 @@ pub mod console {
         0
     }
 
+    /// The console's pattern, as `string.Format`'s hole: `value.ToString("0.##",
+    /// invariant)` at `WindVolumeConsole.cs` 96.
+    const TWO_DECIMALS: &str = "{0:0.##}";
+
+    /// The constant pattern, parsed once.
+    fn two_decimal_format() -> &'static Option<ferroan_format::Parsed> {
+        static PARSED: OnceLock<Option<ferroan_format::Parsed>> = OnceLock::new();
+        PARSED.get_or_init(|| ferroan_format::parse(Some(TWO_DECIMALS)).ok())
+    }
+
     /// .NET's `float.ToString("0.##", invariant)`: at most two decimals, no
-    /// trailing zero, at least one integer digit, rounding the float's exact
-    /// value half away from zero. The wind oracle records the pin's text for
-    /// the boundary values and for the format's exact midpoints (the console
-    /// scenario `rounding`), which is what pins the rounding mode and not only
-    /// the digit count.
+    /// trailing zero, at least one integer digit.
+    ///
+    /// A custom pattern does not round the float's exact binary value. .NET
+    /// first spells a `float` with seven significant digits
+    /// (`SinglePrecisionCustomFormat`, `CUSTOM_SINGLE_DIGITS` in
+    /// `crates/ferroan-format/src/custom.rs`) and then applies the pattern, so
+    /// 1.135f — exactly 1.1349999904632568359375, whose seven-digit spelling
+    /// is "1.135000" — prints "1.14", and a value past seven significant
+    /// digits prints that spelling's rounding: 100000.13f prints "100000.1"
+    /// and 1234567.9f prints "1234568". Both were measured on .NET 10.0.15
+    /// linux-x64, and the wind oracle's `rounding` scenario records the pin's
+    /// text for them beside the format's exact midpoints (docs/found/Q570.md).
+    ///
+    /// This is `ferroan_format`'s rendering of one `Value::Single` under the
+    /// pattern — the port of .NET 10's number formatting that
+    /// `tools/format-oracle` verifies and that [`dotnet_general_text`] uses for
+    /// the pin's general format. The `.` and `-` symbols are the same under
+    /// en-US and invariant. The constant pattern and its one matching argument
+    /// can neither fail to parse nor fail to render; the fallback keeps a
+    /// future regression in the log instead of panicking or printing the wrong
+    /// text.
     fn fixed(value: f32) -> String {
-        let scaled = (f64::from(value) * 100.0).round();
-        let sign = if scaled < 0.0 { "-" } else { "" };
-        let abs = scaled.abs() as i64;
-        let whole = abs / 100;
-        let frac = abs % 100;
-        if frac == 0 {
-            format!("{sign}{whole}")
-        } else {
-            let frac_text = format!("{frac:02}").trim_end_matches('0').to_string();
-            format!("{sign}{whole}.{frac_text}")
+        let Some(parsed) = two_decimal_format() else {
+            tracing::error!("ferroan-scene: the constant \"{{0:0.##}}\" format failed to parse");
+            return format!("{value:.2}");
+        };
+        match ferroan_format::render(parsed, &[ferroan_format::Value::Single(value)]) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::error!("ferroan-scene: a Single argument failed to render: {error}");
+                format!("{value:.2}")
+            }
         }
     }
 
@@ -768,16 +796,27 @@ pub mod console {
             assert_eq!(fixed(128.55), "128.55");
             assert_eq!(fixed(0.0), "0");
             assert_eq!(fixed(-2.5), "-2.5");
-            // The float's exact value rounds half away from zero: 1.125f is
-            // exact, 1.135f is 1.1349999904632568359375, so it rounds down.
-            // The oracle's `rounding` console scenario records the pin's text
-            // for the exact midpoints — 1.125, 0.125, 2.625, 0.625, 3.625 and
-            // -0.625 all round away from zero there — so the mode is measured,
-            // not assumed. 1.135 is not a midpoint; its expectation follows
-            // from the exact value the float carries.
+            // The format's exact binary midpoints round half away from zero:
+            // 1.125, 0.125, 2.625, 0.625, 3.625 and -0.625 all sit halfway
+            // between two results.
             assert_eq!(fixed(1.125), "1.13");
-            assert_eq!(fixed(1.135), "1.13");
             assert_eq!(fixed(0.125), "0.13");
+            assert_eq!(fixed(2.625), "2.63");
+            assert_eq!(fixed(0.625), "0.63");
+            assert_eq!(fixed(3.625), "3.63");
+            assert_eq!(fixed(-0.625), "-0.63");
+            // The pattern rounds the seven-significant-digit spelling, not the
+            // exact value: 1.135f is 1.1349999904632568359375 and spells
+            // "1.135000", so it rounds up, as do 2.675 and 0.615. A value past
+            // seven significant digits loses the digits the spelling cannot
+            // carry. Every one of these is measured on .NET 10.0.15
+            // linux-x64 and recorded by the oracle's `rounding` scenario.
+            assert_eq!(fixed(1.135), "1.14");
+            assert_eq!(fixed(-1.135), "-1.14");
+            assert_eq!(fixed(2.675), "2.68");
+            assert_eq!(fixed(0.615), "0.62");
+            assert_eq!(fixed(100000.13), "100000.1");
+            assert_eq!(fixed(1234567.9), "1234568");
         }
 
         #[test]

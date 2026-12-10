@@ -37,9 +37,13 @@ What the fixture records:
 - `console` — `WindVolumeConsole.List` and `Clear` text: the header with the region cap, one line per
   volume with the `0.##` floats and the integer seconds left, and the whole clear-argument matrix
   (no args, `all`, `ALL`, a handle, `object` with a UUID, the usage errors, weather off). The
-  `rounding` scenario's volume carries the format's exact binary midpoints (1.125, 0.125, 2.625,
-  0.625, 3.625, -0.625), so the recorded text pins the `0.##` rounding mode — half away from zero,
-  negatives included — and not only the digit count.
+  `rounding` scenario carries three volumes, each with its recorded create handle: the format's exact
+  binary midpoints (1.125, 0.125, 2.625, 0.625, 3.625, -0.625), which pin the rounding mode — half away
+  from zero, negatives included — and not only the digit count; the values whose exact binary form sits
+  below the midpoint their seven-significant-digit spelling reaches (1.135, 2.675, 0.615, which the pin
+  prints 1.14, 2.68 and 0.62); and centres past seven significant digits (100000.13, 1234567.9, -1.135,
+  which print 100000.1, 1234568 and -1.14). A custom pattern rounds that spelling and not the exact
+  value, so the last two groups are what tell the two rules apart.
 - `values` — `WindValues.ReadFinite` verdicts and the exact warning text, including the non-finite
   spellings (`NaN`, `Infinity`) and the throws Nini propagates (`inf`, `abc`), with the default value
   substituted in the warning.

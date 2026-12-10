@@ -1137,33 +1137,70 @@ fn the_console_list_scenario_matches_the_pin() {
     assert_eq!(out, scenario(&round(), "console", "list"));
 }
 
-/// The console's two-decimal text at the format's exact binary midpoints:
-/// the fixture records what the pin's `0.##` writes for 1.125, 0.125, 2.625,
-/// 0.625, 3.625 and -0.625, so the rounding mode is pinned and not only the
-/// digit count.
+/// The console's two-decimal text at the values that decide its rule: the
+/// fixture records what the pin's `0.##` writes for the format's exact binary
+/// midpoints (1.125, 0.125, 2.625, 0.625, 3.625 and -0.625, so the rounding
+/// mode is pinned and not only the digit count), for the values whose exact
+/// binary form sits below the midpoint their seven-significant-digit spelling
+/// reaches (1.135, 2.675 and 0.615, which the pin rounds up), and for centres
+/// past seven significant digits (100000.13, 1234567.9 and -1.135, whose
+/// spelling drops the digits it cannot carry).
 #[test]
 fn the_console_rounding_scenario_matches_the_pin() {
     let (clock, _cell) = clock_cell(1000);
     let store = WindVolumeStore::new(true, None, Some(clock));
-    store.create(
-        creator7(),
-        creator8(),
-        &spec_at(
-            WindVolumeShape::Cylinder,
-            [1.125, 0.125, 2.625],
-            0.625,
-            3.625,
-            0.5,
-            10.0,
-            [0.125, -0.625, 1.125],
-        ),
-    );
+    let mut out = Vec::new();
+    out.push(format!(
+        "create midpoint {}",
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Cylinder,
+                [1.125, 0.125, 2.625],
+                0.625,
+                3.625,
+                0.5,
+                10.0,
+                [0.125, -0.625, 1.125],
+            ),
+        )
+    ));
+    out.push(format!(
+        "create seven digits {}",
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Cylinder,
+                [1.135, 2.675, 0.615],
+                0.625,
+                3.625,
+                0.5,
+                10.0,
+                [1.0, 2.0, 3.0],
+            ),
+        )
+    ));
+    out.push(format!(
+        "create wide {}",
+        store.create(
+            creator7(),
+            creator8(),
+            &spec_at(
+                WindVolumeShape::Cylinder,
+                [100000.13, 1234567.9, -1.135],
+                0.625,
+                3.625,
+                0.5,
+                10.0,
+                [1.0, 2.0, 3.0],
+            ),
+        )
+    ));
     let mut lines = Vec::new();
     volume_console::list(&store, "Test Region", 1000, &mut |line| lines.push(line));
-    let out = lines
-        .into_iter()
-        .map(|line| format!("line|{line}"))
-        .collect::<Vec<String>>();
+    out.extend(lines.into_iter().map(|line| format!("line|{line}")));
     assert_eq!(out, scenario(&round(), "console", "rounding"));
 }
 
