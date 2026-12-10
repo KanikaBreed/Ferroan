@@ -863,6 +863,34 @@ mod tests {
     }
 
     #[test]
+    fn the_null_flags_cell_keeps_no_flags() {
+        // The pin's flags branch is the one numeric-shaped cell whose
+        // constructor guard carries a null conjunct (`IGridService.cs`
+        // 357–358: `ContainsKey` AND non-null), and `ToKeyValuePairs` (411+)
+        // omits the key while `RegionFlags` is null — so a null cell reads
+        // as no flags, not as zero, while the unguarded locX branch reads it
+        // as 0. A present cell converts as usual.
+        let region = GridRegion::from_cells(&cells(&[
+            ("locX", None),
+            ("flags", None),
+            ("serverPort", Some("8002")),
+        ]))
+        .unwrap();
+        assert_eq!(region.region_flags, None);
+        assert_eq!(region.region_loc_x, 0);
+        let pairs = region.to_key_value_pairs().unwrap();
+        assert!(!pairs.iter().any(|(key, _)| key == "flags"));
+        let region = GridRegion::from_cells(&cells(&[
+            ("flags", Some("5")),
+            ("serverPort", Some("8002")),
+        ]))
+        .unwrap();
+        assert_eq!(region.region_flags, Some(5));
+        let pairs = region.to_key_value_pairs().unwrap();
+        assert!(pairs.contains(&("flags".to_owned(), Some("5".to_owned()))));
+    }
+
+    #[test]
     fn the_token_and_secret_keys_keep_their_null_shapes() {
         // A null Token cell throws from .ToString(); regionSecret stays null
         // and drops out of the XML document.
