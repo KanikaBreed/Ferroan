@@ -9,7 +9,7 @@
 //! Three things are compared, and none of them is a Ferroan round trip. The six
 //! recorded frames: a Rust frame built from the recorded fields writes back the
 //! notation the pin wrote, in both forms, and gathers the assets the pin
-//! gathered. The 59 recorded reads: a fresh Rust frame reads the recorded body
+//! gathered. The 63 recorded reads: a fresh Rust frame reads the recorded body
 //! and answers the fields, the notation and the error the pin answered. And the
 //! two default frames: the port's own field initialisers are the pin's.
 //!

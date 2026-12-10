@@ -548,6 +548,23 @@ static class Program
         cases.Add(Read("cloud-scroll-rate-three", "sky_default", "Scroll",
             new OSDMap { ["cloud_scroll_rate"] = new OSDArray { 301f, 302f, 303f } }, false, false,
             ["cloud_scroll_rate"]));
+        // The right length with a component that is not a number. The two cases
+        // above stop at the arm and the round trips carry numbers only, so
+        // nothing recorded whether the element inside a four-wide or two-wide
+        // array goes through the float cast, which never throws, or through
+        // something that refuses it. A boolean is 1 here for the same reason
+        // cloud-scale-boolean answers 1, and a string is 0.
+        cases.Add(Read("sun-rotation-non-numbers", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = new OSDArray { "not a number", 302f, 303f, 304f } },
+                false, false, ["sun_rotation"]));
+        cases.Add(Read("moon-rotation-non-numbers", "sky_default", "Rot",
+            new OSDMap
+            {
+                ["moon_rotation"] = new OSDArray { 1.5f, "not a number", true, 304f },
+            }, false, false, ["moon_rotation"]));
+        cases.Add(Read("cloud-scroll-rate-non-numbers", "sky_default", "Scroll",
+            new OSDMap { ["cloud_scroll_rate"] = new OSDArray { "not a number", 302f } },
+                false, false, ["cloud_scroll_rate"]));
 
         // 349, 363 and 430 assign a float field straight from the OSD, and 341
         // does the same for a vector whose components then go through that cast.
@@ -686,6 +703,14 @@ static class Program
         Read("wave-direction-three", "water_default", "Water",
             new OSDMap { ["wave1_direction"] = new OSDArray { 301f, 302f, 303f } }, true, false,
             ["wave1_dir"]),
+        // The same right length with a component that is not a number, which
+        // the sky's cloud-scroll-rate-non-numbers asks of the other end of the
+        // same operator. 114-117 is the read that reaches it from the asset
+        // body, and 66-67 reaches it from the WindLight one, so one recorded
+        // shape covers both.
+        Read("wave-direction-non-numbers", "water_default", "Water",
+            new OSDMap { ["wave1_direction"] = new OSDArray { "not a number", 302f } },
+                true, false, ["wave1_dir"]),
         // 112-113 assign the float field straight from the OSD, the same cast
         // the sky's star_brightness goes through.
         Read("water-fog-density-string", "water_default", "Water",
