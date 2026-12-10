@@ -153,6 +153,30 @@ static class Program
                 File.WriteAllBytes(path, bytes);
                 Console.WriteLine($"xmlrpc: wrote {path}");
             }
+            else if (RawCaptures.Contains(name))
+            {
+                // A raw capture keeps the order the runtime produced, so it
+                // cannot be compared byte for byte. It is compared after
+                // canonicalization and by length, which is the whole of what
+                // its fixture row claims: the same bytes in another order.
+                if (!File.Exists(path))
+                {
+                    Console.Error.WriteLine($"xmlrpc: {name} does not match the pinned C#");
+                    failed = true;
+                }
+                else
+                {
+                    var onDisk = File.ReadAllBytes(path);
+                    if (onDisk.Length != bytes.Length
+                        || !CanonicalRequest(onDisk).AsSpan()
+                            .SequenceEqual(CanonicalRequest(bytes)))
+                    {
+                        Console.Error.WriteLine(
+                            $"xmlrpc: {name} differs in more than member order");
+                        failed = true;
+                    }
+                }
+            }
             else if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
             {
                 Console.Error.WriteLine($"xmlrpc: {name} does not match the pinned C#");
@@ -677,6 +701,13 @@ static class Program
     /// two are compared with members sorted: that check is what says the
     /// canonical form carries the content the module actually sent.
     /// </summary>
+    /// <summary>
+    /// Files written as the runtime produced them. Their member order is not
+    /// reproducible across processes, so `verify` compares them canonicalized
+    /// and by length instead of byte for byte.
+    /// </summary>
+    static readonly string[] RawCaptures = { "sent-allowed-raw.xml" };
+
     static byte[] CanonicalRequest(byte[] body)
     {
         XmlRpcRequest request;
@@ -725,8 +756,11 @@ static class Program
     /// <summary>Serialize as `BaseHttpServer.HandleXmlRpcRequests` (1271-1282) does.</summary>
     static byte[] Serialize(XmlRpcResponse response)
     {
-        if (response.Value is Hashtable table && table is not OrderedTable)
-            response.Value = Ordered(table);
+        // The module sets response.Value to a Hashtable for a fault and to an
+        // ArrayList holding one for an answer, so testing for a Hashtable alone
+        // leaves the answer's member order to the runtime's per-process string
+        // hashing and the fixture changes on every run. Ordered walks both.
+        response.Value = Ordered(response.Value);
         using var outs = new MemoryStream(64 * 1024);
         using (var writer = new XmlTextWriter(outs, new UTF8Encoding(false)))
         {
