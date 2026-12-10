@@ -868,6 +868,22 @@ impl Physics {
         })
     }
 
+    /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
+    /// forwarded to the actor: the flag goes to the actor only. Under Jolt
+    /// the actor's `FloatOnWater` setter is the base virtual that does
+    /// nothing (`PhysicsActor.cs` 541), so the call stores the flag nowhere
+    /// and leaves every body bit-identical, submerged or not, at any water
+    /// level (P3.88, Q575; the recording is
+    /// `fixtures/jolt-record/float-on-water.txt`). The pin's
+    /// `floatYN == 1` conversion, the script gate and the refusals are
+    /// P4.G18.4's (Q533), which wires this seam.
+    pub fn set_scene_prim_float_on_water(&self, local: u32, on: bool) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_float_on_water(local, on);
+            Ok(())
+        })
+    }
+
     /// `JoltPrim.Friction` (`JoltPrim.cs` 1382–1390) per entry: a part's
     /// local id and its friction. A non-finite value is refused and the
     /// stored one stays; a finite one clamps to 0..=255. Returns how many
@@ -2025,6 +2041,46 @@ mod tests {
         assert_eq!(extra.err(), Some(Refusal::Full));
         assert!(elapsed < Duration::from_millis(50), "{elapsed:?}");
         assert!(ferroan_diag::metrics().contains("physics.request-queue"));
+        gates.release.send(()).expect("release");
+        worker.join().expect("worker").expect("step");
+        for rx in waiting {
+            let reply = rx.recv_timeout(Duration::from_secs(2)).expect("ray");
+            assert_eq!(reply, Ok(RayReply { hit: false }));
+        }
+    }
+
+    /// The float-on-water forward dispatches. The scene setter it forwards
+    /// to is the measured no-op (`PhysicsActor.FloatOnWater`,
+    /// `PhysicsActor.cs` 523), and the recording replay drives the scene
+    /// seam directly, so the post is the only observable
+    /// `Physics::set_scene_prim_float_on_water` has — the access point
+    /// P4.G18.4 (Q533) wires. With the worker held mid-step and the request
+    /// queue full, the seam must answer the worker's refusal instead of
+    /// `Ok(())`: a forward whose body skipped the post would pass every
+    /// other float-on-water test and fail here (mutation (e) of the Q575
+    /// found record).
+    #[test]
+    fn the_float_on_water_forward_answers_the_workers_refusal() {
+        let physics = Physics::for_frame(0.0909).expect("thread");
+        let share = physics.share.clone();
+        let (hold, gates) = hold_pair();
+        let worker = thread::spawn(move || share.heartbeat(f64::from(0.0909f32), Some(hold)));
+        gates
+            .entered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("entered");
+        let mut waiting = Vec::with_capacity(REQUEST_QUEUE);
+        for _ in 0..REQUEST_QUEUE {
+            waiting.push(physics.share.enqueue_ray().expect("queued"));
+        }
+        // The worker cannot take the post, so the seam answers its refusal.
+        let refused = physics
+            .set_scene_prim_float_on_water(1, true)
+            .expect_err("the full queue refuses the post");
+        assert!(
+            matches!(refused, NativeError::Refused(Refusal::Full)),
+            "{refused:?}"
+        );
         gates.release.send(()).expect("release");
         worker.join().expect("worker").expect("step");
         for rx in waiting {

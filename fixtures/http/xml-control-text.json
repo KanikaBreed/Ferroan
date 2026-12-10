@@ -1,0 +1,5 @@
+{
+  "kind": "xml-parse",
+  "input": "<ServerResponse><a>\u0001x</a></ServerResponse>",
+  "parsed": {}
+}
