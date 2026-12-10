@@ -952,6 +952,7 @@ fn the_script_http_module_survives_fuzzed_requests() {
          script-http.filter-entries, so the refusal arm never ran"
     );
     let mut started_count = 0usize;
+    let mut assembled_count = 0usize;
     let mut completed_count = 0usize;
     let mut refused_count = 0usize;
     let mut redirect_count = 0usize;
@@ -1000,6 +1001,12 @@ fn the_script_http_module_survives_fuzzed_requests() {
                     http.pending_len()
                 );
                 if let Some(assembled) = http.assemble(who.id) {
+                    assembled_count += 1;
+                    // `Assembled`'s two fields are `Vec<(String, String)>`, so
+                    // these compare header counts and not byte lengths:
+                    // `assemble_request` adds at most four of its own to the
+                    // drawn headers — Pragma, Connection, Content-Type and
+                    // Content-Length — and eight is the room that leaves.
                     assert!(assembled.request.len() <= headers.len() + 8);
                     assert!(assembled.content.len() <= headers.len() + 8);
                 }
@@ -1077,14 +1084,22 @@ fn the_script_http_module_survives_fuzzed_requests() {
         tick(tick_started, iteration, "script_http");
     }
     println!(
-        "the script HTTP loop met started={started_count} completed={completed_count} \
-         refused={refused_count} redirect={redirect_count} proxy={proxy_count} \
-         over {SCRIPT_HTTP_ITERATIONS} iterations, {refused_construction} of them \
-         refused construction"
+        "the script HTTP loop met started={started_count} assembled={assembled_count} \
+         completed={completed_count} refused={refused_count} redirect={redirect_count} \
+         proxy={proxy_count} over {SCRIPT_HTTP_ITERATIONS} iterations, \
+         {refused_construction} of them refused construction"
     );
     assert!(
         started_count > 0 && completed_count > 0 && refused_count > 0,
         "the script HTTP loop met only one branch: started={started_count} completed={completed_count} refused={refused_count}"
+    );
+    // `start` stores the id it answers `Ok` for, and nothing between the two
+    // calls removes it, so every started request assembles. The equality is the
+    // counter's point: an `assemble` that answers `None` for a stored id shows
+    // here instead of passing as an arm the loop never took.
+    assert_eq!(
+        assembled_count, started_count,
+        "{assembled_count} of {started_count} started requests did not assemble"
     );
     assert!(
         proxy_count + redirect_count + started_count > 0,

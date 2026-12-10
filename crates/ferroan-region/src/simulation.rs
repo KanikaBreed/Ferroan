@@ -6365,13 +6365,25 @@ mod tests {
     /// The largest ratio of the whole read to an eighth of it that still says
     /// "one pass over the array". A linear read multiplies by eight when the
     /// array multiplies by eight; the walk it replaced multiplies by sixty-four.
-    /// The bound is the geometric mean of the two, so the linear read sits under
-    /// it with room and the walk sits over it with room, and because both
-    /// readings come from one process the bound does not move with the host's
-    /// speed — which an absolute time cannot: the same 500 ms that a loaded
-    /// machine could reach on the linear read is one a faster machine could fall
-    /// under on the walk.
-    const SEED_READ_RATIO: u128 = 24;
+    /// The bound is the geometric mean of the two *measured* distributions, not
+    /// of the two theoretical ones, because the measured ones do not meet the
+    /// theory. The fixed read measures 8 in debug and in `--release`, and 7 to 14
+    /// with overflow checks, where its whole-array reading varies between 5.0 ms
+    /// and 10.0 ms across runs on one host. The walk, read in the same three
+    /// rounds and kept at its fastest, measures 55, 63 and 71. The geometric mean
+    /// of the worst fixed reading, 14, and the lowest walk reading, 55, is 28,
+    /// which leaves each side about twice the bound. Because both readings come
+    /// from one process the bound does not move with the host's speed — which an
+    /// absolute time cannot: the same 500 ms that a loaded machine could reach on
+    /// the linear read is one a faster machine could fall under on the walk.
+    const SEED_READ_RATIO: u128 = 28;
+
+    /// The rounds each size is read for, keeping the fastest reading of each.
+    /// One round leaves the guard formed from a single pair of wall-clock
+    /// readings, and one preemption or allocation stall on a loaded host would
+    /// then be the reading the ratio is built from; the fastest of three cannot
+    /// be the stalled one unless all three are.
+    const SEED_READ_ROUNDS: usize = 3;
 
     /// A `children_seeds` document of `entries` distinct handles, each with an
     /// empty seed: the smallest shape the read stores.
@@ -6393,19 +6405,27 @@ mod tests {
     fn the_seed_read_is_one_pass_over_the_array() {
         let args = seed_args(SEED_ENTRIES);
         let small_args = seed_args(SEED_ENTRIES_SMALL);
-        // The eighth first, so the whole read is not the one that pays for a
-        // cold allocator and a cold page cache.
-        let small_started = std::time::Instant::now();
-        let small = child_seeds(&small_args);
-        let small_elapsed = small_started.elapsed();
-        let started = std::time::Instant::now();
-        let read = child_seeds(&args);
-        let elapsed = started.elapsed();
+        // The eighth first each round, so the whole read is not the one that
+        // pays for a cold allocator and a cold page cache, and the fastest of
+        // `SEED_READ_ROUNDS` rounds at each size, so the guard is not formed
+        // from one stalled reading.
+        let mut read = Vec::new();
+        let mut small = Vec::new();
+        let mut elapsed = Duration::MAX;
+        let mut small_elapsed = Duration::MAX;
+        for _ in 0..SEED_READ_ROUNDS {
+            let small_started = std::time::Instant::now();
+            small = child_seeds(&small_args);
+            small_elapsed = small_elapsed.min(small_started.elapsed());
+            let started = std::time::Instant::now();
+            read = child_seeds(&args);
+            elapsed = elapsed.min(started.elapsed());
+        }
         assert_eq!(read.len(), SEED_ENTRIES);
         assert_eq!(small.len(), SEED_ENTRIES_SMALL);
         println!(
-            "the seed read of {SEED_ENTRIES} entries took {elapsed:?}, an eighth of them \
-             {small_elapsed:?}"
+            "the seed read of {SEED_ENTRIES} entries took {elapsed:?}, the fastest of \
+             {SEED_READ_ROUNDS}, an eighth of them {small_elapsed:?}"
         );
         assert_eq!(read[0], (0, String::new()));
         assert_eq!(
@@ -6421,8 +6441,9 @@ mod tests {
             "reading {SEED_ENTRIES} seed entries took {elapsed:?} against {small_elapsed:?} for \
              {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past {SEED_READ_RATIO}"
         );
-        // A backstop against a hang, and not the guard above: twenty times the
-        // linear read measured here.
+        // A backstop against a hang, and not the guard above: thirty times the
+        // linear read this test measures in debug, and it is the ratio that
+        // catches the walk on a host fast enough to fall under an absolute time.
         assert!(
             elapsed < SEED_READ_BOUND,
             "reading {SEED_ENTRIES} seed entries took {elapsed:?}, past the {SEED_READ_BOUND:?} \
