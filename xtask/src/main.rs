@@ -1040,6 +1040,8 @@ mod tests {
             "       cargo xtask live run bakes grid --region ferroan\n",
             "       cargo xtask live run bakes grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
+            "       cargo xtask live run set-appearance grid --region ferroan\n",
+            "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
