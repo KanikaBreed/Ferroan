@@ -133,9 +133,13 @@ static class Program
     /// is a real bake id, and one too short to carry a default face at all.
     /// `AbsentFaceFacts` measures what the pinned code does with them — the id
     /// an absent face reads, how many of the 45 faces `SetTextureEntries` then
-    /// copies, and its return value — so a port that reads an absent face as
-    /// the global default is held to the C# decision. They carry no bake bytes:
-    /// see the comment at the two cases.
+    /// copies, its return value, and the conversion's `GetBakesBytes` — so a
+    /// port that reads an absent face as the global default, or that writes
+    /// the `GetBytes` form where the pin reads `GetBakesBytes`, is held to the
+    /// C# bytes. On these two entries the two encoders of the same converted
+    /// entry disagree (287 bytes against 141 and 87), which is the gap the
+    /// review's `GetBakesBytes` FIX closes; the shipped entry above is the one
+    /// shape where they coincide, and both are recorded.
     /// </summary>
     static JsonObject SetAppearance()
     {
@@ -216,12 +220,12 @@ static class Program
         // how many of the 45 faces `SetTextureEntries` then copies, which is the
         // whole of the decision a port can get wrong.
         //
-        // The recorded bytes are deliberately not `GetBakesBytes` here. For an
-        // entry whose faces mostly share one id the two pinned encoders of the
-        // same converted entry disagree (`GetBakesBytes` 287 bytes, `GetBytes`
-        // 141 for the 45-face case below), and Ferroan stores the `GetBytes`
-        // form; the shipped case above is the one where they coincide, which is
-        // why `bakes_hex` is recorded there and not here. See docs/found/Q52.md.
+        // The recorded bytes are the conversion's `GetBakesBytes`: on these two
+        // entries the pin's two encoders of the same converted entry disagree
+        // (`GetBakesBytes` 287 bytes, `GetBytes` 141 and 87), the shipped case
+        // above is the one shape where they coincide at 136, and Ferroan now
+        // stores and sends the `GetBakesBytes` form on all three. See
+        // docs/found/Q52.md.
         UUID packedDefault = baked[baked.Length - 1];
         var repacked = new Primitive.TextureEntry(packedDefault);
         for (int i = 0; i < baked.Length; i++)
@@ -257,13 +261,24 @@ static class Program
     }
 
     /// <summary>
-    /// What the pinned code does with an incoming entry's absent faces.
-    /// <paramref name="wire"/> is decoded twice, because
-    /// <c>TextureEntry.GetFace</c> creates the face it reports: the first
-    /// decode answers the id an absent face reads, the second is the entry
-    /// <c>SetTextureEntries</c> takes, and <c>copied_faces</c> counts the faces
-    /// that run takes the copy branch for by the pinned predicate
+    /// What the pinned code does with an incoming entry's absent faces, and
+    /// what it keeps of the result. <paramref name="wire"/> is decoded twice,
+    /// because <c>TextureEntry.GetFace</c> creates the face it reports: the
+    /// first decode answers the id an absent face reads, the second is the
+    /// entry <c>SetTextureEntries</c> takes, and <c>copied_faces</c> counts
+    /// the faces that run takes the copy branch for by the pinned predicate
     /// (<c>AvatarAppearance.cs</c> 394), on a third decode of the same bytes.
+    ///
+    /// The bytes are the conversion's <c>GetBakesBytes</c> — the form the
+    /// pin broadcasts and re-decodes. <c>changed_again</c> and
+    /// <c>bakes_hex_again</c> run the same entry a second time on the
+    /// appearance the copy constructor re-decodes to
+    /// (<c>AvatarAppearance.cs</c> 276-277), which is the state a stored look
+    /// in that form reads as: the baked faces survived the round trip and the
+    /// rest did not, so the second run reports a change on the faces the wire
+    /// entry does not carry and writes the same bytes back.
+    /// <c>stored_faces</c> and <c>stored_default_face_id</c> are that
+    /// re-decoded entry read face by face.
     /// </summary>
     static JsonObject AbsentFaceFacts(byte[] wire)
     {
@@ -274,6 +289,7 @@ static class Program
 
         var appearance = new AvatarAppearance();
         bool changed = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakes = appearance.Texture.GetBakesBytes();
 
         int copied = 0;
         var scan = new Primitive.TextureEntry(wire, 0, wire.Length);
@@ -281,6 +297,25 @@ static class Program
         {
             if (!scan.GetFace(i).TextureID.Equals(AppearanceManager.DEFAULT_AVATAR_TEXTURE))
                 ++copied;
+        }
+
+        // The copy constructor's re-decode of the same conversion, and the
+        // second run on it.
+        var copy = new AvatarAppearance(appearance);
+        bool changedAgain = copy.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakesAgain = copy.Texture.GetBakesBytes();
+        var stored = new Primitive.TextureEntry(bakes, 0, bakes.Length);
+        var storedFaces = new JsonArray();
+        for (uint i = 0; i < AvatarAppearance.TEXTURE_COUNT; ++i)
+        {
+            if (stored.FaceTextures[i] != null)
+            {
+                storedFaces.Add(new JsonObject
+                {
+                    ["index"] = (int)i,
+                    ["id"] = stored.FaceTextures[i].TextureID.ToString()
+                });
+            }
         }
 
         return new JsonObject
@@ -291,7 +326,12 @@ static class Program
             ["default_face_id"] = defaultId?.ToString(),
             ["absent_face_id"] = absentId,
             ["copied_faces"] = copied,
-            ["changed"] = changed
+            ["changed"] = changed,
+            ["bakes_hex"] = Hex(bakes),
+            ["changed_again"] = changedAgain,
+            ["bakes_hex_again"] = Hex(bakesAgain),
+            ["stored_faces"] = storedFaces,
+            ["stored_default_face_id"] = stored.DefaultTexture?.TextureID.ToString()
         };
     }
 

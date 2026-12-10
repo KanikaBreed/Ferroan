@@ -34,10 +34,11 @@
 //     (HandlerAgentSetAppearance 9332, SendAppearance 4605)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //     (SendAppearanceToAllOtherAgents 4529, SendAppearanceToAgentNF 4560)
-//   OpenMetaverse/Primitives/TextureEntry.cs (GetBakesBytes, which is NOT the
-//     GetBytes serialisation Ferroan writes: the two agree only while the faces
-//     carry distinct ids, 136/136 on the fixture's shipped entry and 287/141 and
-//     287/87 on the absent-face cases, measured in docs/found/Q52.md) at
+//   OpenMetaverse/Primitives/TextureEntry.cs (GetBakesBytes and the baked
+//     index sets — the serialisation the pin's appearance path writes, packs
+//     as `te8` and re-decodes when it copies an appearance, and the form the
+//     look is stored and broadcast in here; ported in
+//     crates/ferroan-types/src/texture.rs, measured in docs/found/Q52.md) at
 //     OpenSim-NGC/libopenmetaverse
 //     a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
@@ -105,14 +106,16 @@ pub fn apply_visual_params(current: &[u8], incoming: &[u8]) -> (Vec<u8>, bool) {
 /// What `SetTextureEntries` (AvatarAppearance.cs 378) produced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureApply {
-    /// Ferroan's own encoder of the new texture when it changed; else the
-    /// current bytes unchanged — or the default entry's bytes when the current
-    /// bytes were unreadable and nothing changed (`fell_back`), so the look
-    /// heals instead of keeping bytes no reader can take. The encoder writes
-    /// the `GetBytes` form, while the pin reads this entry with
-    /// `GetBakesBytes`: `crates/ferroan-types/README.md` records the second
-    /// encoder as not implemented, and the two are equal only while the faces
-    /// carry distinct ids, which the fixture's shipped entry does (136 bytes).
+    /// Ferroan's encoder of the new texture when it changed —
+    /// `GetBakesBytes`, the serialisation the pin's appearance path writes,
+    /// packs as `te8` and re-decodes when it copies an appearance
+    /// (`AvatarAppearance.cs` 276, 834, 909; `ScenePresence.cs` 4587, 4615);
+    /// else the current bytes unchanged — or the default entry's bytes when
+    /// the current bytes were unreadable and nothing changed (`fell_back`), so
+    /// the look heals instead of keeping bytes no reader can take. The stored
+    /// form is the encoder's fixed point: decoding the stored bytes and
+    /// encoding them again gives the same bytes, and only the baked faces
+    /// survive the round trip, as they do in the pin's copy constructor.
     pub texture: Vec<u8>,
     /// True when a face id was copied or a non-default face was cleared.
     pub changed: bool,
@@ -123,8 +126,11 @@ pub struct TextureApply {
     pub fell_back: bool,
 }
 
-/// `SetTextureEntries` plus Ferroan's encoder of the result, which writes
-/// the `GetBytes` form rather than the pin's `GetBakesBytes`.
+/// `SetTextureEntries` plus Ferroan's encoder of the result: the pin's
+/// `GetBakesBytes`, which the appearance path reads at every site and no
+/// other encoder reproduces — on an entry whose faces mostly share one id the
+/// two disagree (287 bytes against `GetBytes`'s 141 for `absent_default`),
+/// and the receiver decodes the unwritten faces as the default.
 ///
 /// `converted` starts as `new TextureEntry(DEFAULT_AVATAR_TEXTURE)` and takes
 /// only the `TextureID` of each incoming face that is not the default, so the
@@ -132,7 +138,13 @@ pub struct TextureApply {
 /// as the default clears a current non-default face (it is left out of
 /// `converted`, and `changed` is set). The current entry is decoded from its
 /// stored bytes with `TextureEntry::from_bytes` and written back with
-/// `to_bytes`, which round-trips.
+/// `to_bakes_bytes`, whose bytes are a fixed point of that round trip.
+///
+/// The stored form keeps only the baked faces, so a second application of the
+/// same entry reports a change on the faces the wire entry never carried —
+/// the state the pin's copy constructor re-decodes to (`AvatarAppearance.cs`
+/// 276-277), which the fixture's `changed_again` and `bakes_hex_again` record,
+/// rather than the live converted entry a second run would not change.
 ///
 /// An absent incoming face is not "the default": `GetFace` builds it from the
 /// incoming entry's own default texture, so its id is that default's, or
@@ -198,11 +210,12 @@ pub fn apply_texture_entries(current: &[u8], incoming: &[u8]) -> Result<TextureA
     }
     Ok(TextureApply {
         texture: if changed {
-            converted.to_bytes()
+            converted.to_bakes_bytes()
         } else if fell_back {
             // The look keeps the default entry rather than the unreadable
-            // bytes; C#'s `m_texture` would be the default object.
-            current_entry.to_bytes()
+            // bytes; C#'s `m_texture` would be the default object. The two
+            // encoders agree on an entry without faces.
+            current_entry.to_bakes_bytes()
         } else {
             current.to_vec()
         },
@@ -363,13 +376,17 @@ mod tests {
     /// which is what this port did before; the recorded id, the recorded face
     /// count and the recorded `changed` are the evidence that it did.
     ///
-    /// The comparison is the decision, not the encoded bytes. The two pinned
-    /// encoders of the same converted entry disagree once most faces share one
-    /// id (`GetBakesBytes` 287 bytes against `GetBytes` 141 for
-    /// `absent_default`), and Ferroan stores the `GetBytes` form the shipped
-    /// case's 136 bytes also come from; `docs/found/Q52.md` records the gap.
-    /// What is read back below is Ferroan's own output, and every expected
-    /// value in it is the C# run's.
+    /// The comparison is the pinned C# bytes. The conversion's
+    /// `GetBakesBytes` is 287 bytes for both cases — every baked face differs
+    /// from the default, so all eleven are written, each on its own — and the
+    /// stored look is compared against it byte for byte, face by face against
+    /// the recorded re-decode (only the baked faces survive, as they do in the
+    /// pin's copy constructor), and a second application of the same entry
+    /// against the recorded copied-state `changed_again` and
+    /// `bakes_hex_again`. A `GetBytes` encoder writes 141 and 87 bytes with
+    /// every face present, and none of these assertions would hold;
+    /// `docs/found/Q52.md` carries the measurement and the pin's five call
+    /// sites.
     #[test]
     fn an_absent_face_takes_the_incoming_default_face() {
         let section = &fixture()["set_appearance"];
@@ -429,7 +446,8 @@ mod tests {
                 );
             }
 
-            // The conversion copies that many faces and reports C#'s change.
+            // The conversion reports C#'s change; the 45 faces it copied are
+            // evidence in the bytes below, not in the stored form.
             let apply = apply_texture_entries(&default_bake(), &incoming).unwrap();
             assert!(!apply.fell_back, "{name}: the default look is readable");
             assert_eq!(
@@ -441,23 +459,75 @@ mod tests {
                 apply.changed,
                 "{name}: copying absent faces is a change, so the look is rewritten"
             );
-            let written = TextureEntry::from_bytes(&apply.texture).unwrap();
-            let copied = (0..ferroan_types::MAX_FACES)
-                .filter(|index| {
-                    written
-                        .face_view(*index)
-                        .is_some_and(|face| face.texture_id != DEFAULT_AVATAR_TEXTURE)
-                })
-                .count();
+            // The stored look is the pinned `GetBakesBytes` of the conversion,
+            // byte for byte: every baked face differs from the default here, so
+            // all eleven are written and no other face is.
             assert_eq!(
-                copied as u64,
-                case["copied_faces"].as_u64().unwrap(),
-                "{name}: Ferroan writes the faces C# copied"
+                hex(&apply.texture),
+                case["bakes_hex"].as_str().unwrap(),
+                "{name}: the look differs from the pinned C#"
             );
             assert_ne!(
                 apply.texture,
                 default_bake(),
                 "{name}: the look is not left as the default entry"
+            );
+
+            // The stored form keeps only the baked faces, under the default
+            // face the conversion seeded, exactly as the copy constructor's
+            // re-decode does: the recorded face count, order and ids.
+            let stored = TextureEntry::from_bytes(&apply.texture).unwrap();
+            let recorded_default =
+                Uuid::parse_str(case["stored_default_face_id"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                stored.default_view().map(|face| face.texture_id),
+                Some(recorded_default),
+                "{name}: the stored default face is the id C# recorded"
+            );
+            let kept: Vec<usize> = (0..ferroan_types::MAX_FACES)
+                .filter(|index| stored.has_face(*index))
+                .collect();
+            let recorded = case["stored_faces"].as_array().unwrap();
+            assert_eq!(
+                kept.len(),
+                recorded.len(),
+                "{name}: the stored form keeps the faces C# kept"
+            );
+            for (slot, entry_record) in kept.iter().zip(recorded.iter()) {
+                assert_eq!(
+                    *slot as u64,
+                    entry_record["index"].as_u64().unwrap(),
+                    "{name}: the stored face order"
+                );
+                assert_eq!(
+                    stored.face_view(*slot).unwrap().texture_id,
+                    Uuid::parse_str(entry_record["id"].as_str().unwrap()).unwrap(),
+                    "{name}: the stored face {slot} carries the id C# recorded"
+                );
+            }
+            // The conversion copied all 45 faces (`copied_faces`, which the
+            // stored form does not expose — the encoding is its evidence);
+            // the stored form keeps the baked ones, which is the review's
+            // FIX: the look is stored the way C# holds a copied appearance.
+            assert!(
+                kept.len() < 45,
+                "{name}: the stored form is not the 45-face GetBytes form"
+            );
+
+            // A second application of the same entry runs on that stored form
+            // and reports what the pinned copy constructor's second run does:
+            // a change on the faces the wire entry never carried, and the same
+            // bytes written back.
+            let again = apply_texture_entries(&apply.texture, &incoming).unwrap();
+            assert_eq!(
+                case["changed_again"].as_bool(),
+                Some(again.changed),
+                "{name}: the copied-state second run reports C#'s change"
+            );
+            assert_eq!(
+                hex(&again.texture),
+                case["bakes_hex_again"].as_str().unwrap(),
+                "{name}: the second run writes the recorded bytes"
             );
         }
     }
