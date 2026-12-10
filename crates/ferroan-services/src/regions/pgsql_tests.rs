@@ -970,6 +970,96 @@ async fn postgres_regions_lookup_bound_refuses_the_extra_row() {
     db.close().await;
 }
 
+/// A caller's map that reduces to nothing once `Store` removes the reserved
+/// keys. The pinned `Store` joins the field names into the column list and the
+/// value list with the separators inside each fragment (`PGSQLRegionData.cs`
+/// 344–346), so an empty list leaves a zero-length delimited identifier in the
+/// column list and a trailing comma and colon in the value list: PostgreSQL
+/// refuses the statement, the inner catch swallows it, and `Store` answers true
+/// with the row absent (TB274 — PostgreSQL's counterpart of MySQL's false,
+/// TB269). The plugin's seed phase checks the same shape from the other side;
+/// this pins it on the code under test, where an insert built as valid SQL —
+/// which writes the row and still answers true from its own row count — goes
+/// red. It needs no C#: it writes a private copy of the migrated schema, so it
+/// neither reads nor disturbs the cross-read's table.
+#[tokio::test]
+async fn postgres_regions_store_of_an_empty_field_list_writes_nothing() {
+    let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
+        eprintln!("FERROAN_POSTGRES_URL is unset; the empty field list was not tested");
+        return;
+    };
+    let db = Pool::connect_sqlx_url(&url).await.unwrap();
+    let pool = db.postgres().unwrap().clone();
+    if !table_exists(&pool, "regions").await {
+        eprintln!("the database has no regions table; cargo xtask grid cross postgres builds one");
+        db.close().await;
+        return;
+    }
+    // A per-run realm name, as the lookup bound derives its own, so a shared
+    // database and two concurrent runs cannot collide on it.
+    let realm = format!("regionsempty{}", Uuid::new_v4().simple());
+    sqlx::query(&format!(
+        "CREATE TABLE {realm} (LIKE regions INCLUDING ALL)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = PgsqlRegionData::new(pool.clone(), &realm).await.unwrap();
+
+    // The nine reserved keys and nothing else: `remove_reserved_fields` leaves
+    // an empty map, so the update carries no field columns, matches nothing,
+    // and falls through to the insert whose column list is empty.
+    let mut only_reserved = BTreeMap::new();
+    for key in RESERVED_FIELDS {
+        only_reserved.insert((*key).to_owned(), Some("stale".to_owned()));
+    }
+    let id = Uuid::new_v4();
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let capture = tracing::subscriber::set_default(WarnStore(Arc::clone(&warnings)));
+    let answered = store
+        .store(row(
+            id,
+            "Empty Fields Region",
+            7000,
+            4200,
+            256,
+            256,
+            Uuid::nil(),
+            only_reserved,
+        ))
+        .await
+        .unwrap();
+    drop(capture);
+
+    assert!(
+        answered,
+        "the refused insert still answers true, as the pin's catch does"
+    );
+    assert!(
+        store.get_by_id(id, Uuid::nil()).await.unwrap().is_none(),
+        "and the row was not written"
+    );
+    // The refusal came from the server refusing the statement the pin also
+    // sends, not from a store that never built one: the insert's catch logged
+    // it. An insert built as valid SQL writes the row and logs nothing.
+    let insert_failures = warnings
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| message.contains("insert failed"))
+        .count();
+    assert_eq!(
+        insert_failures, 1,
+        "exactly one insert-failure warning fired"
+    );
+
+    sqlx::query(&format!("DROP TABLE IF EXISTS {realm}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    db.close().await;
+}
+
 /// The bind coercions the pin's `CreateParameterValue` performs, measured on
 /// .NET 10.0.114 with Npgsql 10.0.4: an integer cell is `int.TryParse` of its
 /// text — whitespace and a leading sign allowed, zero on any failure — and a
