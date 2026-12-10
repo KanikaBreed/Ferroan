@@ -14816,6 +14816,31 @@ mod tests {
         }
     }
 
+    /// The pin's own steady-speed measurement against the Rust side's
+    /// measurement of the same samples, under the same host gate as
+    /// `near_floats`: bits on the pinned host, and elsewhere D150's slack for
+    /// a velocity, 0.01 m/s. The bound is not a guess. Every sample position
+    /// `near_floats` accepts is within 0.01 m of the recording's, so the two
+    /// ends of the measured span can each be 0.01 m off in opposite
+    /// directions; the three steady channels all run 55 frames at 11 Hz, the
+    /// first steady sample at 1.0 s and the last at 5.0 s, so the span is 4.0 s
+    /// and the worst distance error is 0.02 m over it — 0.005 m/s, half this
+    /// bound. The comparisons the row discriminates with are looser still: the
+    /// 2 percent band `AvatarSpeedTests.cs` 25-53 sets is 0.064 m/s at 3.20,
+    /// and walk and run must differ by more than 0.32, so no wrong speed hides
+    /// inside this slack.
+    fn near_speed(label: &str, name: &str, got: f32, want: f32) {
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        if pinned {
+            assert_eq!(got.to_bits(), want.to_bits(), "{label} {name}");
+        } else {
+            assert!(
+                (got - want).abs() <= 0.01,
+                "{label} {name}: {got} vs {want}"
+            );
+        }
+    }
+
     fn compare_avatar_state(
         label: &str,
         index: usize,
@@ -15331,17 +15356,14 @@ mod tests {
         // measurement of the same samples in the pin's own arithmetic.
         if spec.steady_path {
             let measured = walk_speed_measure(&positions, &times);
-            assert_eq!(
-                measured.to_bits(),
-                hex_field(&rec, "steady_horizontal").to_bits(),
-                "{name} steady horizontal speed"
+            near_speed(
+                name,
+                "steady horizontal speed",
+                measured,
+                hex_field(&rec, "steady_horizontal"),
             );
             // `WalkSpeed` returns the same value for both (Harness.cs 872).
-            assert_eq!(
-                measured.to_bits(),
-                hex_field(&rec, "steady").to_bits(),
-                "{name} steady speed"
-            );
+            near_speed(name, "steady speed", measured, hex_field(&rec, "steady"));
         }
         AvatarReplay {
             positions,
@@ -15653,15 +15675,17 @@ mod tests {
             0.0f32.to_bits(),
             "the harness reported a stand speed"
         );
-        assert_eq!(
-            walk_measured.to_bits(),
-            walk.steady_horizontal.to_bits(),
-            "the walk speed the pin measured"
+        near_speed(
+            "walk",
+            "speed the pin measured",
+            walk_measured,
+            walk.steady_horizontal,
         );
-        assert_eq!(
-            run_measured.to_bits(),
-            run.steady_horizontal.to_bits(),
-            "the run speed the pin measured"
+        near_speed(
+            "run",
+            "speed the pin measured",
+            run_measured,
+            run.steady_horizontal,
         );
         assert!(
             stand_measured.abs() < 0.05,
