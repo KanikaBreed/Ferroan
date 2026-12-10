@@ -96,9 +96,10 @@ fn pinned_revision() -> String {
 /// compares it, but it needs a clean pin checkout under `.scratch/oracle-sources`
 /// and is not part of `cargo xtask check`, so on its own the default run would
 /// take whatever `frames.json` holds — a fixture recorded at a stale revision,
-/// or copied from another oracle, would pass every test here. The header is what the recording says it is: the pin
-/// it was made at, read back out of `docs/REFERENCES.md` rather than written
-/// down a second time, and the four files it came from.
+/// or copied from another oracle, would pass every test here. The header is
+/// what the recording says it is: the pin it was made at, read back out of
+/// `docs/REFERENCES.md` rather than written down a second time, and the four
+/// files it came from.
 fn fixture() -> Value {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/skywater/frames.json");
