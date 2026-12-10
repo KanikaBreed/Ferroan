@@ -623,6 +623,10 @@ mod tests {
         assert_eq!(answer.orientation, om::IDENTITY);
     }
 
+    /// One cast the stub saw and recorded: origin, direction, length, count and
+    /// flags, as `SitCast` passes them.
+    type Call = ([f32; 3], [f32; 3], f32, u32, u32);
+
     /// One scripted hit, as `RaycastActor`'s `ContactResult` carries it.
     fn scripted_hit(
         position: [f32; 3],
@@ -673,11 +677,11 @@ mod tests {
         // (2, 0, 0): the answer below shows which one the walk carries out.
         let click_hit = [1.0f32, 0.0, 2.5];
         let click_normal = [1.0f32, 0.0, 0.0];
-        let mut script = vec![
+        let script = [
             scripted_cast(vec![scripted_hit(click_hit, click_normal, 2.6926)]),
             scripted_cast(Vec::new()),
         ];
-        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
         let mut at = 0;
         let answer = sit(
             700,
@@ -752,17 +756,17 @@ mod tests {
         // Walk ray 2 runs from `h1` stepped into `n1`, along
         // (-n.X*n.Z, -n.Y*n.Z, 1-n.Z*n.Z) normalised — (0, 0.5, 0.866) here —
         // one metre of its 2.5 left.
-        let h2 = [1.99f32, 0.508660254, 2.3610254];
+        let h2 = [1.99f32, 0.50866026, 2.3610254];
         // The third's is the edge: 0.8 of upright.
-        let h3 = [1.99f32, 1.017320508, 3.2220508];
+        let h3 = [1.99f32, 1.0173205, 3.222051];
         let n3 = [0.0f32, 0.6, 0.8];
-        let mut script = vec![
+        let script = [
             scripted_cast(vec![scripted_hit(click_hit, click_normal, 5.385)]),
             scripted_cast(vec![scripted_hit(h1, n1, 1.5)]),
             scripted_cast(vec![scripted_hit(h2, n2, 1.0)]),
             scripted_cast(vec![scripted_hit(h3, n3, 1.0)]),
         ];
-        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
         let mut at = 0;
         let answer = sit(
             700,
@@ -779,13 +783,10 @@ mod tests {
         );
         assert_eq!(at, script.len(), "the click ray and three walk rays");
         assert_eq!(calls[0].4, RAY_SIT_FLAGS, "the click ray's flags");
-        for walk in 1..4 {
-            assert_eq!(
-                calls[walk].4,
-                crate::ray_casts::FILTER_ALL_PRIMS,
-                "walk {walk}"
-            );
-            assert_eq!(calls[walk].3, 1, "walk {walk}: Count 1");
+        for (i, call) in calls[1..4].iter().enumerate() {
+            let walk = i + 1;
+            assert_eq!(call.4, crate::ray_casts::FILTER_ALL_PRIMS, "walk {walk}");
+            assert_eq!(call.3, 1, "walk {walk}: Count 1");
         }
         // The pivots: the click hit stepped into its normal, then each walk
         // hit stepped into the normal the last hit carried.
@@ -883,13 +884,13 @@ mod tests {
         let n1 = [0.0f32, -0.8660254, 0.5];
         // The second's is 1.5 deep where 1.0 remains, at the place along the
         // walk direction the stub puts it.
-        let h2 = [1.99f32, 0.758660254, 4.2940381];
-        let mut script = vec![
+        let h2 = [1.99f32, 0.75866026, 4.2940381];
+        let script = [
             scripted_cast(vec![scripted_hit(click_hit, click_normal, 5.385)]),
             scripted_cast(vec![scripted_hit(h1, n1, 3.0)]),
             scripted_cast(vec![scripted_hit(h2, n1, 1.5)]),
         ];
-        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
         let mut at = 0;
         let answer = sit(
             700,
@@ -964,7 +965,7 @@ mod tests {
         // and the face's normal (0, 1, 0) points back along it.
         let a2 = [0.0f32, -0.9, 0.98];
         let n_side = [0.0f32, 1.0, 0.0];
-        let mut script = vec![
+        let script = [
             scripted_cast(vec![scripted_hit(click_hit, click_normal, 3.0)]),
             scripted_cast(vec![scripted_hit(a1, n_top, 0.4)]),
             scripted_cast(vec![scripted_hit(a2, n_side, 0.5)]),
@@ -972,7 +973,7 @@ mod tests {
             scripted_cast(Vec::new()),
             scripted_cast(Vec::new()),
         ];
-        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
         let mut at = 0;
         let answer = sit(
             700,
@@ -1021,13 +1022,10 @@ mod tests {
         assert_eq!(calls[3].1, [1.0, 0.0, 0.0], "azimuth 1's direction");
         assert_eq!(calls[4].1, [-1.0, 0.0, 0.0], "azimuth 2's direction");
         assert_eq!(calls[5].1, [0.0, 1.0, 0.0], "azimuth 3's direction");
-        for walk in 1..6 {
-            assert_eq!(
-                calls[walk].4,
-                crate::ray_casts::FILTER_ALL_PRIMS,
-                "walk {walk}"
-            );
-            assert_eq!(calls[walk].3, 1, "walk {walk}: Count 1");
+        for (i, call) in calls[1..6].iter().enumerate() {
+            let walk = i + 1;
+            assert_eq!(call.4, crate::ray_casts::FILTER_ALL_PRIMS, "walk {walk}");
+            assert_eq!(call.3, 1, "walk {walk}: Count 1");
         }
         // The seat (330–347): the edge is the second step's hit; the facing
         // flips from the side face's (0, 1) to (0, -1), against the ray's own
@@ -1068,11 +1066,11 @@ mod tests {
         // Azimuth 0's first step: the side face, 0.15 into the ray.
         let a1 = [0.0f32, -0.15, 0.99];
         let n_side = [0.0f32, 1.0, 0.0];
-        let mut script = vec![
+        let script = [
             scripted_cast(vec![scripted_hit(click_hit, click_normal, 3.0)]),
             scripted_cast(vec![scripted_hit(a1, n_side, 0.15)]),
         ];
-        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
         let mut at = 0;
         let answer = sit(
             700,
@@ -1151,7 +1149,7 @@ mod tests {
         // Its second step's answer, 0.9 deep where 0.6 remains, at the place
         // along the walk direction the stub puts it.
         let a2 = [0.0f32, -1.3, 0.98];
-        let mut script = vec![
+        let script = [
             scripted_cast(vec![scripted_hit(click_hit, click_normal, 3.0)]),
             scripted_cast(vec![scripted_hit(a1, n_top, 0.4)]),
             scripted_cast(vec![scripted_hit(a2, n_top, 0.9)]),
@@ -1159,7 +1157,7 @@ mod tests {
             scripted_cast(Vec::new()),
             scripted_cast(Vec::new()),
         ];
-        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut calls: Vec<Call> = Vec::new();
         let mut at = 0;
         let answer = sit(
             700,
@@ -1195,15 +1193,12 @@ mod tests {
         assert_eq!(calls[3].1, [1.0, 0.0, 0.0], "azimuth 1's direction");
         assert_eq!(calls[4].1, [-1.0, 0.0, 0.0], "azimuth 2's direction");
         assert_eq!(calls[5].1, [0.0, 1.0, 0.0], "azimuth 3's direction");
-        for walk in 1..6 {
+        for (i, call) in calls[1..6].iter().enumerate() {
+            let walk = i + 1;
+            assert_eq!(call.4, crate::ray_casts::FILTER_ALL_PRIMS, "walk {walk}");
+            assert_eq!(call.3, 1, "walk {walk}: Count 1");
             assert_eq!(
-                calls[walk].4,
-                crate::ray_casts::FILTER_ALL_PRIMS,
-                "walk {walk}"
-            );
-            assert_eq!(calls[walk].3, 1, "walk {walk}: Count 1");
-            assert_eq!(
-                calls[walk].2,
+                call.2,
                 if walk == 2 { 0.6 } else { 1.0 },
                 "walk {walk}'s length"
             );
