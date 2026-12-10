@@ -135,6 +135,7 @@ pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
+pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
@@ -238,6 +239,8 @@ pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Unique bodies in one `jolt sensortest` overlap query window.
+pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
