@@ -1,0 +1,150 @@
+format 1
+source JoltScene.cs 963-994
+marker JoltScene.cs 911-917
+dispatch JoltScene.cs 665-687
+window 32
+filter Avatar
+case no-backend
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend none
+case no-avatar
+console root
+scene empty
+avatar none
+backend scripted
+script near
+script far
+case no-scene
+console root
+scene null
+avatar none
+backend scripted
+script near
+script far
+case child-only
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 1 parent 0
+backend scripted
+script near
+script far
+case child-first
+console root
+scene present
+avatar SensorChild 9 42808000 42020000 41400000 child 1 parent 0
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 101:00000009
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 101 -> 00000009
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+case pass-walking
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 104:00000007 101:00000009 102:gone 103:00000007
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 104 -> 00000007
+call resolve 101 -> 00000009
+call resolve 102 -> gone
+call resolve 103 -> 00000007
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+case fail-walking
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 101:00000009
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 101 -> 00000009
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+case seated-note
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 42
+backend scripted
+script near
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+case seated-marker
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 42
+backend scripted
+script near 101:00000007
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 101 -> 00000007
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+case far-also
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 101:00000007
+script far 201:00000007 202:00000009
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 101 -> 00000007
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+call resolve 201 -> 00000007
+call resolve 202 -> 00000009
+case over-window
+console root
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 200:00000009 201:00000009 202:00000009 203:00000009 204:00000009 205:00000009 206:00000009 207:00000009 208:00000009 209:00000009 210:00000009 211:00000009 212:00000009 213:00000009 214:00000009 215:00000009 216:00000009 217:00000009 218:00000009 219:00000009 220:00000009 221:00000009 222:00000009 223:00000009 224:00000009 225:00000009 226:00000009 227:00000009 228:00000009 229:00000009 230:00000009 231:00000009 232:00000009 233:00000009 234:00000007 235:00000009 236:00000009 237:00000009 238:00000009 239:00000009
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 200 -> 00000009
+call resolve 201 -> 00000009
+call resolve 202 -> 00000009
+call resolve 203 -> 00000009
+call resolve 204 -> 00000009
+call resolve 205 -> 00000009
+call resolve 206 -> 00000009
+call resolve 207 -> 00000009
+call resolve 208 -> 00000009
+call resolve 209 -> 00000009
+call resolve 210 -> 00000009
+call resolve 211 -> 00000009
+call resolve 212 -> 00000009
+call resolve 213 -> 00000009
+call resolve 214 -> 00000009
+call resolve 215 -> 00000009
+call resolve 216 -> 00000009
+call resolve 217 -> 00000009
+call resolve 218 -> 00000009
+call resolve 219 -> 00000009
+call resolve 220 -> 00000009
+call resolve 221 -> 00000009
+call resolve 222 -> 00000009
+call resolve 223 -> 00000009
+call resolve 224 -> 00000009
+call resolve 225 -> 00000009
+call resolve 226 -> 00000009
+call resolve 227 -> 00000009
+call resolve 228 -> 00000009
+call resolve 229 -> 00000009
+call resolve 230 -> 00000009
+call resolve 231 -> 00000009
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
+case region-scoped
+console region
+scene present
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 101:00000009 102:gone 103:00000007
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 101 -> 00000009
+call resolve 102 -> gone
+call resolve 103 -> 00000007
+call overlap 43648000 43B22000 41F00000 40A00000 8 32

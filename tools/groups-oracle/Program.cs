@@ -21,6 +21,18 @@ string ado = Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO") ?? "";
 string realm = Environment.GetEnvironmentVariable("FERROAN_GROUPS_REALM");
 if (string.IsNullOrEmpty(realm))
     realm = "os_groups";
+// The plugin the calls run against: the SQLite store (Q33a) or the
+// PostgreSQL store (Q33c). Unset answers SQLite, as before the PostgreSQL
+// reference existed; anything else is a configuration mistake, not a
+// silent default.
+string backend = Environment.GetEnvironmentVariable("FERROAN_GROUPS_BACKEND") ?? "";
+if (backend.Length == 0)
+    backend = "sqlite";
+if (backend != "sqlite" && backend != "postgres")
+{
+    Console.Error.WriteLine("FERROAN_GROUPS_BACKEND must be sqlite or postgres");
+    return 2;
+}
 if (ado.Length == 0)
 {
     Console.Error.WriteLine("FERROAN_GROUPS_ADO is required");
@@ -48,7 +60,9 @@ try
         throw new InvalidOperationException("json is larger than 1 MiB");
     string text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
     JsonNode body = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
-    IGroupsData plugin = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
+    IGroupsData plugin = backend == "postgres"
+        ? new OpenSim.Data.PGSQL.PGSQLGroupsData(ado, realm)
+        : new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
     switch (args[0])
     {
         case "store-group":

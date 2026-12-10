@@ -24,15 +24,26 @@
 //! process thread count are masked. `Report` lists every supplied region
 //! before the process sum (`JoltMetrics.cs` 172–189). `charframe` stores the
 //! step window and the jump-trace flag (`JoltScene.cs` 751–759 and 2836–2874).
-//! A duration token keeps its leading and trailing spaces. Terrain, probe,
-//! height, avatar, sit, sensor, ray, reload and vehicle queries are later rows.
-//! No command is added to the Ferroan console.
+//! A duration token keeps its leading and trailing spaces. The terrain
+//! probes `terraintest`, `probe` and `heights` are [`crate::terrain_probe`];
+//! their fixture cases cast through a scripted recording backend, so the
+//! recorded casts pin the order, the filter, the origin, the direction and
+//! the max distance. Avatar, sit, sensor, ray, reload and vehicle queries are
+//! later rows. No command is added to the Ferroan console.
+
+use std::cell::RefCell;
 
 use ferroan_diag::{Kind, PHYSICS_METRICS_REGIONS, refuse};
 
 use crate::substep::{MAX_STEPS_PER_FRAME, SubstepAccumulator};
+use crate::terrain_probe::{
+    TerrainProbeBackend, TerrainProbeFilter, TerrainProbeHeightmap, TerrainProbeHit,
+    TerrainProbeScene, terrain_command_lines,
+};
 
-const SCENE: &str = "[JOLT SCENE]";
+/// `JoltScene.LogHeader` (`JoltScene.cs` 54). Shared with the sensor query
+/// diagnostic, which speaks the same console.
+pub(crate) const SCENE: &str = "[JOLT SCENE]";
 const METRICS: &str = "[JOLT METRICS]";
 const INTERVAL_SECONDS: i64 = 30;
 /// Regions in one `JoltMetrics.Report`. Pin9 does not cap the dictionary.
@@ -441,6 +452,7 @@ pub fn jolt_console_text() -> String {
         "charframe-nul-then-space",
         charframe_record(region, 10, Some("2\0 ")).0,
     ));
+    cases.extend(terrain_fixture_cases(region));
     cases.push(("usage-unknown", usage_unknown(region)));
     cases.push(("no-backend", format!("{SCENE} no backend.")));
     cases.push(("wrong-scene", String::new()));
@@ -449,7 +461,7 @@ pub fn jolt_console_text() -> String {
 
 fn format_cases(cases: &[(&str, String)]) -> String {
     let mut body = String::from(
-        "format 1\nsimulated false\nnative unloaded\nclock injected\nmasked rss process-threads\nbody_queries not_called\n",
+        "format 1\nsimulated false\nnative unloaded\nclock injected\nmasked rss process-threads\nbody_queries scripted\nterrain script edge 256\ndiagnostics not_loaded\n",
     );
     for (name, text) in cases {
         let len = text.len();
@@ -462,6 +474,469 @@ fn format_cases(cases: &[(&str, String)]) -> String {
         body.push('\n');
     }
     body
+}
+
+/// The terrain probe fixture cases (Q182), in the order the pinned oracle
+/// records them. Each case runs [`terrain_command_lines`] through the
+/// scripted backend and heightmap below and records the spoken lines with
+/// the casts and reads the handler made, so a different order, filter,
+/// origin, direction, max distance or heightmap cell cannot match.
+fn terrain_fixture_cases(region: &str) -> Vec<(&'static str, String)> {
+    fn cast(
+        region: &str,
+        size_x: u32,
+        size_y: u32,
+        name: &'static str,
+        cmd: &[&str],
+    ) -> (&'static str, String) {
+        (name, terrain_cast_case(region, size_x, size_y, cmd))
+    }
+    fn heights(
+        region: &str,
+        name: &'static str,
+        cmd: &[&str],
+        heightmap: bool,
+        water: Option<f32>,
+    ) -> (&'static str, String) {
+        (name, terrain_heights_case(region, cmd, heightmap, water))
+    }
+    [
+        cast(
+            region,
+            256,
+            256,
+            "terrain-terraintest-256",
+            &["jolt", "terraintest"],
+        ),
+        cast(
+            region,
+            257,
+            256,
+            "terrain-terraintest-257",
+            &["jolt", "terraintest"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-terraintest-extra",
+            &["jolt", "terraintest", "extra"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-hit",
+            &["jolt", "probe", "30", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-miss",
+            &["jolt", "probe", "300", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-comma",
+            &["jolt", "probe", "1,024", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-comma-short",
+            &["jolt", "probe", "1,02", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-exp",
+            &["jolt", "probe", "2.5e1", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-space",
+            &["jolt", "probe", " 30 ", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nul",
+            &["jolt", "probe", "30\0", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nan",
+            &["jolt", "probe", "NaN", "NaN"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nan-nul",
+            &["jolt", "probe", "NaN\0", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nan-nbsp",
+            &["jolt", "probe", "\u{00A0}NaN", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nan-ideo",
+            &["jolt", "probe", "NaN\u{3000}", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-inf",
+            &["jolt", "probe", "Infinity", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-inf-nul",
+            &["jolt", "probe", "Infinity \0", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-huge",
+            &["jolt", "probe", "1e38", "1e38"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-tiny",
+            &["jolt", "probe", "1e-40", "1e-40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-neg",
+            &["jolt", "probe", "-12.5", "10"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-negzero",
+            &["jolt", "probe", "-0", "40"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-dot",
+            &["jolt", "probe", ".5", "5."],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-one-coord",
+            &["jolt", "probe", "30"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-bad",
+            &["jolt", "probe", "a", "b"],
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-probe-nbsp-number",
+            &["jolt", "probe", "\u{00A0}30", "40"],
+        ),
+        heights(
+            region,
+            "terrain-heights-in",
+            &["jolt", "heights", "30", "40"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-round",
+            &["jolt", "heights", "2.5", "40"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-out",
+            &["jolt", "heights", "255.7", "10"],
+            true,
+            Some(0.0),
+        ),
+        heights(
+            region,
+            "terrain-heights-out-y",
+            &["jolt", "heights", "30", "255.7"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-neg-y",
+            &["jolt", "heights", "30", "-5.5"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-neg-x",
+            &["jolt", "heights", "-5.5", "40"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-nan",
+            &["jolt", "heights", "NaN", "NaN"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-nan-x",
+            &["jolt", "heights", "NaN", "30"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-null",
+            &["jolt", "heights", "30", "40"],
+            false,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-miss",
+            &["jolt", "heights", "300", "40"],
+            true,
+            Some(12.5),
+        ),
+        cast(
+            region,
+            256,
+            256,
+            "terrain-heights-bad",
+            &["jolt", "heights", "x", "y"],
+        ),
+    ]
+    .into()
+}
+
+/// One case without a heightmap: the region size, the recorded casts, the
+/// root-prompt stamp and the spoken lines (or the usage line).
+fn terrain_cast_case(region: &str, size_x: u32, size_y: u32, cmd: &[&str]) -> String {
+    let mut backend = ScriptedProbeBackend { casts: Vec::new() };
+    let scene = TerrainProbeScene {
+        size_x,
+        size_y,
+        heightmap: None,
+        water: None,
+    };
+    let words: Vec<String> = cmd.iter().map(|word| (*word).to_string()).collect();
+    let spoken = terrain_command_lines(&words, &scene, &mut backend);
+    let mut lines = vec![
+        format!("region {size_x}x{size_y}"),
+        format!("casts {}", backend.casts.len()),
+    ];
+    lines.extend(backend.casts);
+    lines.push(format!("{SCENE} --- region '{region}' ---"));
+    match spoken {
+        Some(answer) => lines.extend(answer),
+        None => lines.push(format!("Usage: {USAGE}")),
+    }
+    lines.join("\n")
+}
+
+/// One `heights` case: the region size, the recorded casts, the recorded
+/// heightmap reads, the root-prompt stamp and the spoken lines.
+fn terrain_heights_case(region: &str, cmd: &[&str], heightmap: bool, water: Option<f32>) -> String {
+    let mut backend = ScriptedProbeBackend { casts: Vec::new() };
+    let cells = ScriptedHeightmap {
+        reads: RefCell::new(Vec::new()),
+    };
+    let scene = TerrainProbeScene {
+        size_x: 256,
+        size_y: 256,
+        heightmap: if heightmap { Some(&cells) } else { None },
+        water,
+    };
+    let words: Vec<String> = cmd.iter().map(|word| (*word).to_string()).collect();
+    let spoken = terrain_command_lines(&words, &scene, &mut backend);
+    let reads = cells.reads.borrow();
+    let mut lines = vec![
+        String::from("region 256x256"),
+        format!("casts {}", backend.casts.len()),
+    ];
+    lines.extend(backend.casts);
+    lines.push(format!("reads {}", reads.len()));
+    for (index, (x, y)) in reads.iter().enumerate() {
+        lines.push(format!("read {index} x={x} y={y}"));
+    }
+    lines.push(format!("{SCENE} --- region '{region}' ---"));
+    match spoken {
+        Some(answer) => lines.extend(answer),
+        None => lines.push(format!("Usage: {USAGE}")),
+    }
+    lines.join("\n")
+}
+
+/// The scripted ray surface the fixture cases cast through. It answers the
+/// same script the pinned oracle's stub answers: a finite origin inside
+/// [0,256] x [0,256] hits and everything else misses; `All` answers
+/// z=25.0625 with normal (-0.125, 0.375, 0.921875) and `Terrain` answers
+/// z=20.5 with normal (0, 0, 1), so a swapped filter answers a different
+/// height. Every cast is recorded with its filter, origin, direction, max
+/// distance and answer.
+struct ScriptedProbeBackend {
+    casts: Vec<String>,
+}
+
+/// The scripted miss boundary, the pinned oracle's stub constant.
+const SCRIPT_EDGE: f32 = 256.0;
+
+impl TerrainProbeBackend for ScriptedProbeBackend {
+    fn ray_cast(
+        &mut self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        filter: TerrainProbeFilter,
+    ) -> Option<TerrainProbeHit> {
+        let hit = script_hit(origin, filter);
+        self.casts.push(cast_line(
+            self.casts.len(),
+            filter,
+            origin,
+            direction,
+            max_distance,
+            hit.as_ref(),
+        ));
+        hit
+    }
+}
+
+fn script_hit(origin: [f32; 3], filter: TerrainProbeFilter) -> Option<TerrainProbeHit> {
+    let (x, y) = (origin[0], origin[1]);
+    let inside = x.is_finite()
+        && y.is_finite()
+        && x >= 0.0
+        && y >= 0.0
+        && x <= SCRIPT_EDGE
+        && y <= SCRIPT_EDGE;
+    if !inside {
+        return None;
+    }
+    Some(match filter {
+        TerrainProbeFilter::All => TerrainProbeHit {
+            body: 0,
+            user_data: 0,
+            child_user_data: 0,
+            point: [x, y, 25.0625],
+            normal: [-0.125, 0.375, 0.921875],
+            distance: 4974.9375,
+        },
+        TerrainProbeFilter::Terrain => TerrainProbeHit {
+            body: 0,
+            user_data: 0,
+            child_user_data: 0,
+            point: [x, y, 20.5],
+            normal: [0.0, 0.0, 1.0],
+            distance: 4979.5,
+        },
+    })
+}
+
+/// One recorded cast, in the pinned oracle's stub format: the filter and
+/// its mask, the origin, direction and max distance as float bits, and the
+/// answer's every field, or `miss`.
+fn cast_line(
+    index: usize,
+    filter: TerrainProbeFilter,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+    hit: Option<&TerrainProbeHit>,
+) -> String {
+    let mut text = format!(
+        "cast {index} filter={} mask={:08X} origin={},{},{} direction={},{},{} max={}",
+        filter.name(),
+        filter.mask(),
+        bits(origin[0]),
+        bits(origin[1]),
+        bits(origin[2]),
+        bits(direction[0]),
+        bits(direction[1]),
+        bits(direction[2]),
+        bits(max_distance)
+    );
+    match hit {
+        Some(ray) => {
+            text.push_str(&format!(
+                " hit body={} user_data={} child_user_data={} point={},{},{} normal={},{},{} distance={}",
+                ray.body,
+                ray.user_data,
+                ray.child_user_data,
+                bits(ray.point[0]),
+                bits(ray.point[1]),
+                bits(ray.point[2]),
+                bits(ray.normal[0]),
+                bits(ray.normal[1]),
+                bits(ray.normal[2]),
+                bits(ray.distance)
+            ));
+        }
+        None => text.push_str(" miss"),
+    }
+    text
+}
+
+fn bits(value: f32) -> String {
+    format!("{:08X}", value.to_bits())
+}
+
+/// The scripted heightmap the fixture's `heights` cases read. Cell (x, y)
+/// answers x * 256 + y, and every read is recorded with its cell, so a wrong
+/// rounding mode or range check answers a different height.
+struct ScriptedHeightmap {
+    reads: RefCell<Vec<(i64, i64)>>,
+}
+
+impl TerrainProbeHeightmap for ScriptedHeightmap {
+    fn height_at(&self, x: usize, y: usize) -> f32 {
+        self.reads.borrow_mut().push((
+            i64::try_from(x).unwrap_or(i64::MAX),
+            i64::try_from(y).unwrap_or(i64::MAX),
+        ));
+        (x * 256 + y) as f32
+    }
 }
 
 fn register_text() -> String {
@@ -1198,9 +1673,135 @@ mod tests {
         assert!(payload.contains("ContactConstraintsFull x37"));
         assert!(payload.contains("RSS=#"));
         assert!(payload.contains("process threads now = #"));
-        assert!(payload.contains("body_queries not_called\n"));
+        assert!(payload.contains("body_queries scripted\n"));
+        assert!(payload.contains("terrain script edge 256\n"));
+        assert!(payload.contains("diagnostics not_loaded\n"));
+        assert!(!payload.contains("body_queries not_called"));
         assert!(payload.contains("one per heartbeat"));
         assert_eq!(payload.matches("name ").count(), 12);
+
+        // The terrain probes: the recorded casts pin the order, the filter,
+        // the origin, the direction and the max distance, and the spoken
+        // lines pin the custom-format text the pinned runtime prints.
+        assert!(payload.contains("case terrain-terraintest-256 "));
+        assert!(payload.contains(
+            "cast 0 filter=All mask=0000001F origin=3F800000,3F800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=3F800000,3F800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780\n"
+        ));
+        assert!(payload.contains(
+            "cast 5 filter=All mask=0000001F origin=43804000,43804000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains("casts 6\n"));
+        assert!(payload.contains(
+            "[JOLT SCENE] terrain raycast probes (region 256x256; (N+1) field spans [0,256] m):\n  (    1.0,    1.0) -> HIT  z=25.063  n.z=0.92\n"
+        ));
+        assert!(payload.contains("  (  128.5,  128.5) -> HIT  z=25.063  n.z=0.92\n"));
+        assert!(payload.contains(
+            "  (  256.5,  256.5) -> miss\n  interior + (n-0.5) must HIT at the flat Z; (n) exact vertex may graze; (n+0.5) beyond region misses.\n"
+        ));
+        assert!(payload.contains("region 257x256\n"));
+        assert!(payload.contains(
+            "[JOLT SCENE] terrain raycast probes (region 257x256; (N+1) field spans [0,257] m):\n"
+        ));
+        assert!(
+            payload.contains("[JOLT SCENE] (30.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
+        );
+        assert!(payload.contains("[JOLT SCENE] (300.0,40.0) -> miss\n"));
+        assert!(payload.contains("[JOLT SCENE] (1024.0,40.0) -> miss\n"));
+        assert!(
+            payload
+                .contains("[JOLT SCENE] (102.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
+        );
+        assert!(
+            payload.contains("[JOLT SCENE] (25.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
+        );
+        assert!(payload.contains("[JOLT SCENE] (NaN,NaN) -> miss\n"));
+        // The special words trim Unicode whitespace only, with no NUL
+        // handling: "NaN\0" and "Infinity \0" answer the usage line, while
+        // the NBSP- and U+3000-padded NaN tokens parse with the pinned
+        // sign bit and miss; the number grammar keeps its ASCII-only trim,
+        // so an NBSP before a number answers the usage line too.
+        assert!(payload.contains("case terrain-probe-nan-nul 236\nregion 256x256\ncasts 0\n"));
+        assert!(payload.contains("case terrain-probe-inf-nul 236\nregion 256x256\ncasts 0\n"));
+        assert!(payload.contains("case terrain-probe-nbsp-number 236\nregion 256x256\ncasts 0\n"));
+        assert!(payload.contains(
+            "cast 0 filter=All mask=0000001F origin=FFC00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains("[JOLT SCENE] (NaN,40.0) -> miss\n"));
+        assert!(payload.contains("[JOLT SCENE] (Infinity,40.0) -> miss\n"));
+        assert!(payload.contains(
+            "[JOLT SCENE] (100000000000000000000000000000000000000.0,100000000000000000000000000000000000000.0) -> miss\n"
+        ));
+        assert!(
+            payload.contains("[JOLT SCENE] (0.0,0.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
+        );
+        assert!(payload.contains("[JOLT SCENE] (-12.5,10.0) -> miss\n"));
+        assert!(
+            payload.contains("[JOLT SCENE] (-0.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
+        );
+        assert!(
+            payload.contains("[JOLT SCENE] (0.5,5.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)\n")
+        );
+        // The NaN origin keeps the pinned runtime's sign bit in the log, and
+        // the Infinity origin its own.
+        assert!(payload.contains("origin=FFC00000,FFC00000,459C4000"));
+        assert!(payload.contains("origin=7F800000,42200000,459C4000"));
+        // The token limit refusal is not part of the fixture: an over-long
+        // token parses in Pin9, so no case carries one.
+        assert!(!payload.contains("physics.probe-token-bytes"));
+        // The usage fallback for a short or unparsable command.
+        assert!(payload.contains(&format!("Usage: {}\n", super::USAGE)));
+        // heights: the Terrain filter answers its own height, the heightmap
+        // read is recorded with its cell, and the water plane prints.
+        assert!(payload.contains(
+            "cast 0 filter=Terrain mask=00000001 origin=41F00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,42200000,41A40000 normal=00000000,00000000,3F800000 distance=459B9C00\n"
+        ));
+        assert!(payload.contains("reads 1\nread 0 x=30 y=40\n"));
+        assert!(payload.contains("reads 1\nread 0 x=2 y=40\n"));
+        assert!(payload.contains("reads 0\n"));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (30.0,40.0):\n  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)\n  (b) OpenSim scene heightmap  : 7720.000\n  (d) region water height      : 12.500\n"
+        ));
+        assert!(payload.contains("  (b) OpenSim scene heightmap  : 552.000\n"));
+        // NaN reads cell 0 through the pinned saturating cast, and the y
+        // token parses on its own; the (b) line carries the cell's height.
+        assert!(payload.contains("reads 1\nread 0 x=0 y=0\n"));
+        assert!(payload.contains("reads 1\nread 0 x=0 y=30\n"));
+        assert!(payload.contains(
+            "cast 0 filter=Terrain mask=00000001 origin=FFC00000,FFC00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains(
+            "cast 0 filter=Terrain mask=00000001 origin=FFC00000,41F00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains("  (b) OpenSim scene heightmap  : 0.000\n"));
+        assert!(payload.contains("  (b) OpenSim scene heightmap  : 30.000\n"));
+        assert!(payload.contains(
+            "  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 0.000\n"
+        ));
+        assert!(
+            payload.contains("  (a) Jolt heightfield raycast : MISS - NO terrain collision here\n")
+        );
+        assert!(payload.contains("[JOLT SCENE] heights at (300.0,40.0):\n"));
+        // The region-size guard covers both axes on both sides: 255.7 on Y
+        // rounds to cell 256, one past the Y edge with X inside, and each
+        // negative token rounds to -6, below its own axis's lower bound.
+        // Each is refused by its own bound — the cast still happens and
+        // answers its own script — no cell is read and (b) prints NaN.
+        assert!(payload.contains("case terrain-heights-out-y "));
+        assert!(payload.contains("case terrain-heights-neg-y "));
+        assert!(payload.contains("case terrain-heights-neg-x "));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (30.0,255.7):\n  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)\n  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 12.500\n"
+        ));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (30.0,-5.5):\n  (a) Jolt heightfield raycast : MISS - NO terrain collision here\n  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 12.500\n"
+        ));
+        assert!(payload.contains(
+            "[JOLT SCENE] heights at (-5.5,40.0):\n  (a) Jolt heightfield raycast : MISS - NO terrain collision here\n  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 12.500\n"
+        ));
+        assert!(payload.contains(
+            "  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.\n"
+        ));
+        assert_eq!(payload.matches("case terrain-").count(), 35);
 
         let (north, north_window) = charframe_record("North", 10, None);
         let (south, south_window) = charframe_record("South", 3, Some("2"));
