@@ -1159,9 +1159,18 @@ fn the_script_http_module_survives_fuzzed_requests() {
         assembled_count, started_count,
         "{assembled_count} of {started_count} started requests did not assemble"
     );
+    // The proxy branch is the one this loop meets. The redirect branch is not,
+    // and the Coverage table in `docs/found/Q585.md` records the redirect figure
+    // as 0 rather than an assertion claiming a branch these draws never reach.
+    // This replaces an assertion that summed `started_count` into the same test:
+    // the loop's anti-vacuity assertion above already requires
+    // `started_count > 0`, so that sum could never be zero and the assertion
+    // could never fail, while its message read "the script HTTP loop never
+    // started a request" about a sum that included the count of requests
+    // started.
     assert!(
-        proxy_count + redirect_count + started_count > 0,
-        "the script HTTP loop never started a request"
+        proxy_count > 0,
+        "the script HTTP loop never proxied a request over {SCRIPT_HTTP_ITERATIONS} iterations"
     );
 }
 
