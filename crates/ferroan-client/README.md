@@ -26,7 +26,7 @@ The seed answers a POST of capability names with `EventQueueGet`. The event queu
 
 ## Throttles
 
-The `AgentThrottle` category buckets gate resends, land and task sends under one scene bucket per listener, with the `[ClientStack.LindenUDP]` client and scene caps. A child `AgentPosition` scales that circuit's buckets by the distance factor. An arriving `AgentData` keeps its blob on the child slot, and the serve applies that blob at factor one when it publishes the tree, before a viewer `AgentThrottle`. The root packs `GetThrottlesPacked(1)` onto child positions and the hop `AgentData`.
+The `AgentThrottle` category buckets gate resends, land, task and wind sends under one scene bucket per listener, with the `[ClientStack.LindenUDP]` client and scene caps. The wind bucket is the pin's `ThrottleOutPacketType.Wind` slot at the shipped 1750 B/s default; its `LayerData` leaves zero-coded and unreliable, and a newer wind update replaces one still waiting. A child `AgentPosition` scales that circuit's buckets by the distance factor. An arriving `AgentData` keeps its blob on the child slot, and the serve applies that blob at factor one when it publishes the tree, before a viewer `AgentThrottle`. The root packs `GetThrottlesPacked(1)` onto child positions and the hop `AgentData`.
 
 ## Name lookups
 

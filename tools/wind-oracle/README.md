@@ -30,7 +30,10 @@ What the fixture records:
   custom limits.
 - `console` — `WindVolumeConsole.List` and `Clear` text: the header with the region cap, one line per
   volume with the `0.##` floats and the integer seconds left, and the whole clear-argument matrix
-  (no args, `all`, `ALL`, a handle, `object` with a UUID, the usage errors, weather off).
+  (no args, `all`, `ALL`, a handle, `object` with a UUID, the usage errors, weather off). The
+  `rounding` scenario's volume carries the format's exact binary midpoints (1.125, 0.125, 2.625,
+  0.625, 3.625, -0.625), so the recorded text pins the `0.##` rounding mode — half away from zero,
+  negatives included — and not only the digit count.
 - `values` — `WindValues.ReadFinite` verdicts and the exact warning text, including the non-finite
   spellings (`NaN`, `Infinity`) and the throws Nini propagates (`inf`, `abc`), with the default value
   substituted in the warning.
