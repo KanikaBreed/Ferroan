@@ -27,11 +27,13 @@
 //   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier)
 //   Source/OpenSim.Data/SqlLike.cs (PrefixPattern)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The `UUID.TryParse`, `Int32.TryParse`, `UInt32.TryParse` and
-// `Convert.ToInt32` rules below are the pinned runtime's, not a copied file:
-// UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are what the pin ships, and
-// `tools/friends-oracle` records their answers for the cases the friends and
-// mute-list handlers reach.
+// The `UUID.TryParse`, `Int32.TryParse`, `UInt32.TryParse`, `UInt64.Parse`,
+// `Byte.Parse`, `Boolean.Parse` and `Convert.ToInt32` rules below are the
+// pinned runtime's, not a copied file: UtopiaSkye.OpenMetaverse 1.2.9 and
+// .NET 10 are what the pin ships, `tools/friends-oracle` records their
+// answers for the cases the friends and mute-list handlers reach, and the
+// probes `docs/found/Q33d.md` records cover the groups service's stored-cell
+// reads.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -122,8 +124,12 @@ fn is_dotnet_integer_ws(c: char) -> bool {
 /// accepted only at the end and only after that whitespace — probed: `"5\0"`,
 /// `"0\0\0"` and `"5 \0"` parse, while `"5\0 "`, `"5\0\t"` and `"\05"` do
 /// not — so the strip runs in that order and does not loop. What is left
-/// must be sign and digits, or the parse below refuses it.
-fn strip_dotnet_integer_edges(raw: &str) -> &str {
+/// must be sign and digits, or the parse below refuses it. The round-8 probe
+/// answers the same for `UInt64.Parse`/`TryParse` and `Byte.Parse`
+/// (`docs/found/Q33d.md`): `"8\0"`, `"8 \0"` and
+/// `"18446744073709551615\0"` parse, while `"\08"`, `"8\0 "` and every
+/// leading, interior or post-whitespace NUL do not.
+pub(crate) fn strip_dotnet_integer_edges(raw: &str) -> &str {
     let head = raw.trim_start_matches(is_dotnet_integer_ws);
     let without_nuls = head.trim_end_matches('\0');
     without_nuls.trim_end_matches(is_dotnet_integer_ws)
@@ -169,13 +175,13 @@ pub fn parse_i32(raw: &str) -> Option<i32> {
     strip_dotnet_integer_edges(raw).parse().ok()
 }
 
-/// `UInt32.TryParse`. The same edges, a leading `+` is allowed, and a leading
-/// `-` is allowed only when the value is zero: probed on .NET 10, `"-0"`,
-/// `"-00"`, `" -0 "` and `"-0\0"` answer true and 0, while `"-1"` answers
-/// false. The mutelist fixture records `mutecrc=-0` and `mutecrc=0%00`
-/// answering the list, where `mutecrc=-1` answers Failure.
-pub fn parse_u32(raw: &str) -> Option<u32> {
-    let text = strip_dotnet_integer_edges(raw);
+/// The sign-and-digits rule the three unsigned parsers share, probed on
+/// .NET 10.0.15 for `UInt32`, `UInt64` and `Byte` alike: a leading `-` only
+/// on a value of zero however many leading zeros it carry, a leading `+`,
+/// and ASCII digits after either sign. `"-0"`, `"-00"`, `" -0 "`, `" -0\t"`
+/// and `"-0\0"` answer zero, while `"-1"`, `"-01"`, `"- 5"`, `"+-5"` and
+/// `"-9223372036854775808"` do not.
+fn unsigned_parts(text: &str) -> Option<(bool, &str)> {
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -183,12 +189,74 @@ pub fn parse_u32(raw: &str) -> Option<u32> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    Some((negative, digits))
+}
+
+/// `UInt32.TryParse`. The same edges, a leading `+` is allowed, and a leading
+/// `-` is allowed only when the value is zero: probed on .NET 10, `"-0"`,
+/// `"-00"`, `" -0 "` and `"-0\0"` answer true and 0, while `"-1"` answers
+/// false. The mutelist fixture records `mutecrc=-0` and `mutecrc=0%00`
+/// answering the list, where `mutecrc=-1` answers Failure.
+pub fn parse_u32(raw: &str) -> Option<u32> {
+    let (negative, digits) = unsigned_parts(strip_dotnet_integer_edges(raw))?;
     if negative {
-        // A minus sign survives only on a value of zero, however many
-        // leading zeros it carries.
         digits.bytes().all(|b| b == b'0').then_some(0)
     } else {
         digits.parse::<u32>().ok()
+    }
+}
+
+/// `Byte.Parse` of a stored cell (`GroupsService.cs` 1210, the notice's
+/// `AttachmentType`, read only when `HasAttachment` is `1`): [`parse_u32`]'s
+/// edges and sign rule to the byte width. Probed on .NET 10.0.15 under both
+/// cultures: `"255"` answers 255, `"256"`, `"300"`, `"-1"` and `"-5"` answer
+/// `OverflowException`, and `"-0"`, `"+0"` and `"0\0"` answer 0; every
+/// whitespace, NUL and unicode-space answer is [`parse_u32`]'s to the
+/// character.
+pub fn parse_u8(raw: &str) -> Option<u8> {
+    let (negative, digits) = unsigned_parts(strip_dotnet_integer_edges(raw))?;
+    if negative {
+        digits.bytes().all(|b| b == b'0').then_some(0)
+    } else {
+        digits.parse::<u8>().ok()
+    }
+}
+
+/// `UInt64.Parse` and `UInt64.TryParse` of a stored powers mask
+/// (`GroupsService.cs` 330, 419, 425, 716, 1089 and 1112; `GroupRules.cs`
+/// 171, where a mask that does not parse skips the role instead of throwing):
+/// [`parse_u32`]'s edges and sign rule to the 64-bit width. Probed on
+/// .NET 10.0.15 under both cultures over the twenty-eight spellings
+/// `docs/found/Q33d.md`'s round-2 probe ran plus the round-8 edge matrix:
+/// `"8\0"`, `"8 \0"` and `"18446744073709551615\0"` parse, `"\08"`, `"8\0 "`
+/// and `"18446744073709551616"` do not, and every whitespace character
+/// outside the six is a `FormatException` or false.
+pub fn parse_u64(raw: &str) -> Option<u64> {
+    let (negative, digits) = unsigned_parts(strip_dotnet_integer_edges(raw))?;
+    if negative {
+        digits.bytes().all(|b| b == b'0').then_some(0)
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
+/// `Boolean.Parse` and `bool.Parse` of a stored cell (`GroupsService.cs`
+/// 361, the grid user's `Online`): **not** the integer edges. Probed on
+/// .NET 10.0.15 under both cultures over every character of the Unicode
+/// `White_Space` property and the controls around it, the parser trims NUL
+/// and every whitespace character from both ends, in any interleaving —
+/// `"\0True"`, `"True\0 "`, `"True \0"`, U+0085, U+00A0, U+2000, U+3000 and
+/// `"tRUE\t\0"` all answer — while U+001C, U+007F, U+200B, U+FEFF and an
+/// interior NUL or space answer `FormatException`. The words are `true` and
+/// `false` in any case, and nothing else parses.
+pub fn parse_bool(raw: &str) -> Option<bool> {
+    let trimmed = raw.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    if trimmed.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if trimmed.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -358,6 +426,223 @@ mod tests {
         assert_eq!(parse_u32("-0 \0"), Some(0));
         assert_eq!(parse_u32("-0\0 "), None);
         assert_eq!(parse_u32("-0\x0B"), Some(0));
+    }
+
+    /// The round-8 matrix for the three parsers the groups service's stored
+    /// cells reach: `Byte.Parse`, `UInt64.Parse`/`TryParse` and
+    /// `Boolean.Parse`. Every literal is one the .NET 10.0.15 probe answers
+    /// under both cultures alike, and the whitespace loops run the probe's
+    /// complete `White_Space` set (`docs/found/Q33d.md` records the run). The
+    /// boolean edges are the parser's own and not the integer ones: NUL and
+    /// every whitespace character trim at both ends in any interleaving,
+    /// while the controls outside `White_Space`, an interior NUL and any
+    /// other text do not.
+    #[test]
+    fn byte_uint64_and_boolean_edges_are_the_probed_ones() {
+        // Byte.Parse: the width, the sign-on-zero rule and the shared edges.
+        assert_eq!(parse_u8("255"), Some(255));
+        assert_eq!(parse_u8(" 5 "), Some(5));
+        assert_eq!(parse_u8("256"), None);
+        assert_eq!(parse_u8("300"), None);
+        assert_eq!(parse_u8("-0"), Some(0));
+        assert_eq!(parse_u8("+0"), Some(0));
+        assert_eq!(parse_u8("-1"), None);
+        assert_eq!(parse_u8("0\0"), Some(0));
+        assert_eq!(parse_u8("0\0\0"), Some(0));
+        assert_eq!(parse_u8("5\0"), Some(5));
+        assert_eq!(parse_u8("5 \0"), Some(5));
+        assert_eq!(parse_u8("5\0 "), None);
+        assert_eq!(parse_u8("5\0\t"), None);
+        // The character after a NUL is written as its hex escape, as above.
+        assert_eq!(parse_u8("\0\x35"), None);
+        assert_eq!(parse_u8("5.0"), None);
+        // UInt64.Parse / TryParse: the width, the signs and the shared edges.
+        assert_eq!(parse_u64("18446744073709551615"), Some(u64::MAX));
+        assert_eq!(
+            parse_u64("9223372036854775808"),
+            Some(9_223_372_036_854_775_808)
+        );
+        assert_eq!(parse_u64("18446744073709551616"), None);
+        assert_eq!(parse_u64("-9223372036854775808"), None);
+        assert_eq!(parse_u64("-0"), Some(0));
+        assert_eq!(parse_u64("-00"), Some(0));
+        assert_eq!(parse_u64(" -0 "), Some(0));
+        assert_eq!(parse_u64(" -0\t"), Some(0));
+        assert_eq!(parse_u64("-8"), None);
+        assert_eq!(parse_u64("+8"), Some(8));
+        assert_eq!(parse_u64(" 5 "), Some(5));
+        assert_eq!(parse_u64("8\t"), Some(8));
+        assert_eq!(parse_u64("8\0"), Some(8));
+        assert_eq!(parse_u64("8 \0"), Some(8));
+        assert_eq!(parse_u64("18446744073709551615\0"), Some(u64::MAX));
+        assert_eq!(parse_u64("\08"), None);
+        assert_eq!(parse_u64("8\0 "), None);
+        assert_eq!(parse_u64("5\u{b}\0"), Some(5));
+        assert_eq!(parse_u64("5\0\u{b}"), None);
+        assert_eq!(parse_u64("140737488355328\0"), Some(140_737_488_355_328));
+        assert_eq!(parse_u64("\u{a0}140737488355328"), None);
+        assert_eq!(parse_u64("140737488355328\0 "), None);
+        assert_eq!(parse_u64("8.0"), None);
+        assert_eq!(parse_u64(""), None);
+        assert_eq!(parse_u64("0x8"), None);
+        assert_eq!(parse_u64("1_000"), None);
+        assert_eq!(parse_u64("1,000"), None);
+        assert_eq!(parse_u64("1e3"), None);
+        assert_eq!(parse_u64("\u{ff18}"), None);
+        assert_eq!(parse_u64("+ 8"), None);
+        assert_eq!(parse_u64("- 0"), None);
+        // The complete White_Space property, the probe's own list: the six it
+        // allows answer 5 at either end through both unsigned parsers, and
+        // every character outside the six is refused by both.
+        let mut white_space = vec![
+            '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{85}', '\u{a0}', '\u{1680}', '\u{2028}',
+            '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}',
+        ];
+        white_space.extend('\u{2000}'..='\u{200a}');
+        for c in white_space {
+            let six = matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ');
+            let byte_answer = six.then_some(5u8);
+            let u64_answer = six.then_some(5u64);
+            assert_eq!(
+                parse_u8(&format!("{c}5")),
+                byte_answer,
+                "U+{:04X} byte",
+                c as u32
+            );
+            assert_eq!(
+                parse_u8(&format!("5{c}")),
+                byte_answer,
+                "U+{:04X} byte",
+                c as u32
+            );
+            assert_eq!(
+                parse_u64(&format!("{c}5")),
+                u64_answer,
+                "U+{:04X} u64",
+                c as u32
+            );
+            assert_eq!(
+                parse_u64(&format!("5{c}")),
+                u64_answer,
+                "U+{:04X} u64",
+                c as u32
+            );
+            // The same set trims around both boolean words, and only around
+            // them: the integers answer a `FormatException` for it either way.
+            assert_eq!(
+                parse_bool(&format!("{c}True")),
+                Some(true),
+                "U+{:04X}",
+                c as u32
+            );
+            assert_eq!(
+                parse_bool(&format!("True{c}")),
+                Some(true),
+                "U+{:04X}",
+                c as u32
+            );
+            assert_eq!(
+                parse_bool(&format!("{c}False")),
+                Some(false),
+                "U+{:04X}",
+                c as u32
+            );
+            assert_eq!(
+                parse_bool(&format!("False{c}")),
+                Some(false),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // Boolean.Parse over the probed literals: NUL and whitespace at both
+        // ends in any interleaving, the words in any case.
+        for value in [
+            "True",
+            "TRUE",
+            "true",
+            "TrUe",
+            "True\0",
+            "TRUE\0",
+            "True\0\0",
+            "True ",
+            "True\t",
+            " True ",
+            "True\n",
+            "\0True",
+            " \0True",
+            "True\0\t",
+            "\tTrue\r",
+            "True\u{b}",
+            "True \u{b}\0",
+            "\u{85}True",
+            "True\u{85}",
+            "\u{a0}True",
+            "True\u{a0}",
+            "\u{2000}True",
+            "True\u{2000}",
+            "\u{2028}True",
+            "True\u{2029}",
+            "\u{1680}True",
+            "\u{202f}True",
+            "\u{205f}True",
+            "\u{200a}True",
+            "True\u{3000}",
+            "\u{3000}True",
+            "\0\0True",
+            "True\0\0\0",
+            "True\0 \t\0",
+            "\u{b}\0True",
+            "tRUE\u{9}\0",
+            "\u{b}True\u{b}",
+            "True \0",
+            "True\0 ",
+            "TRUE\0 ",
+            "\u{a0}TRUE\u{a0}",
+        ] {
+            assert_eq!(parse_bool(value), Some(true), "{value:?}");
+        }
+        for value in [
+            "False",
+            "FALSE",
+            "fAlSe",
+            "False\0",
+            "False ",
+            "\0False",
+            "False\u{a0}",
+            "\u{a0}False",
+            "False\u{85}",
+            "False\u{3000}",
+            "False\0 ",
+        ] {
+            assert_eq!(parse_bool(value), Some(false), "{value:?}");
+        }
+        // The controls outside White_Space, the interior NUL and the interior
+        // space, and every text that is not one of the two words.
+        for value in [
+            "\u{1c}True",
+            "True\u{1c}",
+            "\u{1f}True",
+            "True\u{1f}",
+            "\u{7f}True",
+            "\u{200b}True",
+            "True\u{200b}",
+            "\u{feff}True",
+            "True\u{feff}",
+            "\u{1c}True\u{1c}",
+            "False\u{1c}",
+            "False\u{200b}",
+            "Tr\0ue",
+            "True\0True",
+            "yes",
+            "1",
+            "0",
+            "True 5",
+            "",
+            " ",
+            "\t",
+        ] {
+            assert_eq!(parse_bool(value), None, "{value:?}");
+        }
     }
 
     #[test]

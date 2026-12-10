@@ -61,6 +61,7 @@ use super::model::{
 };
 use super::rules::{self, MEMBER_VISIBLE, owner_role_of, powers_of};
 use super::store::{GroupsStore, StoreError};
+use crate::dotnet;
 use crate::griduser::{GridUser, GridUserStore};
 
 /// `groups.reply-rows`: rows in one groups reply. The pin has no cap.
@@ -769,11 +770,13 @@ fn online_status(user: &GridUser) -> Result<String, GroupsError> {
         return Ok("Online".to_string());
     }
     // The viewer is very picky about how these strings are formed. Eg. it will
-    // crash on malformed dates!
+    // crash on malformed dates! `int.Parse` of the stored `Login`
+    // (`GroupsService.cs` 367), through the pinned runtime's integer edges
+    // and not Rust's `trim`.
     let seconds = user
         .data
         .get("Login")
-        .and_then(|value| value.trim().parse::<i32>().ok())
+        .and_then(|value| dotnet::parse_i32(value))
         .ok_or_else(|| GroupsError::Row("Login is not an integer".to_string()))?;
     if seconds == 0 {
         return Ok("unknown".to_string());
@@ -782,16 +785,12 @@ fn online_status(user: &GridUser) -> Result<String, GroupsError> {
     Ok(format!("{month:02}/{day:02}/{year:04}"))
 }
 
-/// .NET `bool.Parse`: the two words in any case, with surrounding whitespace.
+/// .NET `bool.Parse` (`GroupsService.cs` 361): the two words in any case,
+/// after NUL and every Unicode whitespace character are stripped from both
+/// ends — the boolean rule, which is wider than the integer edges, and
+/// [`dotnet::parse_bool`] carries its probed answers.
 fn parse_bool(value: &str) -> Result<bool, GroupsError> {
-    let trimmed = value.trim();
-    if trimmed.eq_ignore_ascii_case("true") {
-        Ok(true)
-    } else if trimmed.eq_ignore_ascii_case("false") {
-        Ok(false)
-    } else {
-        Err(GroupsError::Row("Online is not a boolean".to_string()))
-    }
+    dotnet::parse_bool(value).ok_or_else(|| GroupsError::Row("Online is not a boolean".to_string()))
 }
 
 /// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm, the one
@@ -914,9 +913,11 @@ fn convert<T>(
     parse(value).map_err(|_| GroupsError::Row(format!("{key} is not {what}")))
 }
 
+/// `Int32.Parse` of a stored cell (`GroupsService.cs` 356, 799, 810 and
+/// 1177): [`dotnet::parse_i32`]'s edges, not `str::trim`.
 fn int32(data: &BTreeMap<String, String>, key: &str) -> Result<i32, GroupsError> {
     convert(data, key, "an integer", |value| {
-        value.trim().parse::<i32>().map_err(|_| ())
+        dotnet::parse_i32(value).ok_or(())
     })
 }
 
@@ -927,15 +928,20 @@ fn u64_value(data: &BTreeMap<String, String>, key: &str) -> Result<u64, GroupsEr
     convert(data, key, "an unsigned integer", parse_u64)
 }
 
+/// `uint.Parse` of a stored cell (`GroupsService.cs` 1204, the notice's
+/// `TMStamp`): [`dotnet::parse_u32`]'s edges and sign rule, not `str::trim`.
 fn u32_value(data: &BTreeMap<String, String>, key: &str) -> Result<u32, GroupsError> {
     convert(data, key, "an unsigned integer", |value| {
-        value.trim().parse::<u32>().map_err(|_| ())
+        dotnet::parse_u32(value).ok_or(())
     })
 }
 
+/// `byte.Parse` of a stored cell (`GroupsService.cs` 1210, the notice's
+/// `AttachmentType`, read only when `HasAttachment` is `1`):
+/// [`dotnet::parse_u8`]'s edges and sign rule, not `str::trim`.
 fn u8_value(data: &BTreeMap<String, String>, key: &str) -> Result<u8, GroupsError> {
     convert(data, key, "a byte", |value| {
-        value.trim().parse::<u8>().map_err(|_| ())
+        dotnet::parse_u8(value).ok_or(())
     })
 }
 
@@ -994,6 +1000,160 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    /// The review's round-8 six sites over the spellings the .NET 10.0.15
+    /// probe answers under both cultures alike (`docs/found/Q33d.md` records
+    /// the run): the pinned runtime's integer edges — the six whitespace
+    /// characters and a trailing NUL after them — and `bool.Parse`'s wider
+    /// rule. `str::trim` answers neither: it strips every Unicode space and
+    /// keeps every NUL. On SQLite the store's integer-column reads normalize
+    /// these cells before the service sees them, as the pin's plugin integer
+    /// reads do, so the four integer sites are pinned here and over the
+    /// raw-text reads the PostgreSQL store answers; `Online` and `Login` are
+    /// text columns on every backend, and `tests/groups_service.rs` drives
+    /// them end to end.
+    #[test]
+    fn the_six_cell_reads_take_the_probed_runtime_text() {
+        let cell = |key: &str, value: &str| BTreeMap::from([(key.to_string(), value.to_string())]);
+        // int32 — Int32.Parse (GroupsService.cs 356, 799, 810, 1177).
+        assert_eq!(
+            int32(&cell("Contribution", "5"), "Contribution").unwrap(),
+            5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", " 5 "), "Contribution").unwrap(),
+            5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", "\t5\n"), "Contribution").unwrap(),
+            5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", "+5"), "Contribution").unwrap(),
+            5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", "-5"), "Contribution").unwrap(),
+            -5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", "5\0"), "Contribution").unwrap(),
+            5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", "5 \0"), "Contribution").unwrap(),
+            5
+        );
+        assert_eq!(
+            int32(&cell("Contribution", "5\u{b}\0"), "Contribution").unwrap(),
+            5
+        );
+        assert!(int32(&cell("Contribution", "5\0 "), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "5\0\t"), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "\0\x35"), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "\u{a0}5"), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "5\u{a0}"), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "5\u{85}"), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "5.0"), "Contribution").is_err());
+        assert!(int32(&cell("Contribution", "2147483648"), "Contribution").is_err());
+
+        // u32_value — uint.Parse (GroupsService.cs 1204).
+        assert_eq!(
+            u32_value(&cell("TMStamp", "4294967295"), "TMStamp").unwrap(),
+            4_294_967_295
+        );
+        assert_eq!(u32_value(&cell("TMStamp", "-0"), "TMStamp").unwrap(), 0);
+        assert_eq!(u32_value(&cell("TMStamp", "8\0"), "TMStamp").unwrap(), 8);
+        assert!(u32_value(&cell("TMStamp", "4294967296"), "TMStamp").is_err());
+        assert!(u32_value(&cell("TMStamp", "-1"), "TMStamp").is_err());
+        assert!(u32_value(&cell("TMStamp", "8\0 "), "TMStamp").is_err());
+        assert!(u32_value(&cell("TMStamp", "\u{a0}5"), "TMStamp").is_err());
+
+        // u8_value — byte.Parse (GroupsService.cs 1210).
+        assert_eq!(
+            u8_value(&cell("AttachmentType", "255"), "AttachmentType").unwrap(),
+            255
+        );
+        assert_eq!(
+            u8_value(&cell("AttachmentType", "-0"), "AttachmentType").unwrap(),
+            0
+        );
+        assert_eq!(
+            u8_value(&cell("AttachmentType", "5\0"), "AttachmentType").unwrap(),
+            5
+        );
+        assert!(u8_value(&cell("AttachmentType", "256"), "AttachmentType").is_err());
+        assert!(u8_value(&cell("AttachmentType", "-1"), "AttachmentType").is_err());
+        assert!(u8_value(&cell("AttachmentType", "5\0 "), "AttachmentType").is_err());
+        assert!(u8_value(&cell("AttachmentType", "\u{a0}5"), "AttachmentType").is_err());
+
+        // u64_value — UInt64.Parse (GroupsService.cs 330 and 1112 through
+        // member_visible), and powers_of's UInt64.TryParse (GroupRules.cs
+        // 171), which skips a role whose mask does not parse instead of
+        // throwing.
+        assert_eq!(
+            u64_value(&cell("Powers", "140737488355328\0"), "Powers").unwrap(),
+            140_737_488_355_328
+        );
+        assert!(u64_value(&cell("Powers", "\u{a0}140737488355328"), "Powers").is_err());
+        assert!(u64_value(&cell("Powers", "140737488355328\0 "), "Powers").is_err());
+        let role = |powers: &str| RoleData {
+            group_id: Uuid::nil(),
+            role_id: Uuid::nil(),
+            data: cell("Powers", powers),
+        };
+        assert!(member_visible(&role("140737488355328\0")).unwrap());
+        assert!(!member_visible(&role("8\0")).unwrap());
+        assert!(member_visible(&role("\u{a0}140737488355328")).is_err());
+        let held = [RoleMembershipData {
+            group_id: Uuid::nil(),
+            role_id: Uuid::nil(),
+            principal_id: "p".to_string(),
+        }];
+        assert_eq!(powers_of(&held, &[role("8\0")], Uuid::nil()), 8);
+        assert_eq!(powers_of(&held, &[role("\u{a0}5")], Uuid::nil()), 0);
+
+        // parse_bool — bool.Parse (GroupsService.cs 361): the boolean rule,
+        // wider than the integer edges.
+        assert!(parse_bool("True").unwrap());
+        assert!(parse_bool("TRUE\0").unwrap());
+        assert!(parse_bool("\0True").unwrap());
+        assert!(parse_bool("True\0 ").unwrap());
+        assert!(parse_bool("True \0").unwrap());
+        assert!(parse_bool("\u{a0}True\u{a0}").unwrap());
+        assert!(!parse_bool("\u{85}False").unwrap());
+        assert!(!parse_bool("False\u{3000}").unwrap());
+        assert!(parse_bool("\u{1c}True").is_err());
+        assert!(parse_bool("True\u{1c}").is_err());
+        assert!(parse_bool("Tr\0ue").is_err());
+        assert!(parse_bool("True 5").is_err());
+        assert!(parse_bool("yes").is_err());
+        assert!(parse_bool("1").is_err());
+        assert!(parse_bool("").is_err());
+
+        // online_status — bool.Parse (361) and int.Parse (367).
+        let user = |online: &str, login: &str| GridUser {
+            user_id: "a".to_string(),
+            data: BTreeMap::from([
+                ("Online".to_string(), online.to_string()),
+                ("Login".to_string(), login.to_string()),
+            ]),
+        };
+        assert_eq!(online_status(&user("True\0", "x")).unwrap(), "Online");
+        assert_eq!(online_status(&user("\0True", "0")).unwrap(), "Online");
+        assert_eq!(online_status(&user("True\u{a0}", "0")).unwrap(), "Online");
+        assert_eq!(
+            online_status(&user("False\u{a0}", "\t1700000000\0")).unwrap(),
+            "11/14/2023"
+        );
+        assert_eq!(
+            online_status(&user("False", " 1700000000 ")).unwrap(),
+            "11/14/2023"
+        );
+        assert!(online_status(&user("\u{1c}True", "0")).is_err());
+        assert!(online_status(&user("False", "\u{a0}1700000000")).is_err());
+        assert!(online_status(&user("False", "1700000000\0 ")).is_err());
     }
 
     /// The C# compares the requester with `UUID.Zero.ToString()` ordinally, so

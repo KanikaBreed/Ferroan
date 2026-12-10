@@ -439,29 +439,24 @@ fn dashed_prefix(bytes: &[u8]) -> bool {
 }
 
 /// `UInt64.TryParse` and `UInt64.Parse` of a stored `Powers` text, which is
-/// what `GroupRules.PowersOf` (`GroupRules.cs` 171) and `GroupsService` (716
-/// and 1089) call. Both service paths read the same column through this one
-/// function, so they cannot answer a spelling differently.
+/// what `GroupRules.PowersOf` (`GroupRules.cs` 171) and `GroupsService`
+/// (330, 419, 425, 716, 1089 and 1112) call. Both service paths read the
+/// same column through this one function, so they cannot answer a spelling
+/// differently.
 ///
-/// Probed on .NET 10.0.15 under the invariant and the en-US culture over
-/// twenty-eight spellings, and every one agrees: a leading `+` is accepted, a
-/// zero with any number of leading `-` zeros is accepted as 0, a negative
-/// non-zero magnitude overflows, spaces and tabs trim on either side, and an
-/// empty or blank text, `8.0`, `0x8`, `1_000`, `1,000`, `1e3`, `+ 8`, `- 0`
-/// and a fullwidth digit all fail. Rust's `u64` parse agrees on all but the
-/// signed zeros, which it rejects, so those are the branch below.
+/// The rule is [`crate::dotnet::parse_u64`]'s. Round 8 of the review
+/// replaced Rust's `trim()` with it: probed on .NET 10.0.15 under the
+/// invariant and the en-US culture, the twenty-eight spellings the round-2
+/// probe ran and the round-8 edge matrix all agree — a leading `+` is
+/// accepted, a zero with any number of leading `-` zeros is accepted as 0, a
+/// negative non-zero magnitude overflows, the six whitespace characters trim
+/// on either side and a trailing NUL trims after them, while an empty or
+/// blank text, `8.0`, `0x8`, `1_000`, `1,000`, `1e3`, `+ 8`, `- 0`, a
+/// fullwidth digit, every whitespace character outside the six, `"\08"`,
+/// `"8\0 "` and a NUL followed by whitespace all fail
+/// (`docs/found/Q33d.md` records the runs).
 pub fn parse_u64(text: &str) -> Result<u64, ()> {
-    let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix('-')
-        && !rest.is_empty()
-        && rest.bytes().all(|byte| byte == b'0')
-    {
-        return Ok(0);
-    }
-    if trimmed.starts_with('-') || trimmed.is_empty() {
-        return Err(());
-    }
-    trimmed.parse::<u64>().map_err(|_| ())
+    crate::dotnet::parse_u64(text).ok_or(())
 }
 
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a
