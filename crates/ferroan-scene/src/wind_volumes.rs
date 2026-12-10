@@ -836,7 +836,7 @@ pub fn read_finite(
 /// so the non-finite branches keep that recorded text; the finite half is
 /// [`dotnet_general_text`], which is the pin's general format for every value,
 /// not only the small defaults Display happens to match (docs/found/Q570.md).
-fn dotnet_float_text(value: f32) -> String {
+pub(crate) fn dotnet_float_text(value: f32) -> String {
     if value.is_nan() {
         "NaN".to_string()
     } else if value.is_infinite() {

@@ -43,6 +43,7 @@
 
 use crate::bits::BitPack;
 use crate::height::Heightmap;
+use crate::wind::cast_int;
 
 const STRIDE: u32 = 264;
 const END_OF_PATCHES: u8 = 97;
@@ -177,8 +178,14 @@ fn write_standard_patch(
         }
     }
     let dc = zmin;
-    // (int)((zmax - zmin) + 1.0f): the C# cast truncates toward zero.
-    let range = ((zmax - zmin) + 1.0) as i32;
+    // `PrescanPatch`'s `header.Range = (int)((zmax - zmin) + 1.0f)`
+    // (TerrainCompressor.cs 120). The pin's runtime saturates this cast at both
+    // ends of the int range and answers 0 for a NaN, which is what `cast_int`
+    // is; a finite `[Wind] strength` past 2^31 reaches it, because
+    // `WindValues.ReadFinite` refuses only non-finite values and
+    // `SimpleRandomWind.WindUpdate` scales the band by the strength. The
+    // oracle's `huge_range` packet records the pin's bytes for that case.
+    let range = cast_int((zmax - zmin) + 1.0);
     let range_f = range as f32;
     let premult = (1.0_f32 / range_f) * 1024.0_f32;
     let sub = 0.5 * range_f + dc;

@@ -67,7 +67,8 @@ use uuid::Uuid;
 
 use crate::compress;
 use crate::wind_volumes::{
-    ClockMs, WindVolumeLimits, WindVolumeStore, console as volume_console, dotnet_general_text,
+    ClockMs, WindVolumeLimits, WindVolumeStore, console as volume_console, dotnet_float_text,
+    dotnet_general_text,
 };
 
 /// `WindModule.DefaultFrameUpdateRate`: frames between wind updates.
@@ -255,20 +256,54 @@ fn clamp_cell(cell: i32) -> usize {
     cell.clamp(0, 15) as usize
 }
 
-/// The C# `(int)` cast on a float: truncation toward zero, and the runtime's
-/// out-of-range result (`int.MinValue`) where Rust would saturate. A wind cell
-/// never sees a position this far out; the cast keeps an absurd one defined
-/// the way the pin defines it.
-fn cast_int(value: f32) -> i32 {
-    if value.is_nan() || value >= 2_147_483_648.0 || value < -2_147_483_648.0 {
-        i32::MIN
-    } else {
-        value as i32
-    }
+/// The C# `(int)` cast on a float, measured on the pinned runtime
+/// (.NET 10.0.15, linux-x64, Release): truncation toward zero, saturation at
+/// both ends of the int range, and `0` for a NaN. That is exactly Rust's
+/// `as i32`, so the cast is that and nothing more.
+///
+/// It is named because the folklore rule is the other one: that an out-of-range
+/// float answers `int.MinValue`. It does not, on this runtime, and a port
+/// that "restored" the folklore here would diverge from the pin: `PrescanPatch`'s `Range`
+/// (TerrainCompressor.cs 120, via `compress.rs`'s `write_standard_patch`) and
+/// `WindSpeed`'s cell lookup (SimpleRandomWind.cs 108–109) both take it, and a
+/// finite `[Wind] strength` past 2^31 does reach the first. The oracle records
+/// the pin's side of both — the `huge_range` packet bytes and the plugin's
+/// `lookup_absurd` line — and docs/found/Q570.md carries the measurement.
+pub(crate) fn cast_int(value: f32) -> i32 {
+    value as i32
 }
 
 fn finite(v: [f32; 3]) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+/// The three warning lines the wind module and its `[Weather]` reader write,
+/// each a pure renderer so the oracle replay can compare the text the pin
+/// recorded rather than only the value the warning leads to. A float renders
+/// through [`dotnet_float_text`]: the pin's culture writes `Infinity`,
+/// `-Infinity` and `NaN`, where Rust's `Display` writes `inf`.
+///
+/// `param_refusal` is `WindModule.WindParamSet`'s refusal (WindModule.cs
+/// 607–608), which the console path never reaches because `float.TryParse` plus
+/// `IsFinite` answer first there (WindModule.cs 379–383). `count_warning` and
+/// `number_warning` are `ReadCount`'s and `ReadNumber`'s (WindModule.cs 450 and
+/// 480); the oracle's `param` and `weather` sections record all three.
+fn param_refusal(plugin: &str, param: &str, value: f32) -> String {
+    format!(
+        "[WIND] {plugin}: refused {param} = {}, which is not a finite number; the value is unchanged.",
+        dotnet_float_text(value)
+    )
+}
+
+fn count_warning(key: &str, text: &str, fallback: i32) -> String {
+    format!("[WEATHER] [Weather] {key} = {text} is not a whole number; using {fallback}.")
+}
+
+fn number_warning(key: &str, text: &str, fallback: f32) -> String {
+    format!(
+        "[WEATHER] [Weather] {key} = {text} is not a finite number; using {}.",
+        dotnet_float_text(fallback)
+    )
 }
 
 /// A small xorshift64* generator. The pin reads `Random.Shared`, a global
@@ -590,10 +625,14 @@ impl WindModule {
         }
     }
 
-    /// `IWindModule.WindParamSet`. The `Err` text is the exception the pin
-    /// throws for an unknown plugin, which the console prints. A value that is
-    /// not a finite number is refused with a warning and leaves the value
-    /// unchanged.
+    /// `IWindModule.WindParamSet` (WindModule.cs 600–618). The `Err` text is
+    /// the exception the pin throws for an unknown plugin, which the console
+    /// prints. A value that is not a finite number is refused with the pin's
+    /// own warning and leaves the value unchanged (WindModule.cs 604–610). The
+    /// gate lives in the module, above `SimpleRandomWind.WindParamSet`, which
+    /// stores whatever it is handed (SimpleRandomWind.cs 147–155); the console
+    /// filters non-finite text earlier still (`parse_console_float`), and the
+    /// script rows reach this same method as `OSSL_Api.cs` 1706 does.
     pub fn wind_param_set(
         &mut self,
         plugin_name: &str,
@@ -604,9 +643,7 @@ impl WindModule {
             return Err(format!("Could not find plugin {plugin_name}"));
         }
         if !value.is_finite() {
-            tracing::warn!(
-                "[WIND] {plugin_name}: refused {param} = {value}, which is not a finite number; the value is unchanged."
-            );
+            tracing::warn!("{}", param_refusal(plugin_name, param, value));
             return Ok(());
         }
         if let Some(plugin) = self.available_plugins.get_mut(plugin_name) {
@@ -1054,9 +1091,7 @@ fn read_count(config: &Config, key: &str, fallback: i32) -> i32 {
     match text.trim().parse::<i32>() {
         Ok(value) => value,
         Err(_) => {
-            tracing::warn!(
-                "[WEATHER] [Weather] {key} = {text} is not a whole number; using {fallback}."
-            );
+            tracing::warn!("{}", count_warning(key, text, fallback));
             fallback
         }
     }
@@ -1095,9 +1130,7 @@ fn read_number(config: &Config, key: &str, fallback: f32) -> f32 {
     match text.trim().parse::<f32>() {
         Ok(value) if value.is_finite() => value,
         _ => {
-            tracing::warn!(
-                "[WEATHER] [Weather] {key} = {text} is not a finite number; using {fallback}."
-            );
+            tracing::warn!("{}", number_warning(key, text, fallback));
             fallback
         }
     }
@@ -1597,6 +1630,48 @@ mod tests {
     }
 
     #[test]
+    fn the_module_refuses_a_non_finite_param_and_keeps_the_stored_value() {
+        // WindModule.cs 604–610 refuses a non-finite value above the plugin,
+        // whose own WindParamSet (SimpleRandomWind.cs 147–155) stores anything.
+        // The console path cannot drive this branch — `parse_console_float`
+        // answers "Invalid value" first — so the test calls the method the way
+        // the script rows do (`OSSL_Api.cs` 1706). Dropping the gate would make
+        // the plugin hold NaN and every later wind sample NaN.
+        let mut module = WindModule::new(&live_config(), "R", None);
+        assert!(module.enabled());
+        module
+            .wind_param_set("SimpleRandomWind", "strength", 2.5)
+            .expect("a shipped plugin stores a finite value");
+        for refused in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            module
+                .wind_param_set("SimpleRandomWind", "strength", refused)
+                .expect("the refusal answers Ok, as the pin's return does");
+            assert_eq!(
+                module
+                    .wind_param_get("SimpleRandomWind", "strength")
+                    .unwrap(),
+                2.5,
+                "{refused} leaves the stored value unchanged"
+            );
+        }
+        // A finite value still reaches the plugin after the refusals, and an
+        // unknown plugin still throws the pin's exception text.
+        module
+            .wind_param_set("SimpleRandomWind", "strength", 7.5)
+            .expect("a finite value stores");
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            7.5
+        );
+        assert_eq!(
+            module.wind_param_set("NoSuchWind", "strength", 1.0),
+            Err("Could not find plugin NoSuchWind".to_string())
+        );
+    }
+
+    #[test]
     fn the_console_rate_command_answers_as_the_pin_does() {
         let mut module = WindModule::new(&live_config(), "R", None);
         assert_eq!(module.set_update_rate("200"), "wind_update_rate set to 200");
@@ -1928,17 +2003,40 @@ mod tests {
 
     #[test]
     fn the_cast_matches_the_csharp_int_cast() {
-        assert_eq!(cast_int(1.9), 1);
-        assert_eq!(cast_int(-1.9), -1);
-        assert_eq!(cast_int(f32::NAN), i32::MIN);
-        assert_eq!(cast_int(1e30), i32::MIN);
-        assert_eq!(cast_int(-1e30), i32::MIN);
-        // The largest f32 below 2^31 survives the cast. The literal
-        // 2147483647.0 rounds up to 2^31 as an f32 — in C# as well — and the
-        // (int) cast of that is int.MinValue, exactly as here.
-        assert_eq!(cast_int(2_147_483_392.0), 2_147_483_392);
-        assert_eq!(cast_int(2_147_483_647.0), i32::MIN);
-        assert_eq!(cast_int(-2_147_483_648.0), i32::MIN);
+        // Every row is measured on the pinned runtime (.NET 10.0.15,
+        // linux-x64, Release) by casting the value and printing the result;
+        // docs/found/Q570.md carries the table. Rust's `as i32` agrees on all
+        // of them, which is what `cast_int` is now. The two overflow rows are
+        // the ones the folklore rule gets backwards: the pin saturates, it does
+        // not answer `int.MinValue`, and a NaN casts to 0 rather than to a
+        // minimum.
+        let measured = [
+            (f32::NAN, 0),
+            (f32::INFINITY, i32::MAX),
+            (f32::NEG_INFINITY, i32::MIN),
+            (1.9, 1),
+            (-1.9, -1),
+            (-2.5, -2),
+            (2.5, 2),
+            (2_147_483_392.0, 2_147_483_392),
+            // 2147483647.0 written as an f32 literal rounds up to 2^31, in C#
+            // as well, and that saturates.
+            (2_147_483_647.0, i32::MAX),
+            (2_147_483_648.0, i32::MAX),
+            (-2_147_483_648.0, i32::MIN),
+            (-2_147_483_649.0, i32::MIN),
+            (1e30, i32::MAX),
+            (-1e30, i32::MIN),
+            (f32::MAX, i32::MAX),
+            (f32::MIN, i32::MIN),
+        ];
+        for (value, expected) in measured {
+            assert_eq!(
+                cast_int(value),
+                expected,
+                "the pin casts {value} to {expected}, not to the other end of the range"
+            );
+        }
     }
 
     #[test]
