@@ -246,6 +246,7 @@ static partial class RecordOracle
         manifest.Append("avatar-walk").Append('\n');
         manifest.Append("avatar-stand-up-inside").Append('\n');
         manifest.Append("avatar-pushes").Append('\n');
+        manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -375,6 +376,9 @@ static partial class RecordOracle
         string avatarPushes = AvatarPushesText();
         RejectMachinePaths(avatarPushes, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-pushes.txt"), avatarPushes);
+        string sitRay = SitRayText();
+        RejectMachinePaths(sitRay, reference);
+        File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
         string inertia = InertiaText();
         RejectMachinePaths(inertia, reference);
         File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
