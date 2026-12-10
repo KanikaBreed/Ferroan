@@ -1244,6 +1244,24 @@ impl State {
                 // `UpdateCreateInventoryItemPacket`'s constructor sets both
                 // the reliable flag and zero coding, as the template says.
                 AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendRegionInfoToEstateMenu` ends with
+                // `OutPacket(rinfopack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6676), which is the task outbox and
+                // reliable, and the template marks 142 `Zerocoded`, so
+                // `encode_payload`'s two rules both apply as written.
+                // `AgentData.SessionID` is `SessionId` (6640), the
+                // circuit's own session, which the frame does not hold;
+                // `viewer_session` is seated at `UseCircuitCode` from
+                // `CircuitExpect.session_id`, and the frame only queues this
+                // packet for a viewer whose circuit is open.
+                AvatarPacket::RegionInfo(packet) => {
+                    // The arm binds a shared reference, so this clones the
+                    // message and not the box: `**packet` is the `RegionInfo`
+                    // and `encode_payload` takes `&M`.
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
             };
             self.pending_task.push_back(payload);
         }

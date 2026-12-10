@@ -46,6 +46,7 @@
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
 
+use crate::estate_store::{StoredEstate, load_estate};
 use crate::objects::ObjectStoreKind;
 use crate::row_cell::{Cell, CellRow};
 
@@ -129,6 +130,37 @@ pub async fn open_estate_on(
         .await
         .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
     let result = read_remote_estate(&pool, kind, region).await;
+    pool.close().await;
+    result
+}
+
+/// [`crate::estate_store::load_estate`] for the configured provider: the full
+/// estate row, which is what the `RegionInfo` packet reads, beside the four
+/// access columns [`open_estate_on`] returns. The `None` cases are the same —
+/// a missing SQLite file, and a MySQL or PostgreSQL store with no row for this
+/// region, which is not created. The lists inside the row keep
+/// [`MAX_ESTATE_MANAGERS`] as their bound.
+pub async fn open_stored_estate_on(
+    connection: &str,
+    kind: ObjectStoreKind,
+    region: Uuid,
+) -> Result<Option<StoredEstate>, EstateError> {
+    if kind == ObjectStoreKind::Sqlite {
+        let path =
+            ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+    }
+    let backend = match kind {
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+    };
+    let pool = Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
+    let result = load_estate(&pool, region).await;
     pool.close().await;
     result
 }

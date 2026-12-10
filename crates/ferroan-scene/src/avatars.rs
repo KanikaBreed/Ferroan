@@ -142,6 +142,13 @@ pub enum AvatarPacket {
     /// category; Ferroan's circuit carries it with the other avatar packets
     /// on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for one client, built by
+    /// [`crate::region_info::RegionInfoModel::packet`]. C# writes it with
+    /// `OutPacket` on the `Task` category (`LLClientView.cs` 6676), so the
+    /// circuit carries it reliable and zero-coded like the other task
+    /// packets.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

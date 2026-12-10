@@ -115,6 +115,13 @@ pub enum AvatarPacket {
     /// throttle category; Ferroan's circuit carries it with the other avatar
     /// packets on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for this client. C# writes it with `OutPacket` on
+    /// the `Task` category (`LLClientView.cs` 6676), so it is reliable and, as
+    /// the template marks 142, zero-coded. The frame builds the packet and
+    /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
+    /// session, which is what `SessionId` is.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

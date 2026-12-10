@@ -924,6 +924,16 @@ enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
+    RegionInfoModel {
+        model: crate::region_info::RegionInfoModel,
+        reply: oneshot::Sender<()>,
+    },
+    /// `SendRegionInfoPacketToAll` (Q616a): the `RegionInfo` packet to every
+    /// open client. The reply carries how many clients were queued.
+    SendRegionInfo {
+        reply: oneshot::Sender<usize>,
+    },
     /// `ParcelPropertiesRequest`. The answer follows the queued elements.
     ParcelProperties {
         agent: Uuid,
@@ -1204,6 +1214,10 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
+    /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
+    /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
+    /// and replaced when a write lands.
+    region_info: crate::region_info::RegionInfoModel,
     /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
@@ -1620,6 +1634,7 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
@@ -1940,6 +1955,31 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ParcelRegion { region, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the region's live estate and region-settings state (Q616a).
+    /// The region calls this after the settings and the estate are loaded,
+    /// before logins, and again when a write replaces either row.
+    pub fn set_region_info_model(
+        &self,
+        model: crate::region_info::RegionInfoModel,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionInfoModel { model, reply })?;
+        Ok(answer)
+    }
+
+    /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
+    /// (Q616a): build the `RegionInfo` packet for every open client and queue
+    /// it. `Scene.ForEachClient` reaches every connected client, root and
+    /// child, so the only gate is the circuit `LLClientView` needs before
+    /// `m_clientManager` holds it; there is no hide check, because the pin
+    /// sends the same word to everyone. The answer is how many clients were
+    /// queued, which is zero when no viewer has opened its circuit.
+    pub fn send_region_info_to_all(&self) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SendRegionInfo { reply })?;
         Ok(answer)
     }
 
@@ -3418,6 +3458,13 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        Request::RegionInfoModel { model, reply } => {
+            scene.region_info = model;
+            let _ = reply.send(());
+        }
+        Request::SendRegionInfo { reply } => {
+            let _ = reply.send(scene.send_region_info_to_all());
         }
         Request::FlySlow { fly_slow, reply } => {
             scene.fly_slow = fly_slow;
@@ -5235,6 +5282,38 @@ impl Scene {
                 );
             }
         }
+    }
+
+    /// `SendRegionInfoPacketToAll`'s body (Q616a): the `RegionInfo` packet to
+    /// every open client, the sender included.
+    ///
+    /// `Scene.ForEachClient` (`Scene.cs` 5957–5960) reaches every client the
+    /// `ClientManager` holds, so the only gate is the circuit `LLClientView`
+    /// needs before it is one — `is_open`, which reads the same
+    /// `circuit_open` the terse fan-out reads. There is no hide check and no
+    /// child check: the pin sends the same word to everyone, and
+    /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
+    /// comments out the `ForEachRootClient` variant that would have dropped
+    /// children. The answer is the number of clients queued.
+    ///
+    /// `AgentData.SessionID` is left nil here. `LLClientView.SessionId` is the
+    /// circuit's own session, which the scene never holds; the circuit stamps
+    /// it from the `UseCircuitCode` expectation when it encodes
+    /// (`ferroan-client`'s `take_avatar_packets`). `AgentData.AgentID` is the
+    /// viewer key, the same agent that circuit serves.
+    fn send_region_info_to_all(&self) -> usize {
+        let mut sent = 0_usize;
+        for (agent, _) in self.viewer_order() {
+            if !self.is_open(&agent) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::RegionInfo(Box::new(self.region_info.packet(agent, Uuid::nil()))),
+            );
+            sent = sent.saturating_add(1);
+        }
+        sent
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
@@ -7798,6 +7877,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects,
@@ -10245,8 +10325,8 @@ mod tests {
         assert_eq!(local_ids(&feed.take_terse(0)), [local_id]);
     }
 
-    /// The agent ids of the full updates, appearances, animations, kills and
-    /// create-update replies, in the order a feed holds them.
+    /// The agent ids of the full updates, appearances, animations, kills,
+    /// create-update and region-info replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -10258,6 +10338,9 @@ mod tests {
                 AvatarPacket::CreateUpdate(packet) => {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
+                AvatarPacket::RegionInfo(packet) => {
+                    Some(('R', packet.agent_data.agent_id.as_u128()))
+                }
                 // The frame thread's clock decides when a minimap list or a
                 // stats report falls.
                 AvatarPacket::CameraConstraint(_)
@@ -10267,6 +10350,146 @@ mod tests {
                 | AvatarPacket::SimStats(_) => None,
             })
             .collect()
+    }
+
+    /// `SendRegionInfoPacketToAll` (Q616a), through the real feed the circuit
+    /// drains: the installed model reaches every open client and only them,
+    /// and each packet carries that client's agent id.
+    ///
+    /// The closed circuit is the gate `Scene.ForEachClient` does not have —
+    /// `m_clientManager` holds no client before `UseCircuitCode` — so a
+    /// fan-out that skipped the check would still send to the two open
+    /// viewers and this test would pass on the count alone. It also reads the
+    /// values back out of the queued packet, so a model that was installed
+    /// but never read, or read before the install landed, fails here.
+    #[test]
+    fn region_info_reaches_every_open_client_with_the_installed_model() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let open_one = Uuid::from_u128(71);
+        let open_two = Uuid::from_u128(72);
+        let closed = Uuid::from_u128(73);
+        let (_, feed_one, _) = attach(&frame, open_one);
+        let (_, feed_two, _) = attach(&frame, open_two);
+        let closed_feed = attach_closed(&frame, closed);
+
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q616a Test".to_owned(),
+            region_type: "Basic".to_owned(),
+            agent_capacity: 250,
+            object_capacity: 12_345,
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 77,
+                maturity: 2,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                allow_voice: false,
+                ..Default::default()
+            },
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let sent = frame
+            .send_region_info_to_all()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(sent, 2, "the two open circuits, not the closed one");
+
+        for (feed, agent) in [(&feed_one, open_one), (&feed_two, open_two)] {
+            let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::RegionInfo(info) => Some(*info),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(queued.len(), 1, "one RegionInfo per open client");
+            let info = &queued[0];
+            assert_eq!(info.agent_data.agent_id, agent, "the recipient's own id");
+            assert_eq!(info.region_info.sim_name, b"Q616a Test\0");
+            assert_eq!(info.region_info2.product_name, b"Basic\0");
+            assert_eq!(info.region_info2.hard_max_agents, 250);
+            assert_eq!(info.region_info2.hard_max_objects, 12_345);
+            assert_eq!(info.region_info.max_agents, 77);
+            assert_eq!(info.region_info.sim_access, 42);
+            assert_eq!(info.region_info.estate_id, 120);
+            assert_eq!(
+                info.region_info.region_flags & (1 << 28),
+                0,
+                "the installed estate row turned AllowVoice off"
+            );
+        }
+        assert!(
+            closed_feed
+                .take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::RegionInfo(_))),
+            "a circuit that has not opened gets nothing"
+        );
+    }
+
+    /// The model is read when the send runs, not when it is installed: a
+    /// second install before the send changes what every client gets. This is
+    /// the shape Q616's write will use.
+    #[test]
+    fn a_reinstalled_model_changes_the_next_send() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(74);
+        let (_, feed, _) = attach(&frame, agent);
+        let first = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let second = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 2,
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 88,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(second)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            1
+        );
+        let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].region_info.estate_id, 2, "the newer install");
+        assert_eq!(queued[0].region_info.max_agents, 88);
     }
 
     /// `CompleteMovement` sends the newcomer's full update, then its
@@ -10535,6 +10758,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
             objects: Arc::default(),

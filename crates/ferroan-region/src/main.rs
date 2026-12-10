@@ -524,6 +524,21 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
         (None, _) => {}
     }
+    // The full estate row, which is the estate half of the region's live
+    // model (Q616a). The access columns above are the narrower read the parcel
+    // ban list and the staff gate use, and stay as they were; this one loads
+    // the settings row and the lists the `RegionInfo` packet reads. A store
+    // that cannot be read leaves the model on the C# fresh `EstateSettings`
+    // defaults and says so.
+    let mut stored_full_estate = None;
+    if let (Some(connection), Some(kind)) = (config.estate_store.as_deref(), config.estate_kind) {
+        match ferroan_scene::open_stored_estate_on(connection, kind, config.id).await {
+            Ok(row) => stored_full_estate = row,
+            Err(error) => {
+                tracing::warn!("ferroan-region: the estate row was not read: {error}");
+            }
+        }
+    }
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -539,6 +554,30 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             stored_estate.as_ref(),
         )
         .await;
+        // The live estate and region-settings model the `RegionInfo` packet
+        // reads (Q616a). `RegionType` is the region section's own key, which
+        // the handshake already carries as its product name
+        // (`config.rs` 482), and `RegionName` is the section name.
+        let model = ferroan_scene::RegionInfoModel::new(
+            &config.name,
+            &config.handshake.product_name,
+            config.agent_capacity,
+            config.object_capacity,
+            region_settings.as_deref(),
+            stored_full_estate.as_ref(),
+        );
+        match frame.set_region_info_model(model) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the region info model was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the region info model was not installed: {error}");
+            }
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -2357,6 +2396,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
                     out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
+                }
+                // The frame already built the packet from the region's live
+                // estate and region-settings state; only the circuit's own
+                // session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::RegionInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
                 }
             }
         }
