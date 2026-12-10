@@ -1188,8 +1188,10 @@ mod tests {
         // records through `ToWLOSD`; a float one step either side of the
         // boundary answers the same arm under both rules and would prove
         // nothing.
-        let mut sky = SkyData::default();
-        sky.sun_rotation = [0.0, 0.060217574, 0.0, 1.0];
+        let sky = SkyData {
+            sun_rotation: [0.0, 0.060217574, 0.0, 1.0],
+            ..Default::default()
+        };
         let v = normalize3(x_rot(&sky.sun_rotation));
         assert_eq!(
             v[2].to_bits(),
@@ -1199,7 +1201,7 @@ mod tests {
         assert_eq!(f64::from(v[2]), -0.119_999_997_317_790_99);
         assert!(f64::from(v[2]) > -0.12, "the pin's widened comparison");
         assert!(
-            !(v[2] > -0.12f32),
+            v[2] <= -0.12f32,
             "an f32 comparison would take the third arm"
         );
 
