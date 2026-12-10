@@ -218,7 +218,7 @@ async fn replay(
         "delete-miss" | "delete-hit" | "delete-middle" | "delete-noflags" | "delete-badflags"
         | "delete-big" | "delete-huge" => outcome(store.delete(id(input)).await),
         "online-regions-without-cell" => {
-            // One of the two places the port and the recording disagree.
+            // One of the four places the port and the recording disagree.
             // NullRegionData.cs 297 reads `r.Data["flags"]` with no guard, so
             // one row without the cell throws KeyNotFoundException for the
             // whole list. Ferroan reads the cell as the column default, zero,
@@ -344,8 +344,11 @@ async fn replay(
     }
 }
 
-/// The one recorded call whose C# answer is an exception: the flags overload
-/// dereferences a null `Instance` (`NullRegionData.cs` 288).
+/// Maps Ferroan's error onto the exception name the pin recorded, for the
+/// two flag lists answered with a `NullReferenceException` because the flags
+/// overload dereferences a null `Instance` (`NullRegionData.cs` 288). The
+/// four divergence arms check the pin's exception themselves and pass
+/// Ferroan's own answer through here.
 fn recorded<T>(result: Result<T, RegionStoreError>, map: impl FnOnce(T) -> Value) -> Value {
     match result {
         Ok(value) => map(value),
