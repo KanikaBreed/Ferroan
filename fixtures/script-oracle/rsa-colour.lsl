@@ -50,6 +50,7 @@ default
         llSay(0, "sign_bad_algorithm " + (string)(llSignRSA(data, privKey, "NOPE")));
         llSay(0, "sign_empty_algorithm " + (string)(llSignRSA(data, privKey, "")));
         llSay(0, "sign_lower_algorithm " + (string)(llSignRSA(data, privKey, "sha384")));
+        llSay(0, "sign_long_s_sha256 " + (string)(llSignRSA(data, privKey, llChar(383) + "ha256")));
         llSay(0, "sign_bad_pem " + (string)(llSignRSA(data, "not a pem", "SHA256")));
         llSay(0, "sign_empty_pem " + (string)(llSignRSA(data, "", "SHA256")));
         llSay(0, "sign_public_pem " + (string)(llSignRSA(data, pubKey, "SHA256")));
@@ -62,6 +63,7 @@ default
         llSay(0, "verify_sha384 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA384"), pubKey, "SHA384")));
         llSay(0, "verify_sha512 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA512"), pubKey, "SHA512")));
         llSay(0, "verify_sha224 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA256"), pubKey, "SHA224")));
+        llSay(0, "verify_long_s_sha256 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA256"), pubKey, llChar(383) + "ha256")));
         llSay(0, "verify_bad_algorithm " + (string)(llVerifyRSA(data, "", pubKey, "NOPE")));
         llSay(0, "verify_bad_signature " + (string)(llVerifyRSA(data, "!!!", pubKey, "SHA256")));
         llSay(0, "verify_incomplete_b64 " + (string)(llVerifyRSA(data, "YQ", pubKey, "SHA256")));

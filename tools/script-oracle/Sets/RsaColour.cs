@@ -128,7 +128,7 @@ internal static partial class Program
         "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n";
 
     /// <summary>
-    /// The 141 cases, in the order the script says them: 31 for the two RSA functions (15 sign, 16
+    /// The 143 cases, in the order the script says them: 33 for the two RSA functions (16 sign, 17
     /// verify), 23 for the sRGB conversions and the round trip between them (12 linear, 9 sRGB, 2 round
     /// trip), 11 for the blackbody fit, 34 for the colour-space conversions and 42 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
@@ -145,6 +145,11 @@ internal static partial class Program
         ("sign_bad_algorithm", "llSignRSA(data, privKey, \"NOPE\")"),
         ("sign_empty_algorithm", "llSignRSA(data, privKey, \"\")"),
         ("sign_lower_algorithm", "llSignRSA(data, privKey, \"sha384\")"),
+        // U+017F LATIN SMALL LETTER LONG S, which String.ToUpper maps to S, so the
+        // pin's switch takes this name and signs with SHA256. llChar(383) builds it
+        // at run time rather than as a literal, so the generated script stays ASCII
+        // and the case measures the LSL-to-.NET string path as well as the switch.
+        ("sign_long_s_sha256", "llSignRSA(data, privKey, llChar(383) + \"ha256\")"),
         ("sign_bad_pem", "llSignRSA(data, \"not a pem\", \"SHA256\")"),
         ("sign_empty_pem", "llSignRSA(data, \"\", \"SHA256\")"),
         ("sign_public_pem", "llSignRSA(data, pubKey, \"SHA256\")"),
@@ -157,6 +162,10 @@ internal static partial class Program
         ("verify_sha384", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA384\"), pubKey, \"SHA384\")"),
         ("verify_sha512", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA512\"), pubKey, \"SHA512\")"),
         ("verify_sha224", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA224\")"),
+        // The same name through llVerifyRSA's own switch (20780-20788), signed under
+        // the plain spelling so a 1 is the pin accepting the long s and a 0 its
+        // refusing.
+        ("verify_long_s_sha256", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, llChar(383) + \"ha256\")"),
         ("verify_bad_algorithm", "llVerifyRSA(data, \"\", pubKey, \"NOPE\")"),
         ("verify_bad_signature", "llVerifyRSA(data, \"!!!\", pubKey, \"SHA256\")"),
         ("verify_incomplete_b64", "llVerifyRSA(data, \"YQ\", pubKey, \"SHA256\")"),
