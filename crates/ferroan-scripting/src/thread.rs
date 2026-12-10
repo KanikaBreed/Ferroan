@@ -2678,6 +2678,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.finished, "the region start ran to its end");
