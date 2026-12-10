@@ -27,10 +27,16 @@
 //
 // The file's lines, in order: `pin`, `engine`, `script` (the SHA-256 of
 // gamecontrol.lsl), `asset` (the fixed asset the script is rezzed with), one
-// `said` line per chat line, then `run-state`. gamecontrol.sha256 is the
-// SHA-256 of gamecontrol.txt alone (Q432). gamecontrol.lsl is the script. The
-// Rust compare in crates/ferroan-scripting/tests/game_control.rs replays the
-// run on the Ferroan engine through the region start and compares every line.
+// `said` line per chat line, then `run-state`, then `section compile` with one
+// `case <name> compiled|refused` line per source in gamecontrol-cases.txt —
+// what the pin's compiler says of each, from the same PhloxCompiler the ossl
+// set records its 27 verdicts with. gamecontrol.sha256 is the SHA-256 of
+// gamecontrol.txt alone (Q432). gamecontrol.lsl is the script and
+// gamecontrol-cases.txt the case name and body of every compile line. The Rust
+// compare in crates/ferroan-scripting/tests/game_control.rs replays the run on
+// the Ferroan engine through the region start and compares every line, and runs
+// every compile case on the patched engine and compares its verdict with the
+// recorded one.
 
 namespace Ferroan.ScriptOracle;
 
@@ -43,7 +49,11 @@ internal static partial class Program
         public override string Record(string revision, bool yengine) => RunGameControl(revision, yengine);
 
         public override IEnumerable<(string Name, string Text)> Inputs =>
-            new[] { ("gamecontrol.lsl", GameControlScript) };
+            new[]
+            {
+                ("gamecontrol.lsl", GameControlScript),
+                ("gamecontrol-cases.txt", GameControlCompileText()),
+            };
     }
 
     // The asset this set rez's with (Q481), pinned to a value no other set
@@ -80,6 +90,39 @@ internal static partial class Program
     private const int GameControlSayCount = 12;
     private const int GameControlShoutCount = 2;
 
+    // The compile cases: whether the pin's compiler accepts each small source,
+    // run inside default's state_entry, the way Q418's ossl set records its 27.
+    // The pin declares llOpenFloater void (ISystemAPI.cs 1066, its compiler
+    // table Defaults.cs 4510-4516), so the two forms that use the call's value
+    // are refused here; the pinned engine's own table shipped it integer
+    // (builtins.txt 324), which slua-patch/ll-declarations.patch corrects in the
+    // copy the build makes, so Ferroan refuses them too. The four controls say
+    // the rule is the pin's type and not the name: two further void calls are
+    // refused the same cast, an integer call's value compiles, and the
+    // recording's own statement form compiles.
+    private static readonly (string Name, string Body)[] GameControlCompileCases =
+    {
+        ("floater_cast", "llSay(0, \"v \" + (string)llOpenFloater(\"f\", \"\", []));"),
+        ("floater_declaration", "integer i = llOpenFloater(\"f\", \"\", []);"),
+        ("floater_statement",
+            "llOpenFloater(\"f\", \"http://example.invalid/\", []); llSay(0, \"after openfloater\");"),
+        ("closefloater_cast", "llSay(0, \"v \" + (string)llCloseFloater(\"f\"));"),
+        ("pointat_cast", "llSay(0, \"v \" + (string)llPointAt(<1.0, 2.0, 3.0>));"),
+        ("getmode_cast", "llSay(0, \"v \" + (string)llGetGameControlMode(\"not a key\"));"),
+    };
+
+    private static string GameControlCompileSource(string body)
+        => "default\n{\n    state_entry()\n    {\n        " + body + "\n    }\n}\n";
+
+    /// <summary>gamecontrol-cases.txt: the case name and body of every compile line, tab separated.</summary>
+    private static string GameControlCompileText()
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, body) in GameControlCompileCases)
+            sb.Append(name).Append('\t').Append(body).Append('\n');
+        return sb.ToString();
+    }
+
     private static string RunGameControl(string revision, bool yengine)
     {
         var sb = new StringBuilder();
@@ -115,6 +158,14 @@ internal static partial class Program
             foreach (var (channel, message) in h.SaidOn)
                 Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
             Line(sb, "run-state " + status);
+        }
+
+        // ── compile: what the pin's compiler accepts ──
+        Line(sb, "section compile");
+        foreach (var (name, body) in GameControlCompileCases)
+        {
+            var result = PhloxCompiler.Compile(GameControlCompileSource(body));
+            Line(sb, "case " + name + " " + (result.HasErrors() ? "refused" : "compiled"));
         }
         return sb.ToString();
     }

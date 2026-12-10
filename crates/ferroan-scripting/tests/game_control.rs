@@ -16,7 +16,12 @@
 //! granter is a present, non-child agent (21169-21188) and this harness holds
 //! no presence, while `llCloseFloater` is the pin's stub (21190-21194).
 //! `gamecontrol.sha256` is that file's SHA-256, the per-set digest the oracle
-//! tool writes beside every recording (Q432).
+//! tool writes beside every recording (Q432). The file's second section holds
+//! what the pin's compiler says of six small sources — the two forms that use
+//! `llOpenFloater`'s value, the statement form the run uses, two more void
+//! calls and one integer call — each as a `case <name> compiled|refused` line,
+//! with the name and body of each in `gamecontrol-cases.txt`, the convention
+//! the tool's `Inputs` follow (`ossl-cases.txt` and the rest).
 //!
 //! The replay runs the same source through the region start — the production
 //! path for a loaded prim's scripts — and compares every line. A run that
@@ -27,9 +32,8 @@
 //! run, which compares the three getters' answers in one say because
 //! `run_script` keeps only the first, and the quanta (scheduled) run, which
 //! prints all seven, where a registration missing there would answer `nil` as
-//! the JSON getters' review found (Q360) — and the compile surface, which
-//! refuses the expression form of `llOpenFloater`'s call as the pin does, the
-//! one place this row's declaration is not a recording's.
+//! the JSON getters' review found (Q360) — and the compile cases, every one
+//! compared with the verdict the recording holds of the pin's own compiler.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -37,8 +41,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
-    ScriptThread, StartRouting,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RanEvent, RegionNote,
+    RegionSink, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -58,6 +62,7 @@ struct Recording {
     asset: Option<String>,
     says: Vec<HostSay>,
     run_state: Option<String>,
+    compile_cases: Vec<(String, bool)>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -107,6 +112,19 @@ fn recording() -> Recording {
                 });
             }
             "run-state" => recording.run_state = Some(rest.to_owned()),
+            "section" => assert_eq!(
+                rest, "compile",
+                "an unknown section in gamecontrol.txt: {rest}"
+            ),
+            "case" => {
+                let (case, verdict) = rest.split_once(' ').expect("a case line has two words");
+                let compiled = match verdict {
+                    "compiled" => true,
+                    "refused" => false,
+                    other => panic!("unknown verdict in gamecontrol.txt: {other}"),
+                };
+                recording.compile_cases.push((case.to_owned(), compiled));
+            }
             other => panic!("unknown line in gamecontrol.txt: {other}"),
         }
     }
@@ -139,6 +157,18 @@ fn notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
     out
 }
 
+/// The ran events the notes carry, in order. The trace (P4.6) rides the sink
+/// beside the says; the region's delivery ignores it.
+fn ran_events(notes: &[RegionNote]) -> Vec<RanEvent> {
+    notes
+        .iter()
+        .flat_map(|note| match note {
+            RegionNote::Ran(events) => events.clone(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 fn says(notes: &[RegionNote]) -> Vec<HostSay> {
     notes
         .iter()
@@ -152,10 +182,11 @@ fn says(notes: &[RegionNote]) -> Vec<HostSay> {
 /// The whole run against the pin: every say in order — the three getters'
 /// answers for both argument kinds, the two not-implemented shouts on
 /// DEBUG_CHANNEL, each immediately before the say that follows its own call,
-/// and the two floater calls silent — with the start finishing and no fault
-/// or kill note. The two shouts carry the pin's text, so a binding that
-/// shouted nothing, or different text, or stopped the script where the pin
-/// goes on, fails here.
+/// and the two floater calls silent — with the start finishing, the one event
+/// the script holds running to completion and nothing else in the trace, and
+/// no fault or kill note. The two shouts carry the pin's text, so a binding
+/// that shouted nothing, or different text, or stopped the script where the
+/// pin goes on, fails here.
 #[test]
 fn the_game_control_run_matches_the_phlox_recording() {
     let recording = recording();
@@ -193,9 +224,26 @@ fn the_game_control_run_matches_the_phlox_recording() {
         "the region start did not finish: {result:?}"
     );
     let notes = notes(&rx);
+    // The ran-event trace rides the sink beside the says, as the Timers work
+    // (P4.6) put it there, and the region's delivery ignores it: this row
+    // carries the says, so the trace is tolerated and `int_conv.rs`'s replay
+    // tolerates it the same way. A fault or a kill note is not — the pin's
+    // script reached `Waiting` with every say below.
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "the start left a note other than says: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the start left a note other than says or the trace: {notes:?}"
+    );
+    // The trace is the recording's own and not the implementation's: the
+    // source whose SHA-256 the recording pins holds one state with one
+    // `state_entry` handler and no `changed`, no timer and no listen, so the
+    // only event a start can complete is that one. A timer wake, or an event
+    // the state has no handler for, fails here.
+    assert_eq!(
+        ran_events(&notes),
+        [RanEvent::StateEntry],
+        "the start's trace is not the script's one event"
     );
     assert_eq!(says(&notes), recording.says, "the says are not the pin's");
 
@@ -254,55 +302,80 @@ fn the_default_run_answers_the_three_getters() {
     worker.stop().unwrap();
 }
 
-/// The pin declares `llOpenFloater` void (`ISystemAPI.cs` 1066, its compiler
-/// table `Defaults.cs` 4510-4516), so a script that uses the call's value does
-/// not compile at the pin. The engine's table is what LSL resolves against and
-/// it shipped this one `integer` (`builtins.txt` 324), so the expression form
-/// used to compile here while the pin refused it;
-/// `slua-patch/ll-declarations.patch` corrects the copy the build makes, the
-/// two tables agree, and the engine refuses the same expression for the reason
-/// the pin does: a void call's value is not a value (`logger.cc` 209, "May not
-/// cast %s to %s"), the refusal every other void call's value meets. The
-/// statement form the recording uses still runs and still says, so what the
-/// correction removes is the call's value and not the name.
-///
-/// Nothing here is measured against a recording: the recording's call is a
-/// statement (`gamecontrol.lsl`) and the fixture is unchanged. The pin's side of
-/// the comparison is the pin's own compiler, run on the same expression: it
-/// refuses the cast with "Cannot cast void to string" and the declaration with
-/// "Cannot assign void to integer", while the statement form and an integer
-/// call's value compile (`docs/found/Q481.md` records the verdicts and the
-/// probe that printed them). The refusal is measured on the default-script run,
-/// the path the two tests beside it use; the production region start is the
-/// replay's, and its script calls the name as a statement.
+/// The six compile cases against the verdict `gamecontrol.txt` records of the
+/// pin's own compiler: `llOpenFloater`'s two value forms are refused because the
+/// pin declares the call void (`ISystemAPI.cs` 1066, its compiler table
+/// `Defaults.cs` 4510-4516) and `slua-patch/ll-declarations.patch` corrects the
+/// `integer` the engine's table ships (`builtins.txt` 324) in the copy the build
+/// makes; the recording's own statement form compiles and still says what the
+/// recording holds; and the four controls say the rule is the pin's declared
+/// type and not the name, two further void calls being refused the same cast and
+/// an integer call's value compiling. A Ferroan that accepted a form the pin
+/// refuses, or refused one it accepts, fails here. A refusal must be the
+/// compiler's own parse error on the case's line — line 5 of the wrapper both
+/// sides build — so that no other refusal (a full queue, a memory fault, a
+/// stopped thread) can stand in for the pin's, and the row's own name must carry
+/// the engine's void-value diagnostic (`logger.cc` 209). The run is the
+/// default-script one the two tests beside it use; the production region start
+/// is the replay's, and its script calls the name as a statement.
 #[test]
-fn an_expression_form_of_the_floater_call_is_refused() {
-    let source = b"default\n{\n    state_entry()\n    {\n\
-        llSay(0, \"value \" + (string)llOpenFloater(\"floater\", \"\", []));\n\
-    }\n}\n";
-    let mut worker = ScriptThread::start().unwrap();
-    match worker.run_script(source, true) {
-        Err(ExecError::Compile(message)) => assert!(
-            message.contains("May not cast none to string"),
-            "the refusal is not the engine's void-value one: {message:?}"
-        ),
-        other => panic!("the expression form compiled, as it did before the patch: {other:?}"),
-    }
-
-    // The recording's own form, a statement call, still runs and still says.
-    let source = b"default\n{\n    state_entry()\n    {\n\
-        llOpenFloater(\"floater\", \"http://example.invalid/\", []);\n\
-        llSay(0, \"after openfloater\");\n\
-    }\n}\n";
-    let (say, _) = worker.run_script(source, true).unwrap();
+fn the_compile_cases_match_the_phlox_recording() {
+    let recording = recording();
+    let cases = &recording.compile_cases;
+    let listed = include_str!("../../../fixtures/script-oracle/gamecontrol-cases.txt");
+    let bodies: Vec<(&str, &str)> = listed
+        .lines()
+        .map(|line| line.split_once('\t').expect("a compile line has a tab"))
+        .collect();
     assert_eq!(
-        say,
-        HostSay {
-            channel: 0,
-            message: b"after openfloater".to_vec(),
-        },
-        "the statement form did not run"
+        bodies.len(),
+        cases.len(),
+        "gamecontrol-cases.txt and gamecontrol.txt disagree"
     );
+    assert!(cases.iter().any(|(_, compiled)| *compiled));
+    assert!(cases.iter().any(|(_, compiled)| !*compiled));
+
+    let mut worker = ScriptThread::start().unwrap();
+    for ((name, body), (case, compiled)) in bodies.iter().zip(cases) {
+        assert_eq!(name, case, "the case lists are out of order");
+        let source =
+            format!("default\n{{\n    state_entry()\n    {{\n        {body}\n    }}\n}}\n");
+        match worker.run_script(source.as_bytes(), true) {
+            Ok((say, _)) => {
+                assert!(
+                    *compiled,
+                    "the pin refused it, Ferroan compiled it and said {say:?}"
+                );
+                if *name == "floater_statement" {
+                    assert_eq!(
+                        say,
+                        HostSay {
+                            channel: 0,
+                            message: b"after openfloater".to_vec(),
+                        },
+                        "the statement form did not run as the recording holds it"
+                    );
+                }
+            }
+            Err(ExecError::Compile(message)) => {
+                assert!(
+                    !*compiled,
+                    "the pin compiled it, Ferroan refused it: {message}"
+                );
+                assert!(
+                    message.starts_with(": Parse Errors:\nLine 5: "),
+                    "{name}: the refusal is not the compiler's own on the case's line: {message:?}"
+                );
+                if *name == "floater_cast" {
+                    assert!(
+                        message.contains("May not cast none to string"),
+                        "{name}: the refusal is not the engine's void-value one: {message:?}"
+                    );
+                }
+            }
+            other => panic!("{name}: neither a run nor a compile refusal: {other:?}"),
+        }
+    }
     worker.stop().unwrap();
 }
 

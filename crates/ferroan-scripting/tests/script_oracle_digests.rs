@@ -66,10 +66,10 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The four files that are inputs and not recordings end in
-    // `-cases.txt` (`int-cases.txt`, `ossl-cases.txt`, `rot-cases.txt`,
-    // `vec-cases.txt`), the convention the tool's own `Inputs` lists follow, so
-    // the rule needs no list a row has to keep.
+    // to write. The five files that are inputs and not recordings end in
+    // `-cases.txt` (`int-cases.txt`, `gamecontrol-cases.txt`, `ossl-cases.txt`,
+    // `rot-cases.txt`, `vec-cases.txt`), the convention the tool's own `Inputs`
+    // lists follow, so the rule needs no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;

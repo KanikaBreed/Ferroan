@@ -15,3 +15,10 @@ said 0 61667465722073746f70706f696e746174
 said 0 6166746572206f70656e666c6f61746572
 said 0 616674657220636c6f7365666c6f61746572
 run-state Waiting
+section compile
+case floater_cast refused
+case floater_declaration refused
+case floater_statement compiled
+case closefloater_cast refused
+case pointat_cast refused
+case getmode_cast compiled
