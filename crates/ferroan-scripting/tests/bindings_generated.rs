@@ -20,6 +20,12 @@
 //! or Rust: the conformance suite and the script-oracle recordings run every
 //! binding through a real script, and those are the pass rule for the
 //! behaviour. This test holds the artifacts to the sources.
+//!
+//! Two of its tests tie the generated registration to the shim that calls it,
+//! because a table mismatch registers nothing and fails nowhere: the
+//! `register_pure` call sites against the markers' `tables`, per call site and
+//! against the three environments the shim makes, and the hand-written
+//! `register_iw` against the markers that belong on the `iw` table.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -28,6 +34,7 @@ mod bindings_gen {
 }
 
 use bindings_gen::{Arg, BindingFile, Marker, ResultKind};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 // A valid marker with the fields a test varies.
@@ -337,6 +344,139 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
     );
 }
 
+// The three script environments the shim makes, and the table each fills with
+// the pure bindings: the default-script run (`populate_say`), the region start
+// (`populate_start`) and the quanta sessions (`populate_print`). Each calls
+// `register_pure(L, "ll")` beside `register_iw(L)`, and executor.cpp's own
+// comments name the three. The list is this test's statement of where the
+// bindings install, and the comparison against the call sites is per site
+// rather than per set: all three sites pass the one table, so a set still
+// reads `["ll"] == ["ll"]` when a setup stops calling `register_pure` — the
+// omission the past reviews keep re-finding, where a scheduled and a
+// region-start setup each dropped bindings and `ll.Log(0)` diverged.
+const REGISTRATION_SITES: &[(&str, &str)] = &[
+    ("populate_print", "ll"),
+    ("populate_say", "ll"),
+    ("populate_start", "ll"),
+];
+
+// The shim the generated registration is called from.
+fn executor_cpp() -> String {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(manifest.join("src/executor.cpp")).expect("could not read executor.cpp")
+}
+
+// The shipped binding files, scanned the way build.rs scans them.
+fn shipped_bindings() -> Vec<BindingFile> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    bindings_gen::scan_dir(&manifest.join("src/bindings"))
+        .expect("the shipped bindings scan cleanly")
+}
+
+// One call site of a registration function in the shim.
+#[derive(Debug)]
+struct Site {
+    // The function the call sits in.
+    function: String,
+    // The table the call passes, where the call passes one.
+    table: Option<String>,
+    // The one-based line, for a failure message.
+    line: usize,
+}
+
+// The name of the function a line sits in: the nearest preceding column-0 line
+// holding a `(` and ending in `{`, the form every definition in the shim
+// takes. The scan fails loudly when it finds none rather than attributing a
+// site to a guessed function, so a layout change cannot pass as a match.
+fn enclosing_function(lines: &[&str], at: usize) -> String {
+    for index in (0..at).rev() {
+        let line = lines[index];
+        let trimmed = line.trim_end();
+        let at_column_zero = line.chars().next().is_some_and(|c| !c.is_whitespace());
+        if at_column_zero && trimmed.contains('(') && trimmed.ends_with('{') {
+            let head = trimmed.split('(').next().unwrap_or_default();
+            return head
+                .rsplit(|c: char| c.is_whitespace())
+                .next()
+                .unwrap_or_default()
+                .to_string();
+        }
+    }
+    panic!(
+        "no function definition above line {} of executor.cpp",
+        at + 1
+    );
+}
+
+// Every call site of `needle`, comment lines skipped so a comment quoting the
+// call is not a site. A `needle` ending in `(L, "` also reads the table the
+// call passes.
+fn call_sites(lines: &[&str], needle: &str) -> Vec<Site> {
+    let mut out = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let Some(at) = trimmed.find(needle) else {
+            continue;
+        };
+        let mut table = None;
+        if needle.ends_with("(L, \"") {
+            let rest = &trimmed[at + needle.len()..];
+            let close = rest.find('"').unwrap_or_else(|| {
+                panic!(
+                    "line {}: a {needle} call site whose table name is not closed",
+                    index + 1
+                )
+            });
+            table = Some(rest[..close].to_string());
+        }
+        out.push(Site {
+            function: enclosing_function(lines, index),
+            table,
+            line: index + 1,
+        });
+    }
+    out
+}
+
+// The `pure_set(L, "Name", trampoline);` entries `register_iw` writes, in the
+// order the function writes them. The body ends at the first column-0 `}`,
+// the function's own closing brace in the shim's layout: an indented one
+// closes the `lua_istable` guard inside it, and stopping there read no entry
+// at all. A `pure_set` of any other shape inside the function fails the test
+// instead of being skipped, so an entry the scan did not read cannot pass
+// unnoticed.
+fn register_iw_entries(lines: &[&str]) -> Vec<(String, String)> {
+    let start = lines
+        .iter()
+        .position(|line| line.starts_with("void register_iw("))
+        .expect("no register_iw definition in executor.cpp");
+    let mut out = Vec::new();
+    for (offset, line) in lines[start + 1..].iter().enumerate() {
+        if line.starts_with('}') {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") || !trimmed.contains("pure_set(L,") {
+            continue;
+        }
+        let line_no = start + offset + 2;
+        let rest = trimmed
+            .strip_prefix("pure_set(L, \"")
+            .and_then(|rest| rest.strip_suffix(");"))
+            .unwrap_or_else(|| {
+                panic!("executor.cpp line {line_no}: a register_iw entry that is not `pure_set(L, \"Name\", trampoline);`")
+            });
+        let (name, cfn) = rest.split_once("\", ").unwrap_or_else(|| {
+            panic!("executor.cpp line {line_no}: a register_iw entry with no name and trampoline")
+        });
+        out.push((name.to_string(), cfn.trim().to_string()));
+    }
+    out
+}
+
 #[test]
 fn the_markers_tables_are_the_tables_the_call_sites_fill() {
     // The generated register_pure fills an entry only for the tables its
@@ -344,44 +484,116 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
     // that no marker names therefore registers nothing, and a marker
     // naming a table no call site passes is never filled — either way a
     // pure function is silently missing from an environment, with no build
-    // error and nothing else to catch it. The two sides are tied here: the
-    // set of tables the register_pure(L, "…") call sites in executor.cpp
-    // pass equals the set of tables the shipped markers name.
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cpp = std::fs::read_to_string(manifest.join("src/executor.cpp"))
-        .expect("could not read executor.cpp");
-    let needle = "register_pure(L, \"";
-    let mut sites: Vec<String> = Vec::new();
-    let mut rest = cpp.as_str();
-    while let Some(at) = rest.find(needle) {
-        rest = &rest[at + needle.len()..];
-        let close = rest
-            .find('"')
-            .expect("a register_pure call site whose table name is not closed");
-        sites.push(rest[..close].to_string());
-        rest = &rest[close..];
-    }
+    // error and nothing else to catch it. The tie runs per call site: each
+    // site's function and table against the three environments, and each
+    // marker's tables against the tables the sites pass.
+    let cpp = executor_cpp();
+    let lines: Vec<&str> = cpp.lines().collect();
+    let sites = call_sites(&lines, "register_pure(L, \"");
     assert!(
         !sites.is_empty(),
         "no register_pure call site parsed from executor.cpp; the needle is stale"
     );
-    let files = bindings_gen::scan_dir(&manifest.join("src/bindings"))
-        .expect("the shipped bindings scan cleanly");
-    let mut tables: Vec<String> = Vec::new();
+    let mut expected: Vec<(&str, &str)> = REGISTRATION_SITES.to_vec();
+    expected.sort();
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    let mut parsed: Vec<String> = Vec::new();
+    for site in &sites {
+        found.push((
+            site.function.as_str(),
+            site.table.as_deref().unwrap_or_default(),
+        ));
+        parsed.push(format!(
+            "{} at line {} passes {:?}",
+            site.function, site.line, site.table
+        ));
+    }
+    found.sort();
+    assert_eq!(
+        found, expected,
+        "the register_pure call sites are not the environments the shim makes: \
+         parsed {parsed:?}, expected {expected:?}. A setup that stops calling \
+         register_pure leaves its scripts without the fifteen functions, with \
+         no build error and nothing else to catch it."
+    );
+
+    let files = shipped_bindings();
+    let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
     for file in &files {
         for marker in &file.markers {
             for table in &marker.tables {
-                if !tables.contains(table) {
-                    tables.push(table.clone());
-                }
+                marker_tables.insert(table.as_str());
             }
         }
     }
-    sites.sort();
-    sites.dedup();
-    tables.sort();
+    let site_tables: BTreeSet<&str> = sites
+        .iter()
+        .filter_map(|site| site.table.as_deref())
+        .collect();
     assert_eq!(
-        sites, tables,
+        marker_tables, site_tables,
         "a call site whose table no marker names fills nothing, and a marker naming a table no call site passes is never filled"
+    );
+}
+
+#[test]
+fn the_iw_table_carries_the_entries_the_markers_name() {
+    // `register_iw` creates the `iw` global the engine does not make (D124)
+    // and registers the four `iw` entries on it by hand, so it sits outside
+    // both the generated registration and the tie above, which parses
+    // `register_pure(L, "…")` only. An `iw` entry dropped from it, or a
+    // marker's `lsl` or `cfn` renamed, leaves the `iw` namespace silently
+    // short with nothing to catch it. The two sides are tied here: the
+    // entries `register_iw` writes are the (lsl, cfn) pairs of the markers
+    // whose symbolic name carries the `IW_` prefix — the convention the four
+    // P4.F1.7 entries follow, and the only field that says an entry belongs
+    // on the second namespace — and the table installs where the pure
+    // bindings do.
+    let cpp = executor_cpp();
+    let lines: Vec<&str> = cpp.lines().collect();
+    let entries = register_iw_entries(&lines);
+    assert!(
+        !entries.is_empty(),
+        "no pure_set entry parsed from register_iw; the needle is stale"
+    );
+    let files = shipped_bindings();
+    let mut expected: Vec<(String, String)> = Vec::new();
+    let mut iw_names: Vec<&str> = Vec::new();
+    for file in &files {
+        for marker in &file.markers {
+            if marker.name.starts_with("IW_") {
+                iw_names.push(marker.name.as_str());
+                expected.push((marker.lsl.clone(), marker.cfn.clone()));
+            }
+        }
+    }
+    assert!(
+        !expected.is_empty(),
+        "no marker carries the IW_ prefix, so no entry is expected on the `iw` table; the convention the four P4.F1.7 bindings follow is stale"
+    );
+    expected.sort();
+    let mut written = entries;
+    written.sort();
+    assert_eq!(
+        written,
+        expected,
+        "the `iw` table does not carry the entries the markers name: register_iw writes {written:?}, the IW_ markers ({}) name {expected:?}",
+        iw_names.join(", ")
+    );
+
+    // A setup that drops `register_iw` leaves its SLua scripts without the
+    // four names, in the same three environments the pure bindings install.
+    let iw_sites = call_sites(&lines, "register_iw(L)");
+    let mut iw_functions: Vec<&str> = iw_sites.iter().map(|site| site.function.as_str()).collect();
+    iw_functions.sort();
+    let pure_sites = call_sites(&lines, "register_pure(L, \"");
+    let mut pure_functions: Vec<&str> = pure_sites
+        .iter()
+        .map(|site| site.function.as_str())
+        .collect();
+    pure_functions.sort();
+    assert_eq!(
+        iw_functions, pure_functions,
+        "the environments installing the pure bindings are {pure_functions:?} and the environments installing the `iw` table are {iw_functions:?}"
     );
 }
