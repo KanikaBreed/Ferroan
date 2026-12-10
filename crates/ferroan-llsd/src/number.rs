@@ -64,6 +64,9 @@ pub(crate) fn format_date(ticks: i64) -> String {
 /// `double.ToString("g")` for en-US ICU: shortest round trip, scientific when
 /// the exponent is below -4 or at least 17, and U+221E for infinities.
 /// Re-exported from the crate root for ports that model the OSD layer (Q222).
+///
+/// One exception, measured and not fixed here: an exact tie breaks the other
+/// way from .NET's, which rounds half to even. See the README's Not claimed.
 pub fn format_real(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
