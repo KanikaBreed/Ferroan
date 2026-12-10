@@ -58,8 +58,9 @@ Its Null implementation shares session rows across instances in a process. Both 
 
 ### Regions store
 
-The `regions` grid store is the Null provider and the MySQL provider on the
-`GridStore` version 11 table; there is no SQLite regions store at the pin. The
+The `regions` grid store is the Null provider, the MySQL provider on the
+`GridStore` version 11 table and the PostgreSQL provider on the version 10
+table; there is no SQLite regions store at the pin. The
 Null provider keeps one process-wide instance unless its connection string is
 `"!static"`, is keyed by region id alone and never reads the scope, answers null
 to a name search where the MySQL provider answers an empty list, keeps the
@@ -71,12 +72,32 @@ strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, reads a
 `uuid` cell through `DBGuid.FromDB` so a NULL or unparseable one is the nil UUID
 and never refuses the lookup while a malformed `ScopeID` cell does, cuts a
 stored name to 128 UTF-16 code units on the caller's row, never updates
-`regionName`, and answers false when a statement fails. `Store` removes the nine
-reserved keys from the caller's field map. Four bounds report through
+`regionName`, and answers false when a statement fails. The PostgreSQL provider
+binds integers and ids as `int` and `uuid`, types each field parameter from the
+realm's `INFORMATION_SCHEMA` column types, folds both sides of a name
+comparison with the server's `lower()` and sends no `ESCAPE` clause, so the
+server's own default backslash escape applies, reads a NULL cell as the empty
+string and a NULL or unparseable id cell as the nil UUID without refusing the
+lookup, never updates `regionName`, truncates nothing, and swallows a failed
+statement and answers true, so false remains the answer only for an insert that
+reports zero rows (TB281, TB282). A field whose column is `bigint` is bound as
+the `Int64` `CreateParameterValue` answers for it — `long.TryParse` of its text,
+zero when it does not parse — and an `integer` field as the `Int32` the same
+ladder answers through `int.TryParse`, and both are written, so registration
+through the store
+writes what the pin's registration writes and the read-modify-write paths write
+where the pin swallows the refusal (TB281, D175). The spellings and the answers
+are recorded, not transcribed: [`fixtures/friends/dotnet-parse.json`](../../fixtures/friends/dotnet-parse.json)
+holds what the pin's own ladder answered for each of the 29 `bigint` and 20 `integer` spellings
+under both cultures,
+`cargo xtask friends parse-generate` writes it and `parse-verify` re-checks it,
+and the bind fold's test reads it ([tools/friends-oracle](../../tools/friends-oracle/README.md)). `Store` removes the nine
+reserved keys from the caller's field map. Five bounds report through
 `ferroan-diag` and are listed in [docs/LIMITS.md](../../docs/LIMITS.md):
-`regions.null-regions`, `regions.results`, `regions.fields` and
-`regions.row-bytes`, the last of them on a row read back as well as on one
-stored. [Pin10 recording](../../fixtures/grid/null.json)
+`regions.null-regions`, `regions.results`, `regions.fields`,
+`regions.row-bytes`, the last of the four on a row read back as well as on one
+stored, and `regions.field-types`, the PostgreSQL realm's field-type map.
+[Pin10 recording](../../fixtures/grid/null.json)
 
 ### Authorization and authentication
 
@@ -106,7 +127,7 @@ Three bounds the pin does not have report through [docs/LIMITS.md](../../docs/LI
 
 `inventory/service.rs` ports the pin's write half — `CreateUserInventory` under one of 64 lock stripes, with its root creation, the `type >= 0` system-folder snapshot, the duplicate warning that names the enum and skips Outfit, the nineteen `EnsureSystemFolder` re-reads and the `Friends`/`All` chain a created Calling Cards folder receives; `AddFolder`'s three refusals; `UpdateFolder`'s version leg; the check-free `MoveFolder` and `MoveItems`; `DeleteFolders` and both `PurgeFolder` forms with their discarded inner answers; `AddItem`, which performs no folder-existence read; `UpdateItem`'s five invariant put-backs; `DeleteItems`' deletes-off path over the link types alone; and `ParentIsTrashOrLost` — and `inventory/http.rs` ports the ten write handlers with `BuildFolder` (772–784) and `BuildItem` (786–816). `AllowDelete` is read once at the open (`XInventoryService.cs` 45, 77) and gates the folder deletes, the purges, `DeleteItems` and `UpdateItem`'s link refusal, and nothing else.
 
-The port keeps the pin's bugs where the wire shows them. `ParentIsTrashOrLost`'s walk reads the starting folder for the Lost And Found test (TB281), so the default `DELETEFOLDERS` skips a folder under Lost And Found; the walk's missing iteration bound is one of the two things Ferroan adds — `inventory.parent-walk` (1,024 parent reads), because `MoveFolder` and `MoveItems` make cycles the pin's walk loops over forever. The purge's recursion is the other: the walk does not catch every cycle — a Trash-headed one passes the walk's Trash leg, and `ONLYIFTRASH=false` skips the walk entirely — so the pin's unbounded `PurgeFolder` overflows its stack on such a tree (TB283), while the port bounds the descent at 256 nested levels (`inventory.purge-depth`), refuses the branch past the bound with false and reports the limit, and the callers' discard-and-delete then removes the cycle's rows. `CreateUserInventory` answers true only when it created the root and ensures system folders even when the root already exists. `DeleteFolders` and `PurgeFolder` discard their inner answers and answer true unless refused, and `PurgeFolder` never deletes its own row. `MOVEITEMS` pairs `IDLIST` with `DESTLIST` so an id that does not parse consumes no destination slot and every later pair shifts one slot back. The uuid fields go through the `UUID(string)` constructor's measured rules — it ignores everything past the 36-character body, and `dotnet.rs`' `parse_uuid_ctor` carries that — and the numbers through the `short`, `ushort`, `int`, `uint`, `byte` and `bool` `.Parse` edges the fixture's write steps send, each probed on .NET 10 and recorded beside its function.
+The port keeps the pin's bugs where the wire shows them. `ParentIsTrashOrLost`'s walk reads the starting folder for the Lost And Found test (TB284), so the default `DELETEFOLDERS` skips a folder under Lost And Found; the walk's missing iteration bound is one of the two things Ferroan adds — `inventory.parent-walk` (1,024 parent reads), because `MoveFolder` and `MoveItems` make cycles the pin's walk loops over forever. The purge's recursion is the other: the walk does not catch every cycle — a Trash-headed one passes the walk's Trash leg, and `ONLYIFTRASH=false` skips the walk entirely — so the pin's unbounded `PurgeFolder` overflows its stack on such a tree (TB286), while the port bounds the descent at 256 nested levels (`inventory.purge-depth`), refuses the branch past the bound with false and reports the limit, and the callers' discard-and-delete then removes the cycle's rows. `CreateUserInventory` answers true only when it created the root and ensures system folders even when the root already exists. `DeleteFolders` and `PurgeFolder` discard their inner answers and answer true unless refused, and `PurgeFolder` never deletes its own row. `MOVEITEMS` pairs `IDLIST` with `DESTLIST` so an id that does not parse consumes no destination slot and every later pair shifts one slot back. The uuid fields go through the `UUID(string)` constructor's measured rules — it ignores everything past the 36-character body, and `dotnet.rs`' `parse_uuid_ctor` carries that — and the numbers through the `short`, `ushort`, `int`, `uint`, `byte` and `bool` `.Parse` edges the fixture's write steps send, each probed on .NET 10 and recorded beside its function.
 
 The oracle records every write's reply and the rows it leaves — 285 steps, the final rows, and a no-delete record of Agent G's tree under a second service with `AllowDelete = false` whose rows the final snapshot deliberately excludes (`docs/found/Q28e.md`). The generated `CreateUserInventory` folders carry random ids and record as content-assigned placeholders in canonical id order; the Rust replay applies the same rules to its own snapshots.
 

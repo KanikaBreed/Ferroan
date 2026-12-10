@@ -1231,7 +1231,7 @@ async fn a_parent_walk_past_the_bound_is_refused() {
 /// Trash passes the walk — the Trash leg of the test at 942 reads the parent
 /// correctly — so the default `DELETEFOLDERS` admits it and the purge
 /// recursion would run forever on it, as the pin's does and overflows its
-/// stack (TB283). The depth bound refuses the branch past [`ferroan_services::inventory::MAX_PURGE_DEPTH`]
+/// stack (TB286). The depth bound refuses the branch past [`ferroan_services::inventory::MAX_PURGE_DEPTH`]
 /// nested levels; each caller discards the refusal and deletes the folder's
 /// row, as the pin discards the recursion's answer, so the cycle's rows go
 /// and the method still answers true. The walk never reports: it admitted
@@ -1303,7 +1303,7 @@ async fn a_trash_headed_cycle_is_bounded_by_the_purge_depth() {
 /// is the negation the connector accepts, and it sends no id through
 /// `ParentIsTrashOrLost`, so a plain cycle — the one `inventory.parent-walk`
 /// catches on the default path — recurses here with no gate at all, as the
-/// pin's does and overflows its stack (TB283). The depth bound refuses the
+/// pin's does and overflows its stack (TB286). The depth bound refuses the
 /// branch past [`ferroan_services::inventory::MAX_PURGE_DEPTH`] nested levels and the rows go as in the
 /// test above; the walk reports nothing because it never runs.
 #[tokio::test]

@@ -24,7 +24,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread, StartRouting,
+    CHANGED_REGION_START, EngineLayout, HostSay, RanEvent, RegionNote, RegionSink, ScriptThread,
+    StartRouting,
 };
 use uuid::Uuid;
 
@@ -354,6 +355,31 @@ fn a_region_start_sees_the_phlox_rot_values() {
         }
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
+    }
+    // The drive's completed events ride to the sink beside the says, as one
+    // `Ran` note handed after them (P4.6), and nothing else may arrive in the
+    // window. This is Q339's assertion that the sink goes silent, held to the
+    // note this row's handoff gives it: the trace is fixed to what this start's
+    // own script can produce rather than to the start's report of it, because
+    // the note is a clone of the `RegionStart::ran` the caller holds, so
+    // comparing the two pins only the handoff and a drive that recorded another
+    // code would change both sides and pass. This script defines exactly one
+    // handler, `state_entry`, and no `changed()` for the posted
+    // `changed(CHANGED_REGION_START)` to run, so the completed events are that
+    // one event. The comparison stays because it pins the other fault: a
+    // handoff that sent a list other than the one the start reported.
+    match rx.recv_timeout(SETTLE) {
+        Ok(RegionNote::Ran(ran)) => {
+            assert!(!ran.is_empty(), "the finished start ran no event");
+            assert_eq!(
+                ran,
+                vec![RanEvent::StateEntry],
+                "the ran trace is not the one this start's script defines"
+            );
+            assert_eq!(ran, start.ran, "the ran note is not the start's own list");
+        }
+        Ok(other) => panic!("the note after the says is not the ran trace: {other:?}"),
+        Err(error) => panic!("no ran note arrived: {error}"),
     }
     if let Ok(note) = rx.recv_timeout(SETTLE) {
         panic!("a note arrived inside the settle window: {note:?}");

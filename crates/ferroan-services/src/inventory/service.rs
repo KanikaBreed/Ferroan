@@ -80,7 +80,7 @@
 //! - `ParentIsTrashOrLost` (925–951) tests the starting folder, not the
 //!   parent, for Lost And Found inside the walk, so a folder under Lost And
 //!   Found is never trash-or-lost and cannot be deleted or purged through the
-//!   connector's default (TB281). It is ported as written; the fixture
+//!   connector's default (TB284). It is ported as written; the fixture
 //!   records the pin's rows for it.
 //! - The walk has no depth at the pin and loops forever on a parent cycle.
 //!   Ferroan bounds it at [`MAX_PARENT_WALK`] parent reads (`inventory.parent-walk`)
@@ -123,7 +123,7 @@ pub const FOLDER_TYPE_NONE: i32 = -1;
 /// the top of the walk and at every parent it reads.
 pub const FOLDER_TYPE_TRASH: i32 = 14;
 
-/// `FolderType.LostAndFound` (16): the type whose parent-leg is the TB281 bug
+/// `FolderType.LostAndFound` (16): the type whose parent-leg is the TB284 bug
 /// — tested on the starting folder inside the walk, so a Lost And Found
 /// parent is never seen there.
 pub const FOLDER_TYPE_LOST_AND_FOUND: i32 = 16;
@@ -183,7 +183,7 @@ pub const MAX_PARENT_WALK: usize = 1024;
 /// it refuses the branch and reports `inventory.purge-depth`
 /// (`docs/LIMITS.md`). The pin's `PurgeFolder` (624–644, the recursion at 637)
 /// carries no depth or cycle guard and overflows its stack on a cyclic tree —
-/// TB283 — which `MoveFolder` and `MoveItems` make reachable and the walk gate
+/// TB286 — which `MoveFolder` and `MoveItems` make reachable and the walk gate
 /// does not catch: a Trash-headed cycle passes the walk's Trash leg, and
 /// `ONLYIFTRASH=false` skips the walk entirely. The bound is Ferroan's, and a
 /// smaller number than the walk's because each nested level holds its poll
@@ -1156,7 +1156,7 @@ impl InventoryService {
     /// recursion is boxed because an `async fn` that awaits itself does not
     /// have a finite future type, and bounded at [`MAX_PURGE_DEPTH`] nested
     /// levels: the pin's recursion has no bound and overflows its stack on a
-    /// cyclic tree (TB283), which `MoveFolder` and `MoveItems` make reachable
+    /// cyclic tree (TB286), which `MoveFolder` and `MoveItems` make reachable
     /// and the walk does not catch — a Trash-headed cycle passes the walk's
     /// Trash leg, and `ONLYIFTRASH=false` skips the walk entirely. Past the
     /// bound the branch answers false and reports `inventory.purge-depth`;
@@ -1349,7 +1349,7 @@ impl InventoryService {
     /// and then the parent chain is walked, a missing parent answering false
     /// and the root answering false.
     ///
-    /// TB281, ported as written: the walk's Trash-or-lost test reads
+    /// TB284, ported as written: the walk's Trash-or-lost test reads
     /// `folder[0].type == LostAndFound`, the starting folder, where the leg
     /// it sits in means the parent — and the top of the method has already
     /// answered true for a starting folder that is Lost And Found, so the

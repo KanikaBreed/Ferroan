@@ -27,11 +27,15 @@
 //   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier)
 //   Source/OpenSim.Data/SqlLike.cs (PrefixPattern)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The `UUID.TryParse`, `Int32.TryParse`, `UInt32.TryParse` and
-// `Convert.ToInt32` rules below are the pinned runtime's, not a copied file:
-// UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are what the pin ships, and
-// `tools/friends-oracle` records their answers for the cases the friends and
-// mute-list handlers reach.
+// The `UUID.TryParse`, `Int32.TryParse`, `Int64.TryParse`, `UInt32.TryParse`
+// and `Convert.ToInt32` rules below are the pinned runtime's, not a copied
+// file: UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are what the pin ships, and
+// `tools/friends-oracle` records their answers. The cases the friends and
+// mute-list handlers reach are recorded in the two service fixtures; the
+// `Int64` fold the PostgreSQL regions store binds its `bigint` cells through
+// (TB281's fix, D175) is recorded in `fixtures/friends/dotnet-parse.json`,
+// which `cargo xtask friends parse-generate` writes from the pin's own
+// `PGSQLManager.CreateParameterValue` and `parse-verify` re-checks.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -183,7 +187,37 @@ fn looks_like_integer(text: &str) -> bool {
 /// digit rules, and no separators: `"+5"`, `"-0"` and `"0005"` parse, and
 /// anything carrying a whitespace character .NET refuses, a NUL that is not
 /// trailing, or a separator does not.
+///
+/// The PostgreSQL regions store binds its eleven `integer` columns through it,
+/// and the pin's own answers for the twenty recorded spellings are in
+/// [fixtures/friends/dotnet-parse.json](../../../fixtures/friends/dotnet-parse.json)
+/// under `integer_cases`: `cargo xtask friends parse-generate` writes them by
+/// asking the pin's `PGSQLManager.CreateParameterValue` with `"integer"`, and
+/// [`recorded_integer_folds`] reads them into the regions store's bind fold.
+/// Their values sit inside the `Int32` range, because past it this parser and
+/// [`parse_i64`] answer the same refusal and an edge character wrapped around
+/// one proves nothing about the strip.
 pub fn parse_i32(raw: &str) -> Option<i32> {
+    strip_dotnet_integer_edges(raw).parse().ok()
+}
+
+/// `Int64.TryParse`. The same edges as [`parse_i32`] — the runtime's integer
+/// parsers share the one strip — and the same sign and digit rules over a
+/// wider range, so `"4398046513152"`, `"+4398046513152"`, `"-0"` and
+/// `"-9223372036854775808"` parse while `"9223372036854775808"` (2^63),
+/// `"-9223372036854775809"`, `"1,000"`, `"1_000"`, `"4398046513152.0"`, a
+/// leading NUL, a NUL followed by whitespace, and the leading or trailing
+/// U+00A0 and U+0085 do not.
+///
+/// The recording of those answers is
+/// [fixtures/friends/dotnet-parse.json](../../../fixtures/friends/dotnet-parse.json),
+/// which `cargo xtask friends parse-generate` writes by asking the pin's own
+/// `PGSQLManager.CreateParameterValue` and `cargo xtask friends parse-verify`
+/// re-runs against; [`recorded_bigint_folds`] reads it and the test below
+/// compares this function with it spelling by spelling, so no expected value
+/// here is copied out of a document. The PostgreSQL regions store binds its
+/// `bigint` cells through it (TB281's fix, D175).
+pub fn parse_i64(raw: &str) -> Option<i64> {
     strip_dotnet_integer_edges(raw).parse().ok()
 }
 
@@ -286,6 +320,171 @@ pub fn like_prefix_pattern(prefix: &str) -> String {
     }
     out.push('%');
     out
+}
+
+/// The `bigint` spellings the round recorded and
+/// [docs/found/Q29b.md](../../../docs/found/Q29b.md) reports, so a recording
+/// that lost or grew one fails the tests that read it instead of changing
+/// quietly. `regions_null.rs` holds its fixture to the same count for the same
+/// reason.
+#[cfg(test)]
+pub(crate) const RECORDED_FOLDS: usize = 29;
+
+/// The `integer` spellings, recorded beside the `bigint` ones under their own
+/// key so neither block can move the other. The version 10 `regions` table
+/// carries eleven `integer` columns as well as the five `bigint` handles, and
+/// the store's bind fold holds `int.TryParse`'s edges for them. Their values
+/// sit inside the `Int32` range on purpose: past it the runtime's two integer
+/// parsers answer the same zero, so an edge character wrapped around an
+/// out-of-range value proves nothing about the strip, which is why the
+/// `bigint` block — every spelling of it past `i32::MAX` or negative — cannot
+/// cover this ground however many spellings it grew.
+#[cfg(test)]
+pub(crate) const RECORDED_INTEGER_FOLDS: usize = 20;
+
+/// One recorded fold: a spelling, and what the pin's ladder answered for it
+/// under the field type the probe asked about.
+#[cfg(test)]
+pub(crate) struct RecordedFold {
+    /// The shape the spelling is, under the label the probe gave it.
+    pub label: String,
+    /// The text the pin was asked about, exactly as recorded.
+    pub spelling: String,
+    /// Whether the branch's own parser answered true: `long.TryParse` for a
+    /// `bigint` cell, `int.TryParse` for an `integer` one.
+    pub ok: bool,
+    /// The value the pin's ladder returned: the parsed one, or zero when the
+    /// parse failed. This is what a `bigint` cell binds as (D175) and what an
+    /// `integer` cell binds as.
+    pub value: i64,
+}
+
+/// The recorded folds, in the file's order, from
+/// [fixtures/friends/dotnet-parse.json](../../../fixtures/friends/dotnet-parse.json).
+///
+/// `cargo xtask friends parse-generate` writes that file by calling the pin's
+/// own `PGSQLManager.CreateParameterValue(object, string)` once per field type
+/// — the ladder at `Source/OpenSim.Data.PGSQL/PGSQLManager.cs` 200–243 — with
+/// `"bigint"` for the [`RECORDED_FOLDS`] spellings under the `cases` key and
+/// `"integer"` for the [`RECORDED_INTEGER_FOLDS`] more under `integer_cases`,
+/// every spelling asked at the revision `docs/REFERENCES.md` pins under the
+/// invariant and the en-US cultures. `cargo xtask friends parse-verify` re-runs
+/// it and compares the whole file, which is what keeps the file true: the tests
+/// read the file as the pin's answer, so an edit to it is an edit to the test.
+/// The tests that read this —
+/// [`int64_parse_takes_the_range_and_the_same_edges`] below and the regions
+/// store's bind fold, on both of its branches — take every expected value from
+/// it, so none carries a number transcribed from a document.
+///
+/// The reader holds the file to what that recording promises: the revision
+/// `docs/REFERENCES.md` pins, exactly the block's own case count, the two
+/// cultures agreeing on every one, the ladder answering the branch's own
+/// integer type with a value that is the parse's answer or zero, and the code
+/// points rebuilding the spelling. A hand-edited, truncated or stale file
+/// therefore fails here rather than passing the tests below it.
+#[cfg(test)]
+fn recorded_folds(key: &str, pinned_type: &str, expected: usize) -> Vec<RecordedFold> {
+    const FIXTURE: &str = include_str!("../../../fixtures/friends/dotnet-parse.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(FIXTURE).expect("dotnet-parse.json is JSON");
+    // The same constant the crate's other fixture replays compare their
+    // `pin` field with, so a pin move fails this reader too and the recording
+    // is regenerated rather than left behind.
+    assert_eq!(
+        parsed["revision"].as_str(),
+        Some(ferroan_http::REFERENCE_TRANQUILLITY_REVISION),
+        "the recording is not made at the pin docs/REFERENCES.md names"
+    );
+    let cases = parsed
+        .as_object()
+        .and_then(|object| object.get(key))
+        .and_then(|block| block.as_array())
+        .unwrap_or_else(|| panic!("the recording holds no {key} block"));
+    let found = cases.len();
+    assert_eq!(
+        found, expected,
+        "the {key} recording holds {found} spellings and docs/found/Q29b.md \
+         reports {expected}"
+    );
+
+    let mut folds = Vec::with_capacity(cases.len());
+    for case in cases {
+        let label = case["label"].as_str().unwrap_or("a case with no label");
+        let spelling = case["spelling"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: the case records no spelling"));
+        let codepoints: Vec<u32> = case["codepoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: the case records no code points"))
+            .iter()
+            .map(|point| {
+                point
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or_else(|| panic!("{label}: a code point is not a number"))
+            })
+            .collect();
+        let rebuilt: String = codepoints
+            .iter()
+            .map(|point| {
+                char::from_u32(*point)
+                    .unwrap_or_else(|| panic!("{label}: code point {point} is no character"))
+            })
+            .collect();
+        assert_eq!(
+            rebuilt, spelling,
+            "{label}: the recorded code points do not rebuild the spelling"
+        );
+
+        let invariant = &case["answers"]["invariant"];
+        assert_eq!(
+            invariant, &case["answers"]["en_us"],
+            "{label}: the two cultures disagree, and the port answers one value"
+        );
+        let ok = invariant["ok"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{label}: the case records no answer"));
+        let value = invariant["value"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{label}: the answer is not an integer"));
+        assert_eq!(
+            invariant["pinned_type"].as_str(),
+            Some(pinned_type),
+            "{label}: the pin's ladder did not answer {pinned_type}"
+        );
+        assert_eq!(
+            invariant["pinned_value"].as_i64(),
+            Some(if ok { value } else { 0 }),
+            "{label}: the ladder's value is not the parse's answer or zero"
+        );
+
+        folds.push(RecordedFold {
+            label: label.to_owned(),
+            spelling: spelling.to_owned(),
+            ok,
+            value,
+        });
+    }
+    folds
+}
+
+/// The `bigint` folds: what the pin's ladder answers for a `bigint` cell, the
+/// five handle columns the version 10 `regions` table carries under that type.
+/// This is TB281's fix, [D175](../../../docs/DECISIONS.md).
+#[cfg(test)]
+pub(crate) fn recorded_bigint_folds() -> Vec<RecordedFold> {
+    recorded_folds("cases", "System.Int64", RECORDED_FOLDS)
+}
+
+/// The `integer` folds: what the pin's ladder answers for an `integer` cell,
+/// the eleven columns the same table carries under that type. The two blocks
+/// are read through the one function and held to their own case counts and
+/// their own ladder types, so neither can stand in for the other and a probe
+/// that asked the wrong branch fails here rather than recording an answer the
+/// store never binds.
+#[cfg(test)]
+pub(crate) fn recorded_integer_folds() -> Vec<RecordedFold> {
+    recorded_folds("integer_cases", "System.Int32", RECORDED_INTEGER_FOLDS)
 }
 
 #[cfg(test)]
@@ -438,6 +637,52 @@ mod tests {
         assert_eq!(parse_u32("-0 \0"), Some(0));
         assert_eq!(parse_u32("-0\0 "), None);
         assert_eq!(parse_u32("-0\x0B"), Some(0));
+    }
+
+    /// `Int64.TryParse` over the ranges the `bigint` binds reach. Every
+    /// expected value comes from the recording [`recorded_bigint_folds`] reads,
+    /// which `cargo xtask friends parse-generate` writes by asking the pin's own
+    /// `PGSQLManager.CreateParameterValue`, so nothing here is transcribed from
+    /// a document and regenerating the fixture re-derives every one of them.
+    #[test]
+    fn int64_parse_takes_the_range_and_the_same_edges() {
+        let folds = recorded_bigint_folds();
+        // The recording separates the behaviours the port has to reproduce, so a
+        // wrong implementation cannot match it: a fold through `int.TryParse`
+        // answers zero on the spellings past the i32 range and one that
+        // saturated instead of refusing answers `i64::MAX` on 2^63; `str::trim`
+        // accepts the leading and trailing U+00A0 and the trailing U+0085 the
+        // runtime refuses; a NUL strip that loops accepts the leading NUL, the
+        // NUL-then-space and the NUL-then-vertical-tab; and a `NumberStyles`
+        // that allows more accepts the grouped, decimal-point, hex, exponent and
+        // underscore spellings. The three assertions below are what makes that
+        // separation load-bearing rather than assumed.
+        assert!(
+            folds
+                .iter()
+                .any(|fold| fold.ok && fold.value > i64::from(i32::MAX)),
+            "no recorded spelling parses above the i32 range, so an i32 fold would match"
+        );
+        assert!(
+            folds
+                .iter()
+                .any(|fold| fold.ok && fold.value < i64::from(i32::MIN)),
+            "no recorded spelling parses below the i32 range, so a range \
+             the port never reaches would go unnoticed"
+        );
+        assert!(
+            folds.iter().any(|fold| !fold.ok),
+            "the recording holds no refusal, so a fold that answered a value \
+             where the pin answers zero would match"
+        );
+        for fold in &folds {
+            assert_eq!(
+                parse_i64(&fold.spelling),
+                fold.ok.then_some(fold.value),
+                "parse_i64 of the recorded spelling {}",
+                fold.label
+            );
+        }
     }
 
     #[test]
