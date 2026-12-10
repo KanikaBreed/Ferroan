@@ -309,16 +309,21 @@ async fn get_multiple_folders_content(
             fids[index] = fid;
         }
     }
-    let collections = service
-        .get_multiple_folders_content(principal, &fids)
-        .await
-        .ok()?;
+    // The pin's `GetMultipleFoldersContent` (`XInventoryService.cs` 480-487)
+    // loops `GetFolderContent` over the ids and returns the whole array, and
+    // the handler builds the reply from all of it. Ferroan fetches one folder at
+    // a time and keeps the running row total, so `inventory.reply-rows` refuses
+    // before the next folder's reads instead of after the pin's whole array is
+    // materialised. Under the bound the collections, their order and the bytes
+    // are the same; over it, the refusal is the same Failure document. The
+    // per-folder read is the one the C# service method loops.
     let mut result_set = FieldMap::new();
     // The rows each key's entry carries, so a repeated key's earlier entry is
     // taken out of the running total when the later one overwrites it.
     let mut rows_by_key: HashMap<String, usize> = HashMap::new();
     let mut kept = 0usize;
-    for (index, collection) in collections.iter().enumerate() {
+    for (index, fid) in fids.iter().enumerate() {
+        let collection = service.get_folder_content(principal, *fid).await.ok()?;
         let key = format!("F_{}", fids[index]);
         let rows = collection.folders.len() + collection.items.len();
         kept += rows.saturating_sub(rows_by_key.insert(key.clone(), rows).unwrap_or(0));
@@ -332,7 +337,7 @@ async fn get_multiple_folders_content(
             );
             return None;
         }
-        result_set.insert(key, Field::Map(encode_collection(collection)));
+        result_set.insert(key, Field::Map(encode_collection(&collection)));
     }
     build(&result_set)
 }

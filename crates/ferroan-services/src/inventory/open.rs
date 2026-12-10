@@ -102,10 +102,16 @@ impl InventoryHttp {
         let connection = nonempty(config, SECTION, "ConnectionString")
             .or_else(|| nonempty(config, "DatabaseService", "ConnectionString"))
             .ok_or(InventoryError::Config("No ConnectionString configured"))?;
-        // Every fallible read runs before the pool opens. A `Pool` has no
+        // Every fallible config read runs before the pool opens. A `Pool` has no
         // `Drop`, and `close()` is the only deterministic end of its
         // connections, so an error returned after `Pool::open` would drop the
-        // pool with connections and pool tasks still alive.
+        // pool with connections and pool tasks still alive. The one call that
+        // follows, `InventoryStore::open`, re-checks that the pool's backend is
+        // SQLite, and this opens it as `Backend::Sqlite` after the provider
+        // check above refused any other, so it cannot fail here and no path
+        // after the open drops an unclosed pool. A database that is not a
+        // migrated `XInventoryStore` is not read at the open; it surfaces as a
+        // `StoreError` on the first read, which the handler answers as Failure.
         let reject_shard_header = !config_bool_either(config, "AllowllHTTPRequestIn", false)?;
         let pool = Pool::open(Backend::Sqlite, connection, &[STORE]).await?;
         let store = InventoryStore::open(pool)?;

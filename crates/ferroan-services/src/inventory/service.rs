@@ -26,8 +26,9 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Services.InventoryService/XInventoryService.cs
 //     (GetInventorySkeleton 349, GetRootFolder 369, GetFolderForType 393,
-//      GetSystemFolderForType 411, GetFolderContent 435,
-//      GetMultipleFoldersContent 480, GetFolderItems 490, GetItem 755,
+//      GetSystemFolderForType 411, GetFolderContent 435 (the read
+//      GetMultipleFoldersContent 480 loops, which http.rs does with the
+//      reply-rows bound interleaved), GetFolderItems 490, GetItem 755,
 //      GetMultipleItems 765, GetFolder 775, GetActiveGestures 787,
 //      GetAssetPermissions 802, ConvertToOpenSim 816 and 842)
 //   Source/OpenSim.Framework/InventoryItemBase.cs (CreatorIdentification,
@@ -389,22 +390,6 @@ impl InventoryService {
             folders: folders.iter().map(FolderView::from_row).collect(),
             items: items.iter().map(ItemView::from_row).collect(),
         })
-    }
-
-    /// `GetMultipleFoldersContent` (XInventoryService.cs 480): one
-    /// [`get_folder_content`](Self::get_folder_content) per folder id, in the
-    /// caller's order, duplicates and the zero id included, as the pin loops
-    /// the array it was given.
-    pub async fn get_multiple_folders_content(
-        &self,
-        principal: Uuid,
-        folders: &[Uuid],
-    ) -> Result<Vec<CollectionView>, StoreError> {
-        let mut collections = Vec::with_capacity(folders.len());
-        for folder in folders {
-            collections.push(self.get_folder_content(principal, *folder).await?);
-        }
-        Ok(collections)
     }
 
     /// `GetFolderItems` (XInventoryService.cs 490): the folder's items, read by

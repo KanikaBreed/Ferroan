@@ -431,6 +431,99 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
     dir.assert_removed();
 }
 
+/// The open refusals, each a configuration that is not the inventory service
+/// the pin serves. They are refused before the pool opens, so no database file
+/// is touched; a refusal that did not fire would reach `Pool::open` on the
+/// missing file and answer a different error, which the message assertion
+/// catches. The asset route's refusals are tested the same way in
+/// http_routes.rs, and the estate and mute-list tests configure their storage
+/// the same way.
+#[tokio::test]
+async fn open_refuses_a_configuration_that_is_not_the_inventory_service() {
+    // A connection to a file that is not there, so an open that should have
+    // been refused instead fails on the file and its message assertion is red.
+    let mut cfg = config("Data Source=/nonexistent/inventory.db;Version=3;");
+    cfg.set(
+        "InventoryService",
+        "LocalServiceModule",
+        "OpenSim.Services.FriendsService.dll:FriendsService",
+    );
+    let Err(error) = InventoryHttp::open(&cfg).await else {
+        panic!("a module that is not XInventoryService was accepted");
+    };
+    assert!(error.to_string().contains("XInventoryService"), "{error}");
+
+    cfg.set(
+        "InventoryService",
+        "LocalServiceModule",
+        "OpenSim.Services.InventoryService.dll:XInventoryService",
+    );
+    cfg.set("Network", "https_main", "true");
+    let Err(error) = InventoryHttp::open(&cfg).await else {
+        panic!("https_main was accepted");
+    };
+    assert!(error.to_string().contains("https_main"), "{error}");
+    cfg.set("Network", "https_main", "false");
+
+    cfg.set("InventoryService", "AuthType", "BasicHttpAuthentication");
+    let Err(error) = InventoryHttp::open(&cfg).await else {
+        panic!("basic auth was accepted");
+    };
+    assert!(error.to_string().contains("AuthType"), "{error}");
+    cfg.set("InventoryService", "AuthType", "None");
+
+    cfg.set(
+        "InventoryService",
+        "StorageProvider",
+        "OpenSim.Data.MySQL.dll",
+    );
+    let Err(error) = InventoryHttp::open(&cfg).await else {
+        panic!("a MySQL provider was accepted");
+    };
+    assert!(error.to_string().contains("SQLite"), "{error}");
+    cfg.set(
+        "InventoryService",
+        "StorageProvider",
+        "OpenSim.Data.SQLite.dll",
+    );
+
+    cfg.set("InventoryService", "ConnectionString", "");
+    let Err(error) = InventoryHttp::open(&cfg).await else {
+        panic!("a missing connection string was accepted");
+    };
+    assert!(error.to_string().contains("ConnectionString"), "{error}");
+}
+
+/// The `[DatabaseService]` fallthrough: the inventory section wins and an empty
+/// value falls through, as the pin's service reads its provider and connection
+/// string. The provider and connection are set only under `[DatabaseService]`,
+/// so a successful open is the proof the fallthrough ran; without it the open
+/// refuses with "No StorageProvider configured".
+#[tokio::test]
+async fn open_falls_through_to_the_database_service_section() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-inventory-db-fallthrough");
+    let path = dir.path().join("XInventoryStore.db");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/db/sqlite/XInventoryStore.db");
+    std::fs::copy(&source, &path).unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let mut cfg = Config::default();
+    cfg.set(
+        "InventoryService",
+        "LocalServiceModule",
+        "OpenSim.Services.InventoryService.dll:XInventoryService",
+    );
+    cfg.set(
+        "DatabaseService",
+        "StorageProvider",
+        "OpenSim.Data.SQLite.dll",
+    );
+    cfg.set("DatabaseService", "ConnectionString", &connection);
+    let http = InventoryHttp::open(&cfg).await.unwrap();
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
 /// One folder row, as the fixture's seeds write it.
 async fn seed_folder(pool: &Pool, id: &str, name: &str, kind: i32, version: i32, agent: &str) {
     sqlx::query(
