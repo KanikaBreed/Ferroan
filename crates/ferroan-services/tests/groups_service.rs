@@ -710,6 +710,68 @@ async fn groups_refuses_a_query_past_the_search_limit() {
     sealed.dir.assert_removed();
 }
 
+/// `http.fields`, the one bound the shared form parser applies that this
+/// connector answers rather than propagates, and so the only body that reaches
+/// the parser's failure arm at `http.rs` 143.
+///
+/// No oracle step can carry it, which is why this is a Rust test and not a
+/// fixture step. The pin's `ServerUtils.ParseQueryString` (`ServerUtils.cs`
+/// 293-353) splits on `&`, decodes each half with `HttpUtility.UrlDecode`,
+/// which does not throw on a bad escape, and keeps every name it is given: it
+/// has no field cap, no list cap and no path that throws, so a body the two
+/// sides answer alike never reaches the arm, and `fixtures/groups/service.json`
+/// records only steps whose replies the two compare byte for byte. A body past
+/// this cap is one the pin answers in full and Ferroan refuses, which is a
+/// divergence the fixture cannot hold and `docs/found/Q33d.md` records.
+///
+/// The cap is a literal, `ferroan_http::MAX_FIELDS`, for the reason the three
+/// Groups caps above are literals: the parser refuses on the name past the cap,
+/// so the body carries 4,097 of them and the assertion is about the answer a
+/// cap of 4,096 gives. Raising the cap past the body's 4,099 names parses the
+/// form, `GETGROUP` runs and answers `Group not found`, and this turns red on
+/// the reason.
+#[tokio::test]
+async fn groups_answers_the_failure_document_past_the_field_limit() {
+    let sealed = sealed("ferroan-groups-fields");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let mut body =
+        String::from("METHOD=GETGROUP&RequestingAgentID=00000000-0000-0000-0000-000000000000");
+    for index in 0..=4096 {
+        body.push('&');
+        body.push('f');
+        body.push_str(&index.to_string());
+        body.push_str("=1");
+    }
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(body))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(
+        text.contains("<RESULT>NULL</RESULT>") && text.contains("<REASON>Unknown method</REASON>"),
+        "a body past the field cap answers the failure document, got {text}"
+    );
+    assert!(
+        refused(ferroan_diag::HTTP_FIELDS),
+        "http.fields reported the refusal"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
 /// `groups.reply-rows`: one row past the bound on the lightest of the seven
 /// numbered reads. The store keeps no cap, so that it stays equal to the
 /// plugin Q33a's cross-read compares against, and the rows are written
