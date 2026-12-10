@@ -5643,6 +5643,113 @@ async fn the_groups_store_refuses_a_batch_past_the_row_bound() {
     raw.close().await;
 }
 
+/// The row bound across a batch read's *chunks*, in the order
+/// `docs/LIMITS.md`'s `groups.store-rows` documents: the chunk reads carry the
+/// count the batch has kept, so the crossing chunk's first row is refused on
+/// the row bound — before that row's oversized cell is measured — and the
+/// readout's value is one more than the cap. Chunk one here keeps exactly
+/// `MAX_STORE_ROWS` roles (500 groups of 200, every row's measured text a
+/// 36-character `GroupID`, a 36-character `RoleID` and an 18-character `Name`,
+/// so the chunk sits near 9 MB, far under the 64 MiB bound, and the row bound
+/// is what it reaches), and the crossing chunk carries three roles under one
+/// `GroupID` —
+/// more rows past the cap than one — whose first `Description` is a character
+/// past the byte bound. Without the carry into the chunk reads, that chunk
+/// counts only its own rows, reaches the oversized cell and reports
+/// `groups.store-row-bytes`; the refusal the limit row documents is the row
+/// one, and a single read past the same two bounds answers them in that order.
+///
+/// The admitted half first: a batch keeping exactly the cap answers `Ok` and
+/// reports nothing, which pins the "the cap admits exactly 100,000 rows" half
+/// of the limit row on the batch shape — no other probe does — and keeps the
+/// refusal below from coming from inside the first chunk.
+#[tokio::test]
+async fn the_groups_store_refuses_a_cross_chunk_batch_on_the_row_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    // 500 groups of 200 roles, seeded engine-side so the seeder allocates
+    // nothing but the statement: one chunk of `BATCH_SIZE` ids keeps exactly
+    // `MAX_STORE_ROWS` of them.
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         SELECT printf('00000000-0000-4000-8000-a577%08x', (n - 1) / 200 + 1), \
+                printf('00000000-0000-4000-8000-a577%08d', n), \
+                printf('q577-xrow-%08d', n), '', '8' \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(MAX_STORE_ROWS as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the cap roles");
+    // The crossing chunk: three roles under the 501st group, the first with a
+    // `Description` a character past the byte bound. `hex(zeroblob(n))` answers
+    // `2n` ASCII `0` characters, so `MAX_STORE_ROW_BYTES / 2 + 1` is one past
+    // the bound, and the cell is text SQLite measures with no blob conversion.
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         VALUES (printf('00000000-0000-4000-8000-a577%08x', 501), \
+                 printf('00000000-0000-4000-8000-a577%08d', 900001), \
+                 'q577-xrow-huge', hex(zeroblob(?)), '8'), \
+                (printf('00000000-0000-4000-8000-a577%08x', 501), \
+                 printf('00000000-0000-4000-8000-a577%08d', 900002), \
+                 'q577-xrow-b', '', '8'), \
+                (printf('00000000-0000-4000-8000-a577%08x', 501), \
+                 printf('00000000-0000-4000-8000-a577%08d', 900003), \
+                 'q577-xrow-c', '', '8')",
+    )
+    .bind((MAX_STORE_ROW_BYTES / 2 + 1) as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the crossing roles");
+    let ids: Vec<Uuid> = (1..=501u32).map(bound_id).collect();
+    // The admitted half: the first 500 ids are exactly one chunk keeping the
+    // cap's worth of rows.
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let bytes_before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_roles_of_groups(&ids[..BATCH_SIZE])
+        .await
+        .expect("a batch keeping exactly the cap is admitted");
+    assert_eq!(admitted.len(), MAX_STORE_ROWS);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS),
+        rows_before,
+        "a batch at the cap reports no row refusal"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        bytes_before,
+        "a batch at the cap reports no byte refusal"
+    );
+    drop(admitted);
+    // The refusal half: the 501st id adds the crossing chunk, and the carried
+    // count refuses its first row on the row bound before that row's oversized
+    // cell is measured.
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let bytes_before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried row count refuses the crossing chunk"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > rows_before,
+        "the carried row count reports through groups.store-rows"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        bytes_before,
+        "the row bound refuses the crossing chunk's first row before the \
+         oversized cell reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
 /// The row bound inside one batch chunk, on the fan-out shape:
 /// `RetrieveRolesOfGroups` puts up to `BATCH_SIZE` keys in a single `IN`, so one
 /// statement can match every role of one group, and a corrupt or restored store

@@ -1580,18 +1580,20 @@ async fn pg_clear_bound_ids(seed: &sqlx::postgres::PgPool, group: Uuid) {
         .expect("clear the group row of a bound probe id");
 }
 
-/// The four name prefixes the bound probes give their group rows. None of them
+/// The five name prefixes the bound probes give their group rows. None of them
 /// can be a round's own name. A round's is `q577-pg-{run}-{round:04}` with `run`
 /// exactly thirty-two hexadecimal characters, so its ninth to its fortieth
 /// character are all hexadecimal and its forty-first is `-`. Each prefix puts a
 /// non-hexadecimal character inside that window: `h` at the ninth in `huge` and in
-/// `half`, `x` at the ninth in `xchunk`, and `t` at the eleventh in `batch`, whose
-/// `b` and `a` are hexadecimal and would not separate the two on their own.
-const PROBE_NAME_PREFIXES: [&str; 4] = [
+/// `half`, `x` at the ninth in `xchunk` and in `xrow`, and `t` at the eleventh in
+/// `batch`, whose `b` and `a` are hexadecimal and would not separate the two on
+/// their own.
+const PROBE_NAME_PREFIXES: [&str; 5] = [
     "q577-pg-huge-",
     "q577-pg-half-",
     "q577-pg-batch-",
     "q577-pg-xchunk-",
+    "q577-pg-xrow-",
 ];
 
 /// Delete the group rows the bound probes leave in the shared database when a
@@ -1636,8 +1638,10 @@ async fn pg_clear_probe_leftovers(url: &str) {
 /// The PostgreSQL bound probes, when `FERROAN_POSTGRES_URL` names a database
 /// carrying the version 6 schema: one read past the row count, a batch read
 /// past it, one cell past the byte bound, a read whose rows are each under the
-/// byte bound but whose running total is past it, and a batch read whose
-/// carried text total across its chunks is past it. The pin's `Get` keeps
+/// byte bound but whose running total is past it, a batch read whose
+/// carried text total across its chunks is past it, and a batch read whose
+/// crossing chunk is refused on the row bound before that chunk's oversized
+/// cell is measured. The pin's `Get` keeps
 /// every row a `select` matches and decodes every cell
 /// (`PGSQLGenericTableHandler.cs` 227-258, whose `DoQuery` 260-327 keeps
 /// them), so each of
@@ -1916,6 +1920,73 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         .execute(&seed)
         .await
         .expect("unseed the cross-chunk family");
+
+    // The row bound across a batch read's *chunks*, in the order
+    // `docs/LIMITS.md`'s `groups.store-rows` documents: the chunk reads carry
+    // the count the batch has kept, so the crossing chunk's first row is
+    // refused on the row bound — before that row's oversized cell is measured
+    // — and the readout's value is one more than the cap. `RetrieveGroupsByID`
+    // keeps at most one row per id, so the crossing takes `MAX_STORE_ROWS + 1`
+    // ids: 200 whole chunks keep the cap's worth of small groups, and the
+    // 201st chunk's single group carries a `Charter` a byte past the byte
+    // bound. Without the carry into the chunk reads, that chunk counts only
+    // its own rows, reaches the oversized cell and reports
+    // `groups.store-row-bytes`; the sibling's row-bomb case above answers the
+    // same `StoreError::Limit` either way, and only this case tells the two
+    // ids apart.
+    let xrow_first = bound_id(300_000);
+    let xrow_last = bound_id(300_000 + (MAX_STORE_ROWS + 1) as u32);
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" BETWEEN $1 AND $2"#)
+        .bind(xrow_first)
+        .bind(xrow_last)
+        .execute(&seed)
+        .await
+        .expect("clear the cross-row family");
+    let xrow_count = (MAX_STORE_ROWS + 1) as i32;
+    sqlx::query(
+        r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
+           SELECT ('00000000-0000-4000-8000-a577' || lpad(to_hex(n + $2), 8, '0'))::uuid, '',
+                  'q577-pg-xrow-' || n,
+                  CASE WHEN n < $1 THEN '' ELSE repeat('x', $3) END,
+                  '00000000-0000-0000-0000-000000000000',
+                  '00000000-0000-0000-0000-000000000000', 0,
+                  '00000000-0000-0000-0000-000000000000'
+           FROM generate_series(1, $1) n"#,
+    )
+    .bind(xrow_count)
+    .bind(300_000i32)
+    .bind((MAX_STORE_ROW_BYTES + 1) as i32)
+    .execute(&seed)
+    .await
+    .expect("seed the cross-row groups");
+    let xrow_ids: Vec<Uuid> = (1..=xrow_count)
+        .map(|n| bound_id(300_000 + n as u32))
+        .collect();
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let bytes_before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_groups_by_id(&xrow_ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried row count refuses the crossing chunk"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > rows_before,
+        "the carried row count reports through groups.store-rows"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        bytes_before,
+        "the row bound refuses the crossing chunk's first row before the \
+         oversized cell reports through groups.store-row-bytes"
+    );
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" BETWEEN $1 AND $2"#)
+        .bind(xrow_first)
+        .bind(xrow_last)
+        .execute(&seed)
+        .await
+        .expect("unseed the cross-row family");
     ferroan_db::close_sqlx_pool(&seed).await;
     store.close().await;
 }

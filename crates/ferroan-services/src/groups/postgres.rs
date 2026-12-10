@@ -109,7 +109,10 @@
 //! with the SQLite store: `MAX_STORE_ROWS` rows per read
 //! (`groups.store-rows`) and `MAX_STORE_ROW_BYTES` of text bytes per read,
 //! counted per row before the row is decoded and across the rows it keeps
-//! (`groups.store-row-bytes`). The plugin's `Get` keeps every row a `select`
+//! (`groups.store-row-bytes`). A batch read's chunks share both counts: the
+//! kept-row count and the text total go into every chunk's read, and the row
+//! that would pass either across all of them is refused inside that chunk's
+//! read, before any chunk buffers past what the batch has kept. The plugin's `Get` keeps every row a `select`
 //! matches (`PGSQLGenericTableHandler.cs` 227-258, whose `DoQuery` 260-327
 //! keeps them); the version 6
 //! schema bounds its `uuid`, `integer` and `varchar` cells by type, but
@@ -882,20 +885,15 @@ impl PgGroupsStore {
             let binds: Vec<Bind> = chunk.iter().map(|id| Bind::Uuid(*id)).collect();
             // The batch is one logical read, so both bounds cover what it keeps
             // across its chunks, not only what one statement answers (Q577,
-            // `groups.store-rows` and `groups.store-row-bytes`): the text total
-            // goes into the chunk's read and comes back out of it.
-            let (rows, carried) = self.get_in(&GROUPS, "GroupID", &binds, bytes).await?;
+            // `groups.store-rows` and `groups.store-row-bytes`): the kept-row
+            // count and the text total go into the chunk's read and come back
+            // out of it, and the chunk's read refuses the row that would pass
+            // either across the two, so no chunk buffers past the counts the
+            // batch has kept.
+            let (rows, carried) = self
+                .get_in(&GROUPS, "GroupID", &binds, found.len(), bytes)
+                .await?;
             bytes = carried;
-            if found.len() + rows.len() > MAX_STORE_ROWS {
-                ferroan_diag::refuse(
-                    ferroan_diag::GROUPS_STORE_ROWS,
-                    ferroan_diag::Kind::Hard,
-                    MAX_STORE_ROWS as u64,
-                    (found.len() + rows.len()) as u64,
-                    "groups",
-                );
-                return Err(StoreError::Limit);
-            }
             for row in &rows {
                 found.push(group_from_row(row)?);
             }
@@ -915,20 +913,12 @@ impl PgGroupsStore {
         for chunk in ids.chunks(BATCH_SIZE) {
             let binds: Vec<Bind> = chunk.iter().map(|id| Bind::Uuid(*id)).collect();
             // As `retrieve_groups_by_id`: both bounds cover the batch's kept
-            // rows and text across its chunks (Q577, `groups.store-rows` and
-            // `groups.store-row-bytes`).
-            let (rows, carried) = self.get_in(&ROLES, "GroupID", &binds, bytes).await?;
+            // rows and text across its chunks, carried into every chunk's read
+            // (Q577, `groups.store-rows` and `groups.store-row-bytes`).
+            let (rows, carried) = self
+                .get_in(&ROLES, "GroupID", &binds, found.len(), bytes)
+                .await?;
             bytes = carried;
-            if found.len() + rows.len() > MAX_STORE_ROWS {
-                ferroan_diag::refuse(
-                    ferroan_diag::GROUPS_STORE_ROWS,
-                    ferroan_diag::Kind::Hard,
-                    MAX_STORE_ROWS as u64,
-                    (found.len() + rows.len()) as u64,
-                    "groups",
-                );
-                return Err(StoreError::Limit);
-            }
             for row in &rows {
                 found.push(role_from_row(row)?);
             }
@@ -991,12 +981,16 @@ impl PgGroupsStore {
     /// `Get(field, keys)` (201-225): the rows whose column is any of these
     /// keys, one parameter each. The handler's first test answers an empty
     /// key list with no rows and no statement (203-204); the port does the
-    /// same.
+    /// same. The kept row count and the text byte total of the read so far go
+    /// in, so a batch read's chunks share one row bound and one byte bound and
+    /// the read refuses inside the chunk the row that would pass either across
+    /// both.
     async fn get_in(
         &self,
         spec: &Table,
         field: &str,
         keys: &[Bind<'_>],
+        kept: usize,
         total: u64,
     ) -> Result<(Vec<PgRow>, u64), StoreError> {
         if keys.is_empty() {
@@ -1012,7 +1006,7 @@ impl PgGroupsStore {
             self.table(spec),
             quote(field)
         );
-        self.fetch_rows_from(&sql, keys, total).await
+        self.fetch_rows_from(&sql, keys, kept, total).await
     }
 
     /// `Store` (366-470): the `UPDATE` of the declared fields and the `Data`
@@ -1197,19 +1191,24 @@ impl PgGroupsStore {
     /// database is outside input. The two `count(*)` statements answer one
     /// row and go through [`Self::fetch_single`].
     async fn fetch_rows(&self, sql: &str, binds: &[Bind<'_>]) -> Result<Vec<PgRow>, StoreError> {
-        let (rows, _) = self.fetch_rows_from(sql, binds, 0).await?;
+        let (rows, _) = self.fetch_rows_from(sql, binds, 0, 0).await?;
         Ok(rows)
     }
 
-    /// [`Self::fetch_rows`] carrying one read's text-byte total in and out. A
-    /// batch read is one logical read cut into chunks, so the byte bound covers
-    /// every chunk it keeps and not only the bytes of one statement (Q577,
-    /// `groups.store-row-bytes`): the caller threads the total it has kept and
-    /// takes back the total including this chunk's.
+    /// [`Self::fetch_rows`] carrying one read's kept-row count and text-byte
+    /// total in and out. A batch read is one logical read cut into chunks, so
+    /// the row bound covers every chunk it keeps and not only the rows of one
+    /// statement (Q577, `groups.store-rows`) and the byte bound covers every
+    /// chunk's text (Q577, `groups.store-row-bytes`): the caller threads the
+    /// counts it has kept, and the read refuses the row that would pass either
+    /// across both, ahead of reading that row's bytes — the order a single read
+    /// answers them in, which is what `docs/LIMITS.md`'s `groups.store-rows`
+    /// documents.
     async fn fetch_rows_from(
         &self,
         sql: &str,
         binds: &[Bind<'_>],
+        kept: usize,
         mut total: u64,
     ) -> Result<(Vec<PgRow>, u64), StoreError> {
         let pool = self
@@ -1220,7 +1219,13 @@ impl PgGroupsStore {
         let mut stream = query.fetch(pool);
         let mut rows = Vec::new();
         while let Some(row) = stream.try_next().await? {
-            if rows.len() == MAX_STORE_ROWS {
+            // The count is what this read keeps across all of a batch's chunks,
+            // so the row that would pass `MAX_STORE_ROWS` with the rows already
+            // kept is refused here, before its cells are measured or decoded,
+            // reporting one more than the cap as the limit row documents. The
+            // caller only ever passes a count at or below the cap, so the sum
+            // cannot overflow.
+            if kept + rows.len() >= MAX_STORE_ROWS {
                 ferroan_diag::refuse(
                     ferroan_diag::GROUPS_STORE_ROWS,
                     ferroan_diag::Kind::Hard,
