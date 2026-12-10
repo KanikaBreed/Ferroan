@@ -32,7 +32,9 @@ use ferroan_diag::{Kind, PHYSICS_METRICS_REGIONS, refuse};
 
 use crate::substep::{MAX_STEPS_PER_FRAME, SubstepAccumulator};
 
-const SCENE: &str = "[JOLT SCENE]";
+/// `JoltScene.LogHeader` (`JoltScene.cs` 54). Shared with the sensor query
+/// diagnostic, which speaks the same console.
+pub(crate) const SCENE: &str = "[JOLT SCENE]";
 const METRICS: &str = "[JOLT METRICS]";
 const INTERVAL_SECONDS: i64 = 30;
 /// Regions in one `JoltMetrics.Report`. Pin9 does not cap the dictionary.
