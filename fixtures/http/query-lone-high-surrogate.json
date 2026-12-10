@@ -1,0 +1,11 @@
+{
+  "kind": "query-parse",
+  "input": "n=%uD800",
+  "parsed": {
+    "n": {
+      "t": "str",
+      "v": "�"
+    }
+  },
+  "built": "n=%ef%bf%bd"
+}

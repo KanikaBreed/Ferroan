@@ -2718,6 +2718,24 @@ struct RegionSession {
     // one the event started, so its completion is still that event's, and
     // a posted `changed` that slept is consumed exactly once.
     int last_event = Luau::LSLEvent::None;
+    // True while one of this session's execute calls is in flight. The
+    // engine requires !mInExecution for serializeState (Script.cpp 666),
+    // and its assert is a no-op in the Release build, so the shim keeps the
+    // flag itself: a save that arrives while a drive runs is refused instead
+    // of reading a state that is still changing. The script thread only
+    // calls save between drives, so this is the second line, not the first.
+    bool executing = false;
+};
+
+// Holds the session's executing flag for one execute call. The drive is the
+// call: every engine entry inside it (callEventHandler, resumeEventHandler,
+// nextState) runs between the guard's two ends.
+struct ExecutingGuard {
+    RegionSession &session;
+    explicit ExecutingGuard(RegionSession &s) : session(s) { session.executing = true; }
+    ~ExecutingGuard() { session.executing = false; }
+    ExecutingGuard(const ExecutingGuard &) = delete;
+    ExecutingGuard &operator=(const ExecutingGuard &) = delete;
 };
 
 // Why a drive stopped.
@@ -2759,6 +2777,9 @@ constexpr double kRegionStartQuanta = 0.0025;
 // CheckSleepingScripts, 1564). Returns 0 when the drive ran, 1 on a fault
 // or an engine refusal (text in err).
 int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, size_t err_cap) {
+    // The drive is an execute call: the session refuses a save until it
+    // returns (P4.27a, the shim's half of "not inside an execute call").
+    ExecutingGuard guard(session);
     Script *script = session.script.get();
     out.finished = false;
     out.sleep = 0.0f;
@@ -4175,6 +4196,226 @@ extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
     delete reinterpret_cast<RegionSession *>(handle);
 }
 
+extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
+                                            size_t *out_len, size_t *big_len, char *err,
+                                            size_t err_cap) {
+    if (out_len == nullptr) {
+        write_cstr(err, err_cap, "missing save length");
+        return 1;
+    }
+    *out_len = 0;
+    if (big_len != nullptr) {
+        *big_len = 0;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing region start");
+        return 1;
+    }
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    if (session->executing) {
+        write_cstr(err, err_cap, "the script is inside an execute call");
+        return 1;
+    }
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    std::string payload;
+    // The engine's serializeState: the executor state only (sleep, memory
+    // limit, fault, the state registers and the thread blob via
+    // eris_serialize_thread). The shim does not rebuild any of it. It
+    // materialises the payload in a std::string, so a failed allocation
+    // throws; the catch keeps that from crossing the C boundary.
+    try {
+        if (!session->script->serializeState(payload)) {
+            write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        // The same byte cap the restore entries refuse their inputs with,
+        // applied to the payload this entry produces: the engine's own
+        // materialisation in `payload` is uncapped, so the C entry point
+        // refuses a payload past the cap before it writes the usable length
+        // or copies anything, rather than leaving the bound to the Rust
+        // caller. The refusal is code 3, not the message, so the caller
+        // never has to recognise prose to report the `script.state-bytes`
+        // readout, and `*big_len` carries the observed length the refusal
+        // does not hand over as `*out_len`.
+        if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            if (big_len != nullptr) {
+                *big_len = payload.size();
+            }
+            write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
+            return 3;
+        }
+        *out_len = payload.size();
+        if (out == nullptr || payload.size() > cap) {
+            return 2;
+        }
+        if (!payload.empty()) {
+            std::memcpy(out, payload.data(), payload.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "region save failed");
+        return 1;
+    }
+}
+
+extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source, size_t len,
+                                                          const uint8_t *state, size_t state_len,
+                                                          float sim_fps, float time_dilation,
+                                                          float *sleep, int *finished,
+                                                          int64_t *memory_limit, char *err,
+                                                          size_t err_cap) {
+    if (sleep == nullptr || finished == nullptr || memory_limit == nullptr) {
+        write_cstr(err, err_cap, "missing restore record");
+        return nullptr;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (state == nullptr && state_len != 0) {
+        write_cstr(err, err_cap, "missing saved state");
+        return nullptr;
+    }
+    *sleep = 0.0f;
+    *finished = 0;
+    *memory_limit = 0;
+    // Both sizes are refused before the engine reads them; the Rust side
+    // reports the caps through ferroan_diag on the same refusals.
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (state_len > FERROAN_EXECUTOR_STATE_BYTES) {
+        write_cstr(err, err_cap, "saved state exceeds the byte cap");
+        return nullptr;
+    }
+    auto *session = new RegionSession();
+    try {
+        init_builtins();
+        // The item's own LSL source, compiled the way the fresh start
+        // compiles it. The image consumes the asset and keeps only what the
+        // load produced, so this buffer ends with the call.
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            delete session;
+            return nullptr;
+        }
+        // The compiled asset's header says the flavor and the API version,
+        // so the environment is built to match it; restoreState refuses a
+        // payload whose flavor disagrees with the image before it forks
+        // anything.
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(asset.bytes, out_len, header, bytecode_start)) {
+            write_cstr(err, err_cap, "asset header did not parse");
+            delete session;
+            return nullptr;
+        }
+        if (header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header carries an API version this build does not run");
+            delete session;
+            return nullptr;
+        }
+        session->record.owner = std::this_thread::get_id();
+        session->record.sim_fps = sim_fps;
+        session->record.time_dilation = time_dilation;
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_start;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = out_len;
+        image_config.name = "region-restore";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script) {
+            write_cstr(err, err_cap, "the script did not instantiate");
+            delete session;
+            return nullptr;
+        }
+        // The engine's restoreState: it parses the whole payload first, so a
+        // bad one leaves the script without an instance, and it refuses a
+        // truncated payload, a version or flavor this build does not read, a
+        // handler register that disagrees with its thread, and a state the
+        // asset lacks.
+        if (!session->script->restoreState(reinterpret_cast<const char *>(state), state_len)) {
+            const std::string &fault = session->script->getFaultString();
+            write_cstr(err, err_cap, fault.empty() ? "the engine refused the saved state" : fault.c_str());
+            delete session;
+            return nullptr;
+        }
+        // The engine's restoreState applied the payload's own memory limit
+        // with setMemoryLimitUnsafe (Script.cpp 887), refusing only 0 and
+        // above INT32_MAX (845-847). Ferroan's runtime never allows more
+        // than kDefaultMemoryLimit: ll_set_memory_limit accepts only that
+        // value, and the engine's setMemoryLimit cannot raise a limit at or
+        // below the default (1163-1174). A stored or crossing payload is
+        // outside input, so a restored session whose limit is above the
+        // default is refused here, before the handle leaves the entry. The
+        // restored limit is written out either way, so the caller's readout
+        // reports the payload's own value on script.restored-memory.
+        const long long restored_limit = session->script->getMemoryLimit();
+        if (memory_limit != nullptr) {
+            *memory_limit = restored_limit;
+        }
+        if (restored_limit > kDefaultMemoryLimit) {
+            write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
+            delete session;
+            return nullptr;
+        }
+        // A restored session posts nothing: the pending work is what the
+        // payload's registers carry, and the changed post of a fresh start
+        // is not part of the Luau thread.
+        session->has_changed = false;
+        session->changed_owed = false;
+        session->finished = !session->script->isHandlerActive() &&
+                            (session->script->getCurrentEvents() &
+                                 (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) == 0 &&
+                            !session->script->isStateChangePending() &&
+                            session->script->getSleep() <= 0.0f;
+        session->more = !session->finished;
+        *sleep = session->script->getSleep();
+        *finished = session->finished ? 1 : 0;
+        return reinterpret_cast<FerroanRegion *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "region restore failed");
+        delete session;
+        return nullptr;
+    }
+}
 
 // Writes every recorded say, in order: a little-endian int32 channel, a
 // little-endian uint32 byte length, then the bytes. `*out_len` is the total
@@ -5320,6 +5561,350 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
     }
     std::lock_guard<std::mutex> guard(quanta_mutex());
     delete reinterpret_cast<QuantaSession *>(handle);
+}
+
+// One restored script kept outside the region sessions: the golden-fixture
+// evidence restores a payload the pinned engine saved, and verifies what the
+// restored script can still do (SLGoldenFixtures.test.cpp, the "SLExecutor
+// golden fixtures" case at 451). `record` is declared first so it outlives
+// `script`, which holds its address through `hostContext`.
+namespace {
+
+struct SavedSession {
+    PrintRecord record;
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<IImage> image;
+    std::shared_ptr<Script> script;
+};
+
+// The window one saved dispatch or resume runs, the region drive's window:
+// a short script finishes in one, a long one is preempted and the caller
+// resumes it again, as the engine's own fixture test resumes to completion.
+constexpr double kSavedQuanta = 0.0025;
+
+int copy_saved_print(const SavedSession *session, uint8_t *printed, size_t printed_cap,
+                     size_t *printed_len, char *err, size_t err_cap) {
+    if (session->record.bad) {
+        write_cstr(err, err_cap, "print record is not a string");
+        return 1;
+    }
+    *printed_len = session->record.text.size();
+    if (printed == nullptr || session->record.text.size() > printed_cap) {
+        // The run answered; only the record does not fit. The length still
+        // goes out, the shape the say record's overflow uses.
+        write_cstr(err, err_cap, "print record exceeds the buffer");
+        return 2;
+    }
+    if (!session->record.text.empty()) {
+        std::memcpy(printed, session->record.text.data(), session->record.text.size());
+    }
+    return 0;
+}
+
+void saved_flags(const SavedSession *session, int *handler_active, float *sleep) {
+    if (handler_active != nullptr) {
+        *handler_active = session->script->isHandlerActive() ? 1 : 0;
+    }
+    if (sleep != nullptr) {
+        *sleep = session->script->getSleep();
+    }
+}
+
+// Builds the image from the asset and restores the payload onto a fresh
+// script, the two entries' shared half. The caps are checked before the
+// engine reads either buffer. `memory_limit` receives the limit the
+// restored session carries, written when the payload parsed; a session
+// whose limit is above the engine default is refused, as the region
+// restore entry refuses it.
+SavedSession *saved_restore(const uint8_t *asset, size_t asset_len, const uint8_t *state,
+                            size_t state_len, void (*populate)(IEnvironment &, lua_State *),
+                            const char *image_name, int64_t *memory_limit, char *err,
+                            size_t err_cap) {
+    if (asset == nullptr && asset_len != 0) {
+        write_cstr(err, err_cap, "missing asset");
+        return nullptr;
+    }
+    if (state == nullptr && state_len != 0) {
+        write_cstr(err, err_cap, "missing saved state");
+        return nullptr;
+    }
+    if (asset_len > FERROAN_EXECUTOR_ASSET_BYTES) {
+        write_cstr(err, err_cap, "asset exceeds the byte cap");
+        return nullptr;
+    }
+    if (state_len > FERROAN_EXECUTOR_STATE_BYTES) {
+        write_cstr(err, err_cap, "saved state exceeds the byte cap");
+        return nullptr;
+    }
+    auto *session = new SavedSession();
+    try {
+        init_builtins();
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(reinterpret_cast<const char *>(asset), asset_len, header, bytecode_start)) {
+            write_cstr(err, err_cap, "asset header did not parse");
+            delete session;
+            return nullptr;
+        }
+        if (header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header carries an API version this build does not run");
+            delete session;
+            return nullptr;
+        }
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(header.isLSL, header.apiVersion);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = reinterpret_cast<const char *>(asset);
+        image_config.assetSize = asset_len;
+        image_config.name = image_name;
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why =
+                session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script) {
+            write_cstr(err, err_cap, "the script did not instantiate");
+            delete session;
+            return nullptr;
+        }
+        if (!session->script->restoreState(reinterpret_cast<const char *>(state), state_len)) {
+            const std::string &fault = session->script->getFaultString();
+            write_cstr(err, err_cap, fault.empty() ? "the engine refused the saved state" : fault.c_str());
+            delete session;
+            return nullptr;
+        }
+        // As the region restore entry: the engine applied the payload's own
+        // limit with setMemoryLimitUnsafe, and Ferroan's runtime never
+        // allows more than kDefaultMemoryLimit, so a session above it is
+        // refused here. The restored limit is written out either way, for
+        // the caller's readout on script.restored-memory.
+        const long long restored_limit = session->script->getMemoryLimit();
+        if (memory_limit != nullptr) {
+            *memory_limit = restored_limit;
+        }
+        if (restored_limit > kDefaultMemoryLimit) {
+            write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
+            delete session;
+            return nullptr;
+        }
+        return session;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved script restore failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+} // namespace
+
+extern "C" FerroanSaved *ferroan_executor_saved_open(const uint8_t *asset, size_t asset_len,
+                                                     const uint8_t *state, size_t state_len,
+                                                     int64_t *current_handler, int64_t *sticky_handler,
+                                                     int64_t *current_events, int *current_state,
+                                                     int *handler_active, float *sleep,
+                                                     int64_t *memory_limit, char *err,
+                                                     size_t err_cap) {
+    if (current_handler == nullptr || sticky_handler == nullptr || current_events == nullptr ||
+        current_state == nullptr || handler_active == nullptr || sleep == nullptr ||
+        memory_limit == nullptr) {
+        write_cstr(err, err_cap, "missing saved record");
+        return nullptr;
+    }
+    *current_handler = 0;
+    *sticky_handler = 0;
+    *current_events = 0;
+    *current_state = 0;
+    *handler_active = 0;
+    *sleep = 0.0f;
+    *memory_limit = 0;
+    SavedSession *session = saved_restore(
+        asset, asset_len, state, state_len, populate_print, "saved", memory_limit, err, err_cap);
+    if (session == nullptr) {
+        return nullptr;
+    }
+    Script &script = *session->script;
+    *current_handler = static_cast<int64_t>(script.getCurrentHandler());
+    *sticky_handler = static_cast<int64_t>(script.getStickyHandler());
+    *current_events = static_cast<int64_t>(script.getCurrentEvents());
+    *current_state = script.getCurrentState();
+    saved_flags(session, handler_active, sleep);
+    return reinterpret_cast<FerroanSaved *>(session);
+}
+
+extern "C" int ferroan_executor_saved_dispatch(FerroanSaved *handle, int event, int *status,
+                                               int *handler_active, float *sleep,
+                                               uint8_t *printed, size_t printed_cap,
+                                               size_t *printed_len, char *err, size_t err_cap) {
+    if (status == nullptr || printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing run record");
+        return 1;
+    }
+    *status = 0;
+    *printed_len = 0;
+    if (handler_active != nullptr) {
+        *handler_active = 0;
+    }
+    if (sleep != nullptr) {
+        *sleep = 0.0f;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing saved script");
+        return 1;
+    }
+    auto *session = reinterpret_cast<SavedSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    // The engine asserts on an index its registry does not know
+    // (LUAU_ASSERT_ALWAYS at Script.cpp callEventHandler), so the index is
+    // validated here, before the call.
+    if (event < 1 || static_cast<unsigned>(event) >= static_cast<unsigned>(Luau::LSLEvent::KnownCount) ||
+        Luau::lslEventName(event) == nullptr) {
+        write_cstr(err, err_cap, "unknown event");
+        return 1;
+    }
+    try {
+        // The host served any sleep: clear it before the window, the shape
+        // the region drive and the pin's resume use.
+        session->script->setSleep(0.0f);
+        RunWindow window(*session->script, kSavedQuanta);
+        RunResult result = session->script->callEventHandler(event, nullptr);
+        *status = static_cast<int>(result.status);
+        saved_flags(session, handler_active, sleep);
+        return copy_saved_print(session, printed, printed_cap, printed_len, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved dispatch failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_saved_resume(FerroanSaved *handle, int *status,
+                                             int *handler_active, float *sleep,
+                                             uint8_t *printed, size_t printed_cap,
+                                             size_t *printed_len, char *err, size_t err_cap) {
+    if (status == nullptr || printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing run record");
+        return 1;
+    }
+    *status = 0;
+    *printed_len = 0;
+    if (handler_active != nullptr) {
+        *handler_active = 0;
+    }
+    if (sleep != nullptr) {
+        *sleep = 0.0f;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing saved script");
+        return 1;
+    }
+    auto *session = reinterpret_cast<SavedSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    try {
+        session->script->setSleep(0.0f);
+        RunWindow window(*session->script, kSavedQuanta);
+        RunResult result = session->script->resumeEventHandler();
+        *status = static_cast<int>(result.status);
+        saved_flags(session, handler_active, sleep);
+        return copy_saved_print(session, printed, printed_cap, printed_len, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved resume failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_saved_save(FerroanSaved *handle, uint8_t *out, size_t cap,
+                                           size_t *out_len, size_t *big_len, char *err,
+                                           size_t err_cap) {
+    if (out_len == nullptr) {
+        write_cstr(err, err_cap, "missing save length");
+        return 1;
+    }
+    *out_len = 0;
+    if (big_len != nullptr) {
+        *big_len = 0;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing saved script");
+        return 1;
+    }
+    auto *session = reinterpret_cast<SavedSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        write_cstr(err, err_cap, "the script has no instance");
+        return 1;
+    }
+    std::string payload;
+    // The same serializeState as the region save: a failed allocation in the
+    // payload string throws, and the catch keeps it from crossing the C
+    // boundary. The byte cap applies here as it does in the region save:
+    // the engine's own materialisation is uncapped, so the C entry point
+    // refuses a payload past the cap before it writes the usable length or
+    // copies anything, with code 3 and the observed length in `*big_len`.
+    try {
+        if (!session->script->serializeState(payload)) {
+            write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            if (big_len != nullptr) {
+                *big_len = payload.size();
+            }
+            write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
+            return 3;
+        }
+        *out_len = payload.size();
+        if (out == nullptr || payload.size() > cap) {
+            return 2;
+        }
+        if (!payload.empty()) {
+            std::memcpy(out, payload.data(), payload.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved save failed");
+        return 1;
+    }
+}
+
+extern "C" void ferroan_executor_saved_close(FerroanSaved *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    delete reinterpret_cast<SavedSession *>(handle);
 }
 
 // ---------------------------------------------------------------------------
