@@ -369,10 +369,11 @@ fn the_placed_create_refuses_what_the_pin_refuses() {
     );
 }
 
-/// The region scene's wood box, `add_scene_box`. The same descriptor rule,
-/// enforced a layer up: the scene refuses before it reaches the world, so the
-/// observable is the error and the scene's own counts rather than the bound's
-/// counter.
+/// The region scene's wood box, `add_scene_box`. The scene refuses a
+/// non-finite descriptor before it reaches the world, on a wider rule than the
+/// bound's — it covers the box's gravity factor too, which every case below
+/// holds at an admissible `1.0` — so the observable is the error and the
+/// scene's own counts rather than the bound's counter.
 #[test]
 fn the_scene_box_create_refuses_what_the_pin_refuses() {
     let _lock = refusal_lock();
