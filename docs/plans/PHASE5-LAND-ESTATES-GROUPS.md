@@ -487,3 +487,58 @@ Not filed:
 - The remote groups connector attaches its shared key only when `SecretKey` is set, and the shipped configuration leaves that key empty. TB134 already records the redirect case. This plan does not restate it.
 
 Already filed, and not reopened here: TB152 (parcel properties read deny bits from `GetRegionFlags`, which never sets them), TB162 (a stored physics disable overridden at Jolt startup), TB213 (estate bans dropped on load while `DenyAnonymous` is set; D145, Q227, unmerged), TB134 (the groups key on redirect), TB128 and TB204.
+
+## Open questions (added by Q582)
+
+10 December 2026. Q582 gave each of the 98 rows of section 4 a queue id from Q600 up in
+[WORK_QUEUE.md](../../WORK_QUEUE.md) and a row in [TASKS.md](../../TASKS.md). The
+questions below are what that pass found. None of them changes a row's scope, and none
+blocks the queue: every row is queued as this plan writes it.
+
+1. **The line numbers in this plan are Pin9; the TASKS.md rows are now Pin10.** Section 1 of this plan states that its line numbers are the file as it is at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. [REFERENCES.md](../REFERENCES.md) names Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` for everything but the Jolt oracles, and Q582 was asked to put the C# files and lines at Pin10 on each row. Measured across the 101 distinct files the two Phase 5 plans cite: 89 are byte-identical at the two pins, so their numbers are already Pin10 numbers, and 12 differ. Of the 130 cited ranges in those 12, 75 move. Q582 re-based every moved number through a line mapping and then checked that the Pin10 line holds the same text as the Pin9 line the plan cited; 115 of 115 moves agree, so the cited code is unchanged and only its line number moved. The per-file deltas and the full method are in [Q582](../found/Q582.md). **Question:** should this plan and [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) be re-based to Pin10 as well, or stay at Pin9 as they declare? Q582 left both plans at Pin9 and re-based only the TASKS.md rows, so a reader who compares a row with its plan sees two different numbers for the same citation.
+
+2. **P1.10 has no queue id of its own.** P5.23b (Q747) and P5.23d (Q748) depend on P1.10,
+which [TASKS.md](../../TASKS.md) records as `TODO (split into P1.10a to P1.10f)` and
+[WORK_QUEUE.md](../../WORK_QUEUE.md) carries as `Q33 | P1.10: Groups V2 | SPLIT into
+Q33a to Q33f (issue #73)`. The queue id those two rows name is therefore the split
+parent, not the part that does the work. **Question:** should P5.23b and P5.23d depend on
+the specific Q33 part, or stay on the parent the way the rest of this queue names a split
+parent?
+
+3. **P5.13 depends on "P2.0e", a parent id rather than a row.** It resolves to Q14
+(`P2.0e: terrain from the C# region store`, DONE), so the dependency is satisfiable
+today. **Question:** none needed unless the manager wants the parent replaced by the part;
+recorded because a parent dependency can read DONE while the part the row actually needs
+is still open. P5.66 names P2.0e4.6a, P2.0e4.6b and P2.0e4.7, which resolve to their own
+rows and need no such note.
+
+4. **The four store reopens.** Section 6 says of P5.1c, P5.4d, P5.13g and P5.16e: "Those
+waits change when a row can be called finished in a running grid. They do not remove the
+protocol work, and do not move the writers into Phase 5." Three of the four rows say in
+their own text that the checklist is not complete until they close. **Question:** do those
+rows close on a Pin9 reopen as written, or does the manager want a running-grid criterion
+before they are DONE? That decides whether the Phase 5 checklist can be complete while
+four rows are still open.
+
+5. **Rows that measure largest, if a further split is wanted.** By the lines of C# each
+row cites and the number of distinct outcomes its "Closes on" list names, the largest are
+P5.23e (Q751, 320 cited lines), P5.21 (Q742, 274), P5.1a (Q647, 212), P5.11 (Q701, 190),
+P5.18c (Q727, 175 and nine closures), P5.32 (Q625, 174 and nine closures), P5.23d (Q748,
+170) and P5.27 (Q761, 163 across five files). Section 1 of this plan says a row that
+overruns "is split with a letter suffix before the next one starts" and that "the
+suffixes stay inside P5.1 to P5.39". The suffixes are not all free. The P5.23 stem has b
+to j taken, leaving only a and k to z, and the P5.18 stem has a to q taken, leaving r to
+z; for P5.23e and P5.23d the numeric form Q581 used for P1.14a (P5.23e1, P5.23e2) reads
+better than a letter that restarts the stem. P5.21, P5.11 and P5.32 carry no suffix and
+have P5.21a, P5.11a and P5.32a free; P5.27 has P5.27a free but P5.27b and P5.27c taken;
+P5.1a's stem has a to c taken, so it would need P5.1a1. **Question:** split any of these eight,
+and under which id? Q582 split none, because section 6 sizes the whole slice at 1.3 to 1.6
+days a row and already counts the terrain formats across P5.18m to P5.18p with P5.18i as
+the set, the Xfer download beside the upload, and the Local groups front across P5.23b,
+P5.23d, P5.23e and P5.23f as the splits.
+
+6. **One escaped pipe in a cell.** P5.28's evidence writes the notice body as
+`subject\|message`, so the row cannot be read by splitting the line on `|` without
+handling the escape. Q582's tooling splits on unescaped pipes and the row is correct as
+committed; recorded because a future regeneration that splits on every pipe will shift
+P5.28's columns by one.
