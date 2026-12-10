@@ -3,17 +3,24 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Q587: every configuration bound, on the smallest input that reaches it, and
-//! each one's readout.
+//! Q587: three of the crate's configuration bounds, each on the smallest input
+//! that reaches it and with its readout — `config.sections`, `config.keys` and
+//! `config.ini-bytes`. The other six are not reached here: `config.expand-work`
+//! and `config.expand-steps` are in `tests/expand_bounds.rs`,
+//! `config.expand-bytes` in the `f034_expand_alloc` unit test in `src/expand.rs`,
+//! `config.include-files` in `the_include_file_cap_reports` in `src/load.rs`,
+//! and `config.glob-pattern` and `config.glob-matches` in the pattern and budget
+//! unit tests in `src/glob.rs`.
 //!
 //! The merge caps are new. The parse and file caps were already in the reader
 //! and returned a [`ConfigError::Limit`] with no readout, so AGENTS.md section
 //! 6 was not met; these tests pin both halves — the refusal and the counter.
 //!
-//! Four tests, and one limit id per test. `ferroan_diag`'s counters are
-//! process-global and cargo runs the tests of one integration-test binary in
-//! one process, in parallel, so a bound two tests both raise would let each
-//! observe the other's increment and pass its readout half without its own
+//! Four tests. Three raise a limit id, one apiece, and the fourth is the merge
+//! control, which raises none, so no id is raised by two tests. `ferroan_diag`'s
+//! counters are process-global and cargo runs the tests of one integration-test
+//! binary in one process, in parallel, so a bound two tests both raise would let
+//! each observe the other's increment and pass its readout half without its own
 //! refusal reporting. The section and the key cap are therefore one test each,
 //! holding the merge case and the parse case together, and `config.ini-bytes`
 //! is raised only by the byte-cap test.

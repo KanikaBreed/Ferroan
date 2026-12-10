@@ -3,9 +3,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Q587: the substitution bounds, each on the smallest input that reaches it,
-//! and the negative control that proves the new one does not fire on a real
-//! configuration.
+//! Q587: two of the three substitution bounds, each on the smallest input that
+//! reaches it — `config.expand-work` and `config.expand-steps` — and the
+//! negative control that proves the new one does not fire on a real
+//! configuration. `config.expand-bytes` is the third and is not reached here.
 //!
 //! These are not part of `tests/fuzz.rs`. That harness generates short text so
 //! the whole file runs in `cargo test` in seconds; a bound whose exhaust needs
