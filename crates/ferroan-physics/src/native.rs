@@ -14055,6 +14055,208 @@ mod tests {
         assert_eq!(restored.hits[0].id, 700, "{restored:?}");
     }
 
+    /// A removed welded child is ignored and casts nothing (P3.25). The
+    /// recording removes a lone part only, so nothing pinned the welded routes
+    /// this branch added: `RemovePrim` on a welded child — which has left
+    /// `prims` for the weld — is the pin's `UnlinkChild` (`JoltPrim.cs`
+    /// 1003–1005): it leaves the root's list, its shape's one scene reference
+    /// is released, the root is marked for a rebuild without it and
+    /// `linked_to` loses it; removing a root retires every child's `linked_to`
+    /// with it and destroys the children's shapes with the compound (`Destroy`,
+    /// 987–1011). A removed child is then a local the scene does not hold by
+    /// either route: the weld fallback in `prim_actor` and `sit_part` finds
+    /// nothing, the sit answers the ignore, and the actor ray casts nothing.
+    /// This pins both routes through the worker with the budget counters read
+    /// across every call — a child removed from its pair (zero casts, status
+    /// -1, the caller's offset passed through), and the root of a pair whose
+    /// child is still welded removed with its child ignored after it — plus
+    /// the surviving root answering its own top both before the rebuild drain,
+    /// the stale compound's child sub-shape crossed and filtered by the
+    /// `partUserData` resolution, and after it.
+    #[test]
+    fn a_removed_welded_child_is_ignored_and_casts_nothing() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nRayCastBudgetMs = 1000\nRayCastSimulatorBudgetMs = 1000\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, dt, clock).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        // Two pairs, each child three metres straight above its root, so a ray
+        // down the column crosses the child's sub-shape first.
+        let part = |local: u32, at: [f32; 3]| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(700, [128.0, 128.0, 40.0]),
+                        part(701, [128.0, 128.0, 43.0]),
+                        part(702, [130.0, 128.0, 40.0]),
+                        part(703, [130.0, 128.0, 43.0]),
+                    ]
+                )
+                .expect("sync"),
+            4
+        );
+        assert!(physics.link_scene_prim(701, 700).expect("link"));
+        assert!(physics.link_scene_prim(703, 702).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let child_a = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(!child_a.body && child_a.welded, "{child_a:?}");
+        let child_b = physics.scene_prim_state(703).expect("read").expect("held");
+        assert!(!child_b.body && child_b.welded, "{child_b:?}");
+        // The sit's flags and the downward column ray, as the pin casts them.
+        let closest = crate::ray_casts::FILTER_CLOSEST_HIT | crate::ray_casts::FILTER_PHYSICAL;
+        let down = [0.0, 0.0, -1.0];
+        let sim = |physics: &crate::Physics| {
+            let stats = physics.ray_budget_report().expect("report").stats;
+            (
+                stats.simulator.casts,
+                stats.simulator.refused,
+                stats.simulator.cut_short,
+            )
+        };
+        let column = |pos: [f32; 3]| [pos[0], pos[1], pos[2] + 5.0];
+        // Before the removal the welded child answers its own top: the baseline
+        // the zero-cast assertions below are read against.
+        let before = sim(&physics);
+        let cast = physics
+            .raycast_actor(701, column(child_a.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert_eq!(cast.hits.len(), 1, "{cast:?}");
+        assert_eq!(cast.hits[0].id, 701, "{cast:?}");
+        let after = sim(&physics);
+        assert_eq!(after.0 - before.0, 1, "the welded child's cast is charged");
+        // The child leaves its root's list: `UnlinkChild`.
+        assert_eq!(
+            physics
+                .sync_scene_prims(vec![701], Vec::new())
+                .expect("remove"),
+            0
+        );
+        assert!(
+            physics.scene_prim_state(701).expect("read").is_none(),
+            "the child left prims"
+        );
+        // The ray at the removed child casts nothing and hits nothing: the
+        // fallback finds no root and no child, and the cast is never begun.
+        let before = sim(&physics);
+        let cast = physics
+            .raycast_actor(701, column(child_a.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert!(cast.hits.is_empty(), "{cast:?}");
+        assert_eq!(sim(&physics), before, "zero casts, refusals and cut shorts");
+        // The sit answers the ignore: status -1, the part's own id, the
+        // caller's offset passed through, the identity.
+        let camera = [
+            child_a.position[0],
+            child_a.position[1],
+            child_a.position[2] + 2.0,
+        ];
+        let offset = [0.0, 0.0, 0.5];
+        let before = sim(&physics);
+        let answer = physics
+            .sit_ray(701, camera, offset, [0.35, 0.0, 0.65])
+            .expect("answered");
+        assert_eq!(answer.status, crate::STATUS_IGNORE);
+        assert_eq!(answer.part_id, 701);
+        assert_eq!(answer.offset, offset);
+        assert_eq!(answer.orientation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(sim(&physics), before, "the ignored sit casts nothing");
+        // The surviving root still answers its own top, before the rebuild
+        // drain: the stale compound's child sub-shape is crossed and filtered
+        // by the partUserData resolution.
+        let root_a = physics.scene_prim_state(700).expect("read").expect("held");
+        let cast = physics
+            .raycast_actor(700, column(root_a.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert_eq!(cast.hits.len(), 1, "{cast:?}");
+        assert_eq!(cast.hits[0].id, 700, "{cast:?}");
+        assert!(
+            (cast.hits[0].position[2] - (root_a.position[2] + 0.5)).abs() < 1e-2,
+            "{cast:?} against {root_a:?}"
+        );
+        // The rebuild drain gives the root its compound without the child and
+        // steps it one beat further, so the ray is cast from the pose this beat
+        // left and answers the same top.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let root_after = physics.scene_prim_state(700).expect("read").expect("held");
+        let cast = physics
+            .raycast_actor(700, column(root_after.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert_eq!(cast.hits.len(), 1, "{cast:?}");
+        assert_eq!(cast.hits[0].id, 700, "{cast:?}");
+        assert!(
+            (cast.hits[0].position[2] - (root_after.position[2] + 0.5)).abs() < 1e-2,
+            "{cast:?} against {root_after:?}"
+        );
+        // The root of the second pair is removed with its child still welded:
+        // the child's `linked_to` entry retires with it and its shape goes with
+        // the compound, so the orphan is ignored like the first child was.
+        assert_eq!(
+            physics
+                .sync_scene_prims(vec![702], Vec::new())
+                .expect("remove"),
+            0
+        );
+        assert!(
+            physics.scene_prim_state(703).expect("read").is_none(),
+            "the child left with its root"
+        );
+        let before = sim(&physics);
+        let answer = physics
+            .sit_ray(
+                703,
+                [
+                    child_b.position[0],
+                    child_b.position[1],
+                    child_b.position[2] + 2.0,
+                ],
+                [0.0, 0.0, 0.5],
+                [0.35, 0.0, 0.65],
+            )
+            .expect("answered");
+        assert_eq!(answer.status, crate::STATUS_IGNORE);
+        assert_eq!(answer.part_id, 703);
+        assert_eq!(sim(&physics), before, "the orphaned child casts nothing");
+        let cast = physics
+            .raycast_actor(703, column(child_b.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert!(cast.hits.is_empty(), "{cast:?}");
+        // The removed root is not held either, and its column answers nothing.
+        assert!(physics.scene_prim_state(702).expect("read").is_none());
+        let cast = physics
+            .raycast_actor(702, column(child_b.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert!(cast.hits.is_empty(), "{cast:?}");
+        // The first pair is untouched by the second pair's removal.
+        let cast = physics
+            .raycast_actor(700, column(root_a.position), down, 10.0, 4, closest)
+            .expect("cast");
+        assert_eq!(cast.hits.len(), 1, "{cast:?}");
+        assert_eq!(cast.hits[0].id, 700, "{cast:?}");
+    }
+
     /// The drain-time re-check of the nested-root refusal: `link_prim` sees a
     /// part at link time only, and the weld waits for the drain, so one beat
     /// can link a child into a root and the root into another root. Both
