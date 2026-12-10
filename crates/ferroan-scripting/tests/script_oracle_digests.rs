@@ -9,10 +9,10 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! nineteen the tool records. So neither a digest lost from those nineteen nor a
-//! digest never written at all passes unseen, and no row has to keep a list
-//! here. `verify` adds the other half, failing on any file in the directory no
-//! set writes.
+//! twenty-two the tool records. So neither a digest lost from those twenty-two
+//! nor a digest never written at all passes unseen, and no row has to keep a
+//! list here. `verify` adds the other half, failing on any file in the directory
+//! no set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -51,14 +51,17 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The nineteen sets the oracle records. The digests split at eleven
+    // The twenty-two sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
-    // and Q260's `sensors` and Q418's `ossl` join with this merge, so the
-    // floor is nineteen. A set is only ever added, so fewer means a digest
-    // went missing.
-    assert!(sets >= 19, "found {sets} recording sets");
+    // Q260's `sensors` and Q418's `ossl` joined before that merge, Q343's
+    // `hash` with the next, and Q548's `bot` with this one, so the floor is
+    // twenty-two. The count is the directory's own and not a remembered one:
+    // the floor main carried was nineteen against the twenty its tree then
+    // held, and a floor trails the tree it was written against. A set is only
+    // ever added, so fewer means a digest went missing.
+    assert!(sets >= 22, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -66,9 +69,10 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The two files that are inputs and not recordings end in
-    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`), the convention the tool's
-    // own `Inputs` lists follow, so the rule needs no list a row has to keep.
+    // to write. The files that are inputs and not recordings end in `-cases.txt`
+    // (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`, `ossl-cases.txt`,
+    // `hash-cases.txt` and `bot-cases.txt`), the convention the tool's own
+    // `Inputs` lists follow, so the rule needs no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
