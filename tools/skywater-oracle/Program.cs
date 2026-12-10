@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using OpenMetaverse;
@@ -19,6 +20,14 @@ namespace Ferroan.SkyWaterOracle;
 /// 33-463, <c>ViewerWater.cs</c> 33-150, the four <c>ViewerEnvironment</c>
 /// statics the WindLight forms call (131-164, 166-210) and
 /// <c>Util.AddToGatheredIds</c> (3704-3709). Nothing is recomputed here.
+/// </para>
+///
+/// <para>
+/// The revision is bound to the sources instead of passed through:
+/// <see cref="ReferenceMismatch"/> requires the <c>--revision</c> argument, the
+/// pin <c>docs/REFERENCES.md</c> records and the <c>HEAD</c> of the checkout
+/// <c>FerroanRef</c> names — the root baked into this assembly at build time —
+/// to be one and the same revision, and the root to be absolute.
 /// </para>
 ///
 /// <para>
@@ -71,6 +80,21 @@ static class Program
             return 2;
         }
 
+        // The fixture is labelled with the revision it was recorded at and built
+        // from the sources the reference root names, so the two are bound here
+        // rather than trusted: the argument has to be the pin
+        // docs/REFERENCES.md records, and that pin has to be the HEAD of the
+        // checkout the assembly was compiled against. The xtask runner passes
+        // both from the task's own clone; a manual run with FERROAN_REF naming
+        // another checkout fails here instead of writing frames.json under a
+        // revision it was not built at.
+        string mismatch = ReferenceMismatch(args[3]);
+        if (mismatch != null)
+        {
+            Console.Error.WriteLine("skywater: " + mismatch);
+            return 2;
+        }
+
         string path = Path.GetFullPath(Path.Combine(args[1], Fixture));
         Dictionary<string, object> fixture = Build(args[3]);
         string json = JsonSerializer.Serialize(fixture, new JsonSerializerOptions { WriteIndented = true })
@@ -99,6 +123,92 @@ static class Program
             $"skywater: {((List<object>)fixture["sky"]).Count + ((List<object>)fixture["water"]).Count} reads "
             + $"{((Dictionary<string, object>)fixture["frames"]).Count} frames {args[0]} passed");
         return 0;
+    }
+
+    // ------------------------------------------------------- revision binding
+
+    /// <summary>
+    /// Why the revision the caller named is not the one this observation was
+    /// built from, or <see langword="null"/> when it is. The root is the one
+    /// baked into this assembly at build time, so a <c>--revision</c> that
+    /// disagrees with it, with the pin <c>docs/REFERENCES.md</c> records, or
+    /// with that checkout's own <c>HEAD</c> cannot label the fixture. The three
+    /// are the same on the <c>cargo xtask skywater</c> path, which passes the
+    /// task's clone as <c>-p:FerroanRef</c> and the revision taken from it; the
+    /// check is what makes the manual path agree.
+    /// </summary>
+    static string ReferenceMismatch(string revision)
+    {
+        string root = typeof(Program).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+        if (string.IsNullOrEmpty(root))
+        {
+            return "the assembly carries no FerroanRef metadata; build it from the project, not a copied output";
+        }
+        if (!Path.IsPathFullyQualified(root))
+        {
+            return $"the reference root {root} is not an absolute path";
+        }
+        string pin;
+        try
+        {
+            pin = ReferencePins.Revision("OpenSim-Tranquillity");
+        }
+        catch (Exception error)
+        {
+            return error.Message;
+        }
+        if (revision != pin)
+        {
+            return $"--revision {revision} is not the pin docs/REFERENCES.md records for OpenSim-Tranquillity, {pin}";
+        }
+        string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+        if (!Directory.Exists(checkout))
+        {
+            return $"the reference root names no OpenSim-Tranquillity checkout at {checkout}";
+        }
+        string head = Git(checkout, "rev-parse", "HEAD");
+        if (head == null)
+        {
+            return $"could not read the revision of {checkout}";
+        }
+        return head == pin
+            ? null
+            : $"{checkout} is at {head}, so the sources compiled are not the pin {pin} this fixture would be labelled with";
+    }
+
+    /// <summary>
+    /// <c>git</c>'s trimmed standard output, or <see langword="null"/> when the
+    /// command could not run or failed. The reference checkout is read, never
+    /// modified.
+    /// </summary>
+    static string Git(string directory, params string[] gitArgs)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("-C");
+        start.ArgumentList.Add(directory);
+        foreach (string argument in gitArgs)
+        {
+            start.ArgumentList.Add(argument);
+        }
+        try
+        {
+            using Process process = Process.Start(start);
+            string output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            return process.ExitCode == 0 ? output.Trim() : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- frames
@@ -711,6 +821,22 @@ static class Program
         cases.Add(Read("moon-rotation-derived-w-subtraction-order", "sky_default", "Rot",
             new OSDMap { ["moon_rotation"] = "<0.9, 0.1, 0.1>" }, false, false,
             ["moon_rotation"]));
+        // The four-component side of the same rule, which the nine above never
+        // reached: every rotation string the recording carried either threw or
+        // gave three components and a `>`, and the two four-component rotations
+        // anywhere in the repository — Q222's `0,0,0,1` and `1,0,0,0` — are
+        // exactly the values `derived_w` answers, so a parser that overwrote a
+        // supplied `W` with the derived one stayed green on all of them.
+        // `<0.5, 0.5, 0.5, 0.25>` is the text whose `W` is not `sqrt(0.25)`:
+        // the pin answers `0.25` and the derived rule would answer `0.5`.
+        // Measured against the 1.2.9 assemblies over 4,000 random
+        // four-component rotations, every one of which kept its own `W`.
+        cases.Add(Read("sun-rotation-four-supplied-w", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "<0.5, 0.5, 0.5, 0.25>" }, false, false,
+            ["sun_rotation"]));
+        cases.Add(Read("moon-rotation-four-supplied-w", "sky_default", "Rot",
+            new OSDMap { ["moon_rotation"] = "<0.5, 0.5, 0.5, 0.25>" }, false, false,
+            ["moon_rotation"]));
         // The pair cast, which does not stop its last component at a space and
         // splits `1,000` into `1` and `000` rather than reading one thousand.
         cases.Add(Read("cloud-scroll-rate-vector-string", "sky_default", "Scroll",
@@ -837,6 +963,18 @@ static class Program
         Read("ambient-vector-string", "sky_default", "Vec",
             WithKey(Body(skyDefault.ToWLOSD()), "ambient", "<1, 1, 1, 1>"), false, true,
             ["ambient"]),
+        // The four-wide cast is not the three-wide one with a fourth component.
+        // Measured against the 1.2.9 assemblies over 2,015 texts, `Vector4.Parse`
+        // drops everything from the first `>` on, splits the remainder on `,` and
+        // requires exactly four parts, and does **not** stop the last component
+        // at an ASCII space. Two spaces before a number is what tells that apart:
+        // `Vector3.Parse` refuses `<1,  2,  3>` and reads `<1, 2, 3 4>` as three
+        // components, while `Vector4.Parse` reads `<1,  2,  3,  4>` and refuses
+        // `<1, 2, 3, 4 5>`. The port read all four through one rule and got both
+        // of those backwards.
+        Read("ambient-four-spaced", "sky_default", "Vec",
+            WithKey(Body(skyDefault.ToWLOSD()), "ambient", "<1,  2,  3,  4>"), false, true,
+            ["ambient"]),
         Read("blue-density-comma-split", "sky_default", "Vec",
             WithKey(Body(skyDefault.ToWLOSD()), "blue_density", "<1,000, 2,000>"), false, true,
             ["blue_density"]),
@@ -848,6 +986,12 @@ static class Program
         Read("sunlight-color-vector-string", "sky_default", "Vec",
             WithKey(Body(skyDefault.ToWLOSD()), "sunlight_color", "<0.25, 0.5, 0.75, 1>"),
             false, true, ["sunlight_color"]),
+        // The refusing half of the same rule: a fifth component throws rather
+        // than being dropped, where the quaternion cast at 437 reads the first
+        // four and never looks at the rest.
+        Read("sunlight-color-five-string", "sky_default", "Vec",
+            WithKey(Body(skyDefault.ToWLOSD()), "sunlight_color", "<1, 2, 3, 4, 5>"),
+            false, true, []),
         // 196-198 removes the ten afterwards, so the recorded pair is the
         // parsed one minus ten and shows the cast ran on the string.
         Read("cloud-scroll-rate-vector-string", "sky_default", "Scroll",

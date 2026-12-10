@@ -23,15 +23,39 @@
          and passes that prepared clone as -p:FerroanRef, so an equality guard of
          the kind tools/object-say-oracle carries would refuse the very build the
          runner sets up. tools/oar-settings-oracle explains the same choice at
-         length, and the revision binding such a guard would give is already
-         checked one layer up by pinned_and_checked in xtask/src/http_oracle.rs.
-         -->
+         length.
+
+         What it does not explain is that `pinned_and_checked` in
+         xtask/src/http_oracle.rs only runs on that runner's path, so on the
+         manual path nothing bound the sources that were compiled to the
+         revision the fixture is labelled with: a `dotnet run` with FERROAN_REF
+         naming another checkout wrote fixtures/skywater/frames.json under a
+         pin it was not built at, the shape the object-say oracle's finding had.
+         The root is therefore carried into the assembly as metadata and
+         Program.cs binds all three — the metadata root, the pin
+         docs/REFERENCES.md records, and that checkout's own `HEAD` — and fails
+         when they disagree. The root has to be absolute for the same reason a
+         relative one cannot be checked. -->
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
 
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="Set FerroanRef (or FERROAN_REF) to an absolute path naming the reference checkouts root." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/ViewerSky.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing ViewerSky.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/ViewerWater.cs')"
