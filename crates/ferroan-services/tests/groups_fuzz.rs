@@ -53,7 +53,7 @@ use std::time::Duration;
 
 use ferroan_db::Pool;
 use ferroan_services::groups::{
-    GroupsStore, MAX_STORE_ROWS, MAX_STORE_ROW_BYTES, PgGroupsStore, StoreError, escape_like,
+    GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, PgGroupsStore, StoreError, escape_like,
     omv_uuid, search_pattern,
 };
 use uuid::Uuid;
@@ -368,7 +368,11 @@ async fn seed_round(raw: &sqlx::sqlite::SqlitePool, rng: &mut Rng, round: usize)
     let invite = rng.uuid();
     // The clean round's keyed reads bind the exact lowercase text, so its id
     // columns take the exact spelling; the other modes draw a spelling.
-    let id_mode = if mode == Mode::Clean { 0 } else { rng.below(12) };
+    let id_mode = if mode == Mode::Clean {
+        0
+    } else {
+        rng.below(12)
+    };
     let group_text = id_text(rng, group, id_mode, round);
     let role_text = id_text(rng, role, id_mode, round);
     let notice_text = id_text(rng, notice, id_mode, round);
@@ -380,7 +384,11 @@ async fn seed_round(raw: &sqlx::sqlite::SqlitePool, rng: &mut Rng, round: usize)
     } else {
         format!("{}-q577-{:04}", junk_text(rng), round)
     };
-    let name = format!("q577-{}-{:04}", format!("{mode:?}").to_ascii_lowercase(), round);
+    let name = format!(
+        "q577-{}-{:04}",
+        format!("{mode:?}").to_ascii_lowercase(),
+        round
+    );
     let pattern = if mode == Mode::Clean {
         name.clone()
     } else {
@@ -660,7 +668,11 @@ async fn read_matrix(store: &GroupsStore, round: &Round, tally: &mut Tally) {
     tally.push_i64(store.role_count(round.group).await);
     tally.push(store.retrieve_roles_members(round.group).await);
     tally.push(store.retrieve_role_members(round.group, round.role).await);
-    tally.push(store.retrieve_member_roles(round.group, &round.principal).await);
+    tally.push(
+        store
+            .retrieve_member_roles(round.group, &round.principal)
+            .await,
+    );
     tally.push(
         store
             .retrieve_role_member(round.group, round.role, &round.principal)
@@ -706,7 +718,10 @@ async fn assert_clean(store: &GroupsStore, round: &Round) {
         Some(round.role_text.as_str())
     );
     assert!(
-        group.data.get("Charter").is_some_and(|text| !text.is_empty()),
+        group
+            .data
+            .get("Charter")
+            .is_some_and(|text| !text.is_empty()),
         "the clean round seeds a charter"
     );
 
@@ -805,8 +820,14 @@ async fn assert_clean(store: &GroupsStore, round: &Round) {
 
     let counts = (
         store.groups_count().await.expect("the clean groups count"),
-        store.member_count(round.group).await.expect("the clean member count"),
-        store.role_count(round.group).await.expect("the clean role count"),
+        store
+            .member_count(round.group)
+            .await
+            .expect("the clean member count"),
+        store
+            .role_count(round.group)
+            .await
+            .expect("the clean role count"),
     );
     assert_eq!(counts, (1, 1, 1));
 }
@@ -1252,10 +1273,7 @@ async fn pg_read_matrix(store: &PgGroupsStore, round: &PgRound) {
         .expect("the PG name lookup finds the row");
     assert_eq!(by_name.group_id, round.group);
 
-    let scanned = store
-        .retrieve_groups("")
-        .await
-        .expect("the PG scan reads");
+    let scanned = store.retrieve_groups("").await.expect("the PG scan reads");
     assert!(
         scanned.iter().any(|found| found.group_id == round.group),
         "the PG scan finds the round's group"
@@ -1300,7 +1318,11 @@ async fn pg_read_matrix(store: &PgGroupsStore, round: &PgRound) {
     );
 
     assert_eq!(
-        store.retrieve_roles(round.group).await.expect("the PG roles read").len(),
+        store
+            .retrieve_roles(round.group)
+            .await
+            .expect("the PG roles read")
+            .len(),
         1
     );
     assert_eq!(
@@ -1342,7 +1364,10 @@ async fn pg_read_matrix(store: &PgGroupsStore, round: &PgRound) {
         1
     );
     assert_eq!(
-        store.role_count(round.group).await.expect("the PG role count"),
+        store
+            .role_count(round.group)
+            .await
+            .expect("the PG role count"),
         1
     );
     assert_eq!(
@@ -1502,9 +1527,7 @@ fn bound_id(n: u32) -> Uuid {
 #[tokio::test]
 async fn the_postgres_reads_refuse_past_the_bounds() {
     let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
-        eprintln!(
-            "FERROAN_POSTGRES_URL is unset; groups PostgreSQL bound probes were not run"
-        );
+        eprintln!("FERROAN_POSTGRES_URL is unset; groups PostgreSQL bound probes were not run");
         return;
     };
     if url.is_empty() {
@@ -1623,9 +1646,7 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
     }
     let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
     assert!(matches!(
-        store
-            .retrieve_groups(&format!("q577-pg-half-{run}"))
-            .await,
+        store.retrieve_groups(&format!("q577-pg-half-{run}")).await,
         Err(StoreError::Limit)
     ));
     assert!(

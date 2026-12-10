@@ -1190,7 +1190,10 @@ impl PgGroupsStore {
     /// database is outside input. The two `count(*)` statements answer one
     /// row and go through [`Self::fetch_single`].
     async fn fetch_rows(&self, sql: &str, binds: &[Bind<'_>]) -> Result<Vec<PgRow>, StoreError> {
-        let pool = self.pool.postgres().ok_or(StoreError::Backend("postgres"))?;
+        let pool = self
+            .pool
+            .postgres()
+            .ok_or(StoreError::Backend("postgres"))?;
         let query = bind_all(sqlx::query(sql), binds);
         let mut stream = query.fetch(pool);
         let mut rows = Vec::new();
@@ -1243,13 +1246,19 @@ impl PgGroupsStore {
     /// the row is read as it is. The count statements never carry a
     /// projection, so they cannot go through [`Self::fetch_rows`].
     async fn fetch_single(&self, sql: &str, binds: &[Bind<'_>]) -> Result<Vec<PgRow>, StoreError> {
-        let pool = self.pool.postgres().ok_or(StoreError::Backend("postgres"))?;
+        let pool = self
+            .pool
+            .postgres()
+            .ok_or(StoreError::Backend("postgres"))?;
         let query = bind_all(sqlx::query(sql), binds);
         Ok(query.fetch_all(pool).await?)
     }
 
     async fn run(&self, sql: &str, binds: &[Bind<'_>]) -> Result<u64, StoreError> {
-        let pool = self.pool.postgres().ok_or(StoreError::Backend("postgres"))?;
+        let pool = self
+            .pool
+            .postgres()
+            .ok_or(StoreError::Backend("postgres"))?;
         let query = bind_all(sqlx::query(sql), binds);
         Ok(query.execute(pool).await?.rows_affected())
     }
@@ -1693,9 +1702,7 @@ mod tests {
             .iter()
             .filter(|column| pg_column(&GROUPS, column) == PgColumn::Text)
         {
-            let wrapped = format!(
-                "THEN CAST(\"{column}\" AS TEXT) END AS \"{column}\""
-            );
+            let wrapped = format!("THEN CAST(\"{column}\" AS TEXT) END AS \"{column}\"");
             assert!(
                 projection.contains(&wrapped),
                 "text column {column} rides the row bound"

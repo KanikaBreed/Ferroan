@@ -27,7 +27,7 @@ use super::model::{
     RoleData, RoleMembershipData, escape_like, omv_uuid, search_pattern,
 };
 use super::postgres::PgGroupsStore;
-use super::store::{GroupsStore, StoreError, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS};
+use super::store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
 
 // The id spaces are disjoint: base groups `0000000000NN`, odd spellings
 // `...20NN` and the `aaaa`/`3333` families, bulk groups `000000001NNN` up,

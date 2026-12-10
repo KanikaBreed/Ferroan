@@ -1626,9 +1626,8 @@ mod tests {
     /// document nested past the XML depth cap.
     fn fuzz_response(rng: &mut FuzzRng, rows: &[(Uuid, u64)]) -> String {
         if !rows.is_empty() {
-            let mut out = String::from(
-                "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">",
-            );
+            let mut out =
+                String::from("<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">");
             for (index, (group, powers)) in rows.iter().enumerate() {
                 out.push_str(&format!(
                     "<m-{index} type=\"List\"><Active>True</Active><GroupID>{group}</GroupID>\
@@ -1654,10 +1653,10 @@ mod tests {
                 out.push_str("<RESULT type=\"List\"><m-0 type=\"List\">");
                 match rng.below(4) {
                     0 => {}
-                    1 => out.push_str(&format!(
-                        "<GroupID>{}</GroupID>",
-                        { let id = rng.uuid(); xml_text(&junk_id(rng, id, 0)) }
-                    )),
+                    1 => out.push_str(&format!("<GroupID>{}</GroupID>", {
+                        let id = rng.uuid();
+                        xml_text(&junk_id(rng, id, 0))
+                    })),
                     2 => out.push_str("<GroupID type=\"List\"><a>x</a></GroupID>"),
                     _ => out.push_str(&format!(
                         "<GroupPowers>{}</GroupPowers>",
@@ -1672,10 +1671,10 @@ mod tests {
                 for index in 0..count {
                     out.push_str(&format!("<m-{index} type=\"List\">"));
                     if rng.below(2) == 0 {
-                        out.push_str(&format!(
-                            "<GroupID>{}</GroupID>",
-                            { let id = rng.uuid(); xml_text(&junk_id(rng, id, index as usize)) }
-                        ));
+                        out.push_str(&format!("<GroupID>{}</GroupID>", {
+                            let id = rng.uuid();
+                            xml_text(&junk_id(rng, id, index as usize))
+                        }));
                     }
                     if rng.below(2) == 0 {
                         out.push_str(&format!(
@@ -1872,7 +1871,7 @@ mod tests {
             for _ in 0..len {
                 text.push(match rng.below(5) {
                     0 => (b'0' + (rng.next() as u8 % 10)) as char,
-                    1 => ['+', '-', ' '][ (rng.next() as usize) % 3],
+                    1 => ['+', '-', ' '][(rng.next() as usize) % 3],
                     2 => ['\t', '\r', '\n'][(rng.next() as usize) % 3],
                     3 => rng.pick_corpus().chars().next().unwrap_or('x'),
                     _ => char::from_u32(0x660 + rng.below(10) as u32).unwrap_or('0'),
