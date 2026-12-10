@@ -1233,17 +1233,19 @@ pub struct PrimBodyState {
 /// What a physical toggle read from the old body and wrote into the new
 /// body's descriptor: `RecreateBody` keeps the transform and the velocity
 /// (`JoltPrim.cs` 1196–1221, `CreateBodyInternal` 569–574). The pose is the
-/// old body's; the motion is the actor's retained `_velocity` and
-/// `_rotationalVelocity` for a toggle to physical — the cache
-/// `CreateBodyInternal` hands the next body it makes, which a static phase
-/// left holding the removed body's motion, because a drain never writes a
-/// static one — and the old body's own reads for a toggle to non-physical.
+/// old body's; the motion is keyed on the old body's motion type, not the
+/// flag: a dynamic body's own reads are the cache the drain leaves written
+/// from it (`ApplyStepState` 678–727, the write at 717–721), and a static or
+/// kinematic one — which the drain never writes (the kinematic skip at
+/// 681–682) — leaves it to the retained `_velocity` and
+/// `_rotationalVelocity`, a static phase holding the removed body's motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CarriedPose {
     /// The old body's position.
     pub position: [f32; 3],
-    /// The linear velocity the new body is created with: the retained motion
-    /// for a toggle to physical, the old body's for a toggle to non-physical.
+    /// The linear velocity the new body is created with: the old body's own
+    /// reads when it is dynamic, the retained motion when it is static or
+    /// kinematic.
     pub velocity: [f32; 3],
     /// The angular velocity the new body is created with, from the same two
     /// sources as [`CarriedPose::velocity`].
@@ -1255,11 +1257,13 @@ pub struct CarriedPose {
 /// `JoltPrim.IsPhysical`'s answer for one placed part.
 ///
 /// `applied` is false when the part is not placed, its physical flag already
-/// holds the value asked for, or it is a welded part whose root's compound is
-/// P3.12b; then nothing changed and both fields below are `None`. A part
-/// whose new body the backend refuses is an `Err` and not a `PrimToggle`:
-/// the scene drops the entry, as the weld sync does for a failed compound
-/// rebuild, where Pin9 leaves a bodyless prim.
+/// holds the value asked for, it is a welded part whose root's compound is
+/// P3.12b, or a root or a child whose weld the next drain has not run yet —
+/// the toggle writes the `weld` the rebuild reads, and one taken in that
+/// window would lose the queued weld for good; then nothing changed and both
+/// fields below are `None`. A part whose new body the backend refuses is an
+/// `Err` and not a `PrimToggle`: the scene drops the entry, as the weld sync
+/// does for a failed compound rebuild, where Pin9 leaves a bodyless prim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrimToggle {
     /// The recreate ran and the part's new body is in the scene.
