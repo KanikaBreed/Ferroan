@@ -407,6 +407,7 @@ mod tests {
                     phantom,
                     physical,
                     convex: false,
+                    shape_none: false,
                     dynamics: None,
                     link_root: local,
                     friction: 18.0,
