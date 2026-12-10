@@ -2301,10 +2301,9 @@ mod tests {
 
     /// F111: the fuzzer's 44-byte input builds an owner with
     /// `collision_steps` 2,926,117,517 (`0xAE69028D`, above `i32::MAX`),
-    /// inserts the input's box twice — the table holds one body, so the
-    /// second insert is refused — and steps it. The `simulate` fallback then
-    /// fabricates `i32::MAX` sub-steps and Jolt's Update segfaults on that
-    /// count (SIGSEGV in `JPH::PhysicsSystem::Update`, reached from
+    /// inserts the input's box twice and steps it. The `simulate` fallback
+    /// then fabricates `i32::MAX` sub-steps and Jolt's Update segfaults on
+    /// that count (SIGSEGV in `JPH::PhysicsSystem::Update`, reached from
     /// `heartbeat`). Production builds the owner only from configuration
     /// clamped to 1..=64, so the debug trap in `simulate` refuses the
     /// sequence before it reaches Jolt. The guard is a `debug_assert`, so
@@ -2315,6 +2314,16 @@ mod tests {
     /// these fuzzed values any call in the sequence could trap for an
     /// unrelated reason, and a removed guard crashes the whole test binary
     /// through Jolt instead of failing one test.
+    ///
+    /// The input's box does not reach Jolt any more. Q108b bounds the
+    /// create descriptor at `FlagWorld::add_box`, and this box carries the
+    /// finding's infinite position and its negative half extent, so both
+    /// inserts are refused with `physics.body-finite` and the table stays
+    /// empty. That does not weaken what this test pins: Q413's isolation
+    /// runs already showed the sub-step count alone is the trigger, with
+    /// sane geometry at the huge count crashing and the finding's geometry
+    /// at count 6 running. The trap still comes from the `collision_steps`
+    /// guard at the line the assertion names.
     #[cfg(debug_assertions)]
     #[test]
     fn f111_extreme_step_simulate() {
@@ -2340,9 +2349,11 @@ mod tests {
             position: [f32::from_bits(0x00DC_0000), f32::INFINITY, 257.0],
             half: [f32::MAX, f32::from_bits(0xC493_1FB2), 1.0],
         };
-        // Jolt cooks the fuzzed box without crashing; the crash was the step.
-        // The finding inserts twice; the table holds one body, so the second
-        // insert is refused.
+        // Q108b bounds the create descriptor at `FlagWorld::add_box`, and this
+        // box carries the finding's infinite position and its negative half
+        // extent, so both inserts are refused with `physics.body-finite` and
+        // nothing reaches Jolt. The finding's crash was the step, and the step
+        // is still what traps here.
         let _ = owner.insert(placed);
         let _ = owner.insert(placed);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

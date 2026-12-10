@@ -387,6 +387,13 @@ fn create_system() -> Result<*mut JPH_PhysicsSystem, NativeError> {
 /// A body id joltc did not assign.
 pub(crate) const INVALID_BODY: u32 = u32::MAX;
 
+/// The floats one [`BoxBody`] create descriptor must carry usable, which
+/// `FlagWorld::add_box` checks before the native call: the three position
+/// components and the three half-extent components. `physics.body-finite`
+/// reports this as its configured value and the count that failed as its
+/// observed value.
+const BOX_DESCRIPTOR_FLOATS: u64 = 6;
+
 /// Object layers in `PhysicsLayer` order (`IPhysicsBackend.cs`). Ten members at Pin9.
 const REGION_LAYERS: u32 = 10;
 /// `BroadPhase.Count`.
@@ -7584,6 +7591,44 @@ impl FlagWorld {
 
     /// Adds one box, asleep. `INVALID_BODY` means the table did not take it.
     pub(crate) fn add_box(&mut self, body: &BoxBody) -> u32 {
+        // The create descriptor's usable floats, refused before any native
+        // call. Pin9's `CreateBody` refuses the whole create on a descriptor
+        // it cannot use: a position, orientation, linear velocity or angular
+        // velocity that is not finite throws before any creation settings are
+        // built (`JoltPhysicsBackend.cs` 2065-2070, its `IsFinite` at 2033).
+        // Of those four this guard takes the position, the one nothing else
+        // on this path checked; the orientation already falls back to identity
+        // in `native_rotation` and the two velocities are tested inside the
+        // native create, so neither needs it here. The half extents carry the
+        // size rule Pin9 applies at the `JoltPrim.Size` setter
+        // (`NonFiniteGuard.OkSize`, `NonFiniteGuard.cs` 52-53), which this
+        // crate's other box creates enforce before they reach here —
+        // `add_wood_box` and `place_prim` each refuse an extent that is not
+        // finite and strictly positive. This is the one boundary every box
+        // create in the step owner's world passes through, so a caller that
+        // skipped its own check is refused here instead of cooking a
+        // degenerate shape or seating a body at a position Jolt would carry
+        // as NaN. `physics.body-finite`.
+        let rejected = body
+            .position
+            .iter()
+            .filter(|value| !value.is_finite())
+            .count()
+            + body
+                .half
+                .iter()
+                .filter(|value| !value.is_finite() || **value <= 0.0)
+                .count();
+        if rejected > 0 {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_BODY_FINITE,
+                ferroan_diag::Kind::Hard,
+                BOX_DESCRIPTOR_FLOATS,
+                rejected as u64,
+                "physics.create-body",
+            );
+            return INVALID_BODY;
+        }
         // SAFETY:
         // Ownership: the shape and the creation settings are destroyed before
         // this returns. The body id, when valid, is owned by the system until
@@ -7593,7 +7638,11 @@ impl FlagWorld {
         // Threading: the caller is the physics thread, the same thread that
         // opened this world.
         // Bounds: `layer` is a `PhysicsLayer` value the caller already chose,
-        // in `0..10`. The convex radius is finite and at least 0.
+        // in `0..10`. The position is finite and each half extent is finite
+        // and strictly positive, so `JPH_BoxShape_Create` gets a real box and
+        // the convex radius derived from it is finite and at least 0. The
+        // damping, linear and angular velocities the native create also reads
+        // are checked inside it.
         unsafe { add_box(self.bodies, body) }
     }
 
