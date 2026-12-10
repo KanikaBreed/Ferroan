@@ -547,6 +547,80 @@ mod tests {
         }
     }
 
+    /// A frame on a driven clock whose `[Jolt] RayCastSimulatorBudgetMs` is
+    /// `budget_ms`, with the centre box the camera rays below hit. The driven
+    /// clock makes what a cast costs a count of its readings rather than the
+    /// speed of the machine, as the arrival refusal test does.
+    fn budgeted_frame(budget_ms: &str) -> crate::Physics {
+        let config = ferroan_config::Config::parse(&format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = {budget_ms}\n"
+        ))
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .add_scene_static(crate::AnalyticKind::Box, [1.0; 3], [128.0, 128.0, 40.0], 42)
+            .expect("box");
+        physics
+    }
+
+    /// The camera ray keeps `RayCastBudget.None` and is charged and counted
+    /// nowhere, as the README says and the pin's `AnswerCameraRay` does
+    /// (`JoltScene.cs` 2713–2714): under a simulator budget a charged cast
+    /// would spend and be refused against, the camera ray is still answered
+    /// whole, and neither budget's counters move.
+    #[test]
+    fn a_camera_ray_is_charged_and_counted_nowhere() {
+        let physics = budgeted_frame("1000");
+        let reply = cast_once(&physics, down());
+        assert!(reply.hit, "the camera ray is answered");
+        assert_eq!(reply.id, 42);
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(
+            stats.script,
+            crate::ray_budget::BudgetCounters::default(),
+            "the script's counters"
+        );
+        assert_eq!(
+            stats.simulator,
+            crate::ray_budget::BudgetCounters::default(),
+            "the simulator's counters"
+        );
+        assert_eq!(stats.casts, 0, "charged to neither budget");
+        assert_eq!(stats.refused, 0);
+        assert_eq!(stats.cut_short, 0);
+        assert_eq!(stats.ticks_total, 0);
+        assert_eq!(stats.ticks_max_heartbeat, 0);
+    }
+
+    /// `RayCastBudget.None` is cut short at the simulator budget's time, which
+    /// `ray_cast_limited` sets once it holds the lock: with the driven clock's
+    /// first reading past the allowance the camera ray answers the queue miss,
+    /// as the cut-short arrival cast answers nothing, and is charged and
+    /// counted nowhere either.
+    #[test]
+    fn a_camera_ray_cut_short_at_the_simulator_budget_time_is_counted_nowhere() {
+        let physics = budgeted_frame("0.1");
+        let reply = cast_once(&physics, down());
+        assert_eq!(reply, queue_miss(), "the cut-short cast answers nothing");
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(
+            stats.script,
+            crate::ray_budget::BudgetCounters::default(),
+            "the script's counters"
+        );
+        assert_eq!(
+            stats.simulator,
+            crate::ray_budget::BudgetCounters::default(),
+            "the simulator's counters"
+        );
+        assert_eq!(stats.casts, 0, "the cut-short cast was counted nowhere");
+        assert_eq!(stats.refused, 0);
+        assert_eq!(stats.cut_short, 0);
+        assert_eq!(stats.ticks_total, 0);
+        assert_eq!(stats.ticks_max_heartbeat, 0);
+    }
+
     /// The frame's physics with a camera budget that never runs out, so the
     /// rays a replay queues are all cast on the heartbeat the recording cast
     /// them on, however loaded the test machine is.
