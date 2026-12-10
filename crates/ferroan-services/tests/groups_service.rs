@@ -629,6 +629,189 @@ async fn group_members_folds_one_column_by_one_rule_at_every_lookup() {
     sealed.dir.assert_removed();
 }
 
+/// The grid user's `Online` and `Login` cells, end to end: `bool.Parse` and
+/// `int.Parse` of the pinned runtime take spellings Rust's `str::trim`
+/// answers differently, and these are the two columns whose stored text
+/// reaches the service unnormalized on every backend — the groups tables'
+/// integer columns are cast by the store's read, as the pin's plugin integer
+/// reads are, so the four integer sites are pinned at the unit level
+/// (`the_six_cell_reads_take_the_probed_runtime_text`) and over the raw-text
+/// reads the PostgreSQL store answers.
+///
+/// Every spelling is one the .NET 10.0.15 probe answers (`docs/found/Q33d.md`
+/// records the run): `Online` `True\0` and `\0True` are `bool.Parse` true —
+/// a trailing NUL after the word, and a leading NUL, neither of which the
+/// integer rule takes and `str::trim` keeps — and `False\u{a0}` with
+/// `Login` `\t1700000000\0` answers the date, the whitespace character
+/// outside the six trimming and the NUL after the tab trimming. The refuse
+/// group's `Online` `\u{1c}True` is outside `White_Space`, so `bool.Parse`
+/// throws, `Dispatch`'s catch answers the failure document, and the whole
+/// read is refused — a fix that trimmed every control character, or the
+/// integer rule applied to the boolean, answers one of the four differently.
+///
+/// Under `str::trim` the accept group's three members all fail to parse and
+/// the first read answers the failure document instead, so `member_block`
+/// panics on the missing `<AgentID>`; under the integer rule applied to
+/// `Online` the trailing-NUL cell survives while the leading-NUL and NBSP
+/// cells are refused — a leading NUL sits outside that rule's trailing-only
+/// position and the NBSP outside its six whitespace characters — so those
+/// reads answer failure documents and `member_block` panics there too; under
+/// a trim of every control character, the refuse group answers a member
+/// block instead of the failure document.
+#[tokio::test]
+async fn the_online_and_login_cells_answer_the_probed_spellings_over_http() {
+    const ACCEPT: &str = "00000000-0000-4000-8000-00000000ff01";
+    const REJECT: &str = "00000000-0000-4000-8000-00000000ff02";
+    const NOBODY: &str = "00000000-0000-4000-8000-ffffffffffff";
+    const NIL: &str = "00000000-0000-4000-8000-000000000000";
+    const M_ONLINE_NUL: &str = "00000000-0000-4000-8000-00000000ff11";
+    const M_LEADING_NUL: &str = "00000000-0000-4000-8000-00000000ff12";
+    const M_TRIM_BOTH: &str = "00000000-0000-4000-8000-00000000ff13";
+    const M_CONTROL: &str = "00000000-0000-4000-8000-00000000ff21";
+
+    let sealed = sealed("ferroan-groups-cell-edges");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+
+    let groups = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    for (group, name) in [(ACCEPT, "cell-edge accept"), (REJECT, "cell-edge reject")] {
+        sqlx::query("insert into os_groups_groups (GroupID, Name, MembershipFee) values (?, ?, 0)")
+            .bind(group)
+            .bind(name)
+            .execute(groups.sqlite().expect("a SQLite pool"))
+            .await
+            .expect("the group");
+    }
+    for (member, group) in [
+        (M_ONLINE_NUL, ACCEPT),
+        (M_LEADING_NUL, ACCEPT),
+        (M_TRIM_BOTH, ACCEPT),
+        (M_CONTROL, REJECT),
+    ] {
+        sqlx::query(
+            "insert into os_groups_membership (GroupID, PrincipalID, SelectedRoleID, \
+             Contribution, ListInProfile, AcceptNotices, AccessToken) \
+             values (?, ?, ?, 0, 1, 1, '')",
+        )
+        .bind(group)
+        .bind(member)
+        .bind(NIL)
+        .execute(groups.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the membership");
+    }
+    groups.close().await;
+
+    // The grid users, through the store the seed writes with: every `Online`
+    // spelling below is one the probe answers, and the `Login` text the
+    // probe's `int.Parse` takes.
+    let users = Pool::open(
+        Backend::Sqlite,
+        &connection(&sealed.user_db),
+        &["GridUserStore"],
+    )
+    .await
+    .expect("a grid user pool");
+    let store = GridUserStore::open(users).expect("a grid user store");
+    for (user_id, online, login) in [
+        (M_ONLINE_NUL, "True\0", None),
+        (M_LEADING_NUL, "\0True", None),
+        (M_TRIM_BOTH, "False\u{a0}", Some("\t1700000000\0")),
+        (M_CONTROL, "\u{1c}True", None),
+    ] {
+        let mut data = BTreeMap::from([("Online".to_string(), online.to_string())]);
+        if let Some(login) = login {
+            data.insert("Login".to_string(), login.to_string());
+        }
+        store
+            .store(&GridUser {
+                user_id: user_id.to_owned(),
+                data,
+            })
+            .await
+            .expect("store the grid user");
+    }
+    store.close().await;
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=GETGROUPMEMBERS&RequestingAgentID={NOBODY}&GroupID={ACCEPT}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200, "the reply to the members read");
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    let reply = std::str::from_utf8(&bytes).expect("utf-8").to_string();
+
+    let mut wrong: Vec<String> = Vec::new();
+    for (member, field, want, why) in [
+        (
+            M_ONLINE_NUL,
+            "OnlineStatus",
+            "Online",
+            "the trailing NUL the probe's bool.Parse answers true",
+        ),
+        (
+            M_LEADING_NUL,
+            "OnlineStatus",
+            "Online",
+            "the leading NUL the probe's bool.Parse answers true",
+        ),
+        (
+            M_TRIM_BOTH,
+            "OnlineStatus",
+            "11/14/2023",
+            "the NBSP-trimmed False and the tab-and-NUL Login the probe's int.Parse takes",
+        ),
+    ] {
+        let block = member_block(&reply, member);
+        let tag = format!("<{field}>{want}</{field}>");
+        if !block.contains(&tag) {
+            wrong.push(format!("{block} holds no {tag}: {why}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the Online and Login cells do not take the probed text: {wrong:#?}"
+    );
+
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=GETGROUPMEMBERS&RequestingAgentID={NOBODY}&GroupID={REJECT}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    let text = std::str::from_utf8(&bytes).expect("utf-8").to_string();
+    assert!(
+        text.contains("<RESULT>NULL</RESULT>") && text.contains("<REASON>Unknown method</REASON>"),
+        "the refused Online cell answers the failure document, got {text}"
+    );
+
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
 /// Whether the process reported a refusal of `id`. Every bound in this file
 /// promises a readout through `docs/LIMITS.md`, and a refusal that reports
 /// nothing is the same defect as no refusal at all once a grid is running: the
