@@ -57,7 +57,7 @@
 // is not the primitive comparison `listCompare` makes; both are here, and
 // docs/found/Q363.md records the probes. Ferroan changes: Copyright (c) 2026
 // Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Phlox's list match and edit (P4.F2.9, Q363): [`iw_match_list`],
 //! [`iw_list_includes_elements`], [`iw_reverse_list`],
