@@ -4,8 +4,11 @@
 //! Behaviour of `MySQLGroupsData` and of its port.
 //!
 //! The MySQL tests run when `FERROAN_MYSQL_URL` names a database the
-//! `os_groups_Store` version 5 migration has produced; otherwise each prints
-//! the reason and passes. The cross-read runs when
+//! `os_groups_Store` version 5 migration has produced. When the variable is
+//! unset or empty each prints the reason and passes; when it names a database
+//! that will not open, is not MySQL or is not at version 5, the test fails, as
+//! the sibling stores' helpers do and as `docs/TESTING.md` says the CI run
+//! does. The cross-read runs when
 //! `cargo xtask groups cross mysql` sets `FERROAN_GROUPS_CROSS`,
 //! `FERROAN_GROUPS_ORACLE`, `FERROAN_GROUPS_ADO_MYSQL` and `FERROAN_MYSQL_URL`;
 //! the pinned plugin reads the rows this store wrote, then writes rows this
@@ -220,38 +223,38 @@ fn ban(group_id: &str, principal_id: &str, ban_time: &str) -> BanData {
     }
 }
 
-/// A MySQL store, or `None` when `FERROAN_MYSQL_URL` is unset or does not name
-/// a database at version 5, with the reason printed.
+/// A MySQL store, or `None` when `FERROAN_MYSQL_URL` is unset or empty, with
+/// the reason printed.
+///
+/// Once the variable names a database, every way of not getting one fails the
+/// test instead of printing a reason and passing. The sibling stores' helpers
+/// do the same (`asset/xasset_tests.rs` 616-632 panics on a connect failure and
+/// on a schema it does not have), and `docs/TESTING.md` says these run in
+/// ordinary CI when the variable is set, so a CI database that is stopped, is
+/// not MySQL or is not at `os_groups_Store` version 5 has to turn the round
+/// trip red rather than let it report a store it never opened. The URL itself
+/// is never printed: it carries credentials.
 async fn open_mysql() -> Option<MysqlGroupsStore> {
     let Ok(url) = std::env::var("FERROAN_MYSQL_URL") else {
         eprintln!("FERROAN_MYSQL_URL is unset; the MySQL groups store was not run");
         return None;
     };
-    let pool = match Pool::connect_sqlx_url(&url).await {
-        Ok(pool) => pool,
-        Err(error) => {
-            eprintln!(
-                "FERROAN_MYSQL_URL did not open; the MySQL groups store was not run: {error}"
-            );
-            return None;
-        }
-    };
-    if pool.backend() != Backend::Mysql {
-        eprintln!("FERROAN_MYSQL_URL is not a MySQL url; the MySQL groups store was not run");
+    if url.is_empty() {
+        eprintln!("FERROAN_MYSQL_URL is empty; the MySQL groups store was not run");
         return None;
     }
+    let pool = Pool::connect_sqlx_url(&url)
+        .await
+        .unwrap_or_else(|error| panic!("FERROAN_MYSQL_URL did not open: {error}"));
+    if pool.backend() != Backend::Mysql {
+        panic!("FERROAN_MYSQL_URL does not name a MySQL database");
+    }
     if let Err(error) = pool.require_stores(&["os_groups_Store"]).await {
-        eprintln!(
-            "the database is not at os_groups_Store version 5; the MySQL groups store was not run: {error}"
-        );
-        return None;
+        panic!("the database is not at os_groups_Store version 5: {error}");
     }
     match MysqlGroupsStore::open(pool) {
         Ok(store) => Some(store),
-        Err(error) => {
-            eprintln!("the MySQL groups store did not open: {error}");
-            None
-        }
+        Err(error) => panic!("the MySQL groups store did not open: {error}"),
     }
 }
 
@@ -796,11 +799,11 @@ async fn mysql_groups_plugins_cross_read() {
     let Some(store) = open_mysql().await else {
         if cross {
             panic!(
-                "FERROAN_GROUPS_CROSS is set but the MySQL database did not open at \
-                 os_groups_Store version 5"
+                "FERROAN_GROUPS_CROSS is set but FERROAN_MYSQL_URL names no database; a \
+                 database that will not open fails in `open_mysql` instead"
             );
         }
-        eprintln!("the MySQL database did not open; the MySQL groups cross-read was not run");
+        eprintln!("FERROAN_MYSQL_URL names no database; the MySQL groups cross-read was not run");
         return;
     };
 
