@@ -10,8 +10,10 @@
 //! two reads a login makes, active gestures and asset permissions. `pgsql.rs`
 //! is the same thirteen operations over the PostgreSQL `InventoryStore` tables,
 //! which bind the schema's own types and quote the four column names the pin
-//! leaves unquoted (TB274, D164). There are no service rules and no HTTP here;
-//! those are P1.5d and P1.5e.
+//! leaves unquoted (TB274, D164). `service.rs` is the read half of
+//! `XInventoryService` over the SQLite store, and `http.rs` is the
+//! `POST /xinventory` connector that encodes its reads; the service writes and
+//! their forms are P1.5e.
 //!
 //! `cargo xtask inventory cross sqlite`, `cargo xtask inventory cross mysql`
 //! and `cargo xtask inventory cross postgres` have the pinned plugin and this
@@ -19,9 +21,15 @@
 //! throwaway PostgreSQL 16 database loaded from
 //! `fixtures/db/postgres/schema.sql`, and `mysql_tests.rs` on the shared MySQL
 //! server.
+//!
+//! `cargo xtask inventory service-verify` compares the connector's replies
+//! with the pinned handler's over SQLite.
 
+pub mod http;
 pub mod model;
+pub mod open;
 pub mod pgsql;
+pub mod service;
 pub mod store;
 
 #[cfg(test)]
@@ -44,6 +52,9 @@ mod tests;
 #[cfg(test)]
 pub(crate) static BOUNDS_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+pub use http::{FAILURE_XML, InventoryHttp, MAX_MULTI_IDS, MAX_REPLY_ROWS};
 pub use model::{Folder, Item};
+pub use open::InventoryError;
 pub use pgsql::PostgresInventoryStore;
+pub use service::{CollectionView, FolderView, InventoryService, ItemView};
 pub use store::{InventoryStore, StoreError};

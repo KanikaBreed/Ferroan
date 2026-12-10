@@ -113,7 +113,7 @@
 //! Guids=true`) — and diverges from the connector's default mode on a
 //! `char(36)` cell; whether the store should follow the key instead
 //! (`ferroan_db` accepts and ignores it, `crates/ferroan-db/src/connect.rs`
-//! 172) is the manager's: D167 records the rule kept here, the divergence and
+//! 172) is the manager's: D176 records the rule kept here, the divergence and
 //! both probed answers (`docs/found/Q28b.md`). TB263's mute-list Failure is
 //! this connector rule and not a null `out` parameter:
 //! `MuteList.MuteID` is `char(36)` (`fixtures/db/mysql/schema.sql` 85). A
@@ -333,6 +333,14 @@ impl InventoryStore {
 
     pub async fn close(self) {
         self.pool.close().await;
+    }
+
+    pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
     }
 
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
@@ -1155,7 +1163,7 @@ where
 /// regardless (probed). The shipped example configs carry `Old Guids=true`
 /// (`GridServer.ini.example` 830, `GridCommon.ini.example` 19); whether this
 /// store should follow the key instead — `ferroan_db` accepts and ignores it
-/// (`crates/ferroan-db/src/connect.rs` 172) — is the manager's; D167 records
+/// (`crates/ferroan-db/src/connect.rs` 172) — is the manager's; D176 records
 /// the rule and the divergence, and `docs/found/Q28b.md` carries both probed
 /// answers. A NULL cell never reaches `FromDB` — the converter skips it, and
 /// the connector's Guid reader is not reached for a NULL either (probed in

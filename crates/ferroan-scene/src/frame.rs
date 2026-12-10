@@ -72,9 +72,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_CHILD_NOTICES,
+    REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -82,7 +82,8 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::{
-    EngineLayout, ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread,
+    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
+    ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -97,6 +98,7 @@ use crate::culling::CullSettings;
 use crate::entity_queue::FULL_UPDATE;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
+use crate::inventory_rez;
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -104,6 +106,9 @@ use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::set_appearance::{
+    AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
+};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
 use crate::terse::{
@@ -165,6 +170,21 @@ pub const FRAME_TIME: f32 = 0.0909;
 /// Waiting scene posts. C# `packetInbox` is unbounded. Height queries do not
 /// use this queue.
 pub const SCENE_INBOUND: usize = 256;
+
+/// `AvatarFactoryModule.m_sendtime`: seconds before `QueueAppearanceSend`'s
+/// broadcast fires. The shipped default; `[Appearance] DelayBeforeAppearanceSend`
+/// overrides it in C# and is not read here (D171).
+pub const APPEARANCE_SEND_DELAY: Duration = Duration::from_secs(2);
+/// `AvatarFactoryModule.m_savetime`: seconds before `QueueAppearanceSave`'s
+/// row write fires. The shipped default; `[Appearance] DelayBeforeAppearanceSave`
+/// overrides it in C# and is not read here (D171).
+pub const APPEARANCE_SAVE_DELAY: Duration = Duration::from_secs(5);
+/// Appearance save jobs the frame has made due and the region's save worker has
+/// not taken (`region.appearance-saves`). One job is one agent's deferred row
+/// write. C#'s save queue is a `ConcurrentDictionary` of one entry per agent run
+/// on an unbounded pool; Ferroan bounds the hand-off so a stalled save worker
+/// cannot grow it without limit, and a job past this is refused and reported.
+pub const APPEARANCE_SAVE_JOBS: usize = 64;
 
 /// Phlox `MaxChatBytes`. The API cut, before the viewer field shortens it.
 const OBJECT_SAY_BYTES: usize = 1024;
@@ -639,6 +659,13 @@ fn take_channel() -> (
     tokio::sync::mpsc::channel(TAKE_JOBS)
 }
 
+fn appearance_channel() -> (
+    tokio::sync::mpsc::Sender<AppearanceSave>,
+    tokio::sync::mpsc::Receiver<AppearanceSave>,
+) {
+    // The guard for the one save worker, sized by [`APPEARANCE_SAVE_JOBS`].
+    tokio::sync::mpsc::channel(APPEARANCE_SAVE_JOBS)
+}
 fn cross_channel() -> (
     tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>,
@@ -936,6 +963,13 @@ enum Request {
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
+    /// Rez from the agent's inventory once the worker has the item and the
+    /// asset. The reply is whether the item is consumed.
+    RezInventory {
+        agent: Uuid,
+        rez: Box<inventory_rez::RezFromInventory>,
+        reply: oneshot::Sender<bool>,
+    },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
         id: u64,
@@ -994,6 +1028,13 @@ enum Inbound {
     AlwaysRun {
         agent: Uuid,
         always_run: bool,
+    },
+    /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
+    /// the viewer asks for. Applied to the look, then the deferred broadcast and
+    /// row write are queued.
+    Appearance {
+        agent: Uuid,
+        input: SetAppearanceInput,
     },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
@@ -1216,6 +1257,13 @@ struct Scene {
     /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
     /// takes the job.
     take_waiting: Arc<AtomicUsize>,
+    /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
+    /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
+    /// or row write. An entry leaves when both its instants have fired.
+    appearance: HashMap<Uuid, AppearanceTiming>,
+    /// Appearance save jobs bound for the region's save worker. `None` until the
+    /// region installs it, so a bare scene queues the broadcast and drops the row.
+    save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
     /// Crossings bound for the region's crossing worker.
     cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
@@ -1229,6 +1277,16 @@ struct Scene {
     script_clock: FrameScriptClock,
 }
 
+/// One agent's deferred appearance broadcast and row write
+/// (`m_sendqueue` / `m_savequeue`). An instant of `None` has fired or was never
+/// queued; `QueueAppearanceSend` overwrites `send`, `QueueAppearanceSave` sets
+/// `save` only when something changed.
+#[derive(Clone, Copy, Debug)]
+struct AppearanceTiming {
+    send: Option<Instant>,
+    save: Option<Instant>,
+}
+
 /// Default-script rezzes the frame has accepted and not yet handed to the
 /// script thread (`script.rez-requests`). The request channel itself has no
 /// cap, so this bounds the sources it holds.
@@ -1240,6 +1298,10 @@ pub const REZ_REQUESTS: usize = 64;
 /// queue refuses the call before any group is copied and before any kill, and
 /// the prims stay.
 pub const TAKE_JOBS: usize = 16;
+
+/// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
+/// rez worker. C# runs each on the packet's own handler thread, unqueued.
+pub const INVENTORY_REZ_JOBS: usize = 16;
 
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
 /// the request or the channel is gone, frees the slot.
@@ -1359,7 +1421,14 @@ pub struct TerrainFrame {
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
+    /// Appearance save jobs the frame has made due and the region's save worker
+    /// has not taken. Handed out once by [`Self::appearance_inbox`].
+    appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
     cross_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>>>,
+    /// `RezObject` requests for the region's rez worker, bounded by
+    /// [`INVENTORY_REZ_JOBS`].
+    inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
+    inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -1481,6 +1550,11 @@ impl TerrainFrame {
             parcels.update_geometry(map.as_ref());
         }
         let parcels = parcels.map(Arc::new);
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251) reads the gate
+        // from the region's config before anything runs; a value the gate
+        // refuses throws out of the module's `Initialise`, and the region
+        // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
+        let ossl = OsslGate::new(&frame_physics.config)?;
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -1510,6 +1584,8 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (save_tx, save_rx) = appearance_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
@@ -1555,6 +1631,8 @@ impl TerrainFrame {
             take_tx: take_tx.clone(),
             _take_hold: None,
             take_waiting: Arc::clone(&take_waiting),
+            appearance: HashMap::new(),
+            save_tx: Some(save_tx.clone()),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -1573,6 +1651,7 @@ impl TerrainFrame {
                     frame_wake,
                     ready_tx,
                     frame_physics,
+                    ossl,
                 )
             })
             .map_err(|_| TerrainError::Thread)?;
@@ -1593,7 +1672,10 @@ impl TerrainFrame {
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
+            appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
+            inventory_rez_tx,
+            inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
@@ -1625,6 +1707,14 @@ impl TerrainFrame {
             .map(|rx| crate::take::TakeInbox::new(rx, Arc::clone(&self.take_waiting)))
     }
 
+    /// The region's save worker takes this once and drains the deferred
+    /// `AgentSetAppearance` row writes. `None` when it was already taken.
+    pub fn appearance_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<AppearanceSave>> {
+        self.appearance_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
     /// The region's crossing worker takes this once and runs each crossing.
     pub fn cross_inbox(&self) -> Option<crate::crossing::CrossInbox> {
         self.cross_rx
@@ -1935,6 +2025,60 @@ impl TerrainFrame {
         self.push(Inbound::ObjectAdd { agent, request })
     }
 
+    /// `RezObject` with `FromTaskID` zero. The request goes to the region's
+    /// rez worker, which reads the item and its asset and then calls
+    /// [`Self::rez_from_inventory`]. A full queue refuses and reports
+    /// [`ferroan_diag::REGION_INVENTORY_REZ_JOBS`]; a closed one, with no
+    /// worker, drops the request with a log line. Either way nothing is
+    /// rezzed and the item stays.
+    pub fn rez_object(&self, request: inventory_rez::RezObjectRequest) -> Result<(), TerrainError> {
+        match self.inventory_rez_tx.try_send(request) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_INVENTORY_REZ_JOBS,
+                    Kind::Hard,
+                    INVENTORY_REZ_JOBS as u64,
+                    INVENTORY_REZ_JOBS as u64 + 1,
+                    "inventory rez",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(request)) => {
+                log::warn!(
+                    "ferroan-scene: no rez worker; item {} was not rezzed",
+                    request.item_id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The region's rez worker takes this once.
+    pub fn inventory_rez_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>> {
+        self.inventory_rez_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// Place, check and add what the item's asset holds. The answer is
+    /// whether `DoPostRezWhenFromItem` deletes the item.
+    pub fn rez_from_inventory(
+        &self,
+        agent: Uuid,
+        rez: inventory_rez::RezFromInventory,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezInventory {
+            agent,
+            rez: Box::new(rez),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// `ObjectName`. One inbound slot, no answer.
     pub fn object_name(&self, agent: Uuid, edits: Vec<(u32, String)>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectName { agent, edits })
@@ -2199,6 +2343,16 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
         self.push(Inbound::AlwaysRun { agent, always_run })
+    }
+
+    /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
+    /// viewer is left alone, as C# logs and skips. One inbound slot, no answer.
+    pub fn set_appearance(
+        &self,
+        agent: Uuid,
+        input: SetAppearanceInput,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::Appearance { agent, input })
     }
 
     /// `RegionInfo.RegionLocX` and `RegionLocY`, in region units, for the
@@ -2713,6 +2867,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 avatar.body.set_always_run(always_run);
             }
         }
+        Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -2870,6 +3025,10 @@ fn answer(
             let root = presences
                 .get(&agent)
                 .is_some_and(|avatar| !avatar.body.is_child());
+            // `FlushAppearanceSaveOnClose` (`OnRemovePresence`, raised at
+            // `Scene.cs` 3866 while the presence is still in the graph): a
+            // pending row write is made now, before the viewer and look go.
+            scene.flush_appearance_save(agent);
             if let Some(viewer) = scene.viewers.remove(&agent) {
                 scene.board.remove(viewer.local_id);
                 // `RemoveClient` kills a root on every client.
@@ -2877,6 +3036,7 @@ fn answer(
                     scene.kill_everywhere(viewer.local_id);
                 }
             }
+            scene.appearance.remove(&agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,
@@ -3283,6 +3443,10 @@ fn answer(
                 let _ = reply.send(Err(RezError::Exec(ExecError::Open)));
             }
         },
+        Request::RezInventory { agent, rez, reply } => {
+            let consumed = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(consumed);
+        }
         Request::DerezScript { id, reply } => {
             let removed = scene
                 .script_clock
@@ -4241,12 +4405,25 @@ fn restore_held(
     }
 }
 
+/// Put the region's OSSL gate in front of the script thread before any
+/// script starts on it (Q418, D167): the pin's engine holds the gate it read
+/// at `Initialise` and every `os*` call meets it. The thread is fresh and
+/// the denial text is the gate's own, so the only refusals left are a
+/// stopped thread or a full command queue, neither possible before the first
+/// command; either is logged.
+fn install_ossl_gate(thread: &ScriptThread, gate: &OsslGate) {
+    if let Err(error) = thread.set_ossl_gate(gate) {
+        log::error!("ferroan-scene: the OSSL gate did not reach the script thread: {error}");
+    }
+}
+
 /// The region's ini, plus the stock drop when a test opts into that box.
 struct FramePhysics {
     config: Config,
     stock_heartbeat: Option<f32>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     map: Option<Heightmap>,
     mut scene: Scene,
@@ -4255,6 +4432,7 @@ fn run(
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
     frame_physics: FramePhysics,
+    ossl: OsslGate,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
@@ -4295,6 +4473,7 @@ fn run(
     *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
     match ScriptThread::start() {
         Ok(thread) => {
+            install_ossl_gate(&thread, &ossl);
             let thread = Arc::new(thread);
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
@@ -4397,6 +4576,40 @@ fn run(
     }
 }
 
+/// The scene inputs one inventory rez reads, on the frame thread.
+struct FrameRez<'a> {
+    scene: &'a Scene,
+    agent: Uuid,
+    ray_start: [f32; 3],
+    ray_end: [f32; 3],
+    ray_target: Uuid,
+    ray_end_is_intersection: u8,
+}
+
+impl inventory_rez::RezScene for FrameRez<'_> {
+    fn place(&mut self, scale: [f32; 3]) -> [f32; 3] {
+        self.scene.rez_location(
+            self.ray_start,
+            self.ray_end,
+            self.ray_target,
+            self.ray_end_is_intersection,
+            scale,
+        )
+    }
+
+    fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
+        self.scene.can_rez_at(self.agent, position) && self.scene.objects.room_for_parts(count)
+    }
+
+    fn parcel_name(&self, position: [f32; 3]) -> Option<String> {
+        self.scene
+            .parcels
+            .as_ref()?
+            .at_metres(position[0], position[1])
+            .map(|parcel| parcel.name.clone())
+    }
+}
+
 /// The one rez answer, whichever of the frame or the script thread sends it.
 fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Sender<T>> {
     slot.lock()
@@ -4440,6 +4653,10 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     update_presences(scene);
     heartbeat_end(&mut scene.presences);
     scene.send_animation_packs();
+    // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
+    // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
+    // in for it, so each fires at the first tick past its deadline.
+    scene.appearance_due(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
@@ -4752,6 +4969,246 @@ impl Scene {
     fn send(&self, to: &Uuid, packet: AvatarPacket) {
         if let Some(viewer) = self.viewers.get(to) {
             viewer.link.feed.send_avatar_packet(packet);
+        }
+    }
+
+    /// `AvatarFactoryModule.SetAppearance` (the inner overload, 221) under the
+    /// set-appearance lock, then the outer overload's (201) `SetSize`. The look
+    /// is replaced as a whole, so an `Arc` another viewer already holds keeps
+    /// the old bytes. A visual-parameter or texture change queues the deferred
+    /// row write; the broadcast is always queued (`QueueAppearanceSend` runs
+    /// whatever changed). A child queues the save nowhere
+    /// (`QueueAppearanceSave`'s guard) and broadcasts nothing at fire time.
+    fn set_appearance(&mut self, agent: Uuid, input: SetAppearanceInput, now: Instant) {
+        let Some(viewer) = self.viewers.get_mut(&agent) else {
+            // `Client_OnSetAppearance`: no presence, log and skip.
+            tracing::warn!("set_appearance: no viewer for {agent}");
+            return;
+        };
+        let current = Arc::clone(&viewer.link.look);
+        let (visual_params, mut changed) =
+            apply_visual_params(&current.visual_params, &input.visual_params);
+        let mut texture = current.texture.clone();
+        // `HandlerAgentSetAppearance` builds the texture entry only past one byte.
+        if input.texture_entry.len() > 1 {
+            match apply_texture_entries(&current.texture, &input.texture_entry) {
+                Ok(applied) => {
+                    if applied.fell_back {
+                        // The stored look bytes could not be read; the bake
+                        // converts onto the default entry, as C#'s presence
+                        // texture would be, instead of the entry being dropped.
+                        tracing::warn!(
+                            "set_appearance: the stored look texture of {agent} could not be read; the bake converts onto the default entry"
+                        );
+                    }
+                    texture = applied.texture;
+                    changed |= applied.changed;
+                }
+                Err(error) => {
+                    // A bounded refusal (`texture.bytes`, `texture.faces`) or a
+                    // short entry. C# parses the packet's entry in the circuit
+                    // handler, and a refusal throws out of the handler before
+                    // `OnSetAppearance`, so the whole update is skipped and
+                    // logged — not just the texture, and nothing is queued.
+                    tracing::warn!("set_appearance: texture entry refused for {agent}: {error}");
+                    return;
+                }
+            }
+        }
+        // The outer `SetAppearance` calls `SetSize` after the inner one; the
+        // deferred save reads the height when it fires, so only the look needs
+        // it now. The physics body resize (`ScenePresence.SetSize`) is not
+        // here, and neither are the clamped X and Y (D171).
+        let (_size, height) = apply_size(input.size);
+        viewer.link.look = Arc::new(AvatarLook {
+            first_name: current.first_name.clone(),
+            last_name: current.last_name.clone(),
+            title: current.title.clone(),
+            visual_params,
+            texture,
+            height,
+            hover: current.hover,
+        });
+        let child = self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child());
+        let timing = self.appearance.entry(agent).or_insert(AppearanceTiming {
+            send: None,
+            save: None,
+        });
+        timing.send = Some(now + APPEARANCE_SEND_DELAY);
+        if changed && !child {
+            timing.save = Some(now + APPEARANCE_SAVE_DELAY);
+        }
+    }
+
+    /// The update timer's appearance half (`HandleAppearanceUpdateTimer`, 830):
+    /// fire every due broadcast, then every due row write. An entry leaves when
+    /// both its instants have fired. The frame ticks faster than C#'s 500 ms
+    /// timer, so each fires at the first tick past its deadline.
+    fn appearance_due(&mut self, now: Instant) {
+        let mut send = Vec::new();
+        let mut save = Vec::new();
+        for (agent, timing) in &mut self.appearance {
+            if timing.send.is_some_and(|due| due <= now) {
+                timing.send = None;
+                send.push(*agent);
+            }
+            if timing.save.is_some_and(|due| due <= now) {
+                timing.save = None;
+                save.push(*agent);
+            }
+        }
+        self.appearance
+            .retain(|_, timing| timing.send.is_some() || timing.save.is_some());
+        for agent in send {
+            self.broadcast_appearance(agent);
+        }
+        for agent in save {
+            self.queue_save(agent);
+        }
+    }
+
+    /// `SendAppearanceToAllOtherAgents` (4529) for one avatar: its appearance,
+    /// carrying the baked texture entry, to every other open viewer that can
+    /// see it, then `SendAnimPack` — the pair `AvatarFactoryModule.SendAppearance`
+    /// (274-282) runs. A child broadcasts nothing. The count is the other open
+    /// viewers, as C#'s `AddAgentUpdates` counts every other presence it offers
+    /// to; the animation pack is not counted, and `SendAnimPack` does not count.
+    fn broadcast_appearance(&mut self, agent: Uuid) {
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child())
+        {
+            return;
+        }
+        let Some(full) = self.full_of(agent) else {
+            return;
+        };
+        let look = full.look;
+        let others: Vec<Uuid> = self
+            .viewer_order()
+            .into_iter()
+            .map(|(other, _)| other)
+            .filter(|other| *other != agent && self.is_open(other))
+            .collect();
+        let count = others.len();
+        for other in &others {
+            if self.hides_from(agent, *other) {
+                continue;
+            }
+            self.send(
+                other,
+                AvatarPacket::Appearance {
+                    agent,
+                    look: Arc::clone(&look),
+                },
+            );
+        }
+        self.count_agent_updates(count);
+        // `SendAppearance` (AvatarFactoryModule.cs 274-282) sends the appearance
+        // and then the animator's pack, so an observer and the setter each get
+        // one more packet than the appearance loop above delivers.
+        self.send_anim_pack(agent);
+    }
+
+    /// `ScenePresence.SendAnimPack`'s fan-out (4652-4665) for one avatar's
+    /// current animation set: every open viewer that is not hidden from it, **the
+    /// setter included** — `SendAnimPackToOthers` is the variant that drops the
+    /// sender, and `SendAppearance` calls the former. The child guard is
+    /// `ScenePresenceAnimator.SendAnimPack`'s own (854-868); `broadcast_appearance`
+    /// has already returned for a child, so it holds again here rather than only
+    /// at the call site.
+    fn send_anim_pack(&self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        if avatar.body.is_child() {
+            return;
+        }
+        let animations = avatar.body.animator().animations().arrays();
+        for (viewer, _) in self.viewer_order() {
+            if self.is_open(&viewer) && !self.hides_from(agent, viewer) {
+                self.send(
+                    &viewer,
+                    AvatarPacket::Animations {
+                        agent,
+                        animations: animations.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
+    /// parameters and height. The region's worker re-reads the stored row and
+    /// writes it back through `setavatar`. A full queue refuses the job and
+    /// reports (`region.appearance-saves`); the look keeps the change, so a
+    /// later edit queues it again.
+    ///
+    /// A child writes nothing here, which is `SaveAppearance`'s authoritative
+    /// write barrier (902-912) and not the queue-time guard `QueueAppearanceSave`
+    /// (387-404) already carries: the timer fires up to 5 s after the change, so
+    /// a root that hopped away inside that window is a child here, and
+    /// `FlushAppearanceSaveOnClose` (144) skips a child on removal as well. Both
+    /// of those paths reach this function, so the guard is here.
+    fn queue_save(&self, agent: Uuid) {
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child())
+        {
+            return;
+        }
+        let Some(tx) = &self.save_tx else {
+            return;
+        };
+        let look = Arc::clone(&viewer.link.look);
+        let job = AppearanceSave {
+            agent,
+            visual_params: look.visual_params.clone(),
+            height: look.height,
+        };
+        match tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_APPEARANCE_SAVES,
+                    Kind::Hard,
+                    APPEARANCE_SAVE_JOBS as u64,
+                    (APPEARANCE_SAVE_JOBS + 1) as u64,
+                    "appearance-saves",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                // No save worker holds the receiver: the region has no avatar
+                // service URI. That is not the queue bound and no queue depth
+                // was measured, so the job is dropped with its own line
+                // instead of borrowing `region.appearance-saves` and an
+                // invented observed value, as `region.take-jobs` does for the
+                // copy queue.
+                tracing::error!(
+                    "ferroan-scene: the appearance-save queue is closed; the pending row write was dropped without a save worker"
+                );
+            }
+        }
+    }
+
+    /// `FlushAppearanceSaveOnClose` (132), raised by `Request::Remove` while the
+    /// presence is still here: a pending row write is made now instead of at
+    /// its deadline. Nothing pending writes nothing.
+    fn flush_appearance_save(&mut self, agent: Uuid) {
+        let pending = self
+            .appearance
+            .get_mut(&agent)
+            .is_some_and(|timing| timing.save.take().is_some());
+        if pending {
+            self.queue_save(agent);
         }
     }
 
@@ -5460,36 +5917,13 @@ impl Scene {
     /// past `region.objects` both send the alert. The cap is also reported.
     /// The scale is clamped before the block is built.
     fn add_prim(&self, agent: Uuid, request: &RezRequest) {
-        let target_set = !request.ray_target.is_nil();
-        let known = if target_set {
-            self.objects.trace_of(request.ray_target)
-        } else {
-            None
-        };
-        let delta = [
-            request.ray_end[0] - request.ray_start[0],
-            request.ray_end[1] - request.ray_start[1],
-            request.ray_end[2] - request.ray_start[2],
-        ];
-        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-        let traces = if target_set
-            && known.is_none()
-            && request.ray_end_is_intersection != 1
-            && dist_sq != 0.0
-        {
-            self.objects.trace_parts()
-        } else {
-            Vec::new()
-        };
-        let position = rez::rez_position(rez::Placement {
-            ray_start: request.ray_start,
-            ray_end: request.ray_end,
-            ray_end_is_intersection: request.ray_end_is_intersection,
-            target_set,
-            known: known.as_ref(),
-            scene: &traces,
-            water_height: self.water_height,
-        });
+        let position = self.rez_location(
+            request.ray_start,
+            request.ray_end,
+            request.ray_target,
+            request.ray_end_is_intersection,
+            rez::OBJECT_ADD_SCALE,
+        );
         if !self.can_rez_at(agent, position) {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
@@ -5515,6 +5949,120 @@ impl Scene {
         self.objects
             .insert_runtime(built.part, built.update, FULL_UPDATE, built.selected);
         self.offer_new_prim(id, local_id, placed);
+    }
+
+    /// `GetNewRezLocation` without the physics ray. The scene's parts are
+    /// traced only on the branch that reads them: a target the scene does
+    /// not hold, on a ray that is not an intersection and has a length.
+    fn rez_location(
+        &self,
+        ray_start: [f32; 3],
+        ray_end: [f32; 3],
+        ray_target: Uuid,
+        ray_end_is_intersection: u8,
+        scale: [f32; 3],
+    ) -> [f32; 3] {
+        let target_set = !ray_target.is_nil();
+        let known = if target_set {
+            self.objects.trace_of(ray_target)
+        } else {
+            None
+        };
+        let delta = [
+            ray_end[0] - ray_start[0],
+            ray_end[1] - ray_start[1],
+            ray_end[2] - ray_start[2],
+        ];
+        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        let traces =
+            if target_set && known.is_none() && ray_end_is_intersection != 1 && dist_sq != 0.0 {
+                self.objects.trace_parts()
+            } else {
+                Vec::new()
+            };
+        rez::rez_position(rez::Placement {
+            ray_start,
+            ray_end,
+            ray_end_is_intersection,
+            target_set,
+            known: known.as_ref(),
+            scene: &traces,
+            water_height: self.water_height,
+            scale,
+        })
+    }
+
+    /// `Scene.RezObject` with `fromTaskID` zero (`Scene.Inventory.cs`
+    /// 3278–3285): `InventoryAccessModule.RezObject` once the region's rez
+    /// worker has the item and its asset. The rez group is zeroed unless the
+    /// agent is a member, as `HandlerRezObject` does (`LLClientView.cs`
+    /// 9200–9202). `CanRezObject` is the parcel check `AddNewPrim` uses, with
+    /// the `region.objects` bound folded in as a refusal. The answer is
+    /// whether `DoPostRezWhenFromItem` deletes the item.
+    ///
+    /// The scene holds a post-startup object as one part, so a planned group
+    /// of more than one part — a linked object — is not added: nothing is
+    /// rezzed, the item stays, and the log says so. Scripts in the rezzed
+    /// task inventory do not start (Phase 4), and the refused no-copy item's
+    /// `SendBulkUpdateInventory` has no Ferroan path yet and is logged.
+    fn rez_inventory(&self, agent: Uuid, mut rez: inventory_rez::RezFromInventory) -> bool {
+        if !rez.group.is_nil() && !self.login_groups(agent).contains_key(&rez.group) {
+            rez.group = Uuid::nil();
+        }
+        let mut place = FrameRez {
+            scene: self,
+            agent,
+            ray_start: rez.ray_start,
+            ray_end: rez.ray_end,
+            ray_target: rez.ray_target,
+            ray_end_is_intersection: u8::from(rez.ray_end_is_intersection),
+        };
+        let plan = inventory_rez::plan_rez(&rez, &mut place);
+        if let Some(text) = plan.agent_alert {
+            self.send(&agent, AvatarPacket::AgentAlert(text));
+        }
+        if let Some(text) = plan.alert {
+            self.send(&agent, AvatarPacket::Alert(text));
+        }
+        if plan.bulk_update {
+            log::warn!(
+                "ferroan-scene: rez of no-copy item {} was refused; the bulk inventory update is not sent yet",
+                rez.item.id
+            );
+        }
+        if let Some(linked) = plan
+            .groups
+            .iter()
+            .find(|rezzed| rezzed.group.parts.len() != 1)
+        {
+            log::warn!(
+                "ferroan-scene: item {} holds a linked object of {} parts; the scene cannot add a linkset after startup yet, so nothing was rezzed",
+                rez.item.id,
+                linked.group.parts.len()
+            );
+            return false;
+        }
+        for rezzed in plan.groups {
+            let inventory_rez::RezzedGroup {
+                group, selected, ..
+            } = rezzed;
+            let Some(mut part) = group.parts.into_iter().next() else {
+                continue;
+            };
+            let local_id = self.local_ids.allocate();
+            part.local_id = local_id;
+            part.parent_id = 0;
+            // `AddSceneObject` clamps every part when ClampPrimSize is set.
+            self.objects.clamp_new_part(&mut part);
+            let linkset = LinksetPermissions::from_parts(&part, &[]);
+            let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, selected);
+            let flags = crate::stored_scene::rezzed_update_flags(&part);
+            let id = part.uuid;
+            let position = part.group_position;
+            self.objects.insert_runtime(part, update, flags, selected);
+            self.offer_new_prim(id, local_id, position);
+        }
+        plan.consume
     }
 
     fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
@@ -6750,6 +7298,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            appearance: HashMap::new(),
+            save_tx: None,
             script_clock: FrameScriptClock::idle(),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -7822,6 +8372,135 @@ mod tests {
             .blocking_wait()
             .unwrap();
         assert_eq!(gone, RegionScriptOutcome::Stopped);
+    }
+
+    /// One stored running LSL item in a frame opened on `ini`, the region's
+    /// own ini as `ferroan-region` passes it, then the item's region start
+    /// with `source` and every note the script thread hands the sink.
+    fn region_start_on_ini(
+        ini: &str,
+        source: &[u8],
+    ) -> (RegionScriptOutcome, Vec<ferroan_scripting::RegionNote>) {
+        let part_id = Uuid::from_u128(0x4180_0051);
+        let item_id = Uuid::from_u128(0x4180_0053);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        let mut item_row = crate::xml::blank_item(1);
+        item_row.item_id = item_id;
+        item_row.inv_type = INV_TYPE_LSL;
+        item_row.running = true;
+        part.items.push(item_row);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            ferroan_config::Config::parse(ini).unwrap(),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let outcome = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
+                shipped_layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut notes = Vec::new();
+        while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
+            notes.push(note);
+        }
+        (outcome, notes)
+    }
+
+    /// The region's `[OSSL] AllowOSFunctions = false` reaches the scripts
+    /// through the frame's own startup, not a test call (Q418): an `os*`
+    /// call in a region start stops the script with the pin's text, the one
+    /// `fixtures/script-oracle/ossl.txt` recorded from Phlox at the pin, and
+    /// the start is refused with it. With the switch on, the same script
+    /// runs past the call.
+    #[test]
+    fn the_region_ini_gate_stops_os_calls_in_a_region_start() {
+        let source = include_bytes!("../../../fixtures/script-oracle/ossl-disabled.lsl");
+        let recorded = include_str!("../../../fixtures/script-oracle/ossl.txt");
+        let stop = recorded
+            .lines()
+            .find_map(|line| line.split_once(" terminated=").map(|(_, text)| text))
+            .expect("the recording holds the stop");
+        assert_eq!(
+            stop,
+            "OSSL Permission Error: All unsafe OSSL funtions disabled"
+        );
+
+        let (outcome, notes) = region_start_on_ini(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n",
+            source,
+        );
+        assert_eq!(outcome, RegionScriptOutcome::Refused(stop.to_owned()));
+        assert!(
+            matches!(
+                notes.last(),
+                Some(ferroan_scripting::RegionNote::Killed { message }) if message == stop
+            ),
+            "the last note is not the pin's stop: {notes:?}"
+        );
+
+        let (outcome, notes) = region_start_on_ini(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n",
+            source,
+        );
+        assert!(
+            matches!(outcome, RegionScriptOutcome::Started { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            !notes
+                .iter()
+                .any(|note| matches!(note, ferroan_scripting::RegionNote::Killed { .. })),
+            "the open gate stopped the script: {notes:?}"
+        );
+    }
+
+    /// A master switch that is neither `true` nor `false` fails the frame's
+    /// start, as the pin's `PhloxEngine.Initialise` throws and the region
+    /// does not start.
+    #[test]
+    fn an_unreadable_ossl_switch_fails_the_frame_start() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n",
+        )
+        .unwrap();
+        let started = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            config,
+        );
+        assert!(
+            matches!(started, Err(TerrainError::Ossl(_))),
+            "the frame started with an unreadable OSSL switch"
+        );
     }
 
     /// The live continuation: a start that sleeps is answered at once, and
@@ -9050,6 +9729,7 @@ mod tests {
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
+                | AvatarPacket::AgentAlert(_)
                 | AvatarPacket::SimStats(_) => None,
             })
             .collect()
@@ -9348,6 +10028,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            appearance: HashMap::new(),
+            save_tx: None,
             script_clock: FrameScriptClock::idle(),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -14207,6 +14889,766 @@ mod tests {
         assert_eq!(position, [128.0, 130.0, 30.0]);
     }
 
+    /// Q73: the whole `RezObject` path at the frame — the queue slot the
+    /// packet's post fills, the item and asset the worker read handed to
+    /// [`TerrainFrame::rez_from_inventory`], the plan the rez oracle records,
+    /// the scene's add and the viewer's first block. A copyable item stays
+    /// and the answer is false; a no-copy item is consumed and the answer is
+    /// true; a coalesced asset lands both of its groups, each keeping its own
+    /// name.
+    #[test]
+    fn an_inventory_rez_travels_from_the_queue_to_the_viewer() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
+        use crate::rez::CREATE_SELECTED;
+        use crate::xml::{blank_part, to_coalesced_xml, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let item_id = Uuid::from_u128(0x51);
+        let asset_id = Uuid::from_u128(0x52);
+        let stored = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = owner;
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            part
+        };
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored(0x61, "Stored Name")],
+        };
+        let asset = to_original_xml(&group).into_bytes();
+        let rez = |asset: RezAsset, current: u32| RezFromInventory {
+            item: RezItem {
+                id: item_id,
+                asset_id,
+                folder: Uuid::from_u128(0x53),
+                // `RezObject` overwrites the owner with the rezzer (924).
+                owner,
+                name: "Inv Box".into(),
+                description: "from the inventory".into(),
+                current_permissions: current,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: true,
+            group: Uuid::from_u128(0x99),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+
+        // The packet's post fills one queue slot, its fields untouched.
+        frame
+            .rez_object(RezObjectRequest {
+                agent: owner,
+                item_id,
+                group: Uuid::from_u128(0x99),
+                ray_start: [128.0, 128.0, 40.0],
+                ray_end: [128.0, 128.0, 25.0],
+                ray_target: Uuid::from_u128(0xaa),
+                ray_end_is_intersection: true,
+                rez_selected: true,
+            })
+            .unwrap();
+        let mut inbox = frame.inventory_rez_inbox().unwrap();
+        let queued = inbox.try_recv().expect("the request is queued");
+        assert_eq!(queued.item_id, item_id);
+        assert_eq!(queued.group, Uuid::from_u128(0x99));
+        assert_eq!(queued.ray_target, Uuid::from_u128(0xaa));
+        assert!(queued.ray_end_is_intersection);
+
+        // A copyable item rezzes and stays: the rename, the geometric ray
+        // placement, the group a non-member packet loses and the link back to
+        // the item all land on the runtime part, and the viewer's first block
+        // carries the selection.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(RezAsset::Data(asset.clone()), PERM_ALL_AND_EXPORT),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.name, "Inv Box");
+        assert_eq!(part.description, "from the inventory");
+        assert_eq!(part.owner_id, owner);
+        assert_eq!(part.group_position, [128.0, 128.0, 25.25]);
+        assert!(part.group_id.is_nil(), "the frame zeroes a stranger group");
+        assert_eq!(part.from_user_inventory_item_id, item_id);
+        let first = full_flags(&owner_feed, owner);
+        assert_eq!(first.len(), 1, "the viewer gets one full block");
+        assert_ne!(first[0] & CREATE_SELECTED, 0, "the rez arrives selected");
+
+        // A no-copy item is consumed: the answer tells the worker to delete
+        // it, and the object still lands.
+        let second_id = {
+            let consumed = frame
+                .rez_from_inventory(
+                    owner,
+                    rez(
+                        RezAsset::Data(asset.clone()),
+                        PERM_ALL_AND_EXPORT & !PERM_COPY,
+                    ),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert!(consumed, "the no-copy item is consumed");
+            wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+            frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|id| *id != local_id)
+                .expect("the second prim")
+        };
+
+        // A coalesced asset lands both of its groups. The placement subtracts
+        // half the bounding box, and the coalesced members keep their own
+        // names: only a lone rez takes the item's.
+        let pair = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored(0x62, "Box Two")],
+        };
+        let coalesced = to_coalesced_xml(&[group, pair]).expect("two groups coalesce");
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(RezAsset::Data(coalesced.into_bytes()), PERM_ALL_AND_EXPORT),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 4);
+        let coalesced_parts: Vec<_> = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .filter(|id| *id != local_id && *id != second_id)
+            .map(|id| {
+                let part = frame.objects.view(id).unwrap().part;
+                (part.name.clone(), part.group_position)
+            })
+            .collect();
+        // The coalesced offsets measure from the bounding box's lower corner
+        // and the placement subtracts half the box, so both members land on
+        // the ray's point like a lone rez does.
+        assert_eq!(
+            coalesced_parts,
+            vec![
+                ("Stored Name".to_owned(), [128.0, 128.0, 25.25]),
+                ("Box Two".to_owned(), [128.0, 128.0, 25.25]),
+            ]
+        );
+    }
+
+    /// Q73: the refusal paths answer false and rezz nothing. The asset the
+    /// service lacks sends the pin's agent alert; a zero asset id is silent,
+    /// as `assetID.IsZero()` (950) answers before the fetch; the object cap
+    /// refuses through `region.objects` with no alert, the module-level
+    /// refusal being the silent one whose no-copy bulk update has no Ferroan
+    /// path yet and is logged; and a linked group the runtime scene cannot
+    /// hold yet is refused before anything lands.
+    #[test]
+    fn an_inventory_rez_refusal_rezzes_nothing_and_answers_false() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::objects::MAX_REGION_OBJECTS;
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(79);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let asset_id = Uuid::from_u128(0x52);
+        let mut simple = blank_part();
+        simple.uuid = Uuid::from_u128(0x64);
+        simple.name = "Simple".into();
+        simple.owner_id = owner;
+        simple.shape.pcode = 9;
+        simple.shape.scale = [0.5; 3];
+        let simple_asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![simple],
+        })
+        .into_bytes();
+        let mut root = blank_part();
+        root.uuid = Uuid::from_u128(0x61);
+        root.name = "Root".into();
+        root.owner_id = owner;
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5; 3];
+        root.link_num = 1;
+        let mut child = blank_part();
+        child.uuid = Uuid::from_u128(0x63);
+        child.name = "Child".into();
+        child.owner_id = owner;
+        child.shape.pcode = 9;
+        child.shape.scale = [0.25; 3];
+        child.link_num = 2;
+        child.offset = [0.0, 0.0, 1.0];
+        let linked = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        };
+        let linked_asset = to_original_xml(&linked).into_bytes();
+        let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
+            item,
+            asset,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let item = |asset_id: Uuid, current: u32| RezItem {
+            id: Uuid::from_u128(0x51),
+            asset_id,
+            folder: Uuid::from_u128(0x53),
+            owner,
+            name: "Inv Box".into(),
+            description: String::new(),
+            current_permissions: current,
+            base_permissions: PERM_ALL_AND_EXPORT,
+            next_permissions: PERM_MOVE | PERM_TRANSFER,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let agent_alerts = || {
+            owner_feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The asset the service lacks: the pin's agent alert, verbatim.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(item(asset_id, PERM_ALL_AND_EXPORT), RezAsset::Missing),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        assert_eq!(
+            agent_alerts(),
+            [format!(
+                "Unable to rez: could not find asset {asset_id} for item Inv Box"
+            )]
+        );
+
+        // A zero asset id is silent, before the fetch.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(item(Uuid::nil(), PERM_ALL_AND_EXPORT), RezAsset::Missing),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        assert!(agent_alerts().is_empty(), "a zero asset says nothing");
+
+        // The object cap: the module-level refusal is silent, the bound is
+        // reported, and the no-copy item's bulk update is only logged.
+        frame.objects.set_object_cap(0);
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(
+                    item(asset_id, PERM_ALL_AND_EXPORT & !PERM_COPY),
+                    RezAsset::Data(simple_asset.clone()),
+                ),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let after = crate::parcels::limit_hits("region.objects", "refuse");
+        drop(_limits);
+        assert!(!consumed);
+        assert!(after > before, "the cap refusal is reported");
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+
+        // A linked group: the runtime scene holds no linkset after startup
+        // yet, so nothing is rezzed and the item stays.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(
+                    item(asset_id, PERM_ALL_AND_EXPORT),
+                    RezAsset::Data(linked_asset),
+                ),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "the scene cannot add a linkset yet");
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(agent_alerts().is_empty(), "a refusal sends no alert");
+    }
+
+    /// Q73: the rez queue is the Ferroan bound (`region.inventory-rez-jobs`):
+    /// sixteen requests ride, the seventeenth refuses at the queue and
+    /// reports the bound before the item is read, and the sixteen that rode
+    /// are exactly the first sixteen in order. A closed queue — the worker's
+    /// receiver gone — is not this bound: the request drops with its own log
+    /// line and no report. C# has no queue at all; the packet handler runs
+    /// the rez to completion on its own thread.
+    #[test]
+    fn the_inventory_rez_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_rez::RezObjectRequest;
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs
+        // for `region.inventory-rez-jobs`, and both crate READMEs point at
+        // that row. The fills below run from the literal so a constant that
+        // drifts off the documented sixteen fails here and in the queue.
+        assert_eq!(INVENTORY_REZ_JOBS, 16, "docs/LIMITS.md documents sixteen");
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let request = |item: u128| RezObjectRequest {
+            agent: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(item),
+            group: Uuid::nil(),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+        };
+        let before = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
+        for item in 1..=16u128 {
+            frame.rez_object(request(item)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame.rez_object(request(17)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        let mut inbox = frame.inventory_rez_inbox().unwrap();
+        for item in 1..=16u128 {
+            let queued = inbox.try_recv().expect("the request is queued");
+            assert_eq!(queued.item_id, Uuid::from_u128(item));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the request drops
+        // with its own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
+        frame.rez_object(request(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
+    }
+
+    /// Q73 review: both halves of the rez group's membership check
+    /// (`HandlerRezObject`, `LLClientView.cs` 9200–9202): an agent rezzing
+    /// with a group they hold keeps it on the rezzed part and its task items,
+    /// as `SceneObjectGroup.SetGroup` (6597–6617) stamps them, and a group
+    /// they do not hold zeroes both.
+    #[test]
+    fn the_rez_group_survives_for_a_member_and_zeroes_for_a_stranger() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let owner = Uuid::from_u128(0x71);
+        let held = Uuid::from_u128(0x99);
+        let stranger = Uuid::from_u128(0x9A);
+        let stored_group = Uuid::from_u128(0x9B);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        // The login membership map carries the held group, the way
+        // `IsGroupMember` answers it.
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(held, 1);
+        frame.set_delete_rights(owner, rights).unwrap();
+        wait_frames(&frame, 2);
+
+        let item_id = Uuid::from_u128(0x72);
+        let asset_id = Uuid::from_u128(0x73);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x74);
+        part.name = "Stored".into();
+        part.owner_id = owner;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        // A task item whose stored group differs from both rezzed groups:
+        // `set_group` stamps it last, so either branch moves it.
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = Uuid::from_u128(0x75);
+        item.name = "task".into();
+        item.group_id = stored_group;
+        part.items.push(item);
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let asset = to_original_xml(&group).into_bytes();
+        let rez = |with: Uuid| RezFromInventory {
+            item: RezItem {
+                id: item_id,
+                asset_id,
+                folder: Uuid::from_u128(0x76),
+                // `RezObject` overwrites the owner with the rezzer (924).
+                owner,
+                name: "Inv Box".into(),
+                description: "from the inventory".into(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(asset.clone()),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: with,
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+
+        // The member's group survives on the part and its task items.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(held))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let first = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(first).unwrap().part;
+        assert_eq!(part.group_id, held, "the member's group survives the rez");
+        assert_eq!(part.items.len(), 1, "the task item rode along");
+        assert_eq!(part.items[0].group_id, held, "SetGroup stamps the items");
+
+        // The stranger's group zeroes on the part and its task items.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(stranger))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "the copyable item stays for the second rez too");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let second = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .find(|id| *id != first)
+            .expect("the second prim");
+        let part = frame.objects.view(second).unwrap().part;
+        assert!(part.group_id.is_nil(), "a stranger's group zeroes");
+        assert_eq!(part.items.len(), 1);
+        assert!(
+            part.items[0].group_id.is_nil(),
+            "the items zero with the part"
+        );
+    }
+
+    /// Q73 self-review: the corners of the rezzed root's queue flags word.
+    /// `ScheduleGroupForUpdate` (`SceneObjectGroup.cs` 4096–4115) strips the
+    /// Animations bit unless the root's shape carries the mesh-flags entry, so
+    /// an animated root without the entry keeps the plain word. The
+    /// material-override bit is Ferroan's gate for a non-empty override list
+    /// without a probe: a part with a reflection probe keeps the probe, not
+    /// the override bit.
+    #[test]
+    fn the_rezzed_flag_corners_follow_the_pin() {
+        use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+        use crate::payloads::{MaterialOverride, ObjectAnimation, RenderMaterials};
+        use crate::stored_scene::rezzed_update_flags;
+        use crate::xml::blank_part;
+
+        // One mesh-flags entry: a count byte, then kind, a zero, the u32
+        // length and the payload — the form `push_entry` writes.
+        let mesh_flags = vec![1u8, 0x70, 0x00, 0x04, 0, 0, 0, 0x01, 0, 0, 0];
+        // The same entry plus a full nine-byte probe entry.
+        let mut probed = mesh_flags.clone();
+        probed[0] = 2;
+        probed.extend_from_slice(&[0x90, 0x00, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let animated = || {
+            let mut part = blank_part();
+            part.animations = Some(vec![ObjectAnimation {
+                id: Uuid::from_u128(0x81),
+                name: "walk".into(),
+                sequence: 1,
+            }]);
+            part
+        };
+        let overrides = || RenderMaterials {
+            overrides: Some(vec![MaterialOverride {
+                te_index: 0,
+                data: "material".into(),
+            }]),
+        };
+
+        // The animated root with the entry and the overrides: both bits.
+        let mut rich = animated();
+        rich.shape.extra_params = mesh_flags;
+        rich.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&rich),
+            FULL_UPDATE_WITH_ANIM | MATERIAL_OVR
+        );
+        // The animations without the entry: the pin strips the bit, and the
+        // overrides still carry their own.
+        let mut no_entry = animated();
+        no_entry.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&no_entry),
+            FULL_UPDATE | MATERIAL_OVR,
+            "the animation bit needs the mesh-flags entry"
+        );
+        // The probe suppresses the override bit; the animation bit stays.
+        let mut with_probe = animated();
+        with_probe.shape.extra_params = probed;
+        with_probe.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&with_probe),
+            FULL_UPDATE_WITH_ANIM,
+            "a probe keeps the probe, not the override bit"
+        );
+        // A plain box: neither bit.
+        assert_eq!(rezzed_update_flags(&blank_part()), FULL_UPDATE);
+    }
+
+    /// Q73 self-review: the flags word a rez leaves on the part. C# rezzes
+    /// with `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)`
+    /// (`InventoryAccessModule.cs` 1117); Ferroan computes the same word when
+    /// it admits the part, from the asset the service fetched — so the
+    /// animation, extra-params and material fields must survive the XML round
+    /// trip into the stored part. A plain box carries neither bit.
+    #[test]
+    fn a_rezzed_root_carries_the_anim_and_material_override_flags() {
+        use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::payloads::{MaterialOverride, ObjectAnimation, RenderMaterials};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let stored = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = owner;
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            part
+        };
+        let mut rich = stored(0x61, "Rich");
+        rich.animations = Some(vec![ObjectAnimation {
+            id: Uuid::from_u128(0x81),
+            name: "walk".into(),
+            sequence: 1,
+        }]);
+        rich.shape.extra_params = vec![1u8, 0x70, 0x00, 0x04, 0, 0, 0, 0x01, 0, 0, 0];
+        rich.shape.materials = Some(RenderMaterials {
+            overrides: Some(vec![MaterialOverride {
+                te_index: 0,
+                data: "material".into(),
+            }]),
+        });
+        let plain = stored(0x62, "Plain");
+
+        let group = |part: crate::ObjectPart| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        // A lone rez renames the root to the item's, so the parts are found
+        // by their item names.
+        let rez = |name: &str, asset: Vec<u8>| RezFromInventory {
+            item: RezItem {
+                id: Uuid::from_u128(0x51),
+                asset_id: Uuid::from_u128(0x52),
+                folder: Uuid::from_u128(0x53),
+                owner,
+                name: name.into(),
+                description: String::new(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(asset),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let flags_of = |name: &str| {
+            frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|id| frame.objects.view(*id).unwrap().part.name == name)
+                .map(|id| frame.objects.runtime_flags(id).expect("a runtime part"))
+                .unwrap_or_else(|| panic!("no rezzed part named {name}"))
+        };
+
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez("Rich Box", to_original_xml(&group(rich)).into_bytes()),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        assert_eq!(
+            flags_of("Rich Box"),
+            FULL_UPDATE_WITH_ANIM | MATERIAL_OVR,
+            "the animated root with overrides carries both bits"
+        );
+
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez("Plain Box", to_original_xml(&group(plain)).into_bytes()),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        assert_eq!(
+            flags_of("Plain Box"),
+            FULL_UPDATE,
+            "a plain box carries neither bit"
+        );
+    }
+
     /// Q114: the region's terrain and water inputs reach the worker.
     /// `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122) sets the region
     /// field and the water on the physics scene at startup, and the frame's
@@ -15301,6 +16743,946 @@ mod tests {
         quat
     }
 
+    /// The 64-byte default bake `SetTextureEntries` converts onto: the default
+    /// avatar texture, no faces, and the two unit floats a viewer's bake entry
+    /// carries. `TextureEntry::from_bytes` accepts it, so it stands in for the
+    /// look a logged-in viewer already has.
+    fn default_bake() -> Vec<u8> {
+        let mut out = vec![0u8; 64];
+        out[..16].copy_from_slice(crate::set_appearance::DEFAULT_AVATAR_TEXTURE.as_bytes());
+        let one = 1.0f32.to_le_bytes();
+        out[22..26].copy_from_slice(&one);
+        out[27..31].copy_from_slice(&one);
+        out
+    }
+
+    /// The baked texture entry a viewer's bake pass sends as
+    /// `AgentSetAppearance.TextureEntry`: faces 8..=11 carrying four ids.
+    fn baked_entry() -> Vec<u8> {
+        use ferroan_types::{TextureEntry, TextureFaceSet};
+        let mut entry = TextureEntry::new(crate::set_appearance::DEFAULT_AVATAR_TEXTURE);
+        let ids = [
+            "aaaaaaaa-0000-4000-8000-000000000008",
+            "aaaaaaaa-0000-4000-8000-000000000009",
+            "aaaaaaaa-0000-4000-8000-00000000000a",
+            "aaaaaaaa-0000-4000-8000-00000000000b",
+        ];
+        for (offset, id) in ids.iter().enumerate() {
+            entry
+                .apply_face(
+                    8 + offset,
+                    &TextureFaceSet {
+                        texture_id: Some(id.parse().unwrap()),
+                        ..TextureFaceSet::default()
+                    },
+                )
+                .unwrap();
+        }
+        entry.to_bytes()
+    }
+
+    /// The appearance packets a feed holds for one agent, as looks.
+    fn appearance_looks(feed: &ViewerFeed, agent: Uuid) -> Vec<Arc<AvatarLook>> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Appearance { agent: at, look } if at == agent => Some(look),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The appearance looks and the animation sets a feed holds for one agent,
+    /// from a single drain: `take_avatar_packets` empties the feed, so asking
+    /// for one kind after the other would only ever see the second.
+    fn appearance_and_animations(
+        feed: &ViewerFeed,
+        agent: Uuid,
+    ) -> (Vec<Arc<AvatarLook>>, Vec<Vec<Anim>>) {
+        let mut looks = Vec::new();
+        let mut animations = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::Appearance { agent: at, look } if at == agent => looks.push(look),
+                AvatarPacket::Animations {
+                    agent: at,
+                    animations: set,
+                } if at == agent => animations.push(set),
+                _ => {}
+            }
+        }
+        (looks, animations)
+    }
+
+    /// `AgentSetAppearance` through the frame. The baked texture entry lands on
+    /// the look, the deferred broadcast carries it to every other open viewer at
+    /// `APPEARANCE_SEND_DELAY` and to nobody else, and the deferred row write
+    /// reaches the save channel at `APPEARANCE_SAVE_DELAY`. An injected clock
+    /// drives both deadlines, so the test never waits on the wall clock.
+    #[test]
+    fn an_appearance_set_broadcasts_the_bake_and_defers_the_save() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(61);
+        let watcher = Uuid::from_u128(62);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (root_feed, _) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _) = open_viewer(&mut scene, watcher, true);
+        // The root starts on the default bake so `SetTextureEntries` has a valid
+        // entry to convert; the placeholder look would not parse.
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.95],
+            visual_params: vec![9, 8, 7],
+            texture_entry: baked_entry(),
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+
+        // The look now carries the converted bake (the default entry with the
+        // four faces), the new visual parameters and the clamped height.
+        let look = Arc::clone(&scene.viewers.get(&root).unwrap().link.look);
+        assert_eq!(look.texture.len(), 136, "the converted bake entry");
+        assert_ne!(look.texture, default_bake(), "the bake changed the entry");
+        assert_eq!(look.visual_params, vec![9, 8, 7]);
+        assert_eq!(look.height, 1.95);
+
+        // Before the send deadline nothing is broadcast, to anyone, and no row
+        // write is queued.
+        scene.appearance_due(t0 + Duration::from_secs(1));
+        assert!(appearance_looks(&root_feed, root).is_empty());
+        assert!(appearance_looks(&watcher_feed, root).is_empty());
+        assert!(save_rx.try_recv().is_err());
+
+        // At the send deadline the bake reaches the watcher and nobody else: the
+        // setter is not a recipient (`SendAppearanceToAllOtherAgents`).
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&root_feed, root).is_empty(),
+            "the setter is not a recipient"
+        );
+        let seen = appearance_looks(&watcher_feed, root);
+        assert_eq!(seen.len(), 1, "one broadcast to the watcher");
+        assert_eq!(seen[0].texture, look.texture);
+
+        // The send and the row write are separate deadlines (2 s and 5 s), so the
+        // write is still pending after the broadcast.
+        assert!(save_rx.try_recv().is_err());
+
+        // At the save deadline the deferred row write reaches the channel with
+        // the look's values.
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        let job = save_rx.try_recv().expect("a save job");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+
+        // Both instants have fired, so the entry is gone and a further tick is
+        // quiet: no second broadcast and no second write.
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
+        assert!(save_rx.try_recv().is_err());
+        assert!(appearance_looks(&watcher_feed, root).is_empty());
+    }
+
+    /// `SendAppearance` (AvatarFactoryModule.cs 274-282) runs
+    /// `SendAppearanceToAllOtherAgents()` and then `sp.Animator.SendAnimPack()`,
+    /// so an observer and the setter each get one more packet than the
+    /// appearance alone delivers. `ScenePresence.SendAnimPack` (4652-4665) has
+    /// no self-skip — that is what `SendAnimPackToOthers` adds — so the setter
+    /// receives the pack, and the parcel-hide rule applies to it as it does to
+    /// the appearance. A child sends neither (`ScenePresenceAnimator.SendAnimPack`
+    /// 854-868 returns on `IsChildAgent`).
+    #[test]
+    fn an_appearance_broadcast_carries_the_animation_pack_to_both_feeds() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(71);
+        let watcher = Uuid::from_u128(72);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (root_feed, _root_open) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // A distinctive animation on the root, through the path a viewer's
+        // `AgentAnimation` takes (`Body::viewer_animations`, motion.rs 386, which
+        // refuses a child and owes a pack). Without it the animator holds only
+        // its default set, and the payload comparison below reads the same
+        // accessor `send_anim_pack` does, so it would pass for any
+        // implementation that sent that set.
+        let dance = Uuid::from_u128(0xd52);
+        scene
+            .presences
+            .get_mut(&root)
+            .unwrap()
+            .body
+            .viewer_animations(&[(dance, true)]);
+        // Drain whatever the arrival and the seed put on the two feeds, so only
+        // the packets under test are left to count.
+        appearance_and_animations(&root_feed, root);
+        appearance_and_animations(&watcher_feed, root);
+
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: baked_entry(),
+            },
+            t0,
+        );
+        let current = scene
+            .presences
+            .get(&root)
+            .unwrap()
+            .body
+            .animator()
+            .animations()
+            .arrays();
+
+        // A tick before the send deadline: neither feed holds a pack.
+        scene.appearance_due(t0 + Duration::from_secs(1));
+        let (root_looks, root_packs) = appearance_and_animations(&root_feed, root);
+        let (watcher_looks, watcher_packs) = appearance_and_animations(&watcher_feed, root);
+        assert!(root_looks.is_empty() && watcher_looks.is_empty());
+        assert!(
+            root_packs.is_empty() && watcher_packs.is_empty(),
+            "no animation pack before the send deadline"
+        );
+
+        // At the send deadline the appearance goes to the watcher alone, and the
+        // pack goes to the watcher and to the setter.
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        let (root_looks, root_packs) = appearance_and_animations(&root_feed, root);
+        let (watcher_looks, watcher_packs) = appearance_and_animations(&watcher_feed, root);
+        assert!(
+            root_looks.is_empty(),
+            "the setter is not an appearance recipient"
+        );
+        assert_eq!(watcher_looks.len(), 1, "one appearance to the watcher");
+        assert_eq!(
+            root_packs.len(),
+            1,
+            "SendAnimPack reaches the setter, which SendAppearanceToAllOtherAgents does not"
+        );
+        assert_eq!(
+            watcher_packs.len(),
+            1,
+            "SendAnimPack reaches the observer too"
+        );
+        assert_eq!(
+            root_packs[0], current,
+            "the pack carries the root's current set"
+        );
+        assert_eq!(watcher_packs[0], current);
+        // The set the pack carries is not the animator's default: it holds the
+        // seeded animation, and the equality above is against a set with
+        // content, so an implementation that sent an empty or stale pack fails
+        // here rather than passing on a default set.
+        assert_eq!(
+            root_packs[0].len(),
+            2,
+            "the default and the seeded animation"
+        );
+        assert_eq!(
+            root_packs[0][1].animation, dance,
+            "the pack carries the seeded animation"
+        );
+        assert_eq!(
+            root_packs[0][1].object_id,
+            Uuid::nil(),
+            "a viewer's start names no object"
+        );
+    }
+
+    /// `SaveAppearance`'s authoritative write barrier (AvatarFactoryModule.cs
+    /// 902-912): a child presence's row is never written from this region, and
+    /// the guard has to be at the fire, not only at the queue. A root edits its
+    /// look and hops away inside the 5 s window, so it is a child here when the
+    /// timer fires; C# writes nothing, and Ferroan would write this region's
+    /// copy of the visual parameters and height over whatever the destination
+    /// region now owns. `a_child_queues_no_save_and_broadcasts_nothing` covers
+    /// only the queue-time guard.
+    #[test]
+    fn a_root_that_became_a_child_writes_no_row_when_the_timer_fires() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(77);
+        let watcher = Uuid::from_u128(78);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (_root_feed, _root_open) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&root)
+                .is_some_and(|timing| timing.save.is_some()),
+            "a root arms the save deadline"
+        );
+        // The hop away: the same agent is a child agent now.
+        scene.presences.get_mut(&root).unwrap().body.set_child(true);
+
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(
+            save_rx.try_recv().is_err(),
+            "the write barrier refuses a child's row"
+        );
+        assert!(
+            appearance_looks(&watcher_feed, root).is_empty(),
+            "and a child broadcasts nothing either"
+        );
+    }
+
+    /// `FlushAppearanceSaveOnClose` (144) skips a child on removal, after its
+    /// `TryRemove` has taken the pending entry — so a child's pending row write
+    /// is dropped, and the timing entry still goes with the presence. This is
+    /// the removal path, which reaches `queue_save` from the other side of the
+    /// timer's.
+    #[test]
+    fn a_child_departure_flushes_no_row_write() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(79);
+        let other = Uuid::from_u128(80);
+        seated_root(&mut scene, root, other);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&root)
+                .is_some_and(|timing| timing.save.is_some()),
+            "a root arms the save deadline"
+        );
+        scene.presences.get_mut(&root).unwrap().body.set_child(true);
+
+        // `Request::Remove` raises the flush while the presence is still in the
+        // graph, so the child state is what `queue_save` reads.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert!(
+            save_rx.try_recv().is_err(),
+            "a child's pending write is dropped, not written"
+        );
+        assert!(scene.appearance.is_empty(), "the timing entry went with it");
+    }
+
+    /// An appearance that changes nothing still broadcasts (`QueueAppearanceSend`
+    /// runs whatever changed) but queues no row write (`QueueAppearanceSave`'s
+    /// guard), so the save channel stays empty past both deadlines.
+    #[test]
+    fn an_unchanged_appearance_broadcasts_without_a_save() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(63);
+        let watcher = Uuid::from_u128(64);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (_root_feed, _) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // The same default bake, the same parameters and the same height: the
+        // look does not change, so only the broadcast is due.
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.9],
+            visual_params: vec![1, 2, 3],
+            texture_entry: default_bake(),
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert_eq!(
+            appearance_looks(&watcher_feed, root).len(),
+            1,
+            "the broadcast is queued whatever changed"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(
+            save_rx.try_recv().is_err(),
+            "an unchanged appearance writes no row"
+        );
+    }
+
+    /// The viewer-bakes fixture's `set_appearance` section, as
+    /// `tools/viewer-bakes-oracle` recorded it from the pinned C#
+    /// (`cargo xtask viewer-bakes generate`): the entry a viewer's bake pass
+    /// sends, the pinned `AvatarAppearance.SetTextureEntries` conversion of
+    /// it, and the two `AgentSetAppearance` datagrams.
+    fn set_appearance_case() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/viewer-bakes/cases.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["set_appearance"].clone()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// A seated root and watcher, on the placeholder look `open_viewer`
+    /// seeds — two bytes the decoder reads as an empty texture entry, not as
+    /// a default bake.
+    fn seated_root(
+        scene: &mut Scene,
+        root: Uuid,
+        watcher: Uuid,
+    ) -> (Arc<ViewerFeed>, Arc<ViewerFeed>) {
+        arrive_in(scene, root, [128.0, 128.0, 25.0]);
+        let (root_feed, _) = open_viewer(scene, root, true);
+        let (watcher_feed, _) = open_viewer(scene, watcher, true);
+        (root_feed, watcher_feed)
+    }
+
+    /// The Ferroan bound on the deferred row writes (`region.appearance-saves`):
+    /// the cap's jobs ride out, the next `queue_save` is refused and reported
+    /// through ferroan-diag at the documented limit, and the refused job is
+    /// dropped — the channel holds exactly the cap. C#'s `m_savequeue` is an
+    /// unbounded `ConcurrentDictionary`; the look keeps the change either way,
+    /// so a later edit queues it again.
+    #[test]
+    fn a_full_appearance_save_queue_refuses_and_reports() {
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(65);
+        let watcher = Uuid::from_u128(68);
+        seated_root(&mut scene, root, watcher);
+        let before = crate::parcels::limit_hits("region.appearance-saves", "refuse");
+        for _ in 0..APPEARANCE_SAVE_JOBS {
+            scene.queue_save(root);
+        }
+        // The next job arrives at the full channel: refused, reported through
+        // ferroan-diag at the documented limit with the route named, and
+        // dropped — the channel still holds exactly the cap.
+        scene.queue_save(root);
+        assert!(
+            crate::parcels::limit_hits("region.appearance-saves", "refuse") > before,
+            "the refusal is counted"
+        );
+        let readout = ferroan_diag::render();
+        assert!(
+            readout.contains(&format!(
+                "limit region.appearance-saves hard refuse configured={APPEARANCE_SAVE_JOBS}"
+            )),
+            "the readout carries the documented limit\n{readout}"
+        );
+        assert!(
+            readout.contains("route=appearance-saves"),
+            "the readout names the route\n{readout}"
+        );
+        let mut queued = 0;
+        while save_rx.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(
+            queued, APPEARANCE_SAVE_JOBS,
+            "the refused job was dropped and the channel holds the cap"
+        );
+    }
+
+    /// The look's stored bytes that cannot be read are not a refusal: C#'s
+    /// current entry is a live `TextureEntry` and the closest state to
+    /// unreadable stored bytes is the default entry a presence has before its
+    /// first bake, so a valid incoming bake converts onto it — the recorded
+    /// `GetBakesBytes` — and still queues the row write.
+    #[test]
+    fn an_unreadable_look_still_takes_a_valid_bake() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(66);
+        let watcher = Uuid::from_u128(69);
+        let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
+        let case = set_appearance_case();
+        // A stored look whose bytes the decoder refuses: the recorded wire
+        // entry, truncated. The placeholder look `open_viewer` seeds is not
+        // that case — two bytes read as an empty entry, which the conversion
+        // takes like the default.
+        let mut broken = unhex(case["incoming_hex"].as_str().unwrap());
+        broken.truncate(broken.len() / 2);
+        assert!(ferroan_types::TextureEntry::from_bytes(&broken).is_err());
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: broken,
+            height: 1.9,
+            hover: 0.0,
+        });
+
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.95],
+            visual_params: vec![9, 8, 7],
+            texture_entry: unhex(case["incoming_hex"].as_str().unwrap()),
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+
+        // The bake landed: the recorded `GetBakesBytes` of the conversion,
+        // with the new parameters and height.
+        let look = Arc::clone(&scene.viewers.get(&root).unwrap().link.look);
+        assert_eq!(
+            look.texture
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            case["bakes_hex"].as_str().unwrap(),
+            "the valid bake converts onto the default entry, not dropped"
+        );
+        assert_eq!(look.visual_params, vec![9, 8, 7]);
+        assert_eq!(look.height, 1.95);
+
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        let seen = appearance_looks(&watcher_feed, root);
+        assert_eq!(seen.len(), 1, "the broadcast carries the bake");
+        assert_eq!(seen[0].texture.len(), 136);
+
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        let job = save_rx.try_recv().expect("the change queues the row write");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+    }
+
+    /// An incoming entry the decoder refuses skips the whole update: C# parses
+    /// the packet's entry in the circuit handler and a refusal throws out of
+    /// the handler before `OnSetAppearance`, so no visual parameter, no size
+    /// and no deferred broadcast or row write happens — only the log line.
+    #[test]
+    fn a_refused_texture_entry_skips_the_whole_update() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(67);
+        let watcher = Uuid::from_u128(70);
+        let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+
+        // The recorded wire entry, truncated: a valid length prefix and
+        // bitfield, then an early end — `TextureEntry::from_bytes` refuses it.
+        let case = set_appearance_case();
+        let mut broken = unhex(case["incoming_hex"].as_str().unwrap());
+        broken.truncate(broken.len() / 2);
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 2.5],
+            visual_params: vec![9, 8, 7],
+            texture_entry: broken,
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+
+        // Nothing was applied: the look keeps the stored bytes, the old
+        // parameters and the old height.
+        let look = Arc::clone(&scene.viewers.get(&root).unwrap().link.look);
+        assert_eq!(look.texture, default_bake());
+        assert_eq!(look.visual_params, vec![1, 2, 3]);
+        assert_eq!(look.height, 1.9);
+
+        // And nothing was queued: past both deadlines there is no broadcast
+        // and no row write.
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&watcher_feed, root).is_empty(),
+            "a refused entry queues no broadcast"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(
+            save_rx.try_recv().is_err(),
+            "a refused entry queues no save"
+        );
+        assert!(scene.appearance.is_empty(), "no timing entry was made");
+    }
+
+    /// `AgentSetAppearance` through the frame's public path: the circuit's
+    /// post becomes `Inbound::Appearance`, the frame thread applies it, the
+    /// deferred broadcast reaches the other viewer at `APPEARANCE_SEND_DELAY`
+    /// and the deferred row write reaches the save inbox at
+    /// `APPEARANCE_SAVE_DELAY`. The payload is the fixture's recorded wire
+    /// entry and the recorded `GetBakesBytes` pins what the broadcast carries,
+    /// so the whole path runs on bytes the pinned C# produced. The deadlines
+    /// are the shipped constants, so the test waits on the wall clock the way
+    /// the frame's own timer does.
+    #[test]
+    fn a_frame_set_appearance_reaches_the_feed_and_the_save_worker() {
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap();
+        let root = Uuid::from_u128(71);
+        let watcher = Uuid::from_u128(72);
+        let (root_local, root_feed, _root_seeds) = attach(&frame, root);
+        let (_watcher_local, watcher_feed, _watcher_seeds) = attach(&frame, watcher);
+        assert_ne!(root_local, 0);
+        // The arrival makes the presence a root (`arrive_at_rest`); a login
+        // pose alone keeps the `ScenePresence` constructor's child state, and
+        // a child broadcasts nothing and queues no save.
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The arrival itself announces the avatar (`SendViewTo`), and that
+        // packet lands a moment after the arrival's own reply, so a single
+        // drain right after `blocking_wait` can miss it. Wait for both feeds
+        // to go quiet instead: the deferred broadcast under test cannot fire
+        // before `set_appearance` is sent, so a quiet window far below
+        // `APPEARANCE_SEND_DELAY` drains the announcement and nothing else.
+        let quiet_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let moved = !appearance_looks(&watcher_feed, root).is_empty()
+                || !appearance_looks(&root_feed, root).is_empty();
+            if !moved {
+                std::thread::sleep(Duration::from_millis(200));
+                if appearance_looks(&watcher_feed, root).is_empty()
+                    && appearance_looks(&root_feed, root).is_empty()
+                {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < quiet_deadline,
+                "the arrival announcement never settled"
+            );
+        }
+
+        let case = set_appearance_case();
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.95],
+            visual_params: vec![9, 8, 7],
+            texture_entry: unhex(case["incoming_hex"].as_str().unwrap()),
+        };
+        frame.set_appearance(root, input).unwrap();
+        let mut inbox = frame.appearance_inbox().expect("the save inbox");
+
+        // The broadcast: the watcher's feed carries the recorded bake at the
+        // send deadline, and the setter hears nothing.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let seen = loop {
+            let seen = appearance_looks(&watcher_feed, root);
+            if !seen.is_empty() {
+                break seen;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the broadcast did not reach the watcher"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0]
+                .texture
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            case["bakes_hex"].as_str().unwrap(),
+            "the broadcast carries the recorded bake bytes"
+        );
+        assert!(
+            appearance_looks(&root_feed, root).is_empty(),
+            "the setter is not a recipient"
+        );
+
+        // The row write: the save inbox carries the look's values at the save
+        // deadline.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let job = loop {
+            match inbox.try_recv() {
+                Ok(job) => break job,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    panic!("the save channel closed before the job arrived")
+                }
+                Err(_) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the save job did not reach the inbox"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+    }
+
+    /// `FlushAppearanceSaveOnClose` (132), raised by `Request::Remove` while
+    /// the presence is still here: a pending row write is made now, ahead of
+    /// the save deadline, and a presence with nothing pending flushes nothing.
+    #[test]
+    fn a_departure_flushes_a_pending_row_write() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(73);
+        let other = Uuid::from_u128(74);
+        seated_root(&mut scene, root, other);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // A parameters-only edit: `changed`, so the save deadline is armed and
+        // the flush below has something pending to make.
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&root)
+                .is_some_and(|timing| timing.save.is_some())
+        );
+
+        // The presence that never changed departs: nothing is written.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: other,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert!(
+            save_rx.try_recv().is_err(),
+            "a departure with no pending write queues nothing"
+        );
+
+        // The pending write is made now, well before its deadline: the job
+        // carries the departing look's values.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let job = save_rx
+            .try_recv()
+            .expect("the departure flushed the pending write");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+        assert!(scene.appearance.is_empty(), "the timing entry went with it");
+        assert!(!scene.viewers.contains_key(&root));
+    }
+
+    /// A child agent queues no save and broadcasts nothing: `set_appearance`
+    /// arms the send deadline for every changed look but the save deadline only
+    /// for a root (`QueueAppearanceSave`'s `m_isChildAgent` guard), and
+    /// `broadcast_appearance` returns for a child before its deadline fires
+    /// (`SendAppearanceToAllOtherAgents` offers a child to nobody). The watcher
+    /// sits where a root's watcher sits in the broadcast test, so removing
+    /// either guard fails this test rather than passing vacuously.
+    #[test]
+    fn a_child_queues_no_save_and_broadcasts_nothing() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let child = Uuid::from_u128(75);
+        let watcher = Uuid::from_u128(76);
+        // The child: a login pose and the `ScenePresence` constructor's child
+        // state, made explicit.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Pose {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        scene
+            .presences
+            .get_mut(&child)
+            .unwrap()
+            .body
+            .set_child(true);
+        let (_child_feed, _child_open) = open_viewer(&mut scene, child, true);
+        let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&child).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Child".to_owned(),
+            last_name: "Agent".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // A changed look: the parameters differ, so `changed` holds and only
+        // the child guards can stop the save and the broadcast.
+        let t0 = Instant::now();
+        scene.set_appearance(
+            child,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&child)
+                .is_some_and(|timing| timing.send.is_some()),
+            "the send deadline is armed for the child"
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&child)
+                .is_some_and(|timing| timing.save.is_none()),
+            "the child arms no save deadline"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&watcher_feed, child).is_empty(),
+            "a child broadcasts nothing"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(save_rx.try_recv().is_err(), "a child queues no save");
+    }
+
+    /// A closed queue drops the job with its own log line and no limit refusal:
+    /// the region with no avatar service URI takes the save receiver at
+    /// startup, so `queue_save` meets the `Closed` arm, which logs the drop the
+    /// way `region.take-jobs`'s closed arm logs its own and borrows no limit id
+    /// — as the `region.appearance-saves` LIMITS row names. A regression to the
+    /// full-queue refusal would report refusals for writes nothing performs.
+    #[test]
+    fn a_closed_queue_drops_the_job_with_its_own_line() {
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (save_tx, save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        drop(save_rx);
+        let root = Uuid::from_u128(77);
+        let watcher = Uuid::from_u128(78);
+        seated_root(&mut scene, root, watcher);
+        assert!(
+            scene.save_tx.as_ref().is_some_and(|tx| tx.is_closed()),
+            "the channel is closed with the worker gone"
+        );
+        let before = crate::parcels::limit_hits("region.appearance-saves", "refuse");
+        scene.queue_save(root);
+        assert_eq!(
+            crate::parcels::limit_hits("region.appearance-saves", "refuse"),
+            before,
+            "a closed queue drops the job without borrowing the limit row"
+        );
+    }
     /// The seeded two-part linksets of the riderless crossing capture
     /// (`fixtures/object-cross`): `count` linksets, root `i` at
     /// (130 + 4·i, 128, 40) with child offset (1, 2, 0.5), owned by
