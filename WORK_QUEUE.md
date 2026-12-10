@@ -742,8 +742,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q568 | P4.36: XML-RPC remote-data module | READY after Q333 |
 | Q569 | P5.80: Environment module | SPLIT into Q569a to Q569g |
 | Q569a | P5.80a: the sky and water frames | READY |
-| Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | READY after Q569a |
-| Q569c | P5.80c: the module's gates, the stored row, the lookup and the getters | READY after Q569b |
+| Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | READY after Q226 and Q569a |
+| Q569c | P5.80c: the module's gates, the stored row, the lookup and the getters | READY after Q226 and Q569b |
 | Q569d | P5.80d: the capability word, the cap registrations and the light-share push | READY after Q569b and Q569c |
 | Q569e | P5.80e: the 2.5 s viewer-time delivery and the parcel-entry refresh | READY after Q569b, Q569c and Q569d |
 | Q569f | P5.80f: the EnvironmentSettings and ExtEnvironment cap handlers | READY after Q569b, Q569c and Q569d |
@@ -1442,7 +1442,7 @@ Two departures from that order, both forced by the code. The capability word lan
 
 Two parts run past a day and say so on their own row: Q569b, at 1,204 lines of C# over two files, and Q569f, at 436 lines of handler. Each names the seam for a further split so the lane that takes it can block again rather than deliver a second-day row quietly.
 
-Open for the manager: whether Q569b and Q569f split again before they are taken; whether Ferroan's asset service serves the default day asset's bytes, which decides whether Q569c closes on the decode branch or only on the null-asset branch (the library manifest is metadata only, `tools/asset-oracle/README.md:14`, and `fixtures/asset/library-manifest.json` asset 419 holds the id, the type and the length but not the data); whether the environment fixture moves to Pin10 or a second Pin10 fixture is added beside `fixtures/regionstore/environment-apply.json`, which is Pin9 and asserted as such at `crates/ferroan-scene/src/environment.rs:576` while `xtask/src/regionstore.rs:233` writes that same file at :249; and who owns `IEstateModule.HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894), which the AdvEnv refresh branch delegates to and which no environment row can supply. Q569c also cannot start until the manager says where the ported module lives: `ARCHITECTURE.md:53` reserves `ferroan-modules` for six other subsystems and names no environment, the crate does not exist and is not a workspace member, and the plan's section 5 question 9 is a recommendation that does not answer it.
+Open for the manager: whether Q569b and Q569f split again before they are taken; whether Ferroan's asset service serves the default day asset's bytes, which decides whether Q569c closes on the decode branch or only on the null-asset branch (the library manifest is metadata only, `tools/asset-oracle/README.md:14`, and `fixtures/asset/library-manifest.json` asset 419 holds the id, the type and the length but not the data); whether the environment fixture moves to Pin10 or a second Pin10 fixture is added beside `fixtures/regionstore/environment-apply.json`, which is Pin9 and asserted as such at `crates/ferroan-scene/src/environment.rs:576` while `xtask/src/regionstore.rs:233` writes that same file at :249; and who owns `IEstateModule.HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894), which the AdvEnv refresh branch delegates to and which no environment row can supply. and whether Q569c follows the plan's section 5 question 9 recommendation, which puts every module it does not name in the region and scene crates with no new crate, or goes into `ferroan-modules` — a crate `ARCHITECTURE.md:53` reserves for six other subsystems, which does not exist and is not a workspace member. The part follows the recommendation unless told otherwise, so nothing downstream is held.
 
 ## Found while working
 
