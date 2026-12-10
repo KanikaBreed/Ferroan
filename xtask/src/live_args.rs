@@ -612,10 +612,9 @@ fn enforce_flags(
     // Child view keeps basicphysics when Ferroan is home. The neighbour stays C#.
     if matches!(policy, Policy::ChildView) {
         if !grid || !flags.basic_physics {
-            return Err(ParseFail::Message(
-                "use live run child-view grid --physics basicphysics for the Pin8 capture"
-                    .to_string(),
-            ));
+            return Err(ParseFail::Message(format!(
+                "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
+            )));
         }
         return Ok(());
     }
@@ -976,6 +975,7 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "perm-deny",
             "edit-linkset",
             "object-cross",
             "seated-cross",
@@ -1013,6 +1013,7 @@ mod tests {
                         | "rez-prim"
                         | "rez-ray"
                         | "edit-transform"
+                        | "perm-deny"
                         | "edit-linkset"
                         | "prim-probes"
                 )
@@ -1257,11 +1258,13 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "perm-deny",
             "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
             "child-mirror",
+            "child-teleport",
             "store-handoff",
             "prim-load",
             "parcel-timing",
@@ -1330,6 +1333,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
         ) && region
@@ -1341,12 +1345,14 @@ mod tests {
             );
             return;
         }
-        if scenario == "child-view" {
+        if matches!(scenario, "child-view" | "child-teleport") {
             if !grid || !physics {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
-                        "use live run child-view grid --physics basicphysics for the Pin8 capture",
+                        format!(
+                            "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
+                        ),
                         "{label}"
                     ),
                     other => {
@@ -1413,6 +1419,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
         ) && !region))

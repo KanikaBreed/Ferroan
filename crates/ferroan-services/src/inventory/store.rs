@@ -231,7 +231,7 @@ pub const ITEM_DESCRIPTION_UNITS: usize = 128;
 
 const FOLDERS: &str = "inventoryfolders";
 const ITEMS: &str = "inventoryitems";
-const ROUTE: &str = "inventory";
+pub(crate) const ROUTE: &str = "inventory";
 
 /// Read every matching row one at a time, under both read bounds. The bound
 /// walk is one body over two pools, so it is a macro: [`read_rows`] and
@@ -900,10 +900,10 @@ async fn write_mysql(pool: &MySqlPool, sql: &str, values: &[&str]) -> Result<boo
 /// `Get` returns an empty array and `Delete` returns false. An empty list is
 /// `None` on MySQL, whose `Get` and `Delete` answer an empty result before
 /// building a statement (`MySQLGenericTableHandler.cs` 162, 353), and the
-/// refused `NoFields` on SQLite, whose statement is a syntax error there. A
-/// name that is not a column is refused on both, because the pin's statement
-/// fails on it.
-fn plan(
+/// refused `NoFields` on SQLite and PostgreSQL, whose statements are syntax
+/// errors there. A name that is not a column is refused on every backend,
+/// because the pin's statement fails on it.
+pub(crate) fn plan(
     backend: Backend,
     columns: &'static [&'static str],
     fields: &[&str],
@@ -1236,7 +1236,7 @@ fn decode_item_mysql(row: &MySqlRow) -> Result<Item, StoreError> {
 /// The pin stores that lone high surrogate as UTF-8, where it becomes
 /// U+FFFD (TB82), so the cut returns the same replacement and the two reach
 /// the database with the same bytes.
-fn substring_units(text: &str, units: usize) -> String {
+pub(crate) fn substring_units(text: &str, units: usize) -> String {
     if text.encode_utf16().count() <= units {
         return text.to_owned();
     }
@@ -1265,7 +1265,7 @@ fn substring_units(text: &str, units: usize) -> String {
 /// `Util.TruncateUtf16` (`Source/OpenSim.Framework/Util.cs` 2338): at most
 /// `units` UTF-16 code units, leaving out a character that would not fit whole
 /// instead of storing half of it.
-fn truncate_utf16(text: &str, units: usize) -> String {
+pub(crate) fn truncate_utf16(text: &str, units: usize) -> String {
     if text.encode_utf16().count() <= units {
         return text.to_owned();
     }
