@@ -657,8 +657,7 @@ fn parse_flag_name(name: &str, ignore_case: bool) -> Option<i32> {
             None => (1, trimmed),
         },
     };
-    let body =
-        rest.trim_end_matches(|c: char| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' '));
+    let body = rest.trim_end_matches(['\t', '\n', '\u{b}', '\u{c}', '\r', ' ']);
     if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
         // A digit string is the number path's: an i32 overflow refuses here
         // and never reaches the name table.
