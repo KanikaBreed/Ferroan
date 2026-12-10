@@ -7,6 +7,7 @@
 mod animations;
 mod bakes;
 pub use animations::steps as animation_steps;
+pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
@@ -19,6 +20,7 @@ mod object_properties;
 mod observer;
 mod parcel_hide;
 mod parcel_properties;
+pub mod perm_deny;
 mod prim_arrival;
 mod rez_prim;
 mod rez_ray;
@@ -210,6 +212,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::RezRay) => rez_ray::run(&http, harness).await,
         Some(Bot::EditTransform) => edit_transform::run(&http, harness).await,
         Some(Bot::EditLinkset) => edit_linkset::run(&http, harness).await,
+        Some(Bot::PermDeny) => perm_deny::run(&http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
@@ -289,6 +292,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         ) => run_selected(name, harness, &http).await,
         Some(
             Bot::ChildView
+            | Bot::ChildTeleport
             | Bot::ParcelTiming
             | Bot::ParcelProperties
             | Bot::ParcelOverlay
@@ -1778,11 +1782,24 @@ async fn wait_for_hop_landing(
 /// A UDP `TeleportFinish` is accepted as well. Nothing is logged out here.
 async fn cross_to(
     http: &reqwest::Client,
-    mut from: Session,
+    from: Session,
     handle: u64,
     parked: &mut Vec<Session>,
     landing: Option<&mut HopLanding>,
 ) -> Result<Session, String> {
+    cross_to_seeded(http, from, handle, parked, landing)
+        .await
+        .map(|(session, _)| session)
+}
+
+/// [`cross_to`], and the seed capability `TeleportFinish` named.
+async fn cross_to_seeded(
+    http: &reqwest::Client,
+    mut from: Session,
+    handle: u64,
+    parked: &mut Vec<Session>,
+    landing: Option<&mut HopLanding>,
+) -> Result<(Session, String), String> {
     let eq_url = from.caps().get("EventQueueGet").cloned();
     let request = world::teleport_to(from.agent(), handle, ARRIVE_AT);
     from.send(&request, true)
@@ -1873,7 +1890,7 @@ async fn cross_to(
     // Starting the return hop before `AgentMovementComplete` aborts it.
     wait_for_arrival(&mut from, &mut next, deadline, landing).await?;
     parked.push(from);
-    Ok(next)
+    Ok((next, dest.seed))
 }
 
 /// Keep child circuits answering pings. A dead socket is dropped so the
