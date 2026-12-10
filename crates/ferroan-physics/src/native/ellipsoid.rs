@@ -1393,7 +1393,7 @@ mod tests {
 
     /// Q143: the gate the weld's private re-cook reads, on the recorded part's
     /// own cooked shape — `OwnDensityMargin` and `NeedsOwnDensity`
-    /// (`JoltPrim.cs` 381-385) and `MakeShapePrivate` (389-397).
+    /// (`JoltPrim.cs` 382-385) and `MakeShapePrivate` (389-397).
     ///
     /// No recording reaches the arm, and this test says why. The gate turns on
     /// the part's `_massFactor`, its real volume over its cells', and the cells
