@@ -2566,6 +2566,105 @@ mod tests {
         }
     }
 
+    /// A kept member whose scene the caller did not seed stops the walk at
+    /// that member, as an uncaught throw would: C# cannot represent the state
+    /// (a matched scene always carries its RegionInfo and settings), so the
+    /// abort is Ferroan's own and the pin records no observation for it.
+    ///
+    /// The `--merge` leg is what makes the assertions below evidence about the
+    /// abort rather than about the archive: the same bytes walk cleanly and keep
+    /// no member, so an archive the control or the tar reader rejected could not
+    /// reach here. Dropping the `*abort` assignment reddens the outcome count,
+    /// the message and the missing second member together.
+    #[tokio::test]
+    async fn a_member_whose_scene_is_not_seeded_aborts_the_walk_at_that_member() {
+        let control = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<archive major_version=\"0\" minor_version=\"3\">\n",
+            "<datetime>1700000000</datetime>\n",
+            "<id>11111111-2222-4333-8444-555555555555</id>\n",
+            "</archive>\n",
+        );
+        // The body never parses: the walk stops before `process_member` reads
+        // it, and a body that parsed would let a seeded leg apply it, which is
+        // not what this test is about.
+        let body =
+            b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<RegionSettings>\n</RegionSettings>\n";
+        let mut bytes = tar_member("archive.xml", control.as_bytes());
+        bytes.extend(tar_member("settings/first.xml", body));
+        bytes.extend(tar_member("settings/second.xml", body));
+        bytes.extend(vec![0u8; 1024]);
+
+        let (_dir, pool) = settings_store().await;
+        let root = SimulatorRegion {
+            id: Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap(),
+            loc_x: 0,
+            loc_y: 0,
+        };
+
+        let mut merged = OarSettings {
+            merge: true,
+            ..OarSettings::default()
+        };
+        let merge = load_oar_settings(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut merged,
+        )
+        .await;
+        assert!(
+            merge.report.error.is_none(),
+            "the archive itself did not walk: {:?}",
+            merge.report.error
+        );
+        assert!(merge.outcomes.is_empty(), "{:?}", merge.outcomes);
+
+        let mut state = OarSettings::default();
+        let abort = load_oar_settings(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut state,
+        )
+        .await;
+        let paths: Vec<&str> = abort
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.path.as_str())
+            .collect();
+        assert_eq!(paths, ["settings/first.xml"], "the walk stopped late");
+        let outcome = &abort.outcomes[0];
+        assert!(
+            outcome.scene.is_some(),
+            "the member resolved to a scene, so the abort is the unseeded-scene one"
+        );
+        assert!(!outcome.applied);
+        assert!(outcome.parse_error.is_none());
+        assert!(outcome.environment.is_none());
+        assert!(outcome.estate.is_none());
+        assert!(!outcome.handshake);
+        let error = abort
+            .report
+            .error
+            .as_deref()
+            .expect("the walk aborted, so the report carries the abort");
+        assert!(
+            error.starts_with(
+                "[ARCHIVER]: Aborting load with error in archive file settings/first.xml"
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains("the load has no live settings for scene "),
+            "{error}"
+        );
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn pin10_settings_loads_match_the_recorded_observations() {
