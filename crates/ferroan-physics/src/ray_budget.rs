@@ -207,10 +207,14 @@ impl RayCapacityStats {
         }
     }
 
-    /// Both budgets' total time in milliseconds (`RayCastMsTotal`).
+    /// Both budgets' total time in milliseconds (`RayCastMsTotal`): the two
+    /// budgets' `MsTotal`s added (`FillRayCastStats`, 375), each converted from
+    /// its own ticks (`BudgetStats`, 384, through `RayTicksToMs`, 192). Not the
+    /// summed ticks converted once, which can differ in the last bit.
     #[must_use]
     pub fn ms_total_all(&self, frequency: i64) -> f64 {
-        ticks_to_ms(self.ticks_total, frequency)
+        ticks_to_ms(self.script.ticks_total, frequency)
+            + ticks_to_ms(self.simulator.ticks_total, frequency)
     }
 
     /// The most one heartbeat spent, in milliseconds (`RayCastMsMaxHeartbeat`).
@@ -707,9 +711,34 @@ mod tests {
         assert_eq!(5000, budgets.ticks_max_heartbeat());
         let stats = budgets.stats();
         assert_eq!(5000, stats.ticks_max_heartbeat);
-        // `RayCastMsTotal` is the two budgets' cumulative totals added (374), so
+        // `RayCastMsTotal` is the two budgets' cumulative totals added (375), so
         // the second heartbeat's thousand adds to the first's four thousand.
         assert_eq!(6000, stats.ticks_total);
+    }
+
+    /// `RayCastMsTotal` is the two budgets' converted totals added
+    /// (`FillRayCastStats`, 375): each budget's ticks convert to milliseconds
+    /// on their own (`BudgetStats`, 384, `RayTicksToMs`, 192) and the two
+    /// doubles are added. Converting the summed ticks once can differ in the
+    /// last bit: at a billion ticks a second, one tick and four convert to
+    /// 1e-06 and 4e-06, whose sum is 4.9999999999999996e-06, where five ticks
+    /// convert to 5e-06. Converting the sum instead turns this test red.
+    #[test]
+    fn the_total_milliseconds_adds_the_two_converted_budgets() {
+        let stats = RayCapacityStats {
+            script: BudgetCounters {
+                ticks_total: 1,
+                ..BudgetCounters::default()
+            },
+            simulator: BudgetCounters {
+                ticks_total: 4,
+                ..BudgetCounters::default()
+            },
+            ..RayCapacityStats::default()
+        };
+        let total = stats.ms_total_all(1_000_000_000);
+        assert_eq!(1e-06 + 4e-06, total);
+        assert_ne!(5e-06, total);
     }
 
     /// `RayCastsRefused` answers none for the warm-up's budget (216–217), and
