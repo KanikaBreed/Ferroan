@@ -536,6 +536,100 @@ mod tests {
         }
     }
 
+    /// The attribute-bit fallback on a *present* face. The wire carries no id
+    /// for face 8 when the viewer set only its colour, and C#'s `TextureID`
+    /// getter reads the entry's default face through the fallback
+    /// (`TextureEntry.cs` 525-529), so the recorded `present_face_id` is the id
+    /// the port must read for the face. A raw read answers zero instead, which
+    /// flips the conversion's first comparison: the global-default case would
+    /// copy a zero id onto face 8 and rewrite a look the pin leaves alone, and
+    /// the bake case would write zero where the pin writes the entry's default.
+    #[test]
+    fn a_present_face_without_the_id_bit_reads_the_entry_default() {
+        let section = &fixture()["set_appearance"];
+        let cases = &section["attribute_bits"];
+
+        for name in ["default_default", "default_bake"] {
+            let case = &cases[name];
+            let incoming = unhex(case["incoming_hex"].as_str().unwrap());
+            assert_eq!(
+                case["bytes"].as_u64(),
+                Some(incoming.len() as u64),
+                "{name}: the recorded length is the recorded bytes"
+            );
+
+            // Face 8 is present with no id on the wire, and it reads the id
+            // C#'s getter recorded: the entry's default face's.
+            let entry = TextureEntry::from_bytes(&incoming).unwrap();
+            assert!(entry.has_face(8), "{name}: face 8 is present");
+            let present = Uuid::parse_str(case["present_face_id"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                entry.face_view(8).map(|face| face.texture_id),
+                Some(present),
+                "{name}: the present face reads the id C#'s getter recorded"
+            );
+            assert!(
+                case["has_default_face"].as_bool().unwrap(),
+                "{name}: the entry carries a default face"
+            );
+            match case["default_face_id"].as_str() {
+                Some(id) => assert_eq!(
+                    entry.default_view().map(|face| face.texture_id),
+                    Some(Uuid::parse_str(id).unwrap()),
+                    "{name}: the decoded default face is the id C# recorded"
+                ),
+                None => assert!(
+                    case["default_face_id"].is_null(),
+                    "{name}: no default id is recorded"
+                ),
+            }
+
+            // The conversion reports C#'s change and stores its bytes.
+            let apply = apply_texture_entries(&default_bake(), &incoming).unwrap();
+            assert!(!apply.fell_back, "{name}: the default look is readable");
+            assert_eq!(
+                case["changed"].as_bool(),
+                Some(apply.changed),
+                "{name}: the recorded changed holds"
+            );
+            assert_eq!(
+                hex(&apply.texture),
+                case["bakes_hex"].as_str().unwrap(),
+                "{name}: the look differs from the pinned C#"
+            );
+            if name == "default_default" {
+                assert!(
+                    !apply.changed,
+                    "{name}: a face that reads the global default is no bake"
+                );
+                assert_eq!(
+                    apply.texture,
+                    default_bake(),
+                    "{name}: the unchanged look stays the default entry"
+                );
+            } else {
+                assert!(
+                    apply.changed,
+                    "{name}: the entry's default is a real bake id, so every face is copied"
+                );
+            }
+
+            // The second application on the stored form, as the copy
+            // constructor's re-decode runs it.
+            let again = apply_texture_entries(&apply.texture, &incoming).unwrap();
+            assert_eq!(
+                case["changed_again"].as_bool(),
+                Some(again.changed),
+                "{name}: the copied-state second run reports C#'s change"
+            );
+            assert_eq!(
+                hex(&again.texture),
+                case["bakes_hex_again"].as_str().unwrap(),
+                "{name}: the second run writes the recorded bytes"
+            );
+        }
+    }
+
     /// Bytes `TextureEntry::from_bytes` refuses: the recorded wire entry,
     /// truncated, so a valid length and bitfield run into an early end
     /// (`WireError::Short`). A stub under 16 bytes is not that case — the

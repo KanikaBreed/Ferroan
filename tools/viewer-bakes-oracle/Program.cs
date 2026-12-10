@@ -243,6 +243,24 @@ static class Program
         byte[] stubWire = new byte[8];
         Array.Copy(wire, stubWire, stubWire.Length);
 
+        // Two entries carrying a *present* face without the TextureID attribute
+        // bit: face 8 carries only the colour bit, so the wire carries no id
+        // for it and the pinned `TextureID` getter reads the entry's default
+        // face through the fallback (`TextureEntry.cs` 525-529).
+        // `default_default` is the shape whose default is the global one, so
+        // the face reads as "no bake" and the look is left alone;
+        // `default_bake` is the shape whose default is a real bake id, so the
+        // face reads as that id and every face takes the copy branch. A port
+        // that reads the raw field instead of the property writes a zero id
+        // where the pin writes the default's.
+        var attrDefault = new Primitive.TextureEntry(def);
+        attrDefault.CreateFace(8).RGBA = new Color4(0f, 0f, 0f, 1f);
+        byte[] attrDefaultWire = attrDefault.GetBytes();
+
+        var attrBake = new Primitive.TextureEntry(packedDefault);
+        attrBake.CreateFace(8).RGBA = new Color4(0f, 0f, 0f, 1f);
+        byte[] attrBakeWire = attrBake.GetBytes();
+
         return new JsonObject
         {
             ["default_hex"] = Hex(new Primitive.TextureEntry(def).GetBytes()),
@@ -257,7 +275,12 @@ static class Program
             ["bakes_hex"] = bakes,
             ["bakes_hex_again"] = bakesAgain,
             ["absent_default"] = AbsentFaceFacts(repackedWire),
-            ["short_stub"] = AbsentFaceFacts(stubWire)
+            ["short_stub"] = AbsentFaceFacts(stubWire),
+            ["attribute_bits"] = new JsonObject
+            {
+                ["default_default"] = AttributeBitFacts(attrDefaultWire),
+                ["default_bake"] = AttributeBitFacts(attrBakeWire)
+            }
         };
     }
 
@@ -333,6 +356,50 @@ static class Program
             ["bakes_hex_again"] = Hex(bakesAgain),
             ["stored_faces"] = storedFaces,
             ["stored_default_face_id"] = stored.DefaultTexture?.TextureID.ToString()
+        };
+    }
+
+    /// <summary>
+    /// What the pinned code does with an incoming entry whose face is
+    /// *present* but carries no TextureID attribute bit: the wire carries no
+    /// id for it, and the `TextureID` getter reads the entry's default face
+    /// through the fallback (<c>TextureEntry.cs</c> 525-529), so the recorded
+    /// <c>present_face_id</c> is what <c>GetFace(8).TextureID</c> answers —
+    /// the id <c>SetTextureEntries</c>'s first comparison sees. The conversion
+    /// then runs as <see cref="AbsentFaceFacts"/> records it: the first
+    /// application, the copy constructor's re-decode and the second
+    /// application, with the stored bytes the conversion's
+    /// <c>GetBakesBytes</c>. Face 8 is baked, so the recorded bytes show what
+    /// the face was read as: the global default leaves the look unchanged,
+    /// and a real bake id takes the copy branch on every face.
+    /// </summary>
+    static JsonObject AttributeBitFacts(byte[] wire)
+    {
+        var probe = new Primitive.TextureEntry(wire, 0, wire.Length);
+        string presentId = probe.GetFace(8).TextureID.ToString();
+        bool hasDefault = probe.DefaultTexture != null;
+        UUID? defaultId = probe.DefaultTexture?.TextureID;
+
+        var appearance = new AvatarAppearance();
+        bool changed = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakes = appearance.Texture.GetBakesBytes();
+
+        var copy = new AvatarAppearance(appearance);
+        bool changedAgain = copy.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakesAgain = copy.Texture.GetBakesBytes();
+
+        return new JsonObject
+        {
+            ["bytes"] = wire.Length,
+            ["incoming_hex"] = Hex(wire),
+            ["face_index"] = 8,
+            ["has_default_face"] = hasDefault,
+            ["default_face_id"] = defaultId?.ToString(),
+            ["present_face_id"] = presentId,
+            ["changed"] = changed,
+            ["bakes_hex"] = Hex(bakes),
+            ["changed_again"] = changedAgain,
+            ["bakes_hex_again"] = Hex(bakesAgain)
         };
     }
 
