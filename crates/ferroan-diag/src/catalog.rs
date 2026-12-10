@@ -102,6 +102,7 @@ pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
+pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
@@ -239,6 +240,8 @@ pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Unique bodies in one `jolt sensortest` overlap query window.
+pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
