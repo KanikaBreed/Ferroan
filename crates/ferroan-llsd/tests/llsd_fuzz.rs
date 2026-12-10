@@ -17,8 +17,9 @@
 //! The run is deterministic: the seed, the corpus and the mutation schedule
 //! are fixed, and the iteration count is a constant. A failure prints the
 //! input as hex, so the finding can be saved and replayed. The whole test
-//! finishes in seconds; each decoder call is also held to a wall-clock limit,
-//! so an unbounded loop fails as a timeout instead of hanging the suite.
+//! finishes in seconds; each decoder call runs on its own worker thread
+//! under a wall-clock limit, so an unbounded loop fails the test at the
+//! limit instead of hanging the suite.
 //!
 //! Expectation source: none. A fuzz pass asserts the absence of panics,
 //! hangs and unbounded work, not a decoded value; the values themselves are
@@ -95,10 +96,36 @@ fn hex_of(bytes: &[u8]) -> String {
 }
 
 /// One decoder call under the panic and wall-clock guards.
-fn guarded<T>(label: &str, format: &str, input: &[u8], call: impl FnOnce() -> T) -> T {
-    let started = Instant::now();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
-    let elapsed = started.elapsed();
+///
+/// The call runs on its own worker thread: `catch_unwind` and an
+/// after-the-fact `elapsed` only measure a call that returns, so a decoder
+/// that never returns would hang the suite instead of failing it. The
+/// worker reports its outcome and its measured time; when the wait times
+/// out at `PER_CALL_LIMIT` the test fails naming the input, and the stuck
+/// worker dies with the test process. The threads are test-only, one per
+/// call.
+fn guarded<T: Send + 'static>(
+    label: &str,
+    format: &str,
+    input: &[u8],
+    call: impl FnOnce(&[u8]) -> T + Send + 'static,
+) -> T {
+    let worker_input = input.to_vec();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || call(&worker_input)));
+        let _ = tx.send((outcome, started.elapsed()));
+    });
+    let (outcome, elapsed) = rx.recv_timeout(PER_CALL_LIMIT).unwrap_or_else(|error| {
+        panic!(
+            "{label} {format}: one call did not finish within {PER_CALL_LIMIT:?} ({error}); \
+             an unbounded loop or allocation. Input: {} bytes, {}",
+            input.len(),
+            hex_of(input)
+        )
+    });
     assert!(
         elapsed < PER_CALL_LIMIT,
         "{label} {format}: one call took {elapsed:?}, past the {PER_CALL_LIMIT:?} limit \
@@ -119,9 +146,9 @@ fn guarded<T>(label: &str, format: &str, input: &[u8], call: impl FnOnce() -> T)
 /// Feed one input to all three decoders. A binary parse also owes the
 /// consumed count within the input.
 fn decode_all(label: &str, input: &[u8]) {
-    let _ = guarded(label, "xml", input, || from_xml(input));
-    let (value, used) = guarded(label, "binary", input, || {
-        from_binary(input).unwrap_or_else(|_| (ferroan_llsd::Llsd::Undef, 0))
+    let _ = guarded(label, "xml", input, |bytes| from_xml(bytes));
+    let (value, used) = guarded(label, "binary", input, |bytes| {
+        from_binary(bytes).unwrap_or_else(|_| (ferroan_llsd::Llsd::Undef, 0))
     });
     let _ = value;
     assert!(
@@ -130,7 +157,7 @@ fn decode_all(label: &str, input: &[u8]) {
         input.len(),
         hex_of(input)
     );
-    let _ = guarded(label, "notation", input, || from_notation(input));
+    let _ = guarded(label, "notation", input, |bytes| from_notation(bytes));
 }
 
 fn counted(marker: u8, bytes: &[u8]) -> Vec<u8> {
@@ -147,9 +174,7 @@ fn binary_deep(depth: usize) -> Vec<u8> {
         out.extend_from_slice(b"[\0\0\0\x01");
     }
     out.push(b'!');
-    for _ in 0..depth {
-        out.push(b']');
-    }
+    out.extend(std::iter::repeat_n(b']', depth));
     out
 }
 
@@ -174,9 +199,7 @@ fn notation_deep(depth: usize) -> Vec<u8> {
         out.extend_from_slice(b"[");
     }
     out.push(b'!');
-    for _ in 0..depth {
-        out.push(b']');
-    }
+    out.extend(std::iter::repeat_n(b']', depth));
     out
 }
 
@@ -241,9 +264,7 @@ fn edge_cases() -> Vec<(&'static str, Vec<u8>)> {
                 out.extend_from_slice(b"{\0\0\0\x01k\0\0\0\x01a");
             }
             out.push(b'!');
-            for _ in 0..140 {
-                out.push(b'}');
-            }
+            out.extend(std::iter::repeat_n(b'}', 140));
             out
         },
     );

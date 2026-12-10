@@ -3035,15 +3035,34 @@ mod caps_fuzz {
 
     /// One handler call under the wall-clock guard, with the input named on
     /// a panic so the finding replays.
+    ///
+    /// The call runs on its own worker thread: `catch_unwind` and an
+    /// after-the-fact `elapsed` only measure a call that returns, so a
+    /// handler that never returns would hang the suite instead of failing
+    /// it. The worker reports its outcome and its measured time; when the
+    /// wait times out at `FUZZ_PER_CALL` the test fails naming the input,
+    /// and the stuck worker dies with the test process. The threads are
+    /// test-only, one per call.
     fn guarded_call(
         label: &str,
         name: &str,
         body: &[u8],
-        call: impl FnOnce() -> CapAnswer,
+        call: impl FnOnce() -> CapAnswer + Send + 'static,
     ) -> CapAnswer {
-        let started = Instant::now();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
-        let elapsed = started.elapsed();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+            let _ = tx.send((outcome, started.elapsed()));
+        });
+        let (outcome, elapsed) = rx.recv_timeout(FUZZ_PER_CALL).unwrap_or_else(|error| {
+            panic!(
+                "{label} {name}: one call did not finish within {FUZZ_PER_CALL:?} ({error}); \
+                 an unbounded loop or allocation. Body: {} bytes, {}",
+                body.len(),
+                hex_of(body)
+            )
+        });
         assert!(
             elapsed < FUZZ_PER_CALL,
             "{label} {name}: one call took {elapsed:?}, past the {:?} limit. Body: {} bytes, {}",
@@ -3059,6 +3078,18 @@ mod caps_fuzz {
                 hex_of(body)
             ),
         }
+    }
+
+    /// The worker's call for one handler: the runtime handle and the
+    /// handler instance, both cheap to clone, with the exchange moved in.
+    fn worker_call(
+        handle: &tokio::runtime::Handle,
+        caps: &Arc<FetchCaps>,
+        exchange: CapExchange,
+    ) -> impl FnOnce() -> CapAnswer + Send + 'static {
+        let handle = handle.clone();
+        let caps = Arc::clone(caps);
+        move || handle.block_on(caps.handle(exchange))
     }
 
     /// Extract the uploader path the offer answer carries, so a later
@@ -3085,6 +3116,9 @@ mod caps_fuzz {
             .enable_all()
             .build()
             .expect("a current-thread runtime for the fuzz run");
+        // The handle is what each fuzz worker thread carries; it is cheap to
+        // clone and outlives every call made through it.
+        let handle = runtime.handle();
         // Four agents: the per-agent caps (64 grants, 8 waiting uploads)
         // are bounds the handlers must keep, so one agent alone would stop
         // offering after the first batches. Rotating keeps the offer and
@@ -3145,9 +3179,9 @@ mod caps_fuzz {
             );
             let body_for_label = offer.body.clone();
             let answer =
-                guarded_call("offer", "NewFileAgentInventory", &body_for_label, || {
-                    runtime.block_on(caps.handle(offer))
-                });
+                guarded_call("offer", "NewFileAgentInventory", &body_for_label,
+                    worker_call(&handle, &caps, offer),
+                );
             offered_path(&answer)
         };
 
@@ -3176,9 +3210,12 @@ mod caps_fuzz {
                 for name in NAMES {
                     let exchange =
                         ask(agent, name, "POST", String::new(), None, "/seed".into(), doc.clone());
-                    let answer = guarded_call("corpus", name, doc, || {
-                        runtime.block_on(corpus_caps.handle(exchange))
-                    });
+                    let answer = guarded_call(
+                        "corpus",
+                        name,
+                        doc,
+                        worker_call(&handle, &corpus_caps, exchange),
+                    );
                     let _ = answer;
                 }
                 // The asset handler also reads the query and the range.
@@ -3197,7 +3234,7 @@ mod caps_fuzz {
                             "corpus-query",
                             "GetTexture",
                             query.as_bytes(),
-                            || runtime.block_on(corpus_caps.handle(exchange)),
+                            worker_call(&handle, &corpus_caps, exchange),
                         );
                         let _ = answer;
                     }
@@ -3261,9 +3298,12 @@ mod caps_fuzz {
             let body_for_label = exchange.body.clone();
             let offered_name = exchange.name.clone();
             let offer_agent = exchange.agent_id;
-            let answer = guarded_call(&label, &offered_name, &body_for_label, || {
-                runtime.block_on(caps.handle(exchange))
-            });
+            let answer = guarded_call(
+                &label,
+                &offered_name,
+                &body_for_label,
+                worker_call(&handle, &caps, exchange),
+            );
             if offered_name == "NewFileAgentInventory" {
                 if let Some(path) = offered_path(&answer) {
                     pending.push((offer_agent, path));
