@@ -13,6 +13,15 @@
 //! body and answers the fields, the notation and the error the pin answered.
 //! And the two default frames: the port's own field initialisers are the pin's.
 //!
+//! The recording's header is checked before any of it is believed: `pin` has to
+//! be the revision `docs/REFERENCES.md` names for `OpenSim-Tranquillity`, read
+//! out of that file rather than written down a second time here, and `sources`
+//! has to be the four files it came from. `cargo xtask skywater verify`
+//! re-derives the fixture from the pin and compares it, but it needs a clean
+//! pin checkout under `.scratch/oracle-sources` and is not part of
+//! `cargo xtask check`, so without this a fixture recorded at a stale revision
+//! would pass every test below.
+//!
 //! Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The 46-key and 14-key dumps are one `json!` object each, and the macro
@@ -36,13 +45,100 @@ const SKY_FIELDS: usize = 46;
 /// `ViewerWater.cs` 35-49.
 const WATER_FIELDS: usize = 14;
 
+/// The four `Source/OpenSim.Framework` files the recording is of. The P5.80a row
+/// names the first two; `docs/found/Q569a.md` records the other two, the angle
+/// statics `ToWLOSD` and `FromWLOSD` call (`ViewerEnvironment.cs` 131-210) and
+/// the `AddToGatheredIds` helper `GatherAssets` calls (`Util.cs` 3704-3709).
+const SOURCES: [&str; 4] = [
+    "Source/OpenSim.Framework/ViewerSky.cs",
+    "Source/OpenSim.Framework/ViewerWater.cs",
+    "Source/OpenSim.Framework/ViewerEnvironment.cs",
+    "Source/OpenSim.Framework/Util.cs",
+];
+
+/// The revision `docs/REFERENCES.md` pins for `OpenSim-Tranquillity`, read the
+/// way `xtask/src/oracle_reference.rs` `row_revision` reads it: the table row
+/// whose first cell is that checkout, and the first backticked 40-hex in it. The
+/// `OpenSim-Tranquillity-jolt` row does not match that prefix, and this is not a
+/// Jolt recording — D157 keeps the five `cargo xtask jolt` oracles on Pin9 and
+/// everything else, this fixture included, on Pin10.
+fn pinned_revision() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/REFERENCES.md");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("| `OpenSim-Tranquillity`") {
+            continue;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut index = 0;
+        while index + 42 <= bytes.len() {
+            if bytes[index] == b'`' && bytes[index + 41] == b'`' {
+                let hash = &trimmed[index + 1..index + 41];
+                if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return hash.to_ascii_lowercase();
+                }
+            }
+            index += 1;
+        }
+        panic!(
+            "the OpenSim-Tranquillity row of {} names no 40-character revision",
+            path.display()
+        );
+    }
+    panic!("{} has no OpenSim-Tranquillity row", path.display());
+}
+
+/// The recording, with its header checked before any of it is believed.
+///
+/// `cargo xtask skywater verify` re-derives the fixture from the pin and
+/// compares it, but it needs a clean pin checkout under `.scratch/oracle-sources`
+/// and is not part of `cargo xtask check`, so on its own the default run would
+/// take whatever `frames.json` holds — a fixture recorded at a stale revision,
+/// or copied from another oracle, would pass every test here. The header is what the recording says it is: the pin
+/// it was made at, read back out of `docs/REFERENCES.md` rather than written
+/// down a second time, and the four files it came from.
 fn fixture() -> Value {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/skywater/frames.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not the recording: {error}", path.display()))
+    let fixture: Value = serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("{} is not the recording: {error}", path.display()));
+    let pin = fixture["pin"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} names no pin it was recorded at", path.display()));
+    assert_eq!(
+        pin,
+        pinned_revision(),
+        "{} was recorded at {pin}, and docs/REFERENCES.md does not pin that for \
+         OpenSim-Tranquillity; regenerate it with `cargo xtask skywater generate`",
+        path.display()
+    );
+    let sources = fixture["sources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{} names no sources", path.display()));
+    assert_eq!(
+        sources.len(),
+        SOURCES.len(),
+        "{} names {} source files, this port follows {}",
+        path.display(),
+        sources.len(),
+        SOURCES.len()
+    );
+    for (index, want) in SOURCES.iter().enumerate() {
+        let found = sources[index]
+            .as_str()
+            .unwrap_or_else(|| panic!("{} names a source that is not text", path.display()));
+        assert_eq!(
+            found,
+            *want,
+            "{} was recorded from different files than this port follows",
+            path.display()
+        );
+    }
+    fixture
 }
 
 fn text(value: &Value, what: &str) -> String {
