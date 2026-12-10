@@ -315,12 +315,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     .await;
     let fetch = Arc::new(FetchCaps::new(&config));
     let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
+    // The media capability reads the scene, so it is tried last: its two names
+    // are disjoint from the inventory, asset and upload names above.
+    let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            bakes.service(),
-            fetch.service(),
+            ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service()),
+            media.service(),
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
@@ -341,6 +344,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut cross_drive = None;
     let mut rez_drive = None;
     if let Some(frame) = &terrain {
+        media.bind_scene(Arc::clone(frame));
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();

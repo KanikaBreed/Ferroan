@@ -1,0 +1,634 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Media/Moap/MoapModule.cs
+//   (m_isEnabled 55, Initialise 62-70, OnRegisterCaps 101-118,
+//   OnSceneObjectPartCopy 120-138, HandleObjectMediaMessage 233-273,
+//   HandleObjectMediaRequest 280-340)
+//   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini (2824-2826)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The `ObjectMedia` capability and the `[MediaOnAPrim]` section that decides
+//! whether the region registers it.
+//!
+//! A get answers the stored media faces of one part and that part's version:
+//! the empty-URL constant when `MediaUrl` is empty, and the stored value
+//! otherwise (`MoapModule.cs` 326–339). The face list is the stored media list
+//! with every face below the part's side count that carries no `MediaFlags`
+//! nulled (295–324). The part is read on the frame thread, so a runtime prim
+//! and every applied edit are visible (D6).
+//!
+//! The update and navigate bodies are P5.70a (Q609). Until that row lands this
+//! module answers them, and `ObjectMediaNavigate` at any verb, with the pin's
+//! bad request. [docs/found/Q608.md](../../../docs/found/Q608.md) records that
+//! gap and the one stored shape where the pin's own clearing of the media list
+//! (315–319) is not reproduced.
+
+use std::sync::{Arc, OnceLock};
+
+use axum::http::StatusCode;
+use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
+use ferroan_config::Config;
+use ferroan_diag::{self, Kind, OBJECT_MEDIA_LLSD};
+use ferroan_llsd::{Llsd, Map, from_xml, to_xml_spaced};
+use ferroan_scene::{MediaFacts, TerrainFrame, media_face_osd};
+
+/// `[MediaOnAPrim]`, the section `MoapModule.Initialise` reads (64).
+const SECTION: &str = "MediaOnAPrim";
+/// The key `Initialise` reads inside that section (66).
+const ENABLED_KEY: &str = "Enabled";
+/// The capability names `OnRegisterCaps` registers (107, 113).
+pub const MEDIA_CAP: &str = "ObjectMedia";
+pub const NAVIGATE_CAP: &str = "ObjectMediaNavigate";
+/// The version a get answers when the part stores no `MediaUrl` (330–333).
+const EMPTY_VERSION: &str = "x-mv:0000000000/00000000-0000-0000-0000-000000000000";
+/// One `ObjectMedia` reply. The face list grows with the stored media list,
+/// which the object reader keeps without a count of its own, so the body the
+/// get writes is bounded here and refused past it, as the inventory fetch
+/// bounds its own LLSD.
+const MAX_LLSD: usize = 2 * 1024 * 1024;
+const LLSD_MIME: &str = "application/llsd+xml";
+const TEXT_MIME: &str = "text/plain";
+
+/// `MoapModule.Initialise` (55–67). The field starts true, so an absent
+/// section leaves the module on. A section that exists reads `Enabled` with a
+/// false default, so a section without the key, or with a value that is not
+/// `true`, turns it off and `AddRegion` and `RegionLoaded` register nothing.
+pub fn enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == SECTION) {
+        return true;
+    }
+    config
+        .get(SECTION, ENABLED_KEY)
+        .is_some_and(|text| text.trim().eq_ignore_ascii_case("true"))
+}
+
+/// Grant the two names `OnRegisterCaps` registers when the module is on. Each
+/// becomes a random path per agent, as `"/" + UUID.Random()` does (108, 114).
+pub fn grant(grants: &mut CapGrantSet, config: &Config) {
+    if !enabled(config) {
+        return;
+    }
+    grants.grant(MEDIA_CAP, CapTarget::Local);
+    grants.grant(NAVIGATE_CAP, CapTarget::Local);
+}
+
+/// The media capability for one region. The scene is bound once the region has
+/// a frame, as the uploader routes and the local bakes are.
+#[derive(Default)]
+pub struct ObjectMedia {
+    scene: OnceLock<Arc<TerrainFrame>>,
+}
+
+impl ObjectMedia {
+    /// A media capability with no scene yet. `bind_scene` supplies it.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Serve this region's parts. A region without a frame keeps none.
+    pub fn bind_scene(&self, frame: Arc<TerrainFrame>) {
+        let _ = self.scene.set(frame);
+    }
+
+    /// The capability handler for the region's caps chain.
+    pub fn service(self: &Arc<Self>) -> CapService {
+        let this = Arc::clone(self);
+        Arc::new(move |exchange| {
+            let this = Arc::clone(&this);
+            Box::pin(async move { this.handle(exchange).await })
+        })
+    }
+
+    async fn handle(&self, exchange: CapExchange) -> CapAnswer {
+        if exchange.name != MEDIA_CAP && exchange.name != NAVIGATE_CAP {
+            return CapAnswer::miss();
+        }
+        // The pin's module holds its scene. Without one every request lands in
+        // its `catch` and answers the bad request, which is also what a missing
+        // part answers (286–292).
+        let Some(frame) = self.scene.get() else {
+            return bad_request();
+        };
+        if exchange.name == NAVIGATE_CAP {
+            // `HandleObjectMediaNavigateMessage` is P5.70a (Q609).
+            return bad_request();
+        }
+        let Ok(value) = from_xml(&exchange.body) else {
+            ferroan_diag::log_malformed(&exchange.name, &exchange.body, "body is not llsd xml");
+            return bad_request();
+        };
+        if !value.is_map() {
+            return bad_request();
+        }
+        // `ObjectMediaMessage.Deserialize` dispatches on `verb` and leaves
+        // `Request` null for anything else, which the caller's `GetType()` then
+        // throws on and the `catch` turns into the bad request.
+        if value.get("verb").to_osd_string() != "GET" {
+            return bad_request();
+        }
+        let prim = value.get("object_id").as_uuid();
+        let made = frame.object_media(prim);
+        let facts = match made {
+            Ok(pending) => match pending.wait().await {
+                Ok(facts) => facts,
+                Err(error) => {
+                    tracing::debug!("scene media read was not applied: {error}");
+                    return bad_request();
+                }
+            },
+            Err(error) => {
+                tracing::debug!("scene media read was not sent: {error}");
+                return bad_request();
+            }
+        };
+        let Some(facts) = facts else {
+            return bad_request();
+        };
+        let body = response(prim, &facts);
+        // `OSDParser.SerializeLLSDXmlString` (335), not `SerializeLLSDXmlToBytes`:
+        // the two write a null face `<undef />` and `<undef/>` respectively, and
+        // the recording holds the first.
+        let bytes = to_xml_spaced(&body);
+        if bytes.len() > MAX_LLSD {
+            ferroan_diag::refuse(
+                OBJECT_MEDIA_LLSD,
+                Kind::Hard,
+                MAX_LLSD as u64,
+                bytes.len() as u64,
+                MEDIA_CAP,
+            );
+            return bad_request();
+        }
+        CapAnswer {
+            handled: true,
+            status: StatusCode::OK,
+            content_type: LLSD_MIME.to_owned(),
+            body: bytes,
+            content_range: None,
+        }
+    }
+}
+
+/// `ObjectMediaResponse.Serialize` (326–335): the prim, the face list and the
+/// version, in the order the pinned serializer writes them.
+fn response(prim: uuid::Uuid, facts: &MediaFacts) -> Llsd {
+    let limit = facts.sides.max(0) as usize;
+    let faces: Vec<Llsd> = match &facts.entries {
+        Some(entries) => entries
+            .iter()
+            .enumerate()
+            .map(|(face, entry)| {
+                // 307–314: a face below the bound with no `MediaFlags` reads as
+                // null. A face at or above the bound keeps its entry, because
+                // the pin's loop stops at `nentries` but its array does not.
+                if face < limit && !facts.flags.get(face).copied().unwrap_or(false) {
+                    Llsd::Undef
+                } else {
+                    Llsd::Map(media_face_osd(entry))
+                }
+            })
+            .collect(),
+        // 321–324: a part with no media list answers one null per side.
+        None => (0..limit).map(|_| Llsd::Undef).collect(),
+    };
+    let mut map = Map::new();
+    map.insert("object_id".to_owned(), Llsd::Uuid(prim));
+    map.insert("object_media_data".to_owned(), Llsd::Array(faces));
+    map.insert(
+        "object_media_version".to_owned(),
+        Llsd::String(if facts.media_url.is_empty() {
+            EMPTY_VERSION.to_owned()
+        } else {
+            facts.media_url.clone()
+        }),
+    );
+    Llsd::Map(map)
+}
+
+/// `httpResponse.StatusCode = BadRequest` with no body (271–272).
+fn bad_request() -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status: StatusCode::BAD_REQUEST,
+        content_type: TEXT_MIME.to_owned(),
+        body: Vec::new(),
+        content_range: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::{MediaFace, ObjectGroup, TerrainFrame, blank_part};
+    use ferroan_types::{TextureEntry, TextureFaceSet};
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    fn parsed(text: &str) -> Config {
+        Config::parse(text).unwrap()
+    }
+
+    fn cases() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/object-media/cases.json"
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_absent_section_leaves_the_module_on() {
+        assert!(enabled(&parsed("[Startup]\n")));
+    }
+
+    #[test]
+    fn a_section_without_the_key_turns_the_module_off() {
+        assert!(!enabled(&parsed("[MediaOnAPrim]\n")));
+    }
+
+    #[test]
+    fn a_true_value_turns_the_module_on_and_a_false_value_off() {
+        assert!(enabled(&parsed("[MediaOnAPrim]\nEnabled = true\n")));
+        assert!(!enabled(&parsed("[MediaOnAPrim]\nEnabled = false\n")));
+    }
+
+    /// The shipped `RegionServerDefaults.ini` sets `Enabled = true`
+    /// (2824–2826 at Pin10), which the config oracle resolved into this row.
+    #[test]
+    fn the_shipped_config_enables_the_module() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/config/region-shipped/resolved.txt"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let row = text
+            .lines()
+            .find(|line| line.starts_with("MediaOnAPrim\tEnabled\t"))
+            .unwrap_or_else(|| panic!("the shipped fixture has no MediaOnAPrim row"));
+        let mut fields = row.split('\t');
+        assert_eq!(fields.next(), Some("MediaOnAPrim"));
+        assert_eq!(fields.next(), Some("Enabled"));
+        let value = fields.next().unwrap();
+        assert!(
+            enabled(&parsed(&format!("[MediaOnAPrim]\nEnabled = {value}\n"))),
+            "the shipped value is {value:?}"
+        );
+    }
+
+    /// `Initialise`, `AddRegion`, `RegionLoaded` and `OnRegisterCaps` at the
+    /// pin, recorded by `cargo xtask object-media generate`.
+    #[test]
+    fn the_registration_matches_the_pinned_module() {
+        for row in cases()["registration"].as_array().unwrap() {
+            let label = row["label"].as_str().unwrap();
+            if label == "shipped-ini" {
+                // The pin reads the whole shipped file; the row above reads the
+                // same section out of the config oracle's resolution.
+                continue;
+            }
+            let text = match label {
+                "absent-section" => "[Startup]\n",
+                "enabled-true" => "[MediaOnAPrim]\nEnabled = true\n",
+                "enabled-false" => "[MediaOnAPrim]\nEnabled = false\n",
+                "section-without-key" => "[MediaOnAPrim]\n",
+                other => panic!("no config text for {other}"),
+            };
+            let config = parsed(text);
+            assert_eq!(
+                enabled(&config),
+                row["module_enabled"].as_bool().unwrap(),
+                "{label}"
+            );
+            let mut grants = CapGrantSet::default();
+            grant(&mut grants, &config);
+            let names: Vec<&str> = grants.iter().map(|(name, _)| name).collect();
+            let pinned: Vec<&str> = row["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cap| cap["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, pinned, "{label}");
+            for cap in row["caps"].as_array().unwrap() {
+                assert!(
+                    cap["path_is_uuid"].as_bool().unwrap(),
+                    "{label}: {} is not on a uuid path",
+                    cap["name"]
+                );
+                assert!(cap["listener_has_path"].as_bool().unwrap(), "{label}");
+            }
+            if pinned.len() == 2 {
+                assert!(row["paths_distinct"].as_bool().unwrap(), "{label}");
+            } else {
+                // A disabled module registers nothing, so there is no second
+                // path to be distinct from.
+                assert!(row["caps"].as_array().unwrap().is_empty(), "{label}");
+            }
+        }
+    }
+
+    /// A disabled module registers nothing, so the seed carries neither name.
+    #[test]
+    fn a_disabled_module_registers_nothing() {
+        let mut grants = CapGrantSet::default();
+        grant(&mut grants, &parsed("[MediaOnAPrim]\nEnabled = false\n"));
+        assert!(!grants.contains(MEDIA_CAP));
+        assert!(!grants.contains(NAVIGATE_CAP));
+    }
+
+    /// Every recorded get, replayed through the real capability path: a frame
+    /// holding the part the pin held, the pin's own request bytes, and the
+    /// answer compared status and body with the recording.
+    #[tokio::test]
+    async fn every_recorded_get_answers_the_pinned_bytes() {
+        for row in cases()["gets"].as_array().unwrap() {
+            let label = row["label"].as_str().unwrap();
+            let frame = Arc::new(
+                TerrainFrame::with_objects(
+                    None,
+                    Arc::new(vec![ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![part_from(row)],
+                    }]),
+                    None,
+                )
+                .unwrap(),
+            );
+            let media = Arc::new(ObjectMedia::new());
+            media.bind_scene(Arc::clone(&frame));
+            let answer = media
+                .handle(CapExchange {
+                    name: MEDIA_CAP.to_owned(),
+                    path: "/object-media".to_owned(),
+                    method: "POST".to_owned(),
+                    query: String::new(),
+                    range: None,
+                    body: row["request"].as_str().unwrap().as_bytes().to_vec(),
+                    agent_id: Uuid::nil(),
+                    peer: None,
+                })
+                .await;
+            assert_eq!(
+                answer.status.as_u16(),
+                row["status"].as_u64().unwrap() as u16,
+                "{label}"
+            );
+            match row["body"].as_str() {
+                None => assert!(
+                    answer.body.is_empty(),
+                    "{label}: {} bytes",
+                    answer.body.len()
+                ),
+                Some(text) => {
+                    assert_eq!(std::str::from_utf8(&answer.body).unwrap(), text, "{label}")
+                }
+            }
+        }
+    }
+
+    /// A part the region does not hold answers the pin's bad request, and the
+    /// navigate cap answers the same until its body lands on P5.70a.
+    #[tokio::test]
+    async fn an_absent_part_and_the_navigate_cap_answer_the_bad_request() {
+        let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap());
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        for name in [MEDIA_CAP, NAVIGATE_CAP] {
+            let answer = media
+                .handle(CapExchange {
+                    name: name.to_owned(),
+                    path: "/object-media".to_owned(),
+                    method: "POST".to_owned(),
+                    query: String::new(),
+                    range: None,
+                    body: format!(
+                        "<llsd><map><key>verb</key><string>GET</string>\
+                         <key>object_id</key><uuid>{}</uuid></map></llsd>",
+                        Uuid::from_u128(4242)
+                    )
+                    .into_bytes(),
+                    agent_id: Uuid::nil(),
+                    peer: None,
+                })
+                .await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name}");
+            assert!(answer.handled, "{name}");
+            assert!(answer.body.is_empty(), "{name}");
+        }
+        // A name this module does not serve is left to the next handler.
+        let answer = media
+            .handle(CapExchange {
+                name: "GetTexture".to_owned(),
+                path: "/object-media".to_owned(),
+                method: "POST".to_owned(),
+                query: String::new(),
+                range: None,
+                body: Vec::new(),
+                agent_id: Uuid::nil(),
+                peer: None,
+            })
+            .await;
+        assert!(!answer.handled);
+    }
+
+    /// A body that is not LLSD XML, a document that is not one map, and a map
+    /// whose verb is not `GET` take the pin's `catch` and answer the bad
+    /// request. The fixture's three bad-request rows carry the pin's own bytes;
+    /// these are the shapes a viewer could send that the twelve do not reach.
+    #[tokio::test]
+    async fn a_malformed_body_and_another_verb_answer_the_bad_request() {
+        let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap());
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        for body in [
+            b"not xml at all".to_vec(),
+            b"<llsd><array/><string>x</string></llsd>".to_vec(),
+            b"<llsd><map><key>verb</key><string>UPDATE</string></map></llsd>".to_vec(),
+        ] {
+            let answer = media
+                .handle(CapExchange {
+                    name: MEDIA_CAP.to_owned(),
+                    path: "/object-media".to_owned(),
+                    method: "POST".to_owned(),
+                    query: String::new(),
+                    range: None,
+                    body,
+                    agent_id: Uuid::nil(),
+                    peer: None,
+                })
+                .await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+            assert!(answer.handled);
+        }
+    }
+
+    /// A region with no frame has no scene to read, which is the pin's null
+    /// `m_scene`: every request lands in its `catch`.
+    #[tokio::test]
+    async fn a_region_without_a_frame_answers_the_bad_request() {
+        let media = Arc::new(ObjectMedia::new());
+        let answer = media
+            .handle(CapExchange {
+                name: MEDIA_CAP.to_owned(),
+                path: "/object-media".to_owned(),
+                method: "POST".to_owned(),
+                query: String::new(),
+                range: None,
+                body: Vec::new(),
+                agent_id: Uuid::nil(),
+                peer: None,
+            })
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The stored list a part copy carries, read from the recording's `copy`
+    /// row. `SceneObjectPart.Copy` shares the source's list, which is why the
+    /// pin rewrites every entry through OSD in `OnSceneObjectPartCopy`
+    /// (120–138): the copy holds the same entries as distinct objects, a null
+    /// entry stays null, and editing the copy leaves the source's first URL
+    /// where the recording left it.
+    ///
+    /// This models the duplicate instead of calling it. `link.rs`'s `copy_part`
+    /// is private and its first statement is `let mut dupe = part.clone();`
+    /// (919), which never touches `shape`, and `MediaFace` owns its strings, so
+    /// the entry the copy carries is already its own; the frame's duplicate path
+    /// is a viewer-driven group copy rather than `SceneObjectPart.Copy`, and
+    /// driving it here would exercise that path instead.
+    #[test]
+    fn a_part_copy_carries_its_own_media_entries() {
+        let row = &cases()["copy"];
+        assert_eq!(row["label"].as_str().unwrap(), "part-copy");
+        assert!(!row["copy_media_null"].as_bool().unwrap());
+        assert!(row["entries_distinct_objects"].as_bool().unwrap());
+        let recorded = |key: &str| -> Vec<MediaFace> {
+            row[key].as_array().unwrap().iter().map(face_from).collect()
+        };
+        // The pin keeps a null entry null through the copy; Ferroan's reader
+        // turns one into a default face, so the two lists read alike.
+        assert!(row["source_faces"].as_array().unwrap()[1].is_null());
+        assert!(row["copy_faces"].as_array().unwrap()[1].is_null());
+        let source = recorded("source_faces");
+        assert_eq!(source.len(), 3);
+        assert_eq!(source, recorded("copy_faces"));
+
+        let mut part = blank_part();
+        part.shape.media_entries = Some(source.clone());
+        let mut dupe = part.clone();
+        assert_eq!(dupe.shape.media_entries.as_ref().unwrap(), &source);
+        dupe.shape.media_entries.as_mut().unwrap()[0].current_url =
+            Some("https://edited.example/".to_owned());
+        assert_eq!(
+            part.shape.media_entries.as_ref().unwrap()[0]
+                .current_url
+                .as_deref(),
+            Some(row["source_url_after_copy_edit"].as_str().unwrap())
+        );
+    }
+
+    fn part_from(row: &Value) -> ferroan_scene::ObjectPart {
+        let mut part = blank_part();
+        // The UUID the scene holds the part under, not the UUID the recorded
+        // request names: in the absent case the two differ, and the frame must
+        // hold the part the pin held while the request asks for one it did not.
+        part.uuid = row["part"].as_str().unwrap().parse().unwrap();
+        part.media_url = row["url"].as_str().unwrap().to_owned();
+        part.shape.media_entries = row["input_entries"]
+            .as_array()
+            .map(|items| items.iter().map(face_from).collect());
+        let mut textures = TextureEntry::new(Uuid::nil());
+        for (face, flagged) in row["media_flags_read_back"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            if flagged.as_bool().unwrap() {
+                textures
+                    .apply_face(
+                        face,
+                        &TextureFaceSet {
+                            media_flags: Some(true),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        part.shape.texture = textures.to_bytes();
+        part
+    }
+
+    fn face_from(value: &Value) -> MediaFace {
+        MediaFace {
+            alt_image_enable: flag(value, "alt_image_enable"),
+            auto_loop: flag(value, "auto_loop"),
+            auto_play: flag(value, "auto_play"),
+            auto_scale: flag(value, "auto_scale"),
+            auto_zoom: flag(value, "auto_zoom"),
+            controls: number(value, "controls"),
+            current_url: text(value, "current_url"),
+            first_click_interact: flag(value, "first_click_interact"),
+            height_pixels: number(value, "height_pixels"),
+            home_url: text(value, "home_url"),
+            perms_control: number(value, "perms_control"),
+            perms_interact: number(value, "perms_interact"),
+            whitelist: value
+                .get("whitelist")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap().to_owned())
+                        .collect()
+                }),
+            whitelist_enable: flag(value, "whitelist_enable"),
+            width_pixels: number(value, "width_pixels"),
+        }
+    }
+
+    // `get`, not `index`: a null entry in the recorded list is JSON null, and
+    // every field of it reads as the default, which is what `parse_media` gives
+    // an `<undef />` entry too.
+    fn flag(value: &Value, key: &str) -> bool {
+        value.get(key).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    fn number(value: &Value, key: &str) -> i32 {
+        match value.get(key).and_then(Value::as_i64) {
+            Some(number) => i32::try_from(number).unwrap_or(i32::MAX),
+            None => 0,
+        }
+    }
+
+    fn text(value: &Value, key: &str) -> Option<String> {
+        value.get(key).and_then(Value::as_str).map(str::to_owned)
+    }
+}

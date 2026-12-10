@@ -47,6 +47,10 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     // BunchOfCaps registers this on every region whose config exists. The
     // seed omits it unless the client lists the name.
     grants.grant("NewFileAgentInventory", CapTarget::Local);
+    // MoapModule registers both names on the region's own event, not through
+    // `[ClientStack.LindenCaps]`, so the grant is made before the section check
+    // below returns (`MoapModule.cs` 88 and 101-118).
+    crate::object_media::grant(&mut grants, config);
     if !config.section_names().any(|name| name == SECTION) {
         return grants;
     }

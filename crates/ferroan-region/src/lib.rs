@@ -27,6 +27,7 @@ pub use ferroan_services::library;
 pub mod lsl_http;
 pub mod names;
 pub mod object_cross;
+pub mod object_media;
 pub mod objects;
 mod ordinal_case;
 pub mod owners;
