@@ -469,11 +469,21 @@ impl<'a> Cursor<'a> {
             }
             // Not the response. Step back and skip the whole element, then keep looking.
             self.byte = saved;
-            self.skip_element()?;
+            self.skip_element(1)?;
         }
     }
 
-    fn skip_element(&mut self) -> Result<(), Fail> {
+    /// Skip one element and everything inside it.
+    ///
+    /// `depth` is the nesting level of this element, the first element in the
+    /// document being 1. Tranquillity's `ReadToFollowing` does not recurse and
+    /// so has no cap of its own; following the nesting here without one uses
+    /// the stack without one, so this refuses past `max_depth` with the same
+    /// `http.xml-depth` the reader reports for list nesting.
+    fn skip_element(&mut self, depth: usize) -> Result<(), Fail> {
+        if depth > self.max_depth {
+            return Err(Fail::Limit);
+        }
         let (name, _, empty) = self.read_start()?;
         if empty {
             return Ok(());
@@ -487,7 +497,7 @@ impl<'a> Cursor<'a> {
             if self.eof() || !self.starts_with("<") {
                 return Err(Fail::Bad);
             }
-            self.skip_element()?;
+            self.skip_element(depth + 1)?;
         }
     }
 
