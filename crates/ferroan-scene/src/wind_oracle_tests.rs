@@ -1796,6 +1796,48 @@ fn the_module_param_gate_matches_the_pin() {
     }
 }
 
+/// `WindModule.Initialise`'s rate gate, line for line against the fixture's
+/// `initialise_rate` scenario: the below-1 warning the pin writes at region
+/// start (WindModule.cs 84-86), the rate it falls back to, and what the module
+/// leaves `enabled` and the rate at when no `[Wind]` section exists at all. The
+/// console's `SetUpdateRate` answers different text for the same below-1 value
+/// (353) and the `wind_param_set` scenario records that path; this is the one a
+/// region start reaches, and the only warning the module writes on its own.
+#[test]
+fn the_module_initialise_rate_gate_matches_the_pin() {
+    let round = round();
+    let fixture = scenario(&round, "param", "initialise_rate");
+    let store = WarnStore::default();
+    let mut out: Vec<String> = Vec::new();
+
+    tracing::subscriber::with_default(store.clone(), || {
+        for (name, ini) in [
+            ("zero", "[Wind]\nwind_update_rate = 0\n"),
+            ("negative", "[Wind]\nwind_update_rate = -5\n"),
+            ("one", "[Wind]\nwind_update_rate = 1\n"),
+            ("key_absent", "[Wind]\n"),
+            ("no_section", ""),
+        ] {
+            let config = Config::parse(ini).expect("the wind ini parses");
+            let module = WindModule::new(&config, "R", None);
+            warned(
+                &mut out,
+                &store,
+                format!(
+                    "initialise {name} enabled={} rate={}",
+                    module.enabled(),
+                    module.wind_update_rate()
+                ),
+            );
+        }
+    });
+
+    assert_eq!(fixture.len(), out.len(), "every fixture line was replayed");
+    for (want, got) in fixture.iter().zip(&out) {
+        assert_eq!(want, got);
+    }
+}
+
 /// One `[Weather]` section through `WindModule::new`, line for line against the
 /// fixture's scenario of that name. The config carries no `[Wind]` section, so
 /// the module stops right after `CreateWindVolumes` and every captured warning

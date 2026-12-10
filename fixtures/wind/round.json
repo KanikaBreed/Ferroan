@@ -5069,6 +5069,18 @@
         "grammar \u00227\u00A0\u0022 |refused",
         "grammar \u0022\u20077\u0022 |refused"
       ]
+    },
+    {
+      "name": "initialise_rate",
+      "lines": [
+        "initialise zero enabled=true rate=150 warnings 1",
+        "warning|[WIND] wind_update_rate = 0 is below 1; using the default of 150 frames.",
+        "initialise negative enabled=true rate=150 warnings 1",
+        "warning|[WIND] wind_update_rate = -5 is below 1; using the default of 150 frames.",
+        "initialise one enabled=true rate=1 warnings 0",
+        "initialise key_absent enabled=true rate=150 warnings 0",
+        "initialise no_section enabled=false rate=150 warnings 0"
+      ]
     }
   ],
   "weather": [

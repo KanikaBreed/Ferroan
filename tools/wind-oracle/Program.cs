@@ -1062,7 +1062,7 @@ static class Program
     #region module param
 
     /// <summary>
-    /// Two scenarios about the module's parameter path. `wind_param_set` is
+    /// Three scenarios about the module's own paths. `wind_param_set` is
     /// `WindModule.WindParamSet` (WindModule.cs 600-618): the module refuses a
     /// non-finite value with its own warning and leaves the stored value
     /// unchanged, above the plugin's `WindParamSet` (SimpleRandomWind.cs
@@ -1070,7 +1070,10 @@ static class Program
     /// reach the gate (`float.TryParse` plus `IsFinite` answer first,
     /// WindModule.cs 379-383), so the scenario calls the method directly, as
     /// `OSSL_Api.cs` 1706 does. `console_grammar` measures the two conditions
-    /// that gate is reached through, over the text matrix below.
+    /// that gate is reached through, over the text matrix below, and
+    /// `initialise_rate` records the one warning the module writes on its own
+    /// at region start, `Initialise`'s below-1 rate gate (79-88), whose console
+    /// twin `SetUpdateRate` answers with different text (353).
     /// </summary>
     static List<Scenario> ParamScenarios()
     {
@@ -1137,7 +1140,73 @@ static class Program
             LoggerProvider.LoggerFactory = previous;
         }
 
-        return new List<Scenario> { scenario, ConsoleGrammar() };
+        return new List<Scenario> { scenario, ConsoleGrammar(), InitialiseRate() };
+    }
+
+    /// <summary>
+    /// A private field's value as text. The fixture's lines name the field's
+    /// value, so a field the pin renames must throw here rather than record an
+    /// empty string that reads like a verdict.
+    /// </summary>
+    static string Private(WindModule module, string name)
+    {
+        var field = typeof(WindModule).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
+        if (field == null)
+        {
+            throw new InvalidOperationException("WindModule has no field " + name);
+        }
+
+        var value = field.GetValue(module);
+        return value is bool flag ? (flag ? "true" : "false") : Convert.ToString(value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// `WindModule.Initialise`'s rate gate (WindModule.cs 79-88). Nini's `GetInt`
+    /// reads the key with the default 150, a value below 1 takes that default
+    /// with the module's own warning, and the warning names the value it read and
+    /// the default it fell back to. The console's `SetUpdateRate` answers
+    /// different text for the same below-1 value (353), which the
+    /// `wind_param_set` scenario records; this is the other path, the one a
+    /// region start reaches, and nothing covered it. `enabled` and the rate are
+    /// the module's private fields, and both are recorded so the
+    /// no-`[Wind]`-section case shows what the pin leaves them at: `m_enabled`
+    /// starts false (54), and the gate never runs when `Configs["Wind"]` is null
+    /// (75). Plugin discovery is cheap here — `PluginDiscoveryFactory.Create`
+    /// only constructs a discovery object (IPluginDiscovery.cs 56-60), whose
+    /// scanning happens in `AddRegion`, which this does not call.
+    /// </summary>
+    static Scenario InitialiseRate()
+    {
+        var scenario = new Scenario { Name = "initialise_rate" };
+        var cases = new (string Name, string Ini)[]
+        {
+            ("zero", "[Wind]\nwind_update_rate = 0\n"),
+            ("negative", "[Wind]\nwind_update_rate = -5\n"),
+            ("one", "[Wind]\nwind_update_rate = 1\n"),
+            ("key_absent", "[Wind]\n"),
+            ("no_section", ""),
+        };
+        var log = new CapturingLog();
+        var previous = LoggerProvider.LoggerFactory;
+        LoggerProvider.LoggerFactory = new SingleLoggerFactory(log);
+        try
+        {
+            foreach (var (name, ini) in cases)
+            {
+                var module = new WindModule();
+                module.Initialise(new IniConfigSource(WriteIni(ini)));
+                Warned(
+                    scenario,
+                    log,
+                    $"initialise {name} enabled={Private(module, "m_enabled")} rate={Private(module, "m_frameUpdateRate")}");
+            }
+        }
+        finally
+        {
+            LoggerProvider.LoggerFactory = previous;
+        }
+
+        return scenario;
     }
 
     /// <summary>
