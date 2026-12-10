@@ -3,7 +3,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-//! The region modules [PHASE5-REGION-FEATURES.md](../../../../docs/plans/PHASE5-REGION-FEATURES.md)
+//! The region modules [PHASE5-REGION-FEATURES.md](../../../docs/plans/PHASE5-REGION-FEATURES.md)
 //! section 5 item 9 puts in one crate. It holds the legacy map tile generator
 //! today: the shaded and the textured terrain renderer, the colour keys that
 //! choose their colours, and the `MapImageModule` selection between them.
@@ -16,7 +16,7 @@
 //! integer division that makes the textured renderer's column and row ratios
 //! 0 everywhere but the last line, the dead water-depth computation, and the
 //! unchecked integer arithmetic in the shaded renderer's shadow. Where the pin
-//! has no bound, [docs/LIMITS.md](../../../../docs/LIMITS.md) records the
+//! has no bound, [docs/LIMITS.md](../../../docs/LIMITS.md) records the
 //! Ferroan bound and its id.
 
 pub mod bitmap;

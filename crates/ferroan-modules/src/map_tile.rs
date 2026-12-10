@@ -50,9 +50,10 @@ use crate::{shaded, textured};
 
 /// The terrain a tile is drawn from.
 ///
-/// `cells` is the heightmap in `TerrainData`'s order, Y outer and X inner, which
-/// is what [`Heightmap::cells`](../ferroan_scene/struct.Heightmap.html) hands
-/// over and what `hm[x, y]` indexes. The four elevation pairs and the water
+/// `cells` is the heightmap in `TerrainData`'s order, Y outer and X inner —
+/// `y * width + x`, the layout `ferroan_scene::Heightmap::cells`
+/// (`crates/ferroan-scene/src/height.rs` 81–86, 148) hands over and what
+/// `hm[x, y]` indexes. The four elevation pairs and the water
 /// height are `RegionSettings`' doubles, widened from the row the same way the
 /// pin widens them: `(float)settings.Elevation1NE` at
 /// `TexturedMapTileRenderer.cs` 322-332.
@@ -92,7 +93,7 @@ impl Terrain<'_> {
 }
 
 /// The five colour keys, with the defaults section 1 of
-/// [PHASE5-REGION-FEATURES.md](../../../../docs/plans/PHASE5-REGION-FEATURES.md)
+/// [PHASE5-REGION-FEATURES.md](../../../docs/plans/PHASE5-REGION-FEATURES.md)
 /// records: `MapColorWater` `#1D475F` (`TexturedMapTileRenderer.cs` 159,
 /// `ShadedMapTileRenderer.cs` 54) and `MapColor1` to `MapColor4` `#A58976`,
 /// `#455931`, `#A29A8D` and `#C8C8C8` (`TexturedMapTileRenderer.cs` 160-163).
@@ -123,12 +124,17 @@ impl MapColours {
     /// default above. A key the pin's `byte.Parse` refuses is an error, because
     /// the pin throws there and `CreateMapTile` answers null.
     pub fn from_keys(water: &str, land: [&str; 4]) -> Result<MapColours, TileFailure> {
-        let parse = |key: &str| html_to_rgba(key).map_err(|error: ColourError| {
-            TileFailure::Colour { key: error.value }
-        });
+        let parse = |key: &str| {
+            html_to_rgba(key).map_err(|error: ColourError| TileFailure::Colour { key: error.value })
+        };
         Ok(MapColours {
             water: parse(water)?,
-            land: [parse(land[0])?, parse(land[1])?, parse(land[2])?, parse(land[3])?],
+            land: [
+                parse(land[0])?,
+                parse(land[1])?,
+                parse(land[2])?,
+                parse(land[3])?,
+            ],
         })
     }
 }
@@ -165,7 +171,10 @@ impl fmt::Display for TileFailure {
             TileFailure::AssetService { id } => {
                 write!(formatter, "the asset service refused terrain texture {id}")
             }
-            TileFailure::TextureSamples { configured, observed } => {
+            TileFailure::TextureSamples {
+                configured,
+                observed,
+            } => {
                 write!(
                     formatter,
                     "terrain texture decodes to {observed} samples past the {configured} cap"
@@ -182,25 +191,25 @@ impl std::error::Error for TileFailure {}
 /// `fetchTexture` answers with a log line and the renderer's default colour.
 pub type Fetch<'f> = &'f (dyn Fn(Uuid) -> Result<Option<Vec<u8>>, TileFailure> + 'f);
 
-/// `MapImageModule.CreateMapTile`, 104-145, minus the prim pass at 130-132.
+/// `MapImageModule.CreateMapTile`, 104-142, minus the prim pass at 130-132.
 ///
 /// `texture_on_map_tile` is the `TextureOnMapTile` key read at 120-121 with the
 /// code default false: false selects `ShadedMapTileRenderer`, true selects
 /// `TexturedMapTileRenderer`. The pin builds a new renderer on every call
 /// (122-126), so the textured one's texture-to-colour mapping starts empty each
 /// time and `fetch` is called once per distinct texture id per tile.
+///
+/// There is no size check here, because each renderer already answers one.
+/// `Bitmap::new` refuses a side that is not positive or is past `MAX_EDGE`, and
+/// the textured renderer refuses fewer than two per side first, where its
+/// `x / (hm.Width - 1)` would divide by zero. A check here would say the same
+/// thing a third time and no test could tell it from either.
 pub fn create_map_tile(
     terrain: &Terrain,
     texture_on_map_tile: bool,
     colours: &MapColours,
     fetch: Fetch<'_>,
 ) -> Result<Bitmap, TileFailure> {
-    if terrain.width <= 0 || terrain.height <= 0 {
-        return Err(TileFailure::Dimensions {
-            width: terrain.width,
-            height: terrain.height,
-        });
-    }
     if texture_on_map_tile {
         textured::Renderer::new(colours, fetch).render(terrain)
     } else {
@@ -250,11 +259,9 @@ mod tests {
                 key: "#A5897G".to_string()
             })
         );
-        assert!(MapColours::from_keys(
-            "#ZZZZZZ",
-            ["#A58976", "#455931", "#A29A8D", "#C8C8C8"]
-        )
-        .is_err());
+        assert!(
+            MapColours::from_keys("#ZZZZZZ", ["#A58976", "#455931", "#A29A8D", "#C8C8C8"]).is_err()
+        );
     }
 
     #[test]
@@ -311,7 +318,10 @@ mod tests {
         };
         assert_eq!(
             create_map_tile(&empty, false, &MapColours::defaults(), &fetch).err(),
-            Some(TileFailure::Dimensions { width: 0, height: 0 })
+            Some(TileFailure::Dimensions {
+                width: 0,
+                height: 0
+            })
         );
     }
 }

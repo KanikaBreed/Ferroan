@@ -36,18 +36,27 @@
 //! four terrain textures, picked by a bilinear noise-modified height against the
 //! region's eight elevation levels. Water is the `MapColorWater` key.
 //!
-//! Four things here are not what a reader of the C# would first assume, and
-//! each is load-bearing:
+//! Four things here are not what a reader of the C# would first assume:
 //!
 //! * `columnRatio` and `rowRatio` (338, 341) are **integer** divisions. Both
 //!   operands are `int`, so the ratio is 0 for every column but the last and 0
 //!   for every row but the last, where it is 1. Almost the whole tile therefore
 //!   takes its elevation levels from the south-west corner alone.
 //! * `interpolateHSV` takes `ref HSV c1` and shifts `c1`'s hue by 360 in place
-//!   (279-280). `hsv1` to `hsv4` are locals of `TerrainToBitmap`, outside both
-//!   loops, so the shift survives into every later cell. `hsv2` and `hsv4` are
-//!   only ever the second argument and are never shifted; `hsv1` and `hsv3` are
-//!   shifted by the pair that uses them first and again by the next.
+//!   (279-280). The shift is load-bearing: the returned hue is
+//!   `c1.h * (1 - ratio) + c2.h * ratio`, so moving `c1.h` by 360 moves the
+//!   result by `360 * (1 - ratio)` and generally lands `toColor` in another
+//!   sector. A port that passed `c2` by value and dropped the shift answers a
+//!   different tile wherever it fires. It fires at most once per hue per tile,
+//!   though, so carrying the four hues across cells is *not* observable. Each
+//!   of `hsv1` to `hsv3` is the first argument at exactly one of the three call
+//!   sites (390-392) and `hsv4` at none, and once a hue has moved by 360 neither
+//!   test can fire on it again: `HSV(SKColor)` folds `h` into `[0, 360)` (69),
+//!   so a first difference over 180 lies in `(180, 360)`, and the shift leaves
+//!   one difference in `(-180, 0)` and the other in `(0, 180)`. `textured-keys-16`
+//!   reaches the shift, whose third branch interpolates hue 240 against hue 0;
+//!   with the section 1 default colours the three differences are 65.7, 52.9 and
+//!   37.1 and it never fires at all.
 //! * The water branch's depth (426-434) is computed and never used. Line 436
 //!   writes `m_color_water` whatever the depth is.
 //! * `fetchTexture`'s `m_scene.AssetService.Get` (199) sits **outside** its try
@@ -67,8 +76,10 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::bitmap::Bitmap;
-use crate::colour::{BLANK_TEXTURE_UUID, DEFAULT_TERRAIN_TEXTURE_1, DEFAULT_TERRAIN_TEXTURE_2,
-                   DEFAULT_TERRAIN_TEXTURE_3, DEFAULT_TERRAIN_TEXTURE_4, Hsv, Rgba};
+use crate::colour::{
+    BLANK_TEXTURE_UUID, DEFAULT_TERRAIN_TEXTURE_1, DEFAULT_TERRAIN_TEXTURE_2,
+    DEFAULT_TERRAIN_TEXTURE_3, DEFAULT_TERRAIN_TEXTURE_4, Hsv, Rgba,
+};
 use crate::map_tile::{Fetch, MapColours, Terrain, TileFailure};
 use crate::noise::interpolated_noise;
 
@@ -125,9 +136,13 @@ impl<'f> Renderer<'f> {
             Bitmap::new(width, height).ok_or(TileFailure::Dimensions { width, height })?;
 
         // The four texture colours as HSVs (317-320), in the pin's order, so the
-        // fetch sequence matches. They are locals of this method exactly as
-        // `hsv1` to `hsv4` are in the pin, because `interpolateHSV` shifts the
-        // first of its two arguments in place and the shift outlives the call.
+        // fetch sequence matches. The first three are mutable locals of this
+        // method exactly as `hsv1` to `hsv3` are in the pin, because
+        // `interpolateHSV` shifts its first argument in place (279-280). The
+        // shift fires at most once per hue, so rebuilding the four per cell would
+        // answer the same bitmap; the shape is kept because it is the pin's, and
+        // `hsv4` takes no `mut` because 392 is the one call site that never
+        // passes it first.
         let land = self.land;
         let mut hsv1 = Hsv::from_rgba(self.average_colour(terrain.terrain_textures[0], land[0])?);
         let mut hsv2 = Hsv::from_rgba(self.average_colour(terrain.terrain_textures[1], land[1])?);
@@ -153,7 +168,11 @@ impl<'f> Renderer<'f> {
                 let yr = (height - 1) - y;
 
                 let raw = get_height(terrain, x, y);
-                let heightvalue = if raw.is_infinite() || raw.is_nan() { 0.0 } else { raw };
+                let heightvalue = if raw.is_infinite() || raw.is_nan() {
+                    0.0
+                } else {
+                    raw
+                };
 
                 if heightvalue > water_height {
                     // A large-scale noise for the patches and a small-scale one
@@ -162,27 +181,18 @@ impl<'f> Renderer<'f> {
                     // parenthesisation is kept: the sum is left associative and
                     // each product binds tighter.
                     let patches = smooth(smooth(
-                        (interpolated_noise(f64::from(x) / 8.0, f64::from(y) / 8.0) as f32)
-                            * 0.5
+                        (interpolated_noise(f64::from(x) / 8.0, f64::from(y) / 8.0) as f32) * 0.5
                             + 0.5,
                     ));
-                    let variation =
-                        interpolated_noise(f64::from(x + 33), f64::from(y + 43)) as f32;
+                    let variation = interpolated_noise(f64::from(x + 33), f64::from(y + 43)) as f32;
                     let hmod = ((heightvalue + variation * 1.5) + 1.5) + patches * 10.0;
 
                     // The low and high levels for this point, interpolated
                     // bilinearly over the four corners (363-372). With the
                     // integer ratios above, every cell but the last row and
-                    // column takes the south-west corner's pair. The pin's sum
-                    // is left associative over four products, each of three.
-                    let low = ((start[0] * (1.0 - row_ratio)) * (1.0 - column_ratio)
-                        + (start[2] * (1.0 - row_ratio)) * column_ratio)
-                        + ((start[1] * row_ratio) * (1.0 - column_ratio)
-                            + (start[3] * row_ratio) * column_ratio);
-                    let high = ((range[0] * (1.0 - row_ratio)) * (1.0 - column_ratio)
-                        + (range[2] * (1.0 - row_ratio)) * column_ratio)
-                        + ((range[1] * row_ratio) * (1.0 - column_ratio)
-                            + (range[3] * row_ratio) * column_ratio);
+                    // column takes the south-west corner's pair.
+                    let low = bilinear(start, row_ratio, column_ratio);
+                    let high = bilinear(range, row_ratio, column_ratio);
                     // Someone tried to fool us: high should be higher than low
                     // every time (373-379).
                     let (mut low, mut high) = (low, high);
@@ -209,8 +219,11 @@ impl<'f> Renderer<'f> {
                     // Shade the terrain for shadows (395-419).
                     if x < width - 1 && y < height - 1 {
                         let compare = get_height(terrain, x + 1, y + 1);
-                        let compare =
-                            if compare.is_infinite() || compare.is_nan() { 0.0 } else { compare };
+                        let compare = if compare.is_infinite() || compare.is_nan() {
+                            0.0
+                        } else {
+                            compare
+                        };
                         let mut hfdiff = heightvalue - compare;
                         // Some random factor so "it looks good" (403).
                         hfdiff *= 0.06;
@@ -230,10 +243,16 @@ impl<'f> Renderer<'f> {
                         } else if hfdiff < -0.02 {
                             // Here is lower than the north-east: desaturate and
                             // blacken.
-                            chosen.s =
-                                if chosen.s + hfdiff > 0.0 { chosen.s + hfdiff } else { 0.0 };
-                            chosen.v =
-                                if chosen.v + hfdiff > 0.0 { chosen.v + hfdiff } else { 0.0 };
+                            chosen.s = if chosen.s + hfdiff > 0.0 {
+                                chosen.s + hfdiff
+                            } else {
+                                0.0
+                            };
+                            chosen.v = if chosen.v + hfdiff > 0.0 {
+                                chosen.v + hfdiff
+                            } else {
+                                0.0
+                            };
                         }
                     }
 
@@ -273,14 +292,21 @@ impl<'f> Renderer<'f> {
 ///
 /// The average of a cell and its three north-east neighbours, weighted .444,
 /// .222, .222 and .112, to smooth the jumps a heightmap can have. The pin
-/// computes it in `double`, because `.444` and its siblings are double literals
-/// and a `float` operand promotes, then casts the sum back to `float`.
+/// computes the products in `double`, because `.444` and its siblings are double
+/// literals and a `float` operand promotes, then casts the sum back to `float`.
+///
+/// One term is not promoted: `(hm[x + 1, y] + hm[x, y + 1])` is a sum of two
+/// `float`s and so rounds to `float` before the `.222` multiplies it. Adding the
+/// same two cells as doubles instead changes the last bits of the sum, and a
+/// `hmod` that straddles one of the low/high thresholds changes colour on it.
 fn get_height(terrain: &Terrain, x: i32, y: i32) -> f32 {
     if x < terrain.width - 1 && y < terrain.height - 1 {
+        let middle = terrain.cell(x + 1, y) + terrain.cell(x, y + 1);
         (f64::from(terrain.cell(x, y)) * 0.444
-            + (f64::from(terrain.cell(x + 1, y)) + f64::from(terrain.cell(x, y + 1))) * 0.222
+            + f64::from(middle) * 0.222
             + f64::from(terrain.cell(x + 1, y + 1)) * 0.112) as f32
     } else {
+        // `(float)hm[x, y]`, which is the value itself.
         terrain.cell(x, y)
     }
 }
@@ -290,12 +316,43 @@ fn smooth(v: f32) -> f32 {
     v * v * (3.0 - 2.0 * v)
 }
 
+/// One elevation level interpolated over the tile (363-372), the textured
+/// renderer's `low` and `high`.
+///
+/// `levels` is in the pin's `Elevation1SW`, `_NW`, `_SE`, `_NE` order, and the
+/// sum is the pin's: left associative over four products, each of three factors,
+/// in `float`.
+///
+/// The grouping is not observable today. `row_ratio` and `column_ratio` are
+/// integer divisions cast to `float`, so each is 0 or 1, each product is exactly
+/// 0 or exactly its level, and four such terms sum exactly in any order. It is
+/// written as the pin writes it because a ratio that became fractional — a tile
+/// drawn at a size the heightmap does not divide — would make `((A + B) + C) + D`
+/// and `(A + B) + (C + D)` differ in the last bits, and a `hmod` near the low or
+/// high threshold would change colour on them.
+fn bilinear(levels: [f32; 4], row_ratio: f32, column_ratio: f32) -> f32 {
+    let (south_west, north_west, south_east, north_east) =
+        (levels[0], levels[1], levels[2], levels[3]);
+    (south_west * (1.0 - row_ratio)) * (1.0 - column_ratio)
+        + (south_east * (1.0 - row_ratio)) * column_ratio
+        + (north_west * row_ratio) * (1.0 - column_ratio)
+        + (north_east * row_ratio) * column_ratio
+}
+
 /// `interpolateHSV(ref HSV c1, ref HSV c2, float ratio)` (272-285).
 ///
 /// `c1` is shifted by 360 in place so the two hues are on the same side of the
-/// circle, and the shift outlives the call because the caller's hue is a local
-/// of `TerrainToBitmap`. `c2` is never shifted. A ratio at or below 0 answers
-/// `c1` and at or above 1 answers `c2`, both before the shift.
+/// circle. `c2` is never shifted. A ratio at or below 0 answers `c1` and at or
+/// above 1 answers `c2`, both before the shift.
+///
+/// The shift does persist into later cells — `hsv1` to `hsv3` are mutable
+/// locals of `render`, as they are in the pin — but the persistence changes no
+/// bitmap. Each of the three is the first argument at exactly one call site, and
+/// once a hue has moved by 360 neither test can fire on it again, because
+/// `Hsv::from_rgba` folds the hue into `[0, 360)` and so a first difference over
+/// 180 lies in `(180, 360)`: the shift leaves one difference in `(-180, 0)` and
+/// the other in `(0, 180)`. What the shift changes is the hue it returns, by
+/// `360 * (1 - ratio)`, and with that generally the `toColor` sector.
 fn interpolate_hsv(c1: &mut Hsv, c2: Hsv, ratio: f32) -> Hsv {
     if ratio <= 0.0 {
         return *c1;
@@ -322,7 +379,7 @@ fn interpolate_hsv(c1: &mut Hsv, c2: Hsv, ratio: f32) -> Hsv {
 /// is missing or empty (202-206): the caller then uses its default colour. An
 /// error is a Ferroan bound the pin does not have.
 fn decode_average_colour(bytes: &[u8]) -> Result<Option<Rgba>, TileFailure> {
-    use pnj2k::{Codestream, Decoder, DecodeRequest, Limits, Mode, decode::PixelFormat};
+    use pnj2k::{Codestream, DecodeRequest, Decoder, Limits, Mode, decode::PixelFormat};
 
     // `probe` reads the main header and allocates nothing, so the declared size
     // is known before any pixel is. A codestream pnj2k cannot probe at all is
@@ -520,8 +577,17 @@ mod tests {
     #[test]
     fn a_one_cell_map_is_refused_rather_than_dividing_by_zero() {
         let mut renderer = Renderer::new(&MapColours::defaults(), &no_fetch);
-        let error = renderer.render(&terrain(vec![30.0f32], 1, 1, 5.0)).err().unwrap();
-        assert_eq!(error, TileFailure::Dimensions { width: 1, height: 1 });
+        let error = renderer
+            .render(&terrain(vec![30.0f32], 1, 1, 5.0))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            TileFailure::Dimensions {
+                width: 1,
+                height: 1
+            }
+        );
     }
 
     #[test]
@@ -532,9 +598,14 @@ mod tests {
             Ok(None)
         };
         let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
-        let colour = renderer.average_colour(Uuid::nil(), Rgba::rgb(1, 2, 3)).unwrap();
+        let colour = renderer
+            .average_colour(Uuid::nil(), Rgba::rgb(1, 2, 3))
+            .unwrap();
         assert_eq!(colour, Rgba::rgb(1, 2, 3));
-        assert!(seen.borrow().is_empty(), "a zero id must not reach the asset service");
+        assert!(
+            seen.borrow().is_empty(),
+            "a zero id must not reach the asset service"
+        );
     }
 
     #[test]
@@ -551,7 +622,10 @@ mod tests {
             (DEFAULT_TERRAIN_TEXTURE_4, colours.land[3]),
             (BLANK_TEXTURE_UUID, Rgba::WHITE),
         ] {
-            assert_eq!(renderer.average_colour(id, Rgba::rgb(9, 9, 9)).unwrap(), expected);
+            assert_eq!(
+                renderer.average_colour(id, Rgba::rgb(9, 9, 9)).unwrap(),
+                expected
+            );
         }
     }
 
@@ -583,7 +657,10 @@ mod tests {
         };
         let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
         assert_eq!(renderer.average_colour(id, default).unwrap(), default);
-        assert_eq!(renderer.average_colour(id, Rgba::rgb(1, 1, 1)).unwrap(), default);
+        assert_eq!(
+            renderer.average_colour(id, Rgba::rgb(1, 1, 1)).unwrap(),
+            default
+        );
         assert_eq!(calls.get(), 1);
     }
 
@@ -591,9 +668,8 @@ mod tests {
     fn an_undecodable_asset_answers_the_default_rather_than_failing_the_tile() {
         let id = Uuid::parse_str("11111111-2222-3333-4444-555555555557").unwrap();
         let default = Rgba::rgb(7, 8, 9);
-        let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> {
-            Ok(Some(vec![0x99u8; 64]))
-        };
+        let fetch =
+            |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> { Ok(Some(vec![0x99u8; 64])) };
         let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
         assert_eq!(renderer.average_colour(id, default).unwrap(), default);
     }
@@ -606,7 +682,10 @@ mod tests {
         };
         let mut renderer = Renderer::new(&MapColours::defaults(), &fetch);
         let error = renderer
-            .average_colour(Uuid::parse_str("99999999-9999-9999-9999-999999999999").unwrap(), Rgba::BLACK)
+            .average_colour(
+                Uuid::parse_str("99999999-9999-9999-9999-999999999999").unwrap(),
+                Rgba::BLACK,
+            )
             .err()
             .unwrap();
         assert!(matches!(error, TileFailure::AssetService { .. }));
@@ -642,5 +721,75 @@ mod tests {
         Encoder::new(params)
             .encode(&ImageRef::new(&pixels, 2, 2, 6, 3))
             .expect("a lossless 2 by 2 encodes")
+    }
+}
+#[cfg(test)]
+mod fixtures {
+    use pnj2k::{EncodeParams, Encoder, ImageRef};
+    use sha2::{Digest, Sha256};
+
+    /// The two committed patterns, re-encoded. `fixtures/maptile/textures.txt`
+    /// holds pnj2k 0.3.0's reversible (5/3) codestream of each, and the map tile
+    /// oracle decodes those same bytes with the pin's CoreJ2K, so a re-encode
+    /// that differs means the fixture is no longer what this decoder produced.
+    #[test]
+    fn the_committed_textures_are_the_pin_s_patterns() {
+        let mut a = Vec::new();
+        for _ in 0..8 {
+            a.extend_from_slice(&[200u8, 100, 50]);
+        }
+        for _ in 0..8 {
+            a.extend_from_slice(&[100u8, 200, 50]);
+        }
+        let mut b = Vec::new();
+        for _ in 0..16 {
+            b.extend_from_slice(&[17u8, 231, 99]);
+        }
+        let committed = committed_textures();
+        assert_eq!(committed.len(), 3);
+        assert_eq!(encode(&a, 4, 4), committed[0].2, "pattern A");
+        assert_eq!(encode(&b, 4, 4), committed[1].2, "pattern B");
+        // The third is not a codestream: 64 bytes that are not one at all.
+        assert_eq!(committed[2].2, vec![0x99u8; 64]);
+        // Each line's digest is over the bytes on that line.
+        for (id, digest, bytes) in &committed {
+            assert_eq!(
+                hex(&Sha256::digest(bytes)[..]),
+                *digest,
+                "{id} does not match its own digest"
+            );
+        }
+    }
+
+    /// `fixtures/maptile/textures.txt`: id, SHA-256 of the bytes, bytes.
+    fn committed_textures() -> Vec<(String, String, Vec<u8>)> {
+        let text = include_str!("../../../fixtures/maptile/textures.txt");
+        text.lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .map(|line| {
+                let mut fields = line.split(' ');
+                let id = fields.next().unwrap_or_default().to_string();
+                let digest = fields.next().unwrap_or_default().to_string();
+                let hexed = fields.next().unwrap_or_default();
+                let bytes: Vec<u8> = (0..hexed.len() / 2)
+                    .map(|index| u8::from_str_radix(&hexed[index * 2..index * 2 + 2], 16).unwrap())
+                    .collect();
+                (id, digest, bytes)
+            })
+            .collect()
+    }
+
+    fn encode(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let params = EncodeParams::builder()
+            .reversible(true)
+            .build()
+            .expect("a reversible Part 1 profile builds");
+        Encoder::new(params)
+            .encode(&ImageRef::new(pixels, width, height, width as usize * 3, 3))
+            .expect("the pattern encodes")
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }

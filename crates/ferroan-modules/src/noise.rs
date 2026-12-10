@@ -36,7 +36,7 @@
 //! The pin's integer arithmetic is unchecked, so every product and sum that can
 //! pass `i32`'s range wraps. Each of those operations is written with Rust's
 //! `wrapping_` form here: the same bits, and no panic under
-//! `-C overflow-checks=on`. `PerlinNoise2D` (TerrainUtil.cs 112-124) is not
+//! `-C overflow-checks=on`. `PerlinNoise2D` (TerrainUtil.cs 110-122) is not
 //! ported. No map tile caller uses it.
 
 /// `TerrainUtil.InterpolatedNoise`. Bilinear over four `SmoothedNoise1` values
@@ -47,16 +47,22 @@
 /// `y / 8.0` from a non-negative cell index, and `Noise` itself steps one cell
 /// below zero, which is why the truncation matters at all.
 pub fn interpolated_noise(x: f64, y: f64) -> f64 {
-    let integer_x = x as i64;
-    let fractional_x = x - integer_x as f64;
+    // `(int) (x)` and `(int) y`. C#'s cast saturates where it overflows and
+    // answers 0 for a NaN, which Rust's `as` does for NaN and for the positive
+    // side; the renderer's own inputs are cell indices of at most 4096, so the
+    // two agree on everything that reaches here.
+    let integer_x = x as i32;
+    let fractional_x = x - f64::from(integer_x);
 
-    let integer_y = y as i64;
-    let fractional_y = y - integer_y as f64;
+    let integer_y = y as i32;
+    let fractional_y = y - f64::from(integer_y);
 
+    // `SmoothedNoise1(integer_X + 1, integer_Y)` and its siblings: `int` sums,
+    // unchecked in the pin, so wrapping here.
     let v1 = smoothed_noise1(integer_x, integer_y);
-    let v2 = smoothed_noise1(integer_x + 1, integer_y);
-    let v3 = smoothed_noise1(integer_x, integer_y + 1);
-    let v4 = smoothed_noise1(integer_x + 1, integer_y + 1);
+    let v2 = smoothed_noise1(integer_x.wrapping_add(1), integer_y);
+    let v3 = smoothed_noise1(integer_x, integer_y.wrapping_add(1));
+    let v4 = smoothed_noise1(integer_x.wrapping_add(1), integer_y.wrapping_add(1));
 
     let i1 = interpolate(v1, v2, fractional_x);
     let i2 = interpolate(v3, v4, fractional_x);
@@ -66,12 +72,25 @@ pub fn interpolated_noise(x: f64, y: f64) -> f64 {
 
 /// `SmoothedNoise1`: the four diagonal corners at a sixteenth, the four sides at
 /// an eighth and the centre at a quarter.
-fn smoothed_noise1(x: i64, y: i64) -> f64 {
-    let corners =
-        (noise(x - 1, y - 1) + noise(x + 1, y - 1) + noise(x + 1, y + 1) + noise(x - 1, y + 1))
-            / 16.0;
-    let sides =
-        (noise(x - 1, y) + noise(x + 1, y) + noise(x, y - 1) + noise(x, y + 1)) / 8.0;
+///
+/// The corner order is the pin's — `(x-1,y-1)`, `(x+1,y-1)`, `(x-1,y+1)`,
+/// `(x+1,y+1)`. It is not observable: every `Noise` value is `1 − k/2³⁰` for an
+/// integer `k`, a dyadic rational with at most thirty fractional bits, so four
+/// of them sum exactly in any order and the sixteenths, eighths and quarters are
+/// exact too. Every cell from −4 to 399 on both axes was compared against the
+/// transposed order and none differs. The order is kept because it is the pin's,
+/// and because a hash that stopped being dyadic would make it matter.
+fn smoothed_noise1(x: i32, y: i32) -> f64 {
+    let corners = (noise(x.wrapping_sub(1), y.wrapping_sub(1))
+        + noise(x.wrapping_add(1), y.wrapping_sub(1))
+        + noise(x.wrapping_sub(1), y.wrapping_add(1))
+        + noise(x.wrapping_add(1), y.wrapping_add(1)))
+        / 16.0;
+    let sides = (noise(x.wrapping_sub(1), y)
+        + noise(x.wrapping_add(1), y)
+        + noise(x, y.wrapping_sub(1))
+        + noise(x, y.wrapping_add(1)))
+        / 8.0;
     let center = noise(x, y) / 4.0;
     corners + sides + center
 }
@@ -83,13 +102,15 @@ fn smoothed_noise1(x: i64, y: i64) -> f64 {
 /// the rest of the line wrap exactly as C#'s unchecked arithmetic wraps; the
 /// `& 0x7fffffff` then drops the sign bit, which is what makes the result
 /// non-negative however it wrapped.
-fn noise(x: i64, y: i64) -> f64 {
-    // `(int) x + (int) (y * 749)`. Each cast truncates toward zero, and the sum
-    // is an `int` that can itself overflow; `as i32` saturates where C# wraps,
-    // but the coordinates that reach here are cell indices of at most 4096 plus
-    // one, so the two agree on every input the renderer can produce.
-    let mut n: i32 = (x as f64) as i32;
-    n = n.wrapping_add(((y as f64) * 749.0) as i32);
+fn noise(x: i32, y: i32) -> f64 {
+    // `(int) x + (int) (y * 749)`. `x` is already the pin's `int` here, so its
+    // cast is a no-op; `y * 749` is a `double` product, as the pin's parameter
+    // is a `double`, and the cast truncates toward zero. The sum is an `int`
+    // that can itself overflow, so it wraps. `as i32` saturates where C#
+    // overflows, but `y` is a cell index of at most 4096 plus one, so
+    // `y * 749` stays near 3.1 million and the two agree on every input the
+    // renderer can produce.
+    let mut n: i32 = x.wrapping_add(((f64::from(y)) * 749.0) as i32);
     n = n.wrapping_shl(13) ^ n;
     // `n * (n * n * 15731 + 789221) + 1376312589`, every step wrapping.
     let inner = n.wrapping_mul(n).wrapping_mul(15731).wrapping_add(789221);
