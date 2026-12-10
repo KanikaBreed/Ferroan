@@ -9,7 +9,7 @@
 //! full name. No `bot*` body is bound on this row, so every declared name
 //! answers with the OSSL row's placeholder, and a `bot*` call passes no OSSL
 //! gate: none of the pin's 58 bodies calls `OsslCheck` (LSLSystemAPI.cs
-//! 18558-22461).
+//! 18558-22470).
 //!
 //! The recording is `fixtures/script-oracle/bot.txt`, written by
 //! `tools/script-oracle` from the pin's own Phlox compiler: whether it accepts
