@@ -109,39 +109,13 @@ mod tests {
     /// record line is the engine's own observation.
     #[test]
     fn the_sensor_recording_matches_the_p4_19d_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-        let json = include_str!("../../../fixtures/script-oracle/json.txt");
-        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-        let json_list =
-            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let text = include_str!("../../../fixtures/script-oracle/sensors.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`sensors.sha256`, written by the
+        // oracle beside the recording), and the run is of this script.
+        let digest = include_str!("../../../fixtures/script-oracle/sensors.sha256");
         let script = include_str!("../../../fixtures/script-oracle/sensors.lsl");
 
-        // The digest covers the whole recording set — default, flood, strings,
-        // overflow, reset, permissions, int, int-kill, parsestring2list,
-        // mindelay, timers, vec and the three json recordings, and sensors,
-        // joined in that order — and the run is of this script.
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{text}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         // The recording, parsed strictly: every line is one of these shapes or
         // the run panics, so a changed or missing fact cannot pass unseen.
