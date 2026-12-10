@@ -1828,6 +1828,12 @@ bool marshal_format_members(lua_State *L, int index, size_t format_len,
         lua_rawgeti(L, index, i + 1);
         uint8_t type = luaSL_lsl_type(L, -1);
         FerroanFormatMember slot = {};
+        // Whether this element's charge already ran in the case body (the
+        // key/list cast path charges before its copy) and whether that charge
+        // crossed the budget; both settle at the loop tail, after the pop, so
+        // the stack stays balanced on either answer.
+        bool charged = false;
+        bool refuse = false;
         switch (type) {
         case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
             lua_Integer value = lua_tointegerx(L, -1, nullptr);
@@ -1876,15 +1882,26 @@ bool marshal_format_members(lua_State *L, int index, size_t format_len,
             // string. A failed cast answers the engine helper's default, ""
             // (lll.cpp 187-190), as the JSON cast does. The cast consumes
             // the element and leaves its result on the stack, which the pop
-            // below removes in either case.
+            // below removes in either case. The charge runs before the copy:
+            // the element's text joins the running total and the budget
+            // answers before the text enters `rendered`, so a refused call
+            // leaves the deque holding nothing the refusal passed — this
+            // loop's one copy is made only after every check on it.
             size_t str_len = 0;
             const char *str = cast_to_string(L, &str_len);
             slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
             if (str != nullptr) {
-                rendered.emplace_back(str, str_len);
-                const std::string &kept = rendered.back();
-                slot.str_ptr = reinterpret_cast<const uint8_t *>(kept.data());
-                slot.str_len = kept.size();
+                charged = true;
+                uint64_t next = text + str_len;
+                if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), next)) {
+                    refuse = true;
+                } else {
+                    text = next;
+                    rendered.emplace_back(str, str_len);
+                    const std::string &kept = rendered.back();
+                    slot.str_ptr = reinterpret_cast<const uint8_t *>(kept.data());
+                    slot.str_len = kept.size();
+                }
             }
             break;
         }
@@ -1897,7 +1914,10 @@ bool marshal_format_members(lua_State *L, int index, size_t format_len,
             break;
         }
         lua_pop(L, 1);
-        if (slot.str_len != 0) {
+        if (refuse) {
+            return false;
+        }
+        if (!charged && slot.str_len != 0) {
             text += slot.str_len;
             if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
                 return false;
