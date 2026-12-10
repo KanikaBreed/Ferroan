@@ -314,9 +314,12 @@ static class Program
                         // WindValues.ReadFinite accepts it and WindUpdate scales
                         // the band by it. PrescanPatch's
                         // `header.Range = (int)((zmax - zmin) + 1.0f)` then
-                        // leaves int's range, where the C# cast answers
-                        // int.MinValue and the header carries its low 16 bits.
-                        // The two axes differ so the DC offset differs too.
+                        // leaves int's range, and the pinned runtime's cast
+                        // saturates there rather than answering int.MinValue:
+                        // the recorded range field carries int.MaxValue's low 16
+                        // bits, measured on .NET 10.0.15 linux-x64
+                        // (docs/found/Q570.md). The two axes differ so the DC
+                        // offset differs too.
                         xs[i] = i == 0 ? 0f : 3.0e9f;
                         ys[i] = i == 7 ? -4.0e9f : 0f;
                         break;
