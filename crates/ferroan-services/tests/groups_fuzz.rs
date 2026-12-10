@@ -1138,13 +1138,18 @@ async fn pg_seed_round(url: &str, rng: &mut Rng, run: &str, round: usize) -> PgR
     let role = rng.uuid();
     let notice = rng.uuid();
     let invite = rng.uuid();
-    // The run prefix keeps a principal unique across runs: the rng seed is
-    // fixed, so an interrupted run's rows would otherwise collide on the
-    // principals table's key on the next one.
+    // The prefix keeps this round's principal distinct from every other test's
+    // in this binary. The rng seed is fixed, so the ids repeat on every run and
+    // the prefix protects against nothing an earlier run left behind; the
+    // statement below clears those ids before the inserts instead.
     let mut principal = format!("{}-q577-{run}", junk_text(rng));
     principal.retain(|ch| ch != '\0');
     let principal: String = principal.chars().take(200).collect();
     let name = format!("q577-pg-{run}-{round:04}");
+    // Clear this round's ids first (Q577's self-review): a round an interrupted
+    // earlier run seeded and never deleted would collide on the primary keys,
+    // and a row it left past a bound would refuse this round's reads.
+    pg_delete_round(&pool, group, &principal).await;
     let mut powers = junk_text(rng);
     powers.retain(|ch| ch != '\0');
     let powers: String = powers.chars().take(36).collect();
@@ -1453,6 +1458,37 @@ async fn pg_read_matrix(store: &PgGroupsStore, round: &PgRound) {
     );
 }
 
+/// Delete one round's rows by its ids: the seven tables keyed on the group, and
+/// the principals table, which is keyed on the principal alone. Both the seed
+/// and the cleanup call it, because the ids come from a fixed seed and so
+/// repeat on every run: a round an earlier run seeded and never deleted — a
+/// crash, a timeout, an assertion that failed before the cleanup — would
+/// otherwise collide with the next run's primary keys, and a row left past a
+/// bound would refuse the next run's reads (Q577's self-review). Deleting an id
+/// that has no rows is a no-op.
+async fn pg_delete_round(pool: &sqlx::postgres::PgPool, group: Uuid, principal: &str) {
+    for table in [
+        "os_groups_groups",
+        "os_groups_membership",
+        "os_groups_roles",
+        "os_groups_rolemembership",
+        "os_groups_invites",
+        "os_groups_notices",
+        "os_groups_bans",
+    ] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE \"GroupID\" = $1"))
+            .bind(group)
+            .execute(pool)
+            .await
+            .expect("delete the PG round's rows");
+    }
+    sqlx::query("DELETE FROM os_groups_principals WHERE \"PrincipalID\" = $1")
+        .bind(principal)
+        .execute(pool)
+        .await
+        .expect("delete the PG round's principal");
+}
+
 /// Delete one PG round's rows by its ids.
 async fn pg_unseed(url: &str, round: &PgRound) {
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -1465,28 +1501,7 @@ async fn pg_unseed(url: &str, round: &PgRound) {
         .execute(&pool)
         .await
         .expect("the cleanup's commits skip the WAL flush");
-    // The seven tables keyed on the group; the principals table is keyed on
-    // the principal alone and deletes below.
-    for table in [
-        "os_groups_groups",
-        "os_groups_membership",
-        "os_groups_roles",
-        "os_groups_rolemembership",
-        "os_groups_invites",
-        "os_groups_notices",
-        "os_groups_bans",
-    ] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE \"GroupID\" = $1"))
-            .bind(round.group)
-            .execute(&pool)
-            .await
-            .expect("unseed the PG round");
-    }
-    sqlx::query("DELETE FROM os_groups_principals WHERE \"PrincipalID\" = $1")
-        .bind(&round.principal)
-        .execute(&pool)
-        .await
-        .expect("unseed the PG principal");
+    pg_delete_round(&pool, round.group, &round.principal).await;
     ferroan_db::close_sqlx_pool(&pool).await;
 }
 
@@ -1510,6 +1525,26 @@ fn limit_hits(id: &str) -> u64 {
 /// clear it by range before it seeds and delete it again after.
 fn bound_id(n: u32) -> Uuid {
     Uuid::from_u128(0x0000_0000_0000_4000_8000_a577_0000_0000 | u128::from(n))
+}
+
+/// Delete one id's membership and group rows. The bound probes call it before
+/// they seed and again after they assert, because their ids come from a fixed
+/// seed and are therefore the same on every run: an interrupted run's rows
+/// would collide with the next one's on the primary key, and a leftover row
+/// past a bound — a hundred thousand members, a 64 MiB `Charter` — would refuse
+/// the next run's reads, its own and a sibling test's. Deleting an id that has
+/// no rows is a no-op, so both ends use the one statement.
+async fn pg_clear_bound_ids(seed: &sqlx::postgres::PgPool, group: Uuid) {
+    sqlx::query(r#"DELETE FROM os_groups_membership WHERE "GroupID" = $1"#)
+        .bind(group)
+        .execute(seed)
+        .await
+        .expect("clear the membership rows of a bound probe id");
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" = $1"#)
+        .bind(group)
+        .execute(seed)
+        .await
+        .expect("clear the group row of a bound probe id");
 }
 
 /// The PostgreSQL bound probes, when `FERROAN_POSTGRES_URL` names a database
@@ -1551,13 +1586,15 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         .await
         .expect("the bound seeds skip the WAL flush");
     let mut rng = Rng(SEED ^ 0x8000_0000_0000_0577);
-    // One run-unique prefix, so a probe's `Name` cannot collide with a row an
-    // interrupted earlier run left behind.
+    // One prefix for this probe's names, distinct from every other test's in
+    // this binary. The ids are drawn from the same fixed seed and so repeat on
+    // every run, which is why each case clears its own ids before it seeds.
     let run = rng.uuid().as_simple().to_string();
 
     // The row bound on one read: a hundred thousand member rows under one
     // group, seeded engine-side so the seeder allocates nothing.
     let group = rng.uuid();
+    pg_clear_bound_ids(&seed, group).await;
     sqlx::query(
         r#"INSERT INTO os_groups_membership ("GroupID", "PrincipalID", "SelectedRoleID", "Contribution", "ListInProfile", "AcceptNotices", "AccessToken")
            SELECT $1, 'q577-pg-bound-' || n, '00000000-0000-0000-0000-000000000000', 7, 1, 1,
@@ -1578,16 +1615,13 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
         "the row bound reports through groups.store-rows"
     );
-    sqlx::query(r#"DELETE FROM os_groups_membership WHERE "GroupID" = $1"#)
-        .bind(group)
-        .execute(&seed)
-        .await
-        .expect("unseed the row bomb");
+    pg_clear_bound_ids(&seed, group).await;
 
     // One cell past the byte bound: the row refuses on its own. The projection
     // has already answered NULL for its cells, so the oversized text reaches
     // neither the driver nor a Rust `String`.
     let group = rng.uuid();
+    pg_clear_bound_ids(&seed, group).await;
     sqlx::query(
         r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
            VALUES ($1, '', $2, repeat('x', $3), '00000000-0000-0000-0000-000000000000',
@@ -1609,17 +1643,18 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
         "one cell past the bound reports through groups.store-row-bytes"
     );
-    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" = $1"#)
-        .bind(group)
-        .execute(&seed)
-        .await
-        .expect("unseed the cell bomb");
+    pg_clear_bound_ids(&seed, group).await;
 
     // Two rows each under the byte bound: every row reads on its own, and the
-    // read that keeps both refuses on the running total.
+    // read that keeps both refuses on the running total. Both ids are drawn
+    // before either is seeded, so a run interrupted between the two clears
+    // them too.
+    let half_a = rng.uuid();
+    let half_b = rng.uuid();
+    pg_clear_bound_ids(&seed, half_a).await;
+    pg_clear_bound_ids(&seed, half_b).await;
     let mut halves = Vec::new();
-    for suffix in ["a", "b"] {
-        let group = rng.uuid();
+    for (group, suffix) in [(half_a, "a"), (half_b, "b")] {
         sqlx::query(
             r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
                VALUES ($1, '', $2, repeat('x', $3), '00000000-0000-0000-0000-000000000000',
@@ -1654,11 +1689,7 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         "the running total reports through groups.store-row-bytes"
     );
     for group in halves {
-        sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" = $1"#)
-            .bind(group)
-            .execute(&seed)
-            .await
-            .expect("unseed the half-wide group");
+        pg_clear_bound_ids(&seed, group).await;
     }
 
     // The row bound across a batch read: `RetrieveGroupsByID` chunks the ids at
