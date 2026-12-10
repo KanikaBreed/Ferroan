@@ -108,7 +108,12 @@ static partial class RecordOracle
         text.Append("native_origin ").Append(native.Origin).Append('\n');
         text.Append("heartbeat ").Append(F(FastBodyHeartbeat)).Append('\n');
         text.Append("collision_steps 6\n");
-        text.Append("gravity_z C11CE80A\n");
+        // Gravity is the pin's own: this oracle never sets it, so the run
+        // takes PhysicsBackendSettings.Default.Gravity (IPhysicsBackend.cs
+        // 1188: -9.80665 m/s^2). Read it back so the header records the
+        // pin's value, the way position_iterations and
+        // min_velocity_for_restitution do.
+        text.Append("gravity_z ").Append(F(PhysicsBackendSettings.Default.Gravity.Z)).Append('\n');
         text.Append("velocity_iterations 20\n");
         // The two values below are the pin's own, not this file's: the case
         // settings take position iterations from PhysicsBackendSettings.Default
