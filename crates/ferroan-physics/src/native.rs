@@ -16042,4 +16042,134 @@ mod tests {
             Ok(())
         });
     }
+
+    /// Q136: the toggle's rotation round trip on the one placed shape whose
+    /// axis correction is not the identity. Every other shape `cook_inputs`
+    /// answers cooks with `IDENTITY_ROTATION`, where the conjugate and the
+    /// re-multiply are unobservable and dropping either half keeps the suite
+    /// green; a cylinder answers the quarter turn about X that Pin9's
+    /// `CookPrimShape` stores for one (`CreateFromAxisAngle(UnitX, PI/2)`,
+    /// because Jolt's cylinder axis is Y and an SL cylinder's is Z), so both
+    /// halves move numbers. Placed non-physical at the recording's own tipped
+    /// rotation and toggled physical and back: the recreate carries the body's
+    /// rotation, takes the correction off it and puts it back, so the new body
+    /// answers what the old one held while the entry's wake box holds the
+    /// prim-frame rotation — the two a quarter turn apart, orders of magnitude
+    /// past the round trip's float dust.
+    #[test]
+    fn a_cylinder_toggle_round_trips_the_rotation_past_the_axis_correction() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let no_cuts = crate::PrimCuts {
+                profile_begin: 0,
+                profile_end: 0,
+                profile_hollow: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_begin: 0,
+                path_end: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_scale_x: 100,
+                path_scale_y: 100,
+                path_shear_x: 0,
+                path_shear_y: 0,
+            };
+            let shape = crate::analytic_shape(0, 16, no_cuts, [1.0, 1.0, 2.0])
+                .expect("the production classifier answers the cylinder");
+            let axis = match shape {
+                crate::AnalyticShape::Cylinder { axis, .. } => axis,
+                other => panic!("the classifier answered a {other:?}"),
+            };
+            // `linkset-cyl.txt`'s own tipped child: a quarter turn about X.
+            let prim_rotation = [
+                f32::from_bits(0x3F35_04F3),
+                0.0,
+                0.0,
+                f32::from_bits(0x3F35_04F3),
+            ];
+            let part = crate::ScenePrim {
+                local: 8201,
+                shape: crate::ScenePrimShape::Analytic(shape),
+                position: [136.0, 128.0, 40.0],
+                rotation: prim_rotation,
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: 8201,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1, "the cylinder places");
+            let close = |a: [f32; 4], b: [f32; 4], what: &str| {
+                for i in 0..4 {
+                    assert!(
+                        (a[i] - b[i]).abs() < 1e-5,
+                        "{what}: {a:?} against {b:?} at component {i}"
+                    );
+                }
+            };
+            let apart = |a: [f32; 4], b: [f32; 4], what: &str| {
+                assert!(
+                    (0..4).any(|i| (a[i] - b[i]).abs() > 0.5),
+                    "{what}: {a:?} and {b:?} are less than a quarter turn apart"
+                );
+            };
+            // The body the placement made sits at the correction times the
+            // prim rotation, and the wake box holds the prim rotation.
+            let body_rotation = crate::analytic::numerics_multiply(axis, prim_rotation);
+            let placed = scene.prim_body_state(8201).expect("the placed body");
+            close(
+                placed.rotation,
+                body_rotation,
+                "the placement's body rotation",
+            );
+            close(
+                scene.prims[&8201].place.rotation,
+                prim_rotation,
+                "the placement's wake box",
+            );
+
+            // On: the carried rotation is the old body's, the recreated body
+            // answers it, and the wake box comes back to the prim frame.
+            let on = scene.set_prim_physical(8201, true, None)?;
+            assert!(on.applied, "a placed non-physical part toggles");
+            let carried = on.carried.expect("the recreate carried a pose");
+            close(carried.rotation, body_rotation, "the carried rotation");
+            let recreated = on.state.expect("the recreated body's state");
+            close(
+                recreated.rotation,
+                carried.rotation,
+                "the recreated body keeps the rotation it carried",
+            );
+            close(
+                scene.prims[&8201].place.rotation,
+                prim_rotation,
+                "the wake box follows the recreate back to the prim frame",
+            );
+            apart(
+                scene.prims[&8201].place.rotation,
+                recreated.rotation,
+                "the correction is observable",
+            );
+
+            // Off again: the same round trip, landing where it started.
+            let off = scene.set_prim_physical(8201, false, None)?;
+            assert!(off.applied, "the part toggles back");
+            let static_again = off.state.expect("the static body's state");
+            close(
+                static_again.rotation,
+                recreated.rotation,
+                "the round trip runs again without drifting",
+            );
+            close(
+                scene.prims[&8201].place.rotation,
+                prim_rotation,
+                "the wake box holds the prim frame",
+            );
+            Ok(())
+        })
+    }
 }
