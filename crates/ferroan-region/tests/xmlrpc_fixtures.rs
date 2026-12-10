@@ -10,14 +10,14 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ferroan_region::xmlrpc::{
-    FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT, NOT_FOUND_WARNING,
-    REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS, REMOVE_COMPLETED_WARNING, RemoveOutcome,
-    OutboundCall, OutboundResult, ReplyError, ReplyMatch, RpcRequest, Throw, XmlRpcConfig,
-    XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid, outbound_call,
-    parse_call, port_from, try_parse_uuid,
+    FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT, NOT_FOUND_WARNING, OutboundCall,
+    OutboundResult, REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS, REMOVE_COMPLETED_WARNING,
+    RemoveOutcome, ReplyError, ReplyMatch, RpcRequest, Throw, XmlRpcConfig, XmlRpcError,
+    XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid, outbound_call, parse_call,
+    port_from, try_parse_uuid,
 };
-use sha2::{Digest, Sha256};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 fn fixture(name: &str) -> PathBuf {
@@ -136,8 +136,15 @@ fn every_recorded_case_is_covered() {
         .map(|entry| entry["id"].as_str().unwrap())
         .collect();
     let covered: BTreeSet<&str> = COVERED.iter().copied().collect();
-    assert_eq!(recorded, covered, "the oracle's cases and the assertions disagree");
-    assert!(recorded.len() >= 30, "only {} cases recorded", recorded.len());
+    assert_eq!(
+        recorded, covered,
+        "the oracle's cases and the assertions disagree"
+    );
+    assert!(
+        recorded.len() >= 30,
+        "only {} cases recorded",
+        recorded.len()
+    );
 }
 
 #[test]
@@ -152,7 +159,11 @@ fn empty_response_is_the_pin_bytes() {
     ] {
         let recorded = file(name);
         assert!(!recorded.is_empty(), "{name} recorded no bytes");
-        assert_eq!(XmlRpcReply::Empty.body(), String::from_utf8_lossy(&recorded), "{name}");
+        assert_eq!(
+            XmlRpcReply::Empty.body(),
+            String::from_utf8_lossy(&recorded),
+            "{name}"
+        );
     }
     // The four cases the oracle recorded as `fault=none threw=none`.
     for id in [
@@ -363,6 +374,40 @@ fn the_outbound_bodies_are_the_pin_bytes() {
     assert!(line_of("send-channel-as-method").contains("xml-rpc=myRemoteMethod"));
 }
 
+/// `(Hashtable) request.Params[0]` (460) on a parameter that is not a struct:
+/// the cast throws before any key is read, so this is a fourth outcome the row
+/// does not name and the pin records as `InvalidCastException`.
+#[test]
+fn a_param_that_is_not_a_struct_throws_before_any_key_is_read() {
+    let body = "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
+                <params><param><value><string>not a struct</string></value></param>\
+                </params></methodCall>";
+    let call = parse_call(body.as_bytes()).unwrap();
+    assert_eq!(call.method, "llRemoteData");
+    assert!(
+        call.param.is_none(),
+        "a parameter that is not a struct parses to no parameter"
+    );
+    let module = module_at(9100);
+    let outcome = module.handle_request(&call, &mut |_| {}).unwrap();
+    assert_eq!(outcome, XmlRpcOutcome::Threw(Throw::NoParamStruct));
+
+    // A document that is not a `methodCall` at all is a parse error rather than
+    // a throw: there is no request to hand the module.
+    assert_eq!(
+        parse_call(b"<methodResponse/>").unwrap_err(),
+        XmlRpcError::NotAMethodCall
+    );
+
+    assert!(file("reply-no-param-struct.xml").is_empty());
+    let recorded = line_of("outcome-no-param-struct");
+    assert!(
+        recorded.contains("threw=InvalidCastException"),
+        "{recorded}"
+    );
+    assert!(recorded.contains("bytes=0"), "{recorded}");
+}
+
 // -------------------------------------------------------------------- gates
 
 #[test]
@@ -370,7 +415,12 @@ fn the_port_gate_matches_the_pin() {
     for (id, ini, enabled, port) in [
         ("gate-port-zero", "[XMLRPC]\nXmlRpcPort = 0\n", false, 0),
         ("gate-port-set", "[XMLRPC]\nXmlRpcPort = 9100\n", true, 9100),
-        ("gate-port-negative", "[XMLRPC]\nXmlRpcPort = -1\n", false, -1),
+        (
+            "gate-port-negative",
+            "[XMLRPC]\nXmlRpcPort = -1\n",
+            false,
+            -1,
+        ),
         (
             "gate-port-unparsable",
             "[XMLRPC]\nXmlRpcPort = not-a-number\n",
@@ -419,7 +469,10 @@ fn the_channel_map_matches_the_pin() {
     let recorded = line_of("channel-random");
     assert!(recorded.contains("not-zero=True"), "{recorded}");
     assert!(recorded.contains("well-formed=True"), "{recorded}");
-    assert!(recorded.contains("same-item-returns-first=True"), "{recorded}");
+    assert!(
+        recorded.contains("same-item-returns-first=True"),
+        "{recorded}"
+    );
     assert!(recorded.contains("other-item-differs=True"), "{recorded}");
 
     // A proposed channel is kept as it is.
@@ -495,12 +548,7 @@ fn post_and_answer(
                     Uuid::nil().to_string()
                 };
                 let matched = module
-                    .remote_data_reply(
-                        &request.channel.to_string(),
-                        &message,
-                        &sdata,
-                        idata,
-                    )
+                    .remote_data_reply(&request.channel.to_string(), &message, &sdata, idata)
                     .unwrap();
                 let _ = tx.send((request, matched));
                 return;
@@ -556,10 +604,7 @@ fn the_queued_request_carries_what_the_pin_records() {
 
     let recorded = line_of("queue-next-request");
     assert!(recorded.contains("local-id=11"), "{recorded}");
-    assert!(
-        recorded.contains(&format!("item-id={ITEM}")),
-        "{recorded}"
-    );
+    assert!(recorded.contains(&format!("item-id={ITEM}")), "{recorded}");
     assert!(
         recorded.contains(&format!("channel={CHANNEL}")),
         "{recorded}"
@@ -622,7 +667,12 @@ fn a_reply_that_matches_nothing_warns_and_changes_nothing() {
     // A zero message id scans the channel, so an unknown channel misses too.
     assert_eq!(
         module
-            .remote_data_reply(&unknown_channel.to_string(), &Uuid::nil().to_string(), "pong", 7)
+            .remote_data_reply(
+                &unknown_channel.to_string(),
+                &Uuid::nil().to_string(),
+                "pong",
+                7
+            )
             .unwrap(),
         ReplyMatch::NotFound
     );
@@ -677,8 +727,7 @@ fn removing_an_unknown_completed_request_reports_the_pin_error() {
         .unwrap();
     // The oracle answers one request and then removes an id it never saw, so
     // `m_rpcPending` is empty and `hasRequests` is false on both sides.
-    let (outcome, _, _) =
-        post_and_answer(&request_body(CHANNEL, "5", "ping"), "pong", 7, true);
+    let (outcome, _, _) = post_and_answer(&request_body(CHANNEL, "5", "ping"), "pong", 7, true);
     assert!(matches!(
         outcome,
         XmlRpcOutcome::Reply(XmlRpcReply::Answered { .. })
@@ -735,9 +784,15 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
     };
 
     let first = spawn(request_body(CHANNEL, "1", "alpha"), "first");
-    assert_eq!(gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "first");
+    assert_eq!(
+        gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "first"
+    );
     let second = spawn(request_body(CHANNEL, "2", "beta"), "second");
-    assert_eq!(gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "second");
+    assert_eq!(
+        gate_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "second"
+    );
 
     // The pump takes them in insertion order, so `m_rpcPendingResponses` holds
     // alpha then beta.
@@ -766,10 +821,7 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
                 assert!(answered.is_none(), "two requests answered");
                 answered = Some(tag);
             }
-            XmlRpcOutcome::Reply(XmlRpcReply::Fault {
-                code,
-                text,
-            }) => {
+            XmlRpcOutcome::Reply(XmlRpcReply::Fault { code, text }) => {
                 assert_eq!(code, FAULT_CODE);
                 assert_eq!(text, FAULT_SCRIPT_TIMEOUT);
                 assert!(timed_out.is_none(), "two requests timed out");
@@ -778,7 +830,11 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
             other => panic!("unexpected outcome {other:?}"),
         }
     }
-    assert_eq!(answered, Some("second"), "the scan must take the last match");
+    assert_eq!(
+        answered,
+        Some("second"),
+        "the scan must take the last match"
+    );
     assert_eq!(timed_out, Some("first"));
     first.join().unwrap();
     second.join().unwrap();
@@ -791,7 +847,10 @@ fn a_refused_destination_answers_the_zero_uuid() {
     for (case, dest) in [
         ("send-refused-private", "http://10.0.0.1/rpc"),
         ("send-refused-loopback", "http://127.0.0.1:9/rpc"),
-        ("send-refused-metadata", "http://169.254.169.254/latest/meta-data/"),
+        (
+            "send-refused-metadata",
+            "http://169.254.169.254/latest/meta-data/",
+        ),
     ] {
         let module = module_at(9100);
         let mut sent = 0usize;
@@ -870,16 +929,36 @@ fn the_outbound_lifecycle_matches_the_pin() {
     // no longer there logs nothing, unlike `RemoveCompletedRequest`.
     let module = module_at(9100);
     let id = module
-        .send_remote_data(1, item, CHANNEL, "http://example.invalid/rpc", 3, "ping", &Default::default(), &mut send)
+        .send_remote_data(
+            1,
+            item,
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            &mut send,
+        )
         .unwrap();
     assert_ne!(id, Uuid::nil());
     assert_eq!(module.cancel_sends(item), 1);
     assert_eq!(module.next_completed_send(), None);
     let again = module
-        .send_remote_data(1, item, CHANNEL, "http://example.invalid/rpc", 3, "ping", &Default::default(), &mut send)
+        .send_remote_data(
+            1,
+            item,
+            CHANNEL,
+            "http://example.invalid/rpc",
+            3,
+            "ping",
+            &Default::default(),
+            &mut send,
+        )
         .unwrap();
     assert_ne!(again, id, "the second send is a new request");
-    let drained = module.next_completed_send().expect("the second send finished");
+    let drained = module
+        .next_completed_send()
+        .expect("the second send finished");
     assert_eq!(drained.id, again);
     assert_eq!(drained.sdata, "pong");
     module.remove_completed_send(drained.id);
@@ -888,7 +967,10 @@ fn the_outbound_lifecycle_matches_the_pin() {
     let recorded = line_of("srd-cancel-and-remove");
     assert!(recorded.contains("id-not-zero=True"), "{recorded}");
     assert!(recorded.contains("cancel-threw=none"), "{recorded}");
-    assert!(recorded.contains("cancelled-drains-null=True"), "{recorded}");
+    assert!(
+        recorded.contains("cancelled-drains-null=True"),
+        "{recorded}"
+    );
     assert!(recorded.contains("redrained-sdata=pong"), "{recorded}");
     assert!(recorded.contains("logs=none"), "{recorded}");
 
@@ -940,7 +1022,11 @@ fn the_two_uuid_rules_differ_exactly_as_recorded() {
             (ctor != "FormatException").then_some(ctor),
             "constructor {name}"
         );
-        assert_eq!(parsed.as_deref(), (attempt != "False").then_some(attempt), "TryParse {name}");
+        assert_eq!(
+            parsed.as_deref(),
+            (attempt != "False").then_some(attempt),
+            "TryParse {name}"
+        );
     }
     // The two rules really do differ, or the case proves nothing.
     assert!(construct_uuid("000000000000400080000000000000011").is_ok());
@@ -997,6 +1083,7 @@ const COVERED: &[&str] = &[
     "outcome-malformed-no-channel",
     "outcome-malformed-no-intvalue",
     "outcome-malformed-no-stringvalue",
+    "outcome-no-param-struct",
     "outcome-timeout",
     "outcome-unknown-channel",
     "queue-next-request",

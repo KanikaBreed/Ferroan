@@ -419,6 +419,12 @@ static class Program
         Outcome("malformed-int-value-not-a-number",
             Call(Member("Channel", "string", channel.ToString())
                  + Member("IntValue", "string", "abc") + Member("StringValue", "string", "ping")));
+        // `(Hashtable) request.Params[0]` (460) on a parameter that deserializes
+        // to something other than a struct. The cast throws before any key is
+        // read, so this is a fourth outcome the row does not name.
+        Outcome("no-param-struct",
+            "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>"
+            + "<params><param><value><string>not a struct</string></value></param></params></methodCall>");
 
         // The timeout: a registered channel the script never answers.
         module = Module("9100");

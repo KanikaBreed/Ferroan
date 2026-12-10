@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use ferroan_region::script_http::{Dns, HttpConfig};
 use ferroan_region::xmlrpc::{
-    OutboundResult, ReplyMatch, XmlRpcConfig, XmlRpcModule, XmlRpcOutcome, XmlRpcReply,
-    parse_call, parse_reply_members,
+    OutboundResult, ReplyMatch, XmlRpcConfig, XmlRpcModule, XmlRpcOutcome, XmlRpcReply, parse_call,
+    parse_reply_members,
 };
 use uuid::Uuid;
 
@@ -69,7 +69,9 @@ fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut split = None;
     while split.is_none() {
         let mut chunk = [0_u8; 4096];
-        let read = stream.read(&mut chunk).unwrap_or_else(|error| panic!("read: {error}"));
+        let read = stream
+            .read(&mut chunk)
+            .unwrap_or_else(|error| panic!("read: {error}"));
         assert_ne!(read, 0, "the peer closed before the head arrived");
         buffer.extend_from_slice(&chunk[..read]);
         split = buffer
@@ -91,7 +93,9 @@ fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut body = buffer[split..].to_vec();
     while body.len() < length {
         let mut chunk = [0_u8; 4096];
-        let read = stream.read(&mut chunk).unwrap_or_else(|error| panic!("read body: {error}"));
+        let read = stream
+            .read(&mut chunk)
+            .unwrap_or_else(|error| panic!("read body: {error}"));
         assert_ne!(read, 0, "the body was cut short");
         body.extend_from_slice(&chunk[..read]);
     }
@@ -114,7 +118,9 @@ fn read_response(stream: &mut TcpStream) -> Vec<u8> {
     let mut split = None;
     while split.is_none() {
         let mut chunk = [0_u8; 4096];
-        let read = stream.read(&mut chunk).unwrap_or_else(|error| panic!("read: {error}"));
+        let read = stream
+            .read(&mut chunk)
+            .unwrap_or_else(|error| panic!("read: {error}"));
         assert_ne!(read, 0, "the peer closed before the response head arrived");
         buffer.extend_from_slice(&chunk[..read]);
         split = buffer
@@ -135,7 +141,9 @@ fn read_response(stream: &mut TcpStream) -> Vec<u8> {
     let mut body = buffer[split..].to_vec();
     while body.len() < length {
         let mut chunk = [0_u8; 4096];
-        let read = stream.read(&mut chunk).unwrap_or_else(|error| panic!("read body: {error}"));
+        let read = stream
+            .read(&mut chunk)
+            .unwrap_or_else(|error| panic!("read body: {error}"));
         assert_ne!(read, 0, "the response body was cut short");
         body.extend_from_slice(&chunk[..read]);
     }
@@ -156,7 +164,11 @@ fn a_post_at_the_module_port_becomes_the_queued_request() {
         XmlRpcModule::new(XmlRpcConfig::new(port, 0), &Dns::default()).unwrap(),
     );
     module
-        .open_channel(11, Uuid::parse_str(ITEM).unwrap(), Uuid::parse_str(CHANNEL).unwrap())
+        .open_channel(
+            11,
+            Uuid::parse_str(ITEM).unwrap(),
+            Uuid::parse_str(CHANNEL).unwrap(),
+        )
         .unwrap();
 
     // The region's script engine: one thread pumping the queue under the lock,
@@ -294,11 +306,7 @@ fn the_outbound_send_carries_the_body_to_the_test_listener() {
 
     // The default blacklist covers 127.0.0.0/8, so the same destination is
     // refused and nothing is sent.
-    let refused = XmlRpcModule::new(
-        XmlRpcConfig::new(9100, 0),
-        &Dns::default(),
-    )
-    .unwrap();
+    let refused = XmlRpcModule::new(XmlRpcConfig::new(9100, 0), &Dns::default()).unwrap();
     let mut attempted = 0usize;
     let id = refused
         .send_remote_data(
@@ -316,7 +324,10 @@ fn the_outbound_send_carries_the_body_to_the_test_listener() {
         )
         .unwrap();
     assert_eq!(id, Uuid::nil());
-    assert_eq!(attempted, 0, "the filter let a blacklisted destination through");
+    assert_eq!(
+        attempted, 0,
+        "the filter let a blacklisted destination through"
+    );
     assert_eq!(refused.next_completed_send(), None);
 
     // With the listener on the exception list the same destination is carried.
@@ -369,7 +380,11 @@ fn the_outbound_send_carries_the_body_to_the_test_listener() {
     assert!(done.finished);
     assert_eq!(done.sdata, "pong");
     assert_eq!(done.idata, 7);
-    assert_eq!(module.next_completed_send(), None, "it was taken under the lock");
+    assert_eq!(
+        module.next_completed_send(),
+        None,
+        "it was taken under the lock"
+    );
 }
 
 /// A reply whose destination nothing listens on: the pin's catch turns the

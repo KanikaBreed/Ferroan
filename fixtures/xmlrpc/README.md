@@ -9,7 +9,7 @@ Ferroan round trip.
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 35 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 36 ids).
 
 ## The response bodies
 
@@ -26,13 +26,14 @@ is added to the oracle without an assertion here (`COVERED` lists the 35 ids).
 | `reply-escaped.xml` | 333 | an answer whose `Sdata` is `a<b>&"c'd` |
 | `reply-channel-garbage.xml` | 0 | a `Channel` that is not a UUID: the constructor threw, so no bytes |
 | `reply-malformed-int-value-not-a-number.xml` | 0 | an `IntValue` of `abc`: `Convert.ToInt32` threw |
+| `reply-no-param-struct.xml` | 0 | a parameter that is not a struct: the cast at 460 threw `InvalidCastException` |
 
 The four 112-byte files are the same bytes: a request struct missing any of the
 three keys leaves `response.Value` unset, and the serializer writes a
 self-closing `<value />` with the space. That is the "empty response and no
 fault" the row names.
 
-The two zero-byte files are the throws. `BaseHttpServer.HandleXmlRpcRequests`
+The three zero-byte files are the throws. `BaseHttpServer.HandleXmlRpcRequests`
 (1245-1259) catches what escapes and answers its own `-32603` fault, whose text
 is .NET's, so the module records that it threw rather than a body.
 

@@ -318,10 +318,7 @@ pub enum XmlRpcReply {
     },
     /// `SetFault(-1, ...)`: an ordinary struct of `faultCode` and
     /// `faultString`, not a `<fault>` element (TB257).
-    Fault {
-        code: i32,
-        text: &'static str,
-    },
+    Fault { code: i32, text: &'static str },
     /// The struct was missing one of the three keys, so `GoodXML` (461-462) is
     /// false and the response comes back with no value set: an empty response
     /// and no fault.
@@ -524,7 +521,10 @@ fn read_members(param: &Element) -> Result<Vec<(String, XmlValue)>, XmlRpcError>
     let mut members = Vec::new();
     for member in param.elements().filter(|el| el.name == "member") {
         let name = member.child("name").map_or_else(String::new, Element::text);
-        let value = member.child("value").map(parse_value).unwrap_or(XmlValue::Other);
+        let value = member
+            .child("value")
+            .map(parse_value)
+            .unwrap_or(XmlValue::Other);
         bound(
             name.len(),
             VALUE_BYTE_CAP,
@@ -814,7 +814,10 @@ struct Queue {
 
 impl Queue {
     fn snapshot(&self) -> RpcRequest {
-        let reply = self.reply.lock().unwrap_or_else(|poison| poison.into_inner());
+        let reply = self
+            .reply
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         RpcRequest {
             message: self.message,
             local: self.local,
@@ -852,6 +855,10 @@ pub struct XmlRpcModule {
 impl XmlRpcModule {
     /// `Initialise` (102-125). `ScriptHttp::new` can refuse an oversized filter
     /// list, which the pin's filter constructor does not.
+    ///
+    /// [`Bound::Outbound`] here is that P4.32 bound, already reported by
+    /// `script_http` as `script-http.filter-entries`; it is not `xmlrpc.outbound`,
+    /// which is the cap on queued `llSendRemoteData` requests.
     pub fn new(config: XmlRpcConfig, dns: &Dns) -> Result<Self, Bound> {
         let filter = ScriptHttp::new(config.outbound, dns).map_err(|_| Bound::Outbound)?;
         Ok(Self {
@@ -878,7 +885,9 @@ impl XmlRpcModule {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// `OpenXMLRPCChannel` (212-245). A second open for the same item returns
@@ -938,10 +947,13 @@ impl XmlRpcModule {
     /// as well.
     pub fn next_completed_request(&self) -> Option<RpcRequest> {
         let mut state = self.state();
-        let index = state
-            .pending
-            .iter()
-            .position(|cell| !cell.reply.lock().unwrap_or_else(|p| p.into_inner()).processed)?;
+        let index = state.pending.iter().position(|cell| {
+            !cell
+                .reply
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .processed
+        })?;
         let taken = state.pending.remove(index);
         state.responses.push(Arc::clone(&taken));
         Some(taken.snapshot())
@@ -1015,7 +1027,10 @@ impl XmlRpcModule {
             state.responses.remove(index);
         }
         {
-            let mut reply = cell.reply.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut reply = cell
+                .reply
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             reply.processed = true;
             reply.reply_string = sdata.to_owned();
             reply.reply_int = idata;
@@ -1042,7 +1057,8 @@ impl XmlRpcModule {
         }
         // `GoodXML` (461-464): all three keys, or the empty response. An empty
         // struct fails the same check, so it needs no branch of its own.
-        if !call.contains("Channel") || !call.contains("IntValue") || !call.contains("StringValue") {
+        if !call.contains("Channel") || !call.contains("IntValue") || !call.contains("StringValue")
+        {
             return Ok(XmlRpcOutcome::Reply(XmlRpcReply::Empty));
         }
         // `(string) requestData["Channel"]` (466) then `new UUID(...)` on it.
@@ -1110,7 +1126,10 @@ impl XmlRpcModule {
             waited += REMOTE_REPLY_POLL_MS;
         }
         if processed(&cell) {
-            let reply = cell.reply.lock().unwrap_or_else(|poison| poison.into_inner());
+            let reply = cell
+                .reply
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             return Ok(XmlRpcOutcome::Reply(XmlRpcReply::Answered {
                 string_value: reply.reply_string.clone(),
                 int_value: reply.reply_int,
@@ -1154,7 +1173,10 @@ impl XmlRpcModule {
             // `Uri.TryCreate(dest, UriKind.Absolute)` and `CheckAllowed`:
             // `None` is the destination the pin does not filter, and
             // `Some(true)` is the lookup failure its catch allows.
-            let mut filter = self.filter.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut filter = self
+                .filter
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             if filter.check_allowed(dest, dns) == Some(false) {
                 tracing::warn!(
                     target: "xmlrpc",
@@ -1226,20 +1248,13 @@ impl XmlRpcModule {
         state.outbound.retain(|request| request.item != item);
         before - state.outbound.len()
     }
-
-    /// The queued inbound request a pump has not taken, for a caller that drives
-    /// the transport itself.
-    pub fn outbound_request(&self, id: Uuid) -> Option<SendRequest> {
-        self.state()
-            .outbound
-            .iter()
-            .find(|request| request.id == id)
-            .cloned()
-    }
 }
 
 fn processed(cell: &Queue) -> bool {
-    cell.reply.lock().unwrap_or_else(|poison| poison.into_inner()).processed
+    cell.reply
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .processed
 }
 
 impl From<Bound> for XmlRpcError {

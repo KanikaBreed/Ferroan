@@ -64,6 +64,10 @@
     "line": "outcome-malformed-no-stringvalue | fault=none threw=none bytes=112"
   },
   {
+    "id": "outcome-no-param-struct",
+    "line": "outcome-no-param-struct | fault=exception threw=InvalidCastException bytes=0"
+  },
+  {
     "id": "outcome-timeout",
     "line": "outcome-timeout | fault=-1 Script timeout drained=True waited-at-least-9000=True"
   },
