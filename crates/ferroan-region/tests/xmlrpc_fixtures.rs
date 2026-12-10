@@ -217,13 +217,16 @@ fn the_three_outcomes_are_the_pin_bytes() {
             text: FAULT_SCRIPT_TIMEOUT,
         })
     );
+    // The pin's own two numbers, written here as the literals the recording
+    // carries rather than read back from the constants: an expectation built
+    // from the constant it checks moves with it and cannot fail.
     assert_eq!(
         polls.0,
-        vec![REMOTE_REPLY_POLL_MS; (REMOTE_REPLY_TIMEOUT_MS / REMOTE_REPLY_POLL_MS) as usize],
-        "the wait loop must poll every {} ms until {} ms have passed",
-        REMOTE_REPLY_POLL_MS,
-        REMOTE_REPLY_TIMEOUT_MS
+        vec![300; 30],
+        "the wait loop must poll every 300 ms until 9000 ms have passed, so 30 polls"
     );
+    assert_eq!(REMOTE_REPLY_POLL_MS, 300, "`RemoteReplyScriptWait`");
+    assert_eq!(REMOTE_REPLY_TIMEOUT_MS, 9_000, "`RemoteReplyScriptTimeout`");
     let recorded = file("reply-timeout.xml");
     assert_eq!(recorded.len(), 287);
     assert_eq!(
@@ -506,12 +509,25 @@ fn post_and_answer(
         })
     };
 
+    let mut polls = 0_usize;
     let outcome = module
         // One millisecond per poll rather than the pin's 300: the poll count is
         // what the assertions read, and sleeping the real interval costs nine
         // seconds in the tests that time out.
-        .handle_request(&call, &mut |_| std::thread::sleep(Duration::from_millis(1)))
+        .handle_request(&call, &mut |_| {
+            polls += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        })
         .unwrap();
+    // The loop tests the processed flag before it sleeps, so an answered
+    // request stops within a poll or two. A loop that only counts time polls
+    // the full thirty and still answers, which is why the count is asserted and
+    // not just the outcome. The bound is the full count rather than a tight one
+    // so a loaded machine cannot make this fail.
+    assert!(
+        polls < 30,
+        "the answered request polled {polls} times; the wait loop must stop when the flag is set"
+    );
     let (drained, matched) = rx
         .recv_timeout(Duration::from_secs(10))
         .expect("the pump delivered the request");
@@ -731,7 +747,7 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
     assert_eq!(beta.string_value, "beta");
     assert_eq!(
         module
-            .remote_data_reply(&CHANNEL.to_owned(), &Uuid::nil().to_string(), "pong", 7)
+            .remote_data_reply(CHANNEL, &Uuid::nil().to_string(), "pong", 7)
             .unwrap(),
         ReplyMatch::Matched
     );
