@@ -3133,7 +3133,9 @@ mod tests {
             );
 
             // The same archive bytes the C# loader read: control first, then
-            // the members, then the two zero blocks the writer appends.
+            // the members, then the two zero blocks the writer appends — or,
+            // for a `tarCut` case, the 100 bytes of the next member's header
+            // the writer kept before the stream was cut there.
             let root = SimulatorRegion {
                 id: region,
                 loc_x: 0,
@@ -3152,7 +3154,22 @@ mod tests {
                 };
                 bytes.extend(tar_member(member["path"].as_str().unwrap(), &body));
             }
-            bytes.extend(vec![0u8; 1024]);
+            match case["tarCut"].as_i64() {
+                Some(cut) => {
+                    // The oracle's stub: a 512-byte header for
+                    // `assets/cut.bin` whose first 100 bytes are the name
+                    // over zeros, kept to the recorded cut. Its own fields
+                    // past byte 100 never reach either reader.
+                    bytes.extend(header_only("assets/cut.bin", 0));
+                    let cut = usize::try_from(cut).expect("the recorded tar cut");
+                    assert!(
+                        cut > bytes.len() - 512 && cut <= bytes.len(),
+                        "the cut {cut} does not land in the stub header"
+                    );
+                    bytes.truncate(cut);
+                }
+                None => bytes.extend(vec![0u8; 1024]),
+            }
 
             let load = load_oar_settings(
                 &pool,
@@ -3198,21 +3215,25 @@ mod tests {
                 at("walk")
             );
             // The tail ran for every scene any member resolved to, and the
-            // object clear only on a non-merge load. The telehub reset the
-            // tail's LoadObjects performs shows up in the memory dump below.
+            // object clear only on a non-merge load — both only when the
+            // walk completed: the pin's catch returns before the tail, so a
+            // walk error skips it exactly as an abort does. The telehub
+            // reset the tail's LoadObjects performs shows up in the memory
+            // dump below.
             let contexts = load
                 .report
                 .entries
                 .iter()
                 .any(|entry| entry.scene_id.is_some());
+            let completed = load.report.error.is_none();
             assert_eq!(
-                contexts,
+                completed && contexts,
                 post["tailLogged"].as_bool().unwrap(),
                 "{}: tail",
                 at("walk")
             );
             assert_eq!(
-                contexts && !state.merge,
+                completed && contexts && !state.merge,
                 post["clearingLogged"].as_bool().unwrap(),
                 "{}: clearing",
                 at("walk")

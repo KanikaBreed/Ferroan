@@ -306,6 +306,110 @@ static class Program
                 + "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{'day_cycle':{'frames':{'s1':{'type':'sky','absorption_config':[{'constant_term':r1,'exp_scale':r2,'exp_term':r3,'linear_term':r4,'width':r5},{'constant_term':r6,'exp_scale':r7,'exp_term':r8,'linear_term':r9,'width':r10}],'mie_config':[{'anisotropy':r0.25,'constant_term':r1,'exp_scale':r2,'exp_term':r3,'linear_term':r4,'width':r5}]}},'tracks':[[],[],[],[],[]]},'day_length':i7200}</data>\n  </Environment>\n"))],
             Estate: true, EnvVersion: SeedEnvVersion)));
 
+        // The review round's two FIXes, recorded at the pin.
+
+        // A walk error after a settings member. The archive ends 100 bytes
+        // into the next member's header, so the walk reads and applies the
+        // settings member above, then fails reading the truncated header.
+        // Pin10 applies each member inline in the walk loop, so the stored
+        // rows, the environment, the estate and the handshake all stand when
+        // the walk aborts, and the tail is skipped by the catch's return.
+        cases.Add(Observe(index++, new CaseSpec(
+            "truncated-tail", false, SingleControl(),
+            [Settings("first", Member(
+                General(Scalar("AllowDamage", "True") + Scalar("AgentLimit", "55"))
+                + Ground(Scalar("Texture1", "12345678-90ab-cdef-1234-567890abcdef"))
+                + Terrain(Scalar("WaterHeight", "30"))))],
+            Estate: true, EnvVersion: SeedEnvVersion, TarCut: true)));
+
+        // The reader's node stream. A comment directly after a case's end
+        // tag costs the pin's loop one Read, and the element after the
+        // comment is parsed; a stream that hid the comment would step over
+        // that element instead.
+        cases.Add(Observe(index++, new CaseSpec(
+            "comment-between-cases", false, SingleControl(),
+            [Settings("comment-between-cases", Member(
+                General(Scalar("AllowDamage", "True") + "    <!--x-->"
+                    + Scalar("BlockFly", "True"))
+                + Ground("") + Terrain("")))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // A comment after the last case's end tag, before </General>: the
+        // loop still stops at General's end element, the member applies and
+        // the Telehub loads.
+        cases.Add(Observe(index++, new CaseSpec(
+            "comment-before-section-end", false, SingleControl(),
+            [Settings("comment-before-section-end", Member(
+                General(Scalar("AllowDamage", "True") + "    <!--x-->")
+                + Ground(Scalar("Texture1", "12345678-90ab-cdef-1234-567890abcdef"))
+                + Terrain(Scalar("WaterHeight", "30"))
+                + "  <Telehub>\n    <TelehubObject>" + MemberTelehub
+                + "</TelehubObject>\n  </Telehub>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // A comment right after the section start tag: ReadStartElement
+        // steps over it and the loop parses both cases.
+        cases.Add(Observe(index++, new CaseSpec(
+            "comment-after-section-start", false, SingleControl(),
+            [Settings("comment-after-section-start", Member(
+                General("    <!--x-->\n" + Scalar("AllowDamage", "True")
+                    + Scalar("BlockFly", "True"))
+                + Ground("") + Terrain("")))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // A comment between sections, at ReadStartElement's position: the
+        // next required section still loads.
+        cases.Add(Observe(index++, new CaseSpec(
+            "comment-between-sections", false, SingleControl(),
+            [Settings("comment-between-sections", Member(
+                General(Scalar("AllowDamage", "True"))
+                + "  <!--x-->\n"
+                + Ground(Scalar("Texture1", "12345678-90ab-cdef-1234-567890abcdef"))
+                + Terrain(Scalar("WaterHeight", "30"))))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // '&#160;' between Terrain and Telehub: a Text node to XmlTextReader,
+        // not whitespace, so all three IsStartElement checks answer false at
+        // it and the Telehub stays unloaded while the member itself applies.
+        cases.Add(Observe(index++, new CaseSpec(
+            "nbsp-before-telehub", false, SingleControl(),
+            [Settings("nbsp-before-telehub", Member(
+                General(Scalar("AllowDamage", "True"))
+                + Ground("") + Terrain("")
+                + "  &#160;\n  <Telehub>\n    <TelehubObject>" + MemberTelehub
+                + "</TelehubObject>\n  </Telehub>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // A comment before Telehub: IsStartElement steps over it and loads
+        // the section.
+        cases.Add(Observe(index++, new CaseSpec(
+            "comment-before-telehub", false, SingleControl(),
+            [Settings("comment-before-telehub", Member(
+                General(Scalar("AllowDamage", "True"))
+                + Ground("") + Terrain("")
+                + "  <!--x-->\n  <Telehub>\n    <TelehubObject>" + MemberTelehub
+                + "</TelehubObject>\n  </Telehub>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // A processing instruction before Telehub: the same step-over.
+        cases.Add(Observe(index++, new CaseSpec(
+            "pi-before-telehub", false, SingleControl(),
+            [Settings("pi-before-telehub", Member(
+                General(Scalar("AllowDamage", "True"))
+                + Ground("") + Terrain("")
+                + "  <?pi d?>\n  <Telehub>\n    <TelehubObject>" + MemberTelehub
+                + "</TelehubObject>\n  </Telehub>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // '&#160;' before a required section: ReadStartElement throws on the
+        // Text node, the member fails to parse and nothing is applied.
+        cases.Add(Observe(index++, new CaseSpec(
+            "nbsp-before-required-section", false, SingleControl(),
+            [Settings("nbsp-required", Member(
+                "  &#160;\n" + General(Scalar("AllowDamage", "True"))
+                    + Ground("") + Terrain("")))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
         var fixture = new { revision = args[3], cases };
         string json = JsonSerializer.Serialize(
             fixture,
@@ -339,7 +443,7 @@ static class Program
     sealed record CaseMember(string Path, string Text, byte[] Bytes);
 
     sealed record CaseSpec(string Name, bool Merge, string Control, CaseMember[] Members,
-        bool Estate, int EnvVersion);
+        bool Estate, int EnvVersion, bool TarCut = false);
 
     static CaseMember Settings(string name, string xml) =>
         new($"settings/{name}.xml", xml, null);
@@ -507,7 +611,7 @@ static class Program
                 AddClient(scene, client);
             }
 
-            WriteOar(oarPath, spec.Control, spec.Members);
+            int? tarCut = WriteOar(oarPath, spec.Control, spec.Members, spec.TarCut);
 
             string threw = null;
             bool parseLogged;
@@ -572,6 +676,7 @@ static class Program
                         ? null
                         : m.Bytes.Select(b => (int)b).ToArray(),
                 }).ToArray(),
+                tarCut,
                 seed = new
                 {
                     envVersion = spec.EnvVersion,
@@ -735,16 +840,39 @@ static class Program
         allowEnvironmentOverride = es.AllowEnvironmentOverride,
     };
 
-    static void WriteOar(string path, string control, CaseMember[] members)
+    /// Writes the case's archive and returns the tar truncation offset when
+    /// the case is a `TarCut` one, null otherwise. The gzip is complete over
+    /// whatever tar bytes are written, so the walk fails at the same place
+    /// in the tar stream on both readers.
+    static int? WriteOar(string path, string control, CaseMember[] members, bool tarCut)
     {
         using var tar = new MemoryStream();
         WriteTar(tar, "archive.xml", Encoding.ASCII.GetBytes(control));
         foreach (CaseMember member in members)
             WriteTar(tar, member.Path, member.Bytes ?? Encoding.UTF8.GetBytes(member.Text));
-        tar.Write(new byte[1024]);
+        int? cut = null;
+        if (tarCut)
+        {
+            // The archive ends 100 bytes into the next member's header. The
+            // walk reads every member above, then the header read comes up
+            // short: BinaryReader hands back the 100 bytes it has, the
+            // header's first byte is not a null, and the read of
+            // `header[156]` throws, which the walk's catch logs as
+            // "Aborting load". Ferroan fails on the same short block. The
+            // truncated tar is what a cut-short writer leaves behind.
+            byte[] header = new byte[100];
+            Encoding.ASCII.GetBytes("assets/cut.bin").CopyTo(header, 0);
+            tar.Write(header, 0, header.Length);
+            cut = (int)tar.Length;
+        }
+        else
+        {
+            tar.Write(new byte[1024]);
+        }
         using var file = File.Create(path);
         using var gzip = new GZipStream(file, CompressionLevel.SmallestSize);
         gzip.Write(tar.ToArray());
+        return cut;
     }
 
     static void WriteTar(Stream tar, string name, byte[] body)
