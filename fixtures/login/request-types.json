@@ -1,0 +1,66 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The CLR type XmlRpcRequestDeserializer produced for each member of the login struct, and the text the handler\u0027s .ToString() sees. The probe call fails the credential rule; only the deserialization is recorded.",
+  "members": {
+    "arr": {
+      "type": "System.Collections.ArrayList",
+      "to_string": "System.Collections.ArrayList"
+    },
+    "b0": {
+      "type": "System.Boolean",
+      "to_string": "False"
+    },
+    "b1": {
+      "type": "System.Boolean",
+      "to_string": "True"
+    },
+    "bare": {
+      "type": "System.String",
+      "to_string": "plain"
+    },
+    "bareempty": {
+      "type": "null",
+      "to_string": "null"
+    },
+    "bin": {
+      "type": "System.Byte[]",
+      "to_string": "System.Byte[]"
+    },
+    "d": {
+      "type": "System.Double",
+      "to_string": "1.5"
+    },
+    "dt": {
+      "type": "System.DateTime",
+      "to_string": "12/10/2026 9:05:07\u202FAM"
+    },
+    "empty": {
+      "type": "null",
+      "to_string": "null"
+    },
+    "i": {
+      "type": "System.Int32",
+      "to_string": "42"
+    },
+    "n": {
+      "type": "null",
+      "to_string": "null"
+    },
+    "pad": {
+      "type": "System.String",
+      "to_string": " a "
+    },
+    "s": {
+      "type": "System.String",
+      "to_string": "text"
+    },
+    "sp": {
+      "type": "null",
+      "to_string": "null"
+    },
+    "st": {
+      "type": "System.Collections.Hashtable",
+      "to_string": "System.Collections.Hashtable"
+    }
+  }
+}

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -9,6 +10,8 @@ using System.Text.Json;
 using System.Xml;
 using Nwc.XmlRpc;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
+using OpenSim.Framework;
 using OpenSim.Server.Handlers.Login;
 using OpenSim.Services.Interfaces;
 using OpenSim.Services.LLLoginService;
@@ -22,9 +25,21 @@ using OpenSim.Services.LLLoginService;
 /// Replies are serialized as <c>BaseHttpServer</c> serializes them: a
 /// default <c>LLLoginResponse</c> with fixed identities, the handler's own
 /// refusal, and a handler fault.
+///
+/// Q36a extends the recording with every reply class the login wire layer
+/// answers: the eight <c>LLFailedLoginResponse</c> statics through both
+/// serializers, the two handler failures (XML-RPC and LLSD), the
+/// <c>set_login_level</c> parse faults, the cast and missing-parameter
+/// faults, the not-found fault with the assembly's own error code, a type
+/// probe of the deserializer's CLR mapping, the forwarded-for address
+/// cases, the credential-rule cases, and the LLSD login form (input bytes,
+/// arguments, reply bytes, and the missing-key exception).
 /// </summary>
 static class Program
 {
+    /// <summary>The fixed caller address the recordings carry.</summary>
+    const string CallerAddress = "192.0.2.10";
+
     static int Main(string[] args)
     {
         var writing = false;
@@ -47,6 +62,10 @@ static class Program
             return 2;
         }
 
+        // BaseHttpServer.HandleRequest sets the en-US culture before it
+        // dispatches, and every ToString() in the recordings follows it.
+        Culture.SetCurrentCulture();
+
         var requestPath = Path.Combine(fixtures, "request.xml");
         if (!File.Exists(requestPath))
         {
@@ -68,6 +87,7 @@ static class Program
             ["reply-success.xml"] = Serialize(Success()),
             ["reply-fault.xml"] = Serialize(Fault()),
         };
+        Extend(outputs, revision);
         var failed = false;
         foreach (var (name, bytes) in outputs)
         {
@@ -95,7 +115,7 @@ static class Program
         if (request.MethodName != "login_to_simulator")
             throw new InvalidOperationException("method " + request.MethodName);
         service.Capture((Hashtable)request.Params[0]);
-        var caller = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 50000);
+        var caller = new IPEndPoint(IPAddress.Parse(CallerAddress), 50000);
         request.Params.Add(caller); // Param[1]
         request.Params.Add(new Uri("http://192.0.2.1:9000/")); // Param[2]
         request.Params.Add(null); // Param[3]: no X-Forwarded-For
@@ -166,6 +186,431 @@ static class Program
         return outs.ToArray();
     }
 
+    #region Q36a reply classes
+
+    /// <summary>The eight statics, kebab-named as their fixture files are.</summary>
+    static readonly (string Name, LLFailedLoginResponse Reply)[] FailedStatics =
+    [
+        ("user-problem", LLFailedLoginResponse.UserProblem),
+        ("grid-problem", LLFailedLoginResponse.GridProblem),
+        ("inventory-problem", LLFailedLoginResponse.InventoryProblem),
+        ("dead-region-problem", LLFailedLoginResponse.DeadRegionProblem),
+        ("login-blocked-problem", LLFailedLoginResponse.LoginBlockedProblem),
+        ("unverified-account-problem", LLFailedLoginResponse.UnverifiedAccountProblem),
+        ("already-logged-in-problem", LLFailedLoginResponse.AlreadyLoggedInProblem),
+        ("internal-error", LLFailedLoginResponse.InternalError),
+    ];
+
+    /// <summary>
+    /// Every recorded reply class: the eight statics through both
+    /// serializers, the two handler failures, the parse, cast and
+    /// parameter faults, the not-found fault, the deserializer's type
+    /// mapping, the address and credential rules, and the LLSD login form.
+    /// </summary>
+    static void Extend(SortedDictionary<string, byte[]> outputs, string revision)
+    {
+        // The eight LLFailedLoginResponse statics, through ToHashtable over
+        // XML-RPC and through ToOSDMap over LLSD XML (LLLoginResponse.cs
+        // 96-114), each serialized the way BaseHttpServer serializes it.
+        foreach (var (name, reply) in FailedStatics)
+        {
+            outputs[$"failed-{name}.xml"] = Serialize(
+                new XmlRpcResponse { Value = reply.ToHashtable() });
+            outputs[$"failed-{name}.llsd"] = OSDParser.SerializeLLSDXmlBytes(reply.ToOSDMap());
+        }
+
+        // FailedXMLRPCResponse (LLLoginHandlers.cs 284-295): the real
+        // handler, a request without `first`.
+        var credentials = Drive(Call("login_to_simulator", Param(Str("last", "Resident"))),
+            new RecordingLoginService(), false, null, "login_to_simulator");
+        outputs["failed-credentials-xmlrpc.xml"] = credentials;
+
+        // FailedOSDResponse (297-306): the real LLSD handler, a map without
+        // `first`, serialized as HandleLLSDLogin's caller serializes it.
+        outputs["failed-credentials-llsd.llsd"] = LlsdFailedCredentials();
+
+        // HandleXMLRPCSetLoginLevel's Int32.Parse (171): junk and overflow
+        // both answer the BaseHttpServer fault (1247-1258) with the real
+        // exception text. The third case settles the group separator:
+        // Int32.Parse's default NumberStyles.Integer excludes thousands, so
+        // "1,000" records the FormatException like junk does - a parser
+        // that accepted separators would reach SetLevel and record the
+        // recorder's NotSupportedException fault instead.
+        outputs["fault-set-login-level.xml"] = SetLoginLevelFault("not-a-level");
+        outputs["fault-set-login-level-overflow.xml"] = SetLoginLevelFault("99999999999999");
+        outputs["fault-set-login-level-groups.xml"] = SetLoginLevelFault("1,000");
+        // The FormatException's quoted text: padded, so a parser that
+        // quotes the trimmed string differs from the runtime's.
+        outputs["fault-set-login-level-padded.xml"] = SetLoginLevelFault(" junk ");
+        // A whitespace-only level deserializes to null (request-types.json's
+        // sp member), so the handler's null check answers the failure hash
+        // instead of any fault.
+        outputs["reply-set-login-level-blank.xml"] = SetLoginLevelFault(" ");
+
+        // The (Hashtable) cast at 57 and the Params[0] index at 57: both
+        // throw to the same fault.
+        outputs["fault-login-bad-param.xml"] = Drive(
+            Call("login_to_simulator", "<param><value><string>oops</string></value></param>"),
+            new RecordingLoginService(), false, null, "login_to_simulator");
+        outputs["fault-login-no-params.xml"] = Drive(
+            Call("login_to_simulator", ""),
+            new RecordingLoginService(), false, null, "login_to_simulator");
+
+        // The not-found fault, with the assembly's own error code
+        // (BaseHttpServer.cs 1264-1268).
+        var notFound = new XmlRpcResponse();
+        notFound.SetFault(XmlRpcErrorCodes.SERVER_ERROR_METHOD, "Requested method [no_such_method] not found");
+        outputs["fault-method-not-found.xml"] = Serialize(notFound);
+
+        // The deserializer's CLR mapping, member by member.
+        var (typesXml, typesJson) = TypeProbe(revision);
+        outputs["request-types.xml"] = typesXml;
+        outputs["request-types.json"] = Encoding.UTF8.GetBytes(typesJson + "\n");
+
+        // The forwarded-for and classification rules (59-71).
+        outputs["request-addresses.json"] =
+            Encoding.UTF8.GetBytes(AddressCases(revision) + "\n");
+
+        // The credential rule (89-105) and the scope_id UUID (108-109).
+        outputs["request-credentials.json"] =
+            Encoding.UTF8.GetBytes(CredentialCases(revision, credentials) + "\n");
+
+        // The LLSD login form: input, arguments, reply, and the exceptions
+        // the direct indexing (220-221) throws to BaseHttpServer's catch.
+        var llsd = LlsdForm(revision);
+        outputs["request-llsd.xml"] = llsd.Request;
+        outputs["request-llsd.json"] = Encoding.UTF8.GetBytes(llsd.Json + "\n");
+        outputs["reply-llsd.xml"] = llsd.Reply;
+    }
+
+    /// <summary>Build a methodCall around one param's inner XML.</summary>
+    static string Call(string method, string paramXml) =>
+        "<?xml version=\"1.0\"?><methodCall><methodName>" + method +
+        "</methodName><params>" + paramXml + "</params></methodCall>";
+
+    static string Param(string memberXml) =>
+        "<param><value><struct>" + memberXml + "</struct></value></param>";
+
+    static string Str(string name, string value) =>
+        $"<member><name>{name}</name><value><string>{value}</string></value></member>";
+
+    static string Nil(string name) =>
+        $"<member><name>{name}</name><value><nil/></value></member>";
+
+    /// <summary>
+    /// Drive the real XML-RPC handler with one body and record what it
+    /// answers: the serialized reply, or the fault BaseHttpServer would
+    /// write when the handler throws.
+    /// </summary>
+    static byte[] Drive(string body, RecordingLoginService service, bool proxy, string xff, string method)
+    {
+        XmlRpcRequest request;
+        using (var reader = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(body)), Encoding.UTF8))
+            request = (XmlRpcRequest)new XmlRpcRequestDeserializer().Deserialize(reader);
+        if (request.Params.Count > 0 && request.Params[0] is Hashtable table)
+            service.Capture(table);
+        var caller = new IPEndPoint(IPAddress.Parse(CallerAddress), 50000);
+        request.Params.Add(caller); // Param[1]
+        request.Params.Add(new Uri("http://192.0.2.1:9000/")); // Param[2]
+        request.Params.Add(xff); // Param[3]
+        try
+        {
+            var handlers = new LLLoginHandlers(service, proxy);
+            return method == "set_login_level"
+                ? Serialize(handlers.HandleXMLRPCSetLoginLevel(request, caller))
+                : Serialize(handlers.HandleXMLRPCLogin(request, caller));
+        }
+        catch (Exception e)
+        {
+            var response = new XmlRpcResponse();
+            response.SetFault(-32603,
+                $"Requested method [{method}] from {CallerAddress} threw exception: {e.Message}");
+            return Serialize(response);
+        }
+    }
+
+    static byte[] SetLoginLevelFault(string level) => Drive(
+        Call("set_login_level", Param(
+            Str("first", "Fixture") + Str("last", "Resident") +
+            Str("passwd", "pw") + Str("level", level))),
+        new RecordingLoginService(), false, null, "set_login_level");
+
+    /// <summary>The failed LLSD credentials reply, from the real handler.</summary>
+    static byte[] LlsdFailedCredentials()
+    {
+        var map = new OSDMap();
+        map["last"] = OSD.FromString("Resident");
+        map["passwd"] = OSD.FromString("pw");
+        var service = new RecordingLoginService();
+        var handlers = new LLLoginHandlers(service, false);
+        var caller = new IPEndPoint(IPAddress.Parse(CallerAddress), 50000);
+        var reply = handlers.HandleLLSDLogin(map, caller);
+        if (service.Calls != 0)
+            throw new InvalidOperationException("the handler called the login service");
+        return OSDParser.SerializeLLSDXmlBytes(reply);
+    }
+
+    /// <summary>
+    /// A login request whose every member is one of the deserializer's
+    /// value types, and the CLR type and ToString() each produced.
+    /// </summary>
+    static (byte[] Xml, string Json) TypeProbe(string revision)
+    {
+        var members =
+            Str("s", "text") +
+            "<member><name>empty</name><value><string></string></value></member>" +
+            "<member><name>sp</name><value><string> </string></value></member>" +
+            "<member><name>pad</name><value><string> a </string></value></member>" +
+            "<member><name>bareempty</name><value></value></member>" +
+            "<member><name>i</name><value><i4>42</i4></value></member>" +
+            "<member><name>b1</name><value><boolean>1</boolean></value></member>" +
+            "<member><name>b0</name><value><boolean>0</boolean></value></member>" +
+            "<member><name>d</name><value><double>1.5</double></value></member>" +
+            "<member><name>bin</name><value><base64>aGk=</base64></value></member>" +
+            "<member><name>dt</name><value><dateTime.iso8601>20261210T09:05:07</dateTime.iso8601></value></member>" +
+            Nil("n") +
+            "<member><name>bare</name><value>plain</value></member>" +
+            "<member><name>arr</name><value><array><data>" +
+            "<value><string>x</string></value><value><i4>7</i4></value>" +
+            "</data></array></value></member>" +
+            "<member><name>st</name><value><struct>" +
+            "<member><name>inner</name><value><string>y</string></value></member>" +
+            "</struct></value></member>";
+        var body = Call("login_to_simulator", Param(members));
+        var service = new RecordingLoginService();
+        Drive(body, service, false, null, "login_to_simulator");
+        return (Encoding.UTF8.GetBytes(body), service.TypesJson(revision));
+    }
+
+    /// <summary>
+    /// The recorded-versus-classified address rule: the X-Forwarded-For
+    /// parameter with and without HasProxy, recorded as the two addresses
+    /// the handler passed to the login service.
+    /// </summary>
+    static string AddressCases(string revision)
+    {
+        var cases = new (string Name, string Xff, bool Proxy)[]
+        {
+            ("no-header", null, false),
+            ("header", "203.0.113.9", false),
+            ("header-proxy", "203.0.113.9", true),
+            ("no-header-proxy", null, true),
+            ("garbage", "not-an-address", false),
+            ("empty", "", false),
+            ("list", "203.0.113.9, 198.51.100.1", false),
+            ("ipv6", "::1", false),
+        };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "Util.GetClientIPFromXFF takes the first comma-separated part as the recorded address (port 0); viewerSource is the classified address (LLLoginHandlers.cs 59-71). The caller is " + CallerAddress + ":50000.");
+            json.WriteStartArray("cases");
+            foreach (var (name, xff, proxy) in cases)
+            {
+                var service = new RecordingLoginService();
+                var body = Param(
+                    Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw"));
+                Drive(Call("login_to_simulator", body), service, proxy, xff, "login_to_simulator");
+                json.WriteStartObject();
+                json.WriteString("case", name);
+                if (xff is null)
+                    json.WriteString("xff", "null");
+                else
+                    json.WriteString("xff", xff);
+                json.WriteBoolean("proxy", proxy);
+                json.WriteString("client_ip", service.ClientIp);
+                json.WriteString("viewer_source", service.ViewerSource);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// The credential rule (89-105) and the scope_id UUID (108-109): each
+    /// case records what the handler passed to the login service, the fault
+    /// it threw to BaseHttpServer, or that it answered the failed reply.
+    /// </summary>
+    static string CredentialCases(string revision, byte[] failedBytes)
+    {
+        const string zero = "00000000-0000-0000-0000-000000000000";
+        var cases = new (string Name, string Members)[]
+        {
+            ("passwd", Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw")),
+            ("web-key", Str("first", "Fixture") + Str("last", "Resident") + Str("web_login_key", "abc123")),
+            ("web-key-zero-dashed", Str("first", "Fixture") + Str("last", "Resident") + Str("web_login_key", zero)),
+            ("web-key-zero-plain", Str("first", "Fixture") + Str("last", "Resident") + Str("web_login_key", "00000000000000000000000000000000")),
+            ("web-key-empty", Str("first", "Fixture") + Str("last", "Resident") + Str("web_login_key", "")),
+            ("web-key-and-passwd", Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw") + Str("web_login_key", "abc123")),
+            ("no-first", Str("last", "Resident") + Str("passwd", "pw")),
+            ("first-nil", Nil("first") + Str("last", "Resident") + Str("passwd", "pw")),
+            ("last-nil", Str("first", "Fixture") + Nil("last") + Str("passwd", "pw")),
+            ("passwd-nil", Str("first", "Fixture") + Str("last", "Resident") + Nil("passwd")),
+            ("passwd-nil-and-web-key", Str("first", "Fixture") + Str("last", "Resident") + Nil("passwd") + Str("web_login_key", "abc123")),
+            ("scope-garbage", Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw") + Str("scope_id", "not-a-uuid")),
+            ("scope-plain-hex", Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw") + Str("scope_id", "00000000000000000000000000000001")),
+            ("scope-braced", Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw") + Str("scope_id", "{" + zero + "}")),
+            // A whitespace-only `start` deserializes to null (the sp member
+            // in request-types.json), and 110-111 stringifies it without a
+            // null check, so the handler throws to the BaseHttpServer fault.
+            ("start-blank", Str("first", "Fixture") + Str("last", "Resident") + Str("passwd", "pw") + Str("start", " ")),
+        };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "LLLoginHandlers.cs 89-105: first and last non-null, passwd non-null, else web_login_key non-null and not UUID.ZeroString, and the key becomes \"$1$\" plus the key. The web_login_key branch requires the passwd member to be absent, not merely null, so a nil passwd with a web key fails the rule. An empty <string></string> member deserializes to null (request-types.json records the type), so an empty web_login_key fails it as a missing one does. A scope_id the UUID constructor refuses answers the BaseHttpServer fault.");
+            json.WriteStartArray("cases");
+            foreach (var (name, members) in cases)
+            {
+                var service = new RecordingLoginService();
+                var reply = Drive(Call("login_to_simulator", Param(members)),
+                    service, false, null, "login_to_simulator");
+                json.WriteStartObject();
+                json.WriteString("case", name);
+                if (service.Calls == 1)
+                {
+                    json.WriteString("result", "service");
+                    json.WriteStartObject("login_service_args");
+                    foreach (var (key, value) in service.SortedArgs())
+                        json.WriteString(key, value);
+                    json.WriteEndObject();
+                }
+                else if (failedBytes.AsSpan().SequenceEqual(reply))
+                {
+                    json.WriteString("result", "failed-credentials-xmlrpc");
+                }
+                else
+                {
+                    json.WriteString("result", "fault");
+                    json.WriteString("fault_bytes", Convert.ToHexString(reply));
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>The LLSD login form, recorded whole.</summary>
+    static LlsdFormResult LlsdForm(string revision)
+    {
+        var map = new OSDMap();
+        map["first"] = OSD.FromString("Fixture");
+        map["last"] = OSD.FromString("Resident");
+        map["passwd"] = OSD.FromString("$1$c8bb92c7cea0c507b569cf2ddc73896c");
+        map["start"] = OSD.FromString("last");
+        map["version"] = OSD.FromString("Ferroan Bot 0.1.0");
+        map["channel"] = OSD.FromString("Ferroan Bot");
+        map["mac"] = OSD.FromString("0f5a39cc9a19df5fbd6964023ad37534");
+        map["id0"] = OSD.FromString("48c037d88d22c5ee0d6dc1eb95091145");
+        var requestBytes = OSDParser.SerializeLLSDXmlBytes(map);
+
+        var caller = new IPEndPoint(IPAddress.Parse(CallerAddress), 50000);
+        var service = new RecordingLoginService();
+        var handlers = new LLLoginHandlers(service, false);
+        OSD replyOsd;
+        try
+        {
+            var request = OSDParser.DeserializeLLSDXml(new MemoryStream(requestBytes));
+            replyOsd = handlers.HandleLLSDLogin(request, caller);
+        }
+        catch (Exception e)
+        {
+            throw new InvalidOperationException("the LLSD form failed: " + e, e);
+        }
+        if (service.Calls != 1)
+            throw new InvalidOperationException($"the main form called Login {service.Calls} times");
+        var replyBytes = OSDParser.SerializeLLSDXmlBytes(replyOsd);
+
+        // The four directly-indexed members (220-221): the OpenMetaverse
+        // OSDMap indexer answers a missing key with an OSD of type Unknown
+        // whose AsString() is "", so Login is still called and no fault
+        // follows. Each drive gets its own service instance so the recorded
+        // arguments are the drive's own.
+        var missing = new OSDMap();
+        foreach (var key in new[] { "first", "last", "passwd", "start", "channel", "mac", "id0" })
+            missing[key] = map[key];
+        var missingService = new RecordingLoginService();
+        var missingKeyJson = RecordMissingKey(missingService, missing, caller);
+
+        // A non-map request: BaseHttpServer answers 400 before the handler;
+        // the handler itself would answer FailedOSDResponse.
+        string nonMapJson;
+        try
+        {
+            var notAMap = OSD.FromString("x");
+            var nonMapReply = handlers.HandleLLSDLogin(notAMap, caller);
+            nonMapJson = JsonSerializer.Serialize(new
+            {
+                handler = "FailedOSDResponse",
+                same_as = "failed-credentials-llsd.llsd",
+                http = "BaseHttpServer.HandleLLSDLogin (1507-1508) returns 400 with no body before the handler for a non-map",
+            });
+        }
+        catch (Exception e)
+        {
+            nonMapJson = JsonSerializer.Serialize(new { exception = e.GetType().FullName, message = e.Message });
+        }
+
+        var json = new StringBuilder();
+        json.Append("{\n");
+        json.Append("  \"revision\": ").Append(JsonSerializer.Serialize(revision)).Append(",\n");
+        json.Append("  \"note\": \"HandleLLSDLogin (LLLoginHandlers.cs 193-227) reads the map and calls the ten-argument Login; the classified overload is the XML-RPC path's. The reply is the recording service's UserProblem through ToOSDMap, serialized as BaseHttpServer serializes an LLSD reply (application/llsd+xml, OSDParser.SerializeLLSDXmlBytes).\",\n");
+        json.Append("  \"login_service_args\": ").Append(service.ArgsJson()).Append(",\n");
+        json.Append("  \"client_ip\": ").Append(JsonSerializer.Serialize(service.ClientIp)).Append(",\n");
+        json.Append("  \"missing_key\": ").Append(missingKeyJson).Append(",\n");
+        json.Append("  \"non_map\": ").Append(nonMapJson).Append("\n");
+        json.Append("}");
+        return new LlsdFormResult(requestBytes, json.ToString(), replyBytes);
+    }
+
+    /// <summary>
+    /// Drives HandleLLSDLogin with a map lacking the four directly-indexed
+    /// members and records what the login service received, or the exception
+    /// the handler threw.
+    /// </summary>
+    static string RecordMissingKey(RecordingLoginService service, OSDMap missing, IPEndPoint caller)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            try
+            {
+                new LLLoginHandlers(service, false).HandleLLSDLogin(missing, caller);
+                json.WriteNull("exception");
+                json.WriteNumber("calls", service.Calls);
+                json.WriteString("note",
+                    "The OpenMetaverse OSDMap indexer answers a missing key with an OSD of type Unknown whose AsString() is \"\": the four directly-indexed members arrive empty, Login is called and no fault follows. This contradicts the Q580 row's claim that a missing key throws to the fault; the recording is the truth.");
+                json.WriteStartObject("login_service_args");
+                foreach (var (key, value) in service.SortedArgs())
+                    json.WriteString(key, value);
+                json.WriteEndObject();
+            }
+            catch (Exception e)
+            {
+                json.WriteString("exception", e.GetType().FullName);
+                json.WriteString("message", e.Message);
+                json.WriteString("http", "BaseHttpServer.HandleLLSDLogin (1497-1521) catches it and answers 400 with no body");
+            }
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    sealed record LlsdFormResult(byte[] Request, string Json, byte[] Reply);
+
+    #endregion
+
     /// <summary>
     /// The same contents with members in ordinal key order. A Hashtable of
     /// strings enumerates in a per-process order (string hashes are
@@ -227,17 +672,20 @@ sealed class OrderedTable : Hashtable
     }
 }
 
-/// <summary>Records what HandleXMLRPCLogin passes to the login service.</summary>
+/// <summary>Records what HandleXMLRPCLogin and HandleLLSDLogin pass to the login service.</summary>
 sealed class RecordingLoginService : ILoginService
 {
     public int Calls;
     readonly SortedDictionary<string, string> m_args = new(StringComparer.Ordinal);
     Hashtable m_request;
+    IPEndPoint m_clientIP;
+    IPAddress m_viewerSource;
 
     public LoginResponse Login(string firstName, string lastName, string passwd, string startLocation, UUID scopeID,
         string clientVersion, string channel, string mac, string id0, IPEndPoint clientIP)
     {
         Calls++;
+        m_clientIP = clientIP;
         m_args["firstName"] = firstName;
         m_args["lastName"] = lastName;
         m_args["passwd"] = passwd;
@@ -250,10 +698,38 @@ sealed class RecordingLoginService : ILoginService
         return LLFailedLoginResponse.UserProblem;
     }
 
+    /// <summary>The classified overload the XML-RPC handler calls (ILoginService 11 arguments).</summary>
+    public LoginResponse Login(string firstName, string lastName, string passwd, string startLocation, UUID scopeID,
+        string clientVersion, string channel, string mac, string id0, IPEndPoint clientIP, IPAddress viewerSource)
+    {
+        m_viewerSource = viewerSource;
+        return Login(firstName, lastName, passwd, startLocation, scopeID,
+            clientVersion, channel, mac, id0, clientIP);
+    }
+
     public Hashtable SetLevel(string firstName, string lastName, string passwd, int level, IPEndPoint clientIP)
         => throw new NotSupportedException();
 
     public void Capture(Hashtable request) => m_request = request;
+
+    public string ClientIp => m_clientIP?.ToString() ?? "null";
+
+    public string ViewerSource => m_viewerSource?.ToString() ?? "null";
+
+    public IEnumerable<KeyValuePair<string, string>> SortedArgs() => m_args;
+
+    public string ArgsJson()
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            foreach (var (key, value) in m_args)
+                json.WriteString(key, value);
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
 
     /// <summary>The CLR type the deserializer produced, and the value as text.</summary>
     static void WriteValue(Utf8JsonWriter json, object value)
@@ -298,6 +774,39 @@ sealed class RecordingLoginService : ILoginService
             {
                 json.WritePropertyName(key);
                 WriteValue(json, m_request[key]);
+            }
+            json.WriteEndObject();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// Q36a's type probe: the CLR type each member deserialized to and what
+    /// its own ToString() returns, which is what the handlers stringify.
+    /// </summary>
+    public string TypesJson(string revision)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The CLR type XmlRpcRequestDeserializer produced for each member of the login struct, and the text the handler's .ToString() sees. The probe call fails the credential rule; only the deserialization is recorded.");
+            json.WriteStartObject("members");
+            var keys = new List<string>();
+            foreach (var key in m_request.Keys)
+                keys.Add((string)key);
+            keys.Sort(StringComparer.Ordinal);
+            foreach (var key in keys)
+            {
+                var value = m_request[key];
+                json.WritePropertyName(key);
+                json.WriteStartObject();
+                json.WriteString("type", value?.GetType().FullName ?? "null");
+                json.WriteString("to_string", value?.ToString() ?? "null");
+                json.WriteEndObject();
             }
             json.WriteEndObject();
             json.WriteEndObject();
