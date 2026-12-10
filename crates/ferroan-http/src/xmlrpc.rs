@@ -48,9 +48,12 @@
 //! `docs/found/Q36a.md` record; the writer spells a `Real` the way the
 //! probe and `reply-doubles.xml` recorded. No login call carries a `Real`.
 //!
-//! A whitespace-only `<string>` — or a bare empty `<value>` — is the CLR
-//! `null`: `request-types.json` records `empty`, `sp` and `bareempty` as
-//! type `null` while `pad` keeps `" a "` with its spaces. And
+//! A `<string>` of the ASCII whites only — space, tab, line feed, carriage
+//! return — or a bare empty `<value>` is the CLR `null`: `request-types.json`
+//! records `empty`, `sp` and `bareempty` as type `null` while `pad` keeps
+//! `" a "` with its spaces, and `request-strings.json` maps the rule's whole
+//! extent — VT, FF, NEL, the no-break space and the other Unicode whites
+//! read as String, not null. And
 //! `dateTime.iso8601` carries only the compact `yyyyMMddTHH:mm:ss` form the
 //! deserializer's own format string accepts — a dashed date is a decode
 //! failure, which the dispatch answers the 404 it answers. A `Date`'s
@@ -523,14 +526,21 @@ pub fn parse_call(bytes: &[u8]) -> Result<Call, XmlRpcError> {
     Ok(Call { method, params })
 }
 
-/// The deserializer's string rule, recorded in `request-types.json`:
-/// whitespace-only content is the CLR `null` — `empty` (`<string></string>`)
-/// and `sp` (`<string> </string>`) both record type `null`, and so does the
-/// bare `bareempty` — while any other content is kept as written (the `pad`
-/// member records `" a "` with its spaces). An empty `<string>` therefore
-/// fails the handlers' `!= null` checks exactly as `<nil/>` does.
+/// The deserializer's string rule as `request-strings.json` maps its
+/// extent: the empty text and a text of the ASCII whites — space, tab, line
+/// feed and carriage return — are the CLR `null` (`empty`, `sp` and
+/// `bareempty` in `request-types.json`; the one-character rows and the
+/// `" \r "` mix in `request-strings.json`), and any other text is kept as
+/// written (the `pad` member records `" a "` with its spaces). The pinned
+/// rule stops at the ASCII set: VT, FF, NEL, the no-break space, U+1680,
+/// U+2000, U+2028, U+2029, U+202F, U+205F and U+3000 each record
+/// `System.String`, and so does NUL — round 9's recording narrowed the
+/// Unicode-wide white property this arm used to read, which took those
+/// characters for `null` where the pin reads a String. An empty
+/// `<string>` therefore fails the handlers' `!= null` checks exactly as
+/// `<nil/>` does.
 fn string_value(text: String) -> XmlValue {
-    if text.chars().all(|c| c.is_whitespace()) {
+    if text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
         XmlValue::Nil
     } else {
         XmlValue::Text(text)
@@ -932,6 +942,36 @@ mod tests {
             request.member("c"),
             Some(&XmlValue::Text("E\rF\u{B}G".to_string()))
         );
+    }
+
+    /// The document parser's depth bound (`llsd.xml-depth`, 256) answers
+    /// the login reader before `parse_value` recurses at all: `parse_call`
+    /// builds the tree under the bound, so a body nested past it is refused
+    /// and one within it parses. Round 9's review asked for that refusal to
+    /// be pinned here rather than left to the reader's own tests, and the
+    /// LIMITS row now names this reader.
+    #[test]
+    fn a_body_deeper_than_the_document_bound_is_refused() {
+        let nested = |depth: usize| {
+            let mut body =
+                String::from("<methodCall><methodName>m</methodName><params><param><value>");
+            for _ in 0..depth {
+                body.push_str("<array><data><value>");
+            }
+            body.push_str("<string>x</string>");
+            for _ in 0..depth {
+                body.push_str("</value></data></array>");
+            }
+            body.push_str("</value></param></params></methodCall>");
+            body.into_bytes()
+        };
+        let error = parse_call(&nested(300)).expect_err("past the document bound");
+        assert!(
+            matches!(error, XmlRpcError::Xml(_)),
+            "the depth refusal, not a decode one: {error:?}"
+        );
+        let call = parse_call(&nested(60)).expect("within the document bound");
+        assert_eq!(call.params.len(), 1, "the shallow control parses");
     }
 
     /// The arm against the recorded grammar: the pin's own white and

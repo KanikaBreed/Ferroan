@@ -581,8 +581,10 @@ fn the_double_grammar_matches_the_recording() {
 /// The string rows against the recording: each recorded body text through
 /// Ferroan's own `parse_call`, the member compared byte for byte with the
 /// hex the pinned deserializer produced - or the `null` a whitespace-only
-/// member maps to, which `request-types.json` already recorded for the
-/// empty and space-only members and this extends to a CR between them.
+/// member maps to, whose whole extent `request-strings.json` records: the
+/// ASCII whites - space, tab, LF, CR - are the pinned `null`s, and VT, FF,
+/// NEL, the no-break space, U+1680, U+2000, U+2028/9, U+202F, U+205F,
+/// U+3000 and NUL are Strings.
 /// The literal CR and CRLF rows are the parity claim
 /// `fixtures/login/request-strings.json` backs: the pinned reader performs
 /// no end-of-line normalisation, so neither does this one.
@@ -590,7 +592,7 @@ fn the_double_grammar_matches_the_recording() {
 fn the_string_members_match_the_recording() {
     let recorded = recording("request-strings.json");
     let cases = recorded["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 8, "the recording's own case count");
+    assert_eq!(cases.len(), 23, "the recording's own case count");
     for case in cases {
         let input = case["input"].as_str().expect("input");
         let xml = case["xml"].as_str().expect("xml");

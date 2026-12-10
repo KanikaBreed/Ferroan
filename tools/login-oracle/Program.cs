@@ -515,7 +515,10 @@ static class Program
     /// literal CR and CRLF rows are the parity claim
     /// <c>request-strings.json</c> backs: the pinned reader performs no
     /// end-of-line normalisation, and a character reference arrives as the
-    /// character it names.</summary>
+    /// character it names. The whitespace-only rows map the null rule's
+    /// extent: the ASCII controls one by one, and one representative of
+    /// every Unicode white class the Rust reader would otherwise accept,
+    /// with the NUL row the control that is not white.</summary>
     static string StringGrammar(string revision)
     {
         char tab = (char)0x09, cr = (char)0x0D, lf = (char)0x0A, nbsp = (char)0xA0;
@@ -529,6 +532,21 @@ static class Program
             " " + cr + " ",
             "caf\u00E9 \u2028x",
             nbsp + "x" + nbsp,
+            "\u00A0",
+            "\u2028",
+            "\u3000",
+            "\u0085",
+            "\u0000",
+            "\u0009",
+            "\u000A",
+            "\u000B",
+            "\u000C",
+            "\u000D",
+            "\u1680",
+            "\u2000",
+            "\u2029",
+            "\u202F",
+            "\u205F",
         };
         using var stream = new MemoryStream();
         using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
@@ -536,7 +554,7 @@ static class Program
             json.WriteStartObject();
             json.WriteString("revision", revision);
             json.WriteString("note",
-                "The value XmlRpcRequestDeserializer produced for each <string> member, as the hex of its UTF-8 bytes, or the null a whitespace-only member maps to, and the character references the body carried. The literal CR and CRLF rows are the parity claim: the pinned reader performs no end-of-line normalisation.");
+                "The value XmlRpcRequestDeserializer produced for each <string> member, as the hex of its UTF-8 bytes, or the null a whitespace-only member maps to, and the character references the body carried. The literal CR and CRLF rows are the parity claim: the pinned reader performs no end-of-line normalisation. The whitespace-only rows map the null rule's extent: the ASCII controls one by one and one representative of every Unicode white class, with the NUL row the control that is not white.");
             json.WriteStartArray("cases");
             foreach (var input in inputs)
             {
@@ -573,7 +591,10 @@ static class Program
     /// characters escaped, everything else - the literal CR, LF and TAB the
     /// rows are about - as written. The recorded inputs carry no bare
     /// ampersand: the character-reference row means its ampersands raw,
-    /// and an escaped one would decode to the literal text.</summary>
+    /// and an escaped one would decode to the literal text. The NUL is the
+    /// exception: the controls XML 1.0 forbids raw (NUL, VT, FF and the
+    /// rest below 0x20 but tab, CR and LF) ride as decimal references, the
+    /// form the controls fixture proved the reader accepts.</summary>
     static string EncodeStringCase(string text)
     {
         var sb = new StringBuilder();
@@ -581,6 +602,8 @@ static class Program
         {
             if (c == '<') sb.Append("&lt;");
             else if (c == '>') sb.Append("&gt;");
+            else if (c < 0x20 && c != '\t' && c != '\r' && c != '\n')
+                sb.Append("&#" + ((int)c) + ";");
             else sb.Append(c);
         }
         return sb.ToString();

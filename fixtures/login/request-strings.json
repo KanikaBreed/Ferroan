@@ -1,6 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
-  "note": "The value XmlRpcRequestDeserializer produced for each \u003Cstring\u003E member, as the hex of its UTF-8 bytes, or the null a whitespace-only member maps to, and the character references the body carried. The literal CR and CRLF rows are the parity claim: the pinned reader performs no end-of-line normalisation.",
+  "note": "The value XmlRpcRequestDeserializer produced for each \u003Cstring\u003E member, as the hex of its UTF-8 bytes, or the null a whitespace-only member maps to, and the character references the body carried. The literal CR and CRLF rows are the parity claim: the pinned reader performs no end-of-line normalisation. The whitespace-only rows map the null rule\u0027s extent: the ASCII controls one by one and one representative of every Unicode white class, with the NUL row the control that is not white.",
   "cases": [
     {
       "input": "A\rb",
@@ -48,6 +48,93 @@
       "xml": "\u00A0x\u00A0",
       "type": "System.String",
       "value": "C2A078C2A0"
+    },
+    {
+      "input": "\u00A0",
+      "xml": "\u00A0",
+      "type": "System.String",
+      "value": "C2A0"
+    },
+    {
+      "input": "\u2028",
+      "xml": "\u2028",
+      "type": "System.String",
+      "value": "E280A8"
+    },
+    {
+      "input": "\u3000",
+      "xml": "\u3000",
+      "type": "System.String",
+      "value": "E38080"
+    },
+    {
+      "input": "\u0085",
+      "xml": "\u0085",
+      "type": "System.String",
+      "value": "C285"
+    },
+    {
+      "input": "\u0000",
+      "xml": "\u0026#0;",
+      "type": "System.String",
+      "value": "00"
+    },
+    {
+      "input": "\t",
+      "xml": "\t",
+      "type": "null"
+    },
+    {
+      "input": "\n",
+      "xml": "\n",
+      "type": "null"
+    },
+    {
+      "input": "\u000B",
+      "xml": "\u0026#11;",
+      "type": "System.String",
+      "value": "0B"
+    },
+    {
+      "input": "\f",
+      "xml": "\u0026#12;",
+      "type": "System.String",
+      "value": "0C"
+    },
+    {
+      "input": "\r",
+      "xml": "\r",
+      "type": "null"
+    },
+    {
+      "input": "\u1680",
+      "xml": "\u1680",
+      "type": "System.String",
+      "value": "E19A80"
+    },
+    {
+      "input": "\u2000",
+      "xml": "\u2000",
+      "type": "System.String",
+      "value": "E28080"
+    },
+    {
+      "input": "\u2029",
+      "xml": "\u2029",
+      "type": "System.String",
+      "value": "E280A9"
+    },
+    {
+      "input": "\u202F",
+      "xml": "\u202F",
+      "type": "System.String",
+      "value": "E280AF"
+    },
+    {
+      "input": "\u205F",
+      "xml": "\u205F",
+      "type": "System.String",
+      "value": "E2819F"
     }
   ]
 }
