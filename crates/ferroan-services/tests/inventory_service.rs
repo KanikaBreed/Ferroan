@@ -1490,6 +1490,125 @@ async fn the_duplicate_system_folder_warning_matches_the_pins_line() {
     dir.assert_removed();
 }
 
+/// The pin runs the whole of `CreateUserInventoryLocked` under one of its 64
+/// AIS-COF-1 lock stripes (`XInventoryService.cs` 121–128), so two overlapping
+/// calls for one principal serialize: whichever gets there first creates the
+/// root and the nineteen system folders and answers true, and the one behind it
+/// finds the root, creates nothing and answers false. The recording carries
+/// both answers for one principal — "create inventory of E" is the pin's True
+/// for the first call, "create inventory of E again" its compact False over the
+/// existing root — and this test posts that recorded body twice, concurrently,
+/// at the port and demands the same two replies and the same single tree: one
+/// root, its nineteen system folders and the Friends and All chain under
+/// Calling Cards, the twenty-two folders the pin's rows leave. A port without
+/// the stripe lets both calls read no root and both create one — two roots, a
+/// doubled tree and two Trues, which is what this refuses.
+#[tokio::test]
+async fn two_concurrent_create_user_inventory_calls_for_one_principal_serialize() {
+    // Held as the replay is: see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (http, pool, dir) = open().await;
+    // The recorded body is posted as it stands, so the test cannot drift from
+    // the recording; the committed store is schema-only, so the principal is
+    // as fresh here as it was for the pin.
+    let fixture_value = fixture();
+    let steps = fixture_value["steps"]
+        .as_array()
+        .expect("the fixture's steps");
+    let recorded = steps
+        .iter()
+        .find(|step| step["label"].as_str() == Some("create inventory of E"))
+        .expect("the fixture has the step")["body"]
+        .as_str()
+        .expect("the recorded body");
+    let principal = recorded
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("PRINCIPAL="))
+        .expect("the recorded body carries a principal");
+    let router = http.clone().into_router();
+    let post = || {
+        Request::post("/xinventory")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(recorded.to_owned()))
+            .unwrap()
+    };
+    // Both calls in flight at once: the join drives them on one runtime, and
+    // every store await is a point where the other can run — the window the
+    // pin's stripe closes and a missing one opens.
+    let (first, second) = tokio::join!(
+        router.clone().oneshot(post()),
+        router.clone().oneshot(post())
+    );
+    let mut replies = Vec::new();
+    for response in [first.unwrap(), second.unwrap()] {
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/xml",
+            "both calls answer the connector's xml"
+        );
+        replies.push(
+            to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+                .await
+                .unwrap(),
+        );
+    }
+    // Which call won the stripe is not observable, so the two replies are
+    // compared as a multiset against the pin's recorded True and False.
+    replies.sort();
+    let mut wanted = vec![
+        step_reply(&fixture(), "create inventory of E"),
+        step_reply(&fixture(), "create inventory of E again"),
+    ];
+    wanted.sort();
+    assert_eq!(
+        replies, wanted,
+        "the serialized pair answers the pin's recorded True and False for one principal — a port without the stripe answers True twice"
+    );
+    let roots: i64 =
+        sqlx::query("select count(*) as n from inventoryfolders where agentID = ? and type = 8")
+            .bind(principal)
+            .fetch_one(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap()
+            .get("n");
+    assert_eq!(
+        roots, 1,
+        "one root: the second call found the first's, as the stripe leaves it"
+    );
+    let root_id: String =
+        sqlx::query("select folderID as id from inventoryfolders where agentID = ? and type = 8")
+            .bind(principal)
+            .fetch_one(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap()
+            .get("id");
+    let children: i64 =
+        sqlx::query("select count(*) as n from inventoryfolders where parentFolderID = ?")
+            .bind(&root_id)
+            .fetch_one(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap()
+            .get("n");
+    assert_eq!(
+        children, 19,
+        "the root carries the nineteen system folders and nothing a second call doubled"
+    );
+    let total: i64 = sqlx::query("select count(*) as n from inventoryfolders where agentID = ?")
+        .bind(principal)
+        .fetch_one(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(
+        total, 22,
+        "the tree is the pin's twenty-two folders: the root, the nineteen system folders and the Friends and All chain under Calling Cards"
+    );
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
 /// `inventory.parent-walk` on the other side of the comparison: a chain whose
 /// walk reads exactly `MAX_PARENT_WALK` parents and then a missing one is served
 /// without reporting, where a check that refused at the bound rather than past
