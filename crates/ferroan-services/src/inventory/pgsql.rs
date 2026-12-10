@@ -793,10 +793,19 @@ fn measured_bytes(measured: &[&str]) -> String {
 ///
 /// This backend needs no `CASE WHEN` around the measured cells the way
 /// `store.rs` does: the schema declares every text column `character varying`
-/// and PostgreSQL enforces that width on the way in, so no oversized cell can
-/// reach the driver. The bound is the same id and the same 64 MiB, and what it
-/// refuses here is a read whose rows together carry more text than that, or
-/// which keeps more rows than [`MAX_ROWS`].
+/// and PostgreSQL enforces that width on the way in, so on the committed schema
+/// no oversized cell can reach the driver. The bound is the same id and the same
+/// 64 MiB, and what it refuses here is a read whose rows together carry more text
+/// than that, or which keeps more rows than [`MAX_ROWS`].
+///
+/// The measure is a column of the row itself, `ferroan_text_bytes`, an
+/// `octet_length` sum [`measured_bytes`] builds and PostgreSQL answers as
+/// `bigint`, and it is read before `decode` touches any of the row's text, so a
+/// refused row is never copied into a Rust `String`. A deployment that widened a
+/// column is the one case this does not cover: the cell's bytes arrive in the
+/// driver's row buffer with the rest of the row, and the per-row check stops the
+/// read at that row instead of preventing the arrival. `docs/LIMITS.md` records
+/// the same gap for this backend's row.
 async fn drain<T>(
     query: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
     pool: &PgPool,
