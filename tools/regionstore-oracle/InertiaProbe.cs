@@ -3,7 +3,13 @@
 
 // The inertia probe of P3.86 (Q573), run against the pin named on the command
 // line. Three sections, all on standalone groups with no Scene and no physics
-// actors, which is the state the row's computed branch runs in:
+// actors - what the probe can build without a physics engine, and all the
+// recorded gets cover. The row's computed branch also runs in a real region
+// on non-physical prims, which carry static actors whose mass is volume x
+// density (JoltPrim.cs 10-12 and 1228-1236 at Pin9, 1444-1453 at Pin10;
+// found entry Q573 records the adjudication), so that path is pinned by the
+// derived test and the worker-path frame tests instead of a recording; a
+// real-actor get recording is the deferred row the review named:
 //
 //   sets  SceneObjectGroup.SetInertiaData stores the root part's
 //         PhysicsInertia (SceneObjectGroup.cs 6573-6590 at Pin10) or nulls it
