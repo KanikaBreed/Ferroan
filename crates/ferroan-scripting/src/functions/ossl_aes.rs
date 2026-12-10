@@ -1030,7 +1030,7 @@ mod tests {
         // -1 slips past, so the C# allocates `new byte[-1]` and throws; the
         // port guards the drop on `nbytes > 0`, so an empty count drops
         // nothing and the empty material is what hashes — what the fixed C#
-        // would do (docs/found/Q353.md). Before the guard the count
+        // would do (TB296, docs/found/Q353.md). Before the guard the count
         // underflowed a `usize`: a panic under debug and overflow-checks, a
         // wrap to `usize::MAX` and an abort in release.
         let sur = lone_sur(0xD800).to_vec();
