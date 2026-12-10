@@ -35,5 +35,6 @@ pub use open::InventoryError;
 pub use pgsql::PostgresInventoryStore;
 pub use service::{
     CollectionView, FolderBase, FolderView, InventoryService, ItemBase, ItemView, MAX_PARENT_WALK,
+    MAX_PURGE_DEPTH,
 };
 pub use store::{InventoryStore, StoreError};
