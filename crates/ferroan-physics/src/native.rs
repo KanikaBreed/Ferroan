@@ -4221,6 +4221,21 @@ impl RegionScene {
     /// is neither. A welded child answers the shape the weld holds for it.
     /// None for a local the scene does not hold; the pin answers `0f` for a
     /// record it does not know.
+    ///
+    /// The two lookups cannot disagree about a part the scene holds. A part
+    /// `link` has recorded but the drain has not welded yet is *not* in
+    /// `linked_to` — `link_prim` sets the part's own `link_root` and marks the
+    /// root (`JoltPrim.cs` 1993–1996, 2028–2042), and `linked_to` is written
+    /// only by [`Self::rebuild`], in the one iteration that also pushes the
+    /// part into that root's `children`, under `&mut self` and the system lock.
+    /// So a pending part answers through `prims` with the shape the cook left
+    /// it, which is what the pin answers too: its `GetShapeDensity` reads the
+    /// part's own `_shape`, and nothing re-cooks one until
+    /// `RebuildCompoundNow` (2092–2095) runs. The replay reads both parts at
+    /// that beat against the recording's beat-0 numbers
+    /// (`a_cells_linkset_keeps_its_hole_densities_and_identities`), and a part
+    /// that left the scene — removed through `UnlinkChild` (1003–1005,
+    /// 2044–2055) or never placed — answers none.
     pub(crate) fn shape_density(&self, local: u32) -> Option<f32> {
         let _guard = system_lock();
         // SAFETY:
@@ -12960,7 +12975,16 @@ mod tests {
     /// rule; one that hull-filled the notch fails the notch span and the
     /// rule; one that answered the body's user data for every struck child
     /// fails the identity lines; a compound that lost the child's cells
-    /// fails the child-ne hit, the counts and the side ray. The mass bits
+    /// fails the child-ne hit, the counts and the side ray.
+    ///
+    /// It also reads the two beats the recording names no line at: the
+    /// deferred-link one, between the `link` and the drain, where both parts
+    /// answer the shape the cook left them against beat 0's recorded
+    /// densities and counts, and the `None` arm, on a local the scene never
+    /// placed and one it removed through `UnlinkChild` (`JoltPrim.cs`
+    /// 1003–1005, 2044–2055).
+    ///
+    /// The mass bits
     /// (`hulls`, `volume`, `factor`, `shapevol`) are the cook's own and are
     /// compared in `linkset_cells_mass_bits_match_the_recording` in
     /// `native/ellipsoid.rs`; the recording's `kind` labels are Pin9's own
