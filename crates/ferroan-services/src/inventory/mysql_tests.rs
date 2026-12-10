@@ -1573,7 +1573,7 @@ fn scrub(text: &str) -> String {
         result.push_str(&rest[..rest.len() - trimmed.len()]);
         rest = trimmed;
         if let Some(inner) = rest.strip_prefix('"') {
-            result.push_str("\"");
+            result.push('"');
             rest = inner;
         }
         // The value runs to `;`, whitespace or a quote.
