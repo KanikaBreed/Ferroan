@@ -4283,6 +4283,55 @@ impl RegionScene {
         }
     }
 
+    /// The push path of `JoltPrim.AddAngularForce` on a held dynamic part
+    /// (`JoltPrim.cs` 2199–2209): a push hands the torque over as it comes,
+    /// with no division by the step time, and `ApplyTorque`
+    /// (`JoltPhysicsBackend.cs` 2811–2820) gives it to Jolt, which
+    /// accumulates it and consumes it at the next step. The actor's guard
+    /// refuses a part with no body, a non-physical part, a selected part and
+    /// a non-finite force silently; here a part with no body and a non-finite
+    /// torque are errors, and the selection check has no surface here.
+    ///
+    /// # Errors
+    /// [`NativeError::Body`] for a local the scene does not hold or a part
+    /// with no dynamic body — `weld` is what a dynamic part's actor carries,
+    /// so a static or kinematic part has none, and `ApplyTorque` acts only on
+    /// a dynamic body. [`NativeError::Bounds`] for a non-finite torque.
+    #[cfg(test)]
+    pub(crate) fn add_torque(&mut self, local: u32, torque: [f32; 3]) -> Result<(), NativeError> {
+        let held = self.prims.get(&local).ok_or(NativeError::Body)?;
+        if held.weld.is_none() {
+            return Err(NativeError::Body);
+        }
+        if !torque.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let id = held.id;
+        let mut applied = JPH_Vec3 {
+            x: torque[0],
+            y: torque[1],
+            z: torque[2],
+        };
+        self.note(format!(
+            "AddTorque body={id:08X} torque={}",
+            fmt3([applied.x, applied.y, applied.z])
+        ));
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `id` is the dynamic body `CreateAndAddBody` returned for
+        // a shape this entry still holds; the entry owns it until
+        // `remove_prim` or `Drop` destroys it, and neither runs while this
+        // call holds the lock.
+        // Lifetime: `applied` is a local that Jolt copies before returning.
+        // Threading: the physics thread holds `system_lock`, so no `Update2`
+        // or destroy runs during the call.
+        // Bounds: one body id from this system and one finite vector.
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_AddTorque(self.bodies, id, &mut applied);
+        }
+        Ok(())
+    }
+
     /// The two live counts `Run.Capacity` reports
     /// (`JoltPhysicsBackend.cs` 4995–4996). The terrain is one body and one
     /// registered shape once a heightfield is installed. A welded child's
@@ -11058,6 +11107,343 @@ mod tests {
         assert!((solid - 41.0).abs() < 0.05, "solid box rests at {solid}");
         let through = settle(true);
         assert!(through < 39.0, "the detector stopped the box at {through}");
+    }
+
+    /// The inertia recording of P3.86 (Q573): two one-metre boxes at the same
+    /// height, 40 m apart in X. The harness stored a `SetInertiaData` override
+    /// on one of them — 500 kg, an offset centre, a tensor and an aux rotation
+    /// that match no field of either body — and the Jolt module overrides
+    /// neither inertia virtual, so the recording requires that nothing moved:
+    /// the same creation mass on both bodies at every beat, the same free
+    /// flight, the same spin from the one rotational impulse applied to both at
+    /// beat 1, and the same actor base `GetInertiaData` at beats 0 and 9. This
+    /// replay runs both boxes through the same scene and compares the
+    /// recording's bits (D150 on linux-x64), the section 3 free-flight
+    /// envelope against the analytic flight, and the two bodies against each
+    /// other.
+    #[test]
+    fn the_inertia_override_never_reaches_the_body() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/inertia.txt");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "scenario"), "inertia");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "samples"), "11");
+        assert_eq!(fixture_word(recording, "beats"), "0 1 2 9");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        let collision_steps: u32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("the collision steps");
+        assert_eq!(collision_steps, 6);
+        // The rate-0 channel's scene defaults, as the falling recording
+        // carries them.
+        assert_eq!(fixture_word(recording, "linear_damping"), "3CA3D70A");
+        assert_eq!(fixture_word(recording, "heartbeat"), "3DBA2E8C");
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("a hex float");
+        struct Recorded {
+            name: &'static str,
+            beat: u32,
+            local: u32,
+            mass: u32,
+            pos: [u32; 3],
+            vel: [u32; 3],
+            avel: [u32; 3],
+        }
+        // state <name> beat <n> local <id> mass <hex> pos <3> vel <3> avel <3>
+        let states: Vec<Recorded> = recording
+            .lines()
+            .filter(|line| line.starts_with("state "))
+            .map(|line| {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(w.len(), 20, "{line}");
+                Recorded {
+                    name: w[1],
+                    beat: w[3].parse().expect("a beat"),
+                    local: w[5].parse().expect("a local"),
+                    mass: hex(w[7]),
+                    pos: [hex(w[9]), hex(w[10]), hex(w[11])],
+                    vel: [hex(w[13]), hex(w[14]), hex(w[15])],
+                    avel: [hex(w[17]), hex(w[18]), hex(w[19])],
+                }
+            })
+            .collect();
+        assert_eq!(states.len(), 8, "two bodies on four beats");
+        struct RecordedGet {
+            name: &'static str,
+            beat: u32,
+            mass: u32,
+            com: [u32; 3],
+            inertia: [u32; 3],
+            aux: [u32; 4],
+        }
+        // inertia-get <name> beat <n> mass <hex> com <3> inertia <3> aux <4>
+        let gets: Vec<RecordedGet> = recording
+            .lines()
+            .filter(|line| line.starts_with("inertia-get "))
+            .map(|line| {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(w.len(), 19, "{line}");
+                RecordedGet {
+                    name: w[1],
+                    beat: w[3].parse().expect("a beat"),
+                    mass: hex(w[5]),
+                    com: [hex(w[7]), hex(w[8]), hex(w[9])],
+                    inertia: [hex(w[11]), hex(w[12]), hex(w[13])],
+                    aux: [hex(w[15]), hex(w[16]), hex(w[17]), hex(w[18])],
+                }
+            })
+            .collect();
+        assert_eq!(gets.len(), 4, "the actor's base get at beats 0 and 9");
+
+        let created_mass = hex_f32(fixture_word(recording, "created_mass"));
+        assert!(created_mass > 0.0, "the created mass is positive");
+        let override_line = recording
+            .lines()
+            .find(|line| line.starts_with("override mass "))
+            .expect("the override line");
+        let override_mass = hex_f32(override_line.split_whitespace().nth(2).expect("a mass"));
+        // The override matches no field of the body, so an applied override
+        // would move the mass word of the body that received it.
+        assert_ne!(override_mass.to_bits(), created_mass.to_bits());
+        let torque_line = recording
+            .lines()
+            .find(|line| line.starts_with("torque beat 1 vec "))
+            .expect("the torque line");
+        let torque_words: Vec<&str> = torque_line.split_whitespace().skip(4).collect();
+        assert_eq!(torque_words.len(), 3);
+        let torque: [f32; 3] = [
+            hex_f32(torque_words[0]),
+            hex_f32(torque_words[1]),
+            hex_f32(torque_words[2]),
+        ];
+        let gravity_words: Vec<&str> = fixture_word(recording, "gravity")
+            .split_whitespace()
+            .collect();
+        assert_eq!(gravity_words.len(), 3);
+        let gravity: [f32; 3] = [
+            hex_f32(gravity_words[0]),
+            hex_f32(gravity_words[1]),
+            hex_f32(gravity_words[2]),
+        ];
+        // The envelope helper weighs `gravity_z` alone, so the flight is only
+        // the analytic one when X and Y gravity are zero.
+        assert_eq!(gravity[0], 0.0);
+        assert_eq!(gravity[1], 0.0);
+        let damping = hex_f32(fixture_word(recording, "linear_damping"));
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(recording, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+
+        fn box_prim(local: u32, position: [f32; 3]) -> ScenePrim {
+            ScenePrim {
+                local,
+                shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            }
+        }
+
+        let (setup, snaps) = run_scene(move |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    box_prim(5121, [40.0, 40.0, 30.5]),
+                    box_prim(5122, [80.0, 40.0, 30.5]),
+                ],
+            );
+            assert_eq!(placed, 2, "both boxes were placed");
+            // The Setup snapshot, before the first step: the bodies still hold
+            // the poses and velocities they were created with.
+            let setup = (
+                scene.prim_state(5121).expect("the override actor"),
+                scene.prim_state(5122).expect("the control actor"),
+            );
+            let mut snaps = Vec::new();
+            for beat in 0..11u32 {
+                if beat == 1 {
+                    // The one rotational impulse on both bodies, before this
+                    // frame's step: the push path of `AddAngularForce`,
+                    // applied as it comes.
+                    scene.add_torque(5121, torque).expect("the override torque");
+                    scene.add_torque(5122, torque).expect("the control torque");
+                }
+                if beat == 1 || beat == 2 || beat == 9 {
+                    snaps.push((
+                        beat,
+                        scene.prim_state(5121).expect("the override actor"),
+                        scene.prim_state(5122).expect("the control actor"),
+                    ));
+                }
+                scene
+                    .advance(1, heartbeat, collision_steps as i32)
+                    .expect("the step");
+            }
+            Ok((setup, snaps))
+        });
+
+        // The recorded states in file order: beat 0, 1, 2 and 9, the override
+        // body first on each beat. The snapshot inside `Input(k)` reads before
+        // frame `k` steps, so beat `k` carries `k` steps of flight.
+        let mut replayed: Vec<(u32, &str, u32, ScenePrimState)> = vec![
+            (0, "override", 5121, setup.0),
+            (0, "control", 5122, setup.1),
+        ];
+        for (beat, over, control) in &snaps {
+            replayed.push((*beat, "override", 5121, *over));
+            replayed.push((*beat, "control", 5122, *control));
+        }
+        assert_eq!(replayed.len(), states.len());
+        for (rec, (beat, name, local, state)) in states.iter().zip(&replayed) {
+            assert_eq!(rec.beat, *beat);
+            assert_eq!(rec.name, *name);
+            assert_eq!(rec.local, *local);
+            // The mass never moves: the same creation bits on both bodies at
+            // every beat, and the recorded mass is the creation mass.
+            assert_eq!(rec.mass, created_mass.to_bits(), "{name} beat {beat}");
+            assert_eq!(state.mass.to_bits(), rec.mass, "{name} beat {beat}");
+            assert_eq!(
+                [
+                    state.position[0].to_bits(),
+                    state.position[1].to_bits(),
+                    state.position[2].to_bits()
+                ],
+                rec.pos,
+                "{name} beat {beat} position"
+            );
+            assert_eq!(
+                [
+                    state.velocity[0].to_bits(),
+                    state.velocity[1].to_bits(),
+                    state.velocity[2].to_bits()
+                ],
+                rec.vel,
+                "{name} beat {beat} velocity"
+            );
+            assert_eq!(
+                [
+                    state.angular[0].to_bits(),
+                    state.angular[1].to_bits(),
+                    state.angular[2].to_bits()
+                ],
+                rec.avel,
+                "{name} beat {beat} angular velocity"
+            );
+            // Section 3's envelope: the free flight is the analytic one.
+            let start = [if *local == 5121 { 40.0 } else { 80.0 }, 40.0, 30.5];
+            let sample = crate::falling::FallingSample {
+                factor: 1.0,
+                heartbeats: rec.beat,
+                start,
+                position: state.position,
+                velocity: state.velocity,
+                gravity_z: gravity[2],
+                damping,
+                heartbeat,
+                collision_steps,
+            };
+            assert!(
+                crate::falling::falling_sample_matches(&sample),
+                "{name} beat {beat} left the free-flight envelope"
+            );
+        }
+
+        // The spin the impulse produced: nothing before the impulse was
+        // consumed, and a turn about Y after it.
+        for (beat, name, _, state) in &replayed {
+            let spin = state.angular;
+            if *beat <= 1 {
+                assert_eq!(spin, [0.0; 3], "{name} beat {beat} turned early");
+            } else {
+                assert!(
+                    spin[1].abs() > 0.001,
+                    "{name} beat {beat} did not turn after the impulse"
+                );
+            }
+        }
+
+        // The two bodies answered the impulse the same way: on every beat the
+        // velocities and spins match bit for bit, the heights match, and the X
+        // positions differ by the 40 m of separation.
+        for pair in replayed.chunks_exact(2) {
+            let (over, control) = (&pair[0], &pair[1]);
+            assert_eq!(over.1, "override");
+            assert_eq!(control.1, "control");
+            assert_eq!(over.0, control.0);
+            assert_eq!(
+                over.3.position[1].to_bits(),
+                control.3.position[1].to_bits(),
+                "beat {}",
+                over.0
+            );
+            assert_eq!(
+                over.3.position[2].to_bits(),
+                control.3.position[2].to_bits(),
+                "beat {}",
+                over.0
+            );
+            for axis in 0..3 {
+                assert_eq!(
+                    over.3.velocity[axis].to_bits(),
+                    control.3.velocity[axis].to_bits(),
+                    "beat {} velocity axis {axis}",
+                    over.0
+                );
+                assert_eq!(
+                    over.3.angular[axis].to_bits(),
+                    control.3.angular[axis].to_bits(),
+                    "beat {} spin axis {axis}",
+                    over.0
+                );
+            }
+            // The override sits at X 40 and the control at X 80: the distance
+            // is 40 whichever way the subtraction runs.
+            let dx = (over.3.position[0] - control.3.position[0]).abs();
+            assert!(
+                (dx - 40.0).abs() <= 0.0001,
+                "the two bodies are {dx} m apart in X"
+            );
+        }
+
+        // The actor's base get on both bodies at beats 0 and 9: the mass, the
+        // centre of mass minus the position (zero for a box), and the zero
+        // inertia and zero aux the recording carries. The stored override
+        // appears in none of them.
+        let get_indices = [0usize, 1, 6, 7];
+        for (rec, index) in gets.iter().zip(get_indices) {
+            let (beat, name, _, state) = replayed[index];
+            assert_eq!(rec.beat, beat);
+            assert_eq!(rec.name, name);
+            assert_eq!(rec.mass, created_mass.to_bits(), "{name} beat {beat}");
+            assert_eq!(state.mass.to_bits(), rec.mass, "{name} beat {beat}");
+            let com = [
+                state.center_of_mass[0] - state.position[0],
+                state.center_of_mass[1] - state.position[1],
+                state.center_of_mass[2] - state.position[2],
+            ];
+            assert_eq!(
+                [com[0].to_bits(), com[1].to_bits(), com[2].to_bits()],
+                rec.com,
+                "{name} beat {beat} centre of mass"
+            );
+            assert_eq!(rec.inertia, [0; 3], "the base get inertia");
+            assert_eq!(rec.aux, [0; 4], "the base get aux rotation");
+        }
     }
 
     /// `HandleTable` (`JoltPhysicsBackend.cs` 5404–5451): a new slot starts

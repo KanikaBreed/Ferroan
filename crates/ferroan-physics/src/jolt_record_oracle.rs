@@ -840,6 +840,75 @@ fn drop_recording_keeps_the_pinned_structure() {
         value(&live, "beats "),
         format!("0 1 {} {} {}", sleep, sleep + 1, sleep + 2)
     );
+
+    assert!(manifest.lines().any(|line| line == "inertia"));
+    let inertia = std::fs::read_to_string(root.join("inertia.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!inertia.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&inertia, "format "), "1");
+    assert_eq!(value(&inertia, "channel "), "harness");
+    assert_eq!(value(&inertia, "scenario "), "inertia");
+    assert_eq!(value(&inertia, "baseline "), "det-886e0886-linux-x64");
+    // What the run executed: the actor's base get and set, the lone body's
+    // mass and centre, and the push-path torque. The line numbers are the
+    // Pin9 checkout the recorder builds.
+    assert!(inertia.contains("source_actor PhysicsActor.cs 631-645\n"));
+    assert!(inertia.contains("source_mass JoltPrim.cs 1228-1236\n"));
+    assert!(inertia.contains("source_com JoltPrim.cs 1453-1500\n"));
+    assert!(inertia.contains("source_torque JoltPrim.cs 2199-2209\n"));
+    assert_eq!(value(&inertia, "rate_hz "), "11");
+    assert_eq!(value(&inertia, "physics_rate_hz "), "0");
+    assert_eq!(value(&inertia, "samples "), "11");
+    assert_eq!(value(&inertia, "beats "), "0 1 2 9");
+    assert_eq!(value(&inertia, "collision_steps "), "6");
+    assert_eq!(value(&inertia, "reads "), "2");
+    // The rate-0 channel's scene defaults, as the falling recording carries.
+    assert_eq!(value(&inertia, "linear_damping "), "3CA3D70A");
+    assert_eq!(value(&inertia, "heartbeat "), "3DBA2E8C");
+    // Two bodies on four beats and the actor's base get at beats 0 and 9.
+    let count = |prefix: &str| {
+        inertia
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(count("state "), 8);
+    assert_eq!(count("inertia-get "), 4);
+    // Every state line and every get carries the creation mass on both bodies:
+    // the stored override never reached the body, and the get answers the
+    // actor's base data, not the override.
+    let created = value(&inertia, "created_mass ").trim();
+    for line in inertia
+        .lines()
+        .filter(|line| line.starts_with("state "))
+    {
+        let w: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(w[7], created, "{line}");
+    }
+    for line in inertia
+        .lines()
+        .filter(|line| line.starts_with("inertia-get "))
+    {
+        let w: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(w[5], created, "{line}");
+        // The centre, the inertia and the aux rotation of the base get, by
+        // word: the label words between them are not zeros.
+        for &word in [7, 8, 9, 11, 12, 13, 15, 16, 17, 18].iter() {
+            assert_eq!(w[word], "00000000", "{line}");
+        }
+    }
+    // The override the recording stored matches no body field, and the impulse
+    // is on the line the replay reads.
+    let over: Vec<_> = value(&inertia, "override mass ")
+        .split_whitespace()
+        .collect();
+    assert_eq!(over.len(), 14, "mass, center 3, inertia 3, rot 4 and the labels");
+    assert_ne!(over[0], created, "the override mass differs from the creation mass");
+    let torque: Vec<_> = value(&inertia, "torque beat 1 vec ")
+        .split_whitespace()
+        .collect();
+    assert_eq!(torque.len(), 3);
 }
 
 fn read(dir: &Path, name: &str) -> String {
