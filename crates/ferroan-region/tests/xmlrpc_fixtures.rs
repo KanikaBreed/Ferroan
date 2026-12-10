@@ -770,6 +770,55 @@ fn removing_an_unknown_completed_request_reports_the_pin_error() {
     );
 }
 
+/// The branch a script actually reaches after draining. `GetNextCompletedRequest`
+/// (340-363) removes the request from `m_rpcPending` and adds it to
+/// `m_rpcPendingResponses` under the lock, and the pin's own comment at 336-338
+/// says so: "the request is moved to the awaiting-reply list here, under the
+/// lock, and no other pump can take it as well. RemoveCompletedRequest afterwards
+/// has nothing left to do." So `RemoveCompletedRequest` (365-380) misses the
+/// first branch, and its `else if (!m_rpcPendingResponses.ContainsKey(id))` at
+/// 375 is false, which skips the `LogError` at 377 — the pin is silent, and
+/// `AlreadyAwaiting` is that silence.
+///
+/// `Moved` is the branch before it and no caller can reach it: the only way to
+/// learn a message id is a successful drain, and a drain is what moves the
+/// entry. The pin has the same unreachable branch, for the same reason.
+#[test]
+fn a_request_the_script_already_took_is_awaiting_rather_than_moved() {
+    let module = module_at(9100);
+    module
+        .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+        .unwrap();
+    let body = request_body(CHANNEL, "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+    module.handle_request(&call, &mut |_| {}).unwrap();
+
+    let drained = module
+        .next_completed_request()
+        .expect("the post queued and the drain took it");
+    assert_eq!(
+        module.remove_completed_request(drained.message),
+        RemoveOutcome::AlreadyAwaiting,
+        "the drain moved the entry, so the pin's `else if` at 375 is false"
+    );
+    assert_eq!(
+        module.remove_completed_request(drained.message),
+        RemoveOutcome::AlreadyAwaiting,
+        "a second call takes the same silent branch, as the pin's does"
+    );
+    assert_eq!(
+        module.remove_completed_request(uuid_str("00000000-0000-4000-8000-0000000000fe")),
+        RemoveOutcome::Unknown,
+        "an id the module never saw is the one branch that logs"
+    );
+    // The entry is still retained, which is the leak TB277 records: nothing
+    // removed it here, and only a reply matched by message id would have.
+    assert!(
+        !module.has_requests(),
+        "the queue is empty, which says nothing about the retained entry"
+    );
+}
+
 /// A channel-matched reply scans `m_rpcPendingResponses` and keeps going, so
 /// the entry it answers is the **last** one on that channel rather than the
 /// first. Two requests share one channel here, which is the only way the
