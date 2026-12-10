@@ -2174,9 +2174,16 @@ impl RegionScene {
         // mesh arriving, the end of building. A re-place is this scene's
         // analog of all of them, so every root the batch touched is checked
         // once, after the marks, as `LinkChild` marks and then checks
-        // (2040–2041). The count reads the placed state before the weld: a
-        // part that is still in `prims` and one already in `children` both
-        // count (`ObjectComplexity`, 294–304).
+        // (2040–2041). A shape-only edit is the one route that is not a
+        // re-place: the frame hands it to the re-cook
+        // (`recook_scene_prims`, Q137's port of `JoltPrim.Size`/`Shape`,
+        // 1141–1168), which runs no check here, so a crossing that arrives
+        // by re-cook is refused only when something next syncs the root.
+        // The gap is recorded, with its lateness and the two resolutions the
+        // manager holds, in [docs/found/Q181.md](../../../docs/found/Q181.md)'s
+        // merge-round section. The count reads the placed state before the
+        // weld: a part that is still in `prims` and one already in `children`
+        // both count (`ObjectComplexity`, 294–304).
         //
         // With a limit set and more than one root to check, the linked
         // members are bucketed in one pass over `prims` so the checks read
