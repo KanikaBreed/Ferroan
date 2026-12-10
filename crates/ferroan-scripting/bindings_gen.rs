@@ -669,8 +669,9 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
          // used to sit. Each src/bindings/<name>.cpp is a fragment of this one\n\
          // translation unit, not a standalone source: it sees FerroanPureArgs,\n\
          // pure_string, pure_int and pure_invoke, and the scene section's\n\
-         // FerroanSceneArgs, SceneListArena, scene_invoke and the scene readers,\n\
-         // defined above the include, and the ids below. build.rs scans the\n\
+         // FerroanSceneArgs, FerroanSceneElement, FerroanSceneList, scene_invoke\n\
+         // and the scene readers, defined above the include, and the ids below.\n\
+         // build.rs scans the\n\
          // directory, fails on a repeated id, a repeated name, a second\n\
          // definition of a trampoline or a name registered twice on one table,\n\
          // and regenerates all of this from the markers.\n\
