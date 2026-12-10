@@ -57,7 +57,10 @@ pub const ALL_POWERS: u64 = u64::MAX;
 /// member list an outsider may read.
 pub const MEMBER_VISIBLE: u64 = 1 << 47;
 
-/// OpenMetaverse `GroupPowers.GroupBanAccess`, bit 51: "Manage ban list".
+/// OpenMetaverse `GroupPowers.GroupBanAccess`, bit 51: "Manage ban list". The
+/// seed's `Bans` role carries exactly this bit, so the replay's
+/// `bans holder allowed` step is answered only by a build whose value is the
+/// pin's; `docs/found/Q33d.md` measures the `1 << 50` mutation red on it.
 pub const GROUP_BAN_ACCESS: u64 = 1 << 51;
 
 /// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158): the group's own owners
@@ -167,17 +170,23 @@ mod tests {
     /// recorded in `docs/found/Q33d.md`, which carries the 52 names the dump
     /// printed. These literals are the constants' own bits written out, so what
     /// they pin is that the constants keep their values and not that the values
-    /// are the pin's; that half is the dump. Of the two, `MEMBER_VISIBLE` is also
-    /// pinned by the recorded replay, because the seed's `Public` role carries
-    /// exactly `1 << 47` and `retain_visible` filters roles on it, while
-    /// `GROUP_BAN_ACCESS` is pinned by nothing in the repository but the dump: no
-    /// seeded role carries it and the owners role answers `ALL_POWERS`, which
-    /// covers every bit. Both mutations are measured in the found record.
+    /// are the pin's; that half is the dump and the recorded replay, and both
+    /// bits now have their replay half: the seed's `Public` role carries
+    /// exactly `1 << 47` and `retain_visible` filters roles on it, so
+    /// `role members outsider` pins `MEMBER_VISIBLE`, and the seed's `Bans`
+    /// role carries exactly `1 << 51` and nothing of its holder's past
+    /// Everyone, so `bans holder allowed` is answered only by a build whose
+    /// `GROUP_BAN_ACCESS` is that bit. Both mutations are measured in the found
+    /// record: `1 << 46` turns `role members outsider` red and `1 << 50` turns
+    /// `bans holder allowed` red. `ALL_POWERS` has no literal here because
+    /// `u64::MAX` is its own definition and an equality against it can never
+    /// fail; the pin's `AllPowers` (`GroupRules.cs` 42) is what
+    /// `the_owners_role_answers_every_bit_from_a_zero_mask` and the replay's
+    /// owners-role steps pin.
     #[test]
     fn the_two_powers_the_reads_name_are_the_pins_bits() {
         assert_eq!(MEMBER_VISIBLE, 140_737_488_355_328);
         assert_eq!(GROUP_BAN_ACCESS, 2_251_799_813_685_248);
-        assert_eq!(ALL_POWERS, u64::MAX);
     }
 
     /// `GroupRules.OwnerRoleOf` 155 parses with `UUID.TryParse`, so the column
