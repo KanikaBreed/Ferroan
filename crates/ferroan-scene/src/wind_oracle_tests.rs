@@ -1866,12 +1866,15 @@ fn the_weather_non_finite_reads_match_the_pin() {
 /// What Ferroan answers for the text, in the fixture's three tokens.
 /// `parse_console_float` decides accept and refuse; the second parse only tells
 /// the two refusals apart, because the handler answers the same "Invalid value"
-/// line for both and the fixture records which one the pin meant.
+/// line for both and the fixture records which one the pin meant. The second
+/// parse trims with `dotnet_trim`, the pin's own white set: under `str::trim`
+/// the three whitespace texts below would read as "the text parsed and was not
+/// finite", which is not what either side did with them.
 fn console_verdict(text: &str) -> String {
     match parse_console_float(text) {
         Ok(value) => format!("set {}", f32_hex(value)),
         Err(()) => {
-            if text.trim().parse::<f32>().is_ok() {
+            if dotnet_trim(text).parse::<f32>().is_ok() {
                 "not_finite".to_string()
             } else {
                 "refused".to_string()
@@ -1896,8 +1899,10 @@ fn console_verdict(text: &str) -> String {
 #[test]
 fn the_console_value_grammar_matches_the_pin() {
     // The matrix the oracle walks, in the same order; the label assertion below
-    // catches a drift on either side.
-    const TEXTS: [&str; 22] = [
+    // catches a drift on either side. The last three are the trim set: white
+    // outside .NET's `NumberStyles` six code points, which the pin's console
+    // refuses and `str::trim` would have accepted.
+    const TEXTS: [&str; 25] = [
         "1,024",
         "1,0",
         "12,34,567",
@@ -1920,6 +1925,9 @@ fn the_console_value_grammar_matches_the_pin() {
         "0x10",
         "1 024",
         "1;024",
+        "\u{a0}7",
+        "7\u{a0}",
+        "\u{2007}7",
     ];
     let round = round();
     let fixture = scenario(&round, "param", "console_grammar");

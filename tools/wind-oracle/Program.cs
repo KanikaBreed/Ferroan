@@ -1196,6 +1196,21 @@ static class Program
         "0x10",
         "1 024",
         "1;024",
+
+        // The trim set. `NumberStyles`' leading and trailing white is U+0009
+        // through U+000D and U+0020 and nothing else, measured on .NET
+        // 10.0.15 linux-x64 over all 25 code points of the Unicode
+        // `White_Space` property: a non-breaking space (U+00A0), a figure
+        // space (U+2007) and an en quad (U+2000) are refused by both
+        // `int.TryParse` and `float.TryParse`, leading and trailing alike,
+        // while `Char.IsWhiteSpace` — the property Rust's `str::trim` uses —
+        // accepts every one of them. These three are the ones the Rust replay
+        // repeats: a non-breaking space at each end and a figure space at the
+        // front. Written as escapes, because the recorded line has to stay
+        // printable and both sides have to name the same code points.
+        "\u00a07",
+        "7\u00a0",
+        "\u20077",
     };
 
     /// What the handler does with the text: the parse, then the finite check,

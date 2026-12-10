@@ -762,9 +762,11 @@ impl WindModule {
 
     /// `WindModule.SetUpdateRate`: the console text for a new rate. A value
     /// below 1, or text that is not a whole number, is refused and the current
-    /// rate is kept.
+    /// rate is kept. The pin calls `int.TryParse` on the text as it stands
+    /// (WindModule.cs 349), so the white it allows is [`dotnet_trim`]'s six
+    /// code points and not the Unicode property `str::trim` uses.
     pub fn set_update_rate(&mut self, text: &str) -> String {
-        let Ok(new_rate) = text.trim().parse::<i32>() else {
+        let Ok(new_rate) = dotnet_trim(text).parse::<i32>() else {
             return format!("Invalid value {text} specified for wind_update_rate");
         };
         if new_rate < 1 {
@@ -1019,6 +1021,20 @@ fn console_region_is_mine(target: ConsoleTarget) -> bool {
     !matches!(target, ConsoleTarget::OtherRegion)
 }
 
+/// The leading and trailing white .NET's `NumberStyles` allows, measured on
+/// .NET 10.0.15 linux-x64: U+0009 through U+000D and U+0020, and nothing else.
+/// `str::trim` uses the Unicode `White_Space` property, which also accepts
+/// U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F,
+/// U+205F and U+3000 — 19 code points more — and the pin's console refuses
+/// every one of them, so a value an operator pastes with a non-breaking space
+/// is "Invalid value" there and would store here (`docs/found/Q570.md`). The
+/// console's two parsers are the only callers: the ini readers keep `str::trim`,
+/// because the pin calls `string.Trim()` before parsing there (`WindModule.cs`
+/// 447 and 477), which is the whole property.
+fn dotnet_trim(text: &str) -> &str {
+    text.trim_matches(|c: char| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' '))
+}
+
 /// `float.TryParse` with the default styles, then the finite check the pin's
 /// console handler makes (WindModule.cs 379-383). The single-argument overload
 /// is `NumberStyles.Float | NumberStyles.AllowThousands` under
@@ -1036,9 +1052,13 @@ fn console_region_is_mine(target: ConsoleTarget) -> bool {
 /// alone: "inf" does not parse at the pin, which refuses it, and parses to
 /// infinity here, which the finite check refuses. "NaN", "nan", "Infinity" and
 /// "-Infinity" parse at both sides and fail the finite check at both, so all of
-/// them answer the pin's "Invalid value" line as well.
+/// them answer the pin's "Invalid value" line as well. Three more measure the
+/// white the parse trims: `NumberStyles`' leading and trailing white is U+0009
+/// through U+000D and U+0020 and nothing else, so the pin refuses a non-breaking
+/// or a figure space around the digits where `str::trim` would have trimmed it
+/// and stored 7. [`dotnet_trim`] is that set.
 fn parse_console_float(text: &str) -> Result<f32, ()> {
-    let value = text.trim().parse::<f32>().map_err(|_| ())?;
+    let value = dotnet_trim(text).parse::<f32>().map_err(|_| ())?;
     if value.is_finite() {
         Ok(value)
     } else {
@@ -2023,7 +2043,7 @@ mod tests {
     /// refuses the text, answers the pin's line and leaves the stored value
     /// alone. The unseparated form of the same number still sets, so the
     /// separator is what the refusal is about and not the magnitude. The
-    /// recorded verdicts for all 22 texts are in the fixture's `console_grammar`
+    /// recorded verdicts for all 25 texts are in the fixture's `console_grammar`
     /// scenario and replayed by `the_console_value_grammar_matches_the_pin`.
     #[test]
     fn the_console_value_refuses_the_group_separator_the_pin_reads() {
@@ -2055,6 +2075,105 @@ mod tests {
                 .unwrap(),
             1024.0
         );
+    }
+
+    #[test]
+    fn the_console_trims_only_the_six_code_points_the_pin_allows() {
+        // The pin parses the console text as it stands — `int.TryParse` at
+        // WindModule.cs 349 and `float.TryParse` at 379 — so the white it allows
+        // is `NumberStyles`' leading and trailing set, U+0009 through U+000D and
+        // U+0020 and nothing else. Measured on .NET 10.0.15 linux-x64 over all
+        // 25 code points of the Unicode `White_Space` property, which is the set
+        // `str::trim` uses and which `Char.IsWhiteSpace` agrees with: a
+        // non-breaking space, a figure space and an en quad are refused by both
+        // parses, leading and trailing alike. `dotnet_trim` is that six-point
+        // set; docs/found/Q570.md records the measurement, and the fixture's
+        // `console_grammar` scenario carries three of the texts and replays them
+        // in `the_console_value_grammar_matches_the_pin`.
+        let mut module = WindModule::new(&live_config(), "R", None);
+        let param = |text: &str| -> Vec<String> {
+            vec![
+                "wind".to_string(),
+                "SimpleRandomWind".to_string(),
+                "strength".to_string(),
+                text.to_string(),
+            ]
+        };
+        let rate = |text: &str| -> Vec<String> {
+            vec![
+                "wind".to_string(),
+                "base".to_string(),
+                "wind_update_rate".to_string(),
+                text.to_string(),
+            ]
+        };
+
+        // Outside the set: both commands refuse, echo the text as it stands, and
+        // leave the stored value and the rate where they were. `str::trim` would
+        // have accepted every one of these and stored 7.
+        for outside in [
+            "\u{a0}7",
+            "7\u{a0}",
+            "\u{2007}7",
+            "\u{2000}7",
+            "\u{3000}7",
+            "\u{2028}7",
+            "\u{85}7",
+        ] {
+            assert_eq!(
+                module.handle_console_param(&param(outside), ConsoleTarget::ThisRegion),
+                vec![format!("Invalid value {outside}")],
+                "a parameter value outside the six is refused"
+            );
+            assert_eq!(
+                module.handle_console_base(&rate(outside), ConsoleTarget::ThisRegion),
+                vec![format!(
+                    "Invalid value {outside} specified for wind_update_rate"
+                )],
+                "a rate outside the six is refused"
+            );
+        }
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            1.0,
+            "the refusals left the plugin's default alone"
+        );
+        assert_eq!(module.wind_update_rate(), 150);
+
+        // Inside the set: both commands trim and store, so an operator's tab or
+        // carriage return around the digits is the pin's behaviour and not a
+        // refusal. Each rate differs from the last so the assertion proves the
+        // change applied and not merely that the call ran.
+        let pads = [
+            ("\t", 7),
+            ("\n", 8),
+            ("\u{b}", 9),
+            ("\u{c}", 10),
+            ("\r", 11),
+            (" ", 12),
+        ];
+        for (pad, value) in pads {
+            let text = format!("{pad}{value}{pad}");
+            assert_eq!(
+                module.handle_console_param(&param(&text), ConsoleTarget::ThisRegion),
+                vec![format!("strength set to {}", value)],
+                "a parameter value inside the six is trimmed"
+            );
+            assert_eq!(
+                module.handle_console_base(&rate(&text), ConsoleTarget::ThisRegion),
+                vec![format!("wind_update_rate set to {value}")],
+                "a rate inside the six is trimmed"
+            );
+            assert_eq!(
+                module
+                    .wind_param_get("SimpleRandomWind", "strength")
+                    .unwrap() as i32,
+                value
+            );
+            assert_eq!(module.wind_update_rate(), value);
+        }
     }
 
     #[test]
