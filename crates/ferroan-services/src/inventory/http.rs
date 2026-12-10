@@ -388,17 +388,26 @@ async fn get_multiple_items(service: &InventoryService, request: &FieldMap) -> O
     if item_text.is_empty() {
         return build(&FieldMap::new());
     }
-    let ids: Vec<&str> = item_text.split(',').collect();
-    if ids.len() > MAX_MULTI_IDS {
+    // The list is counted before anything is collected from it. A body at the
+    // `http.query-bytes` cap carries some 500,000 comma-separated parts, and
+    // collecting them first would allocate that many entries before the bound
+    // refused, which is what `docs/LIMITS.md` says this bound does not do; the
+    // `COUNT` path above refuses before its `vec![Uuid::nil(); count]` for the
+    // same reason. Counting is one pass over text the HTTP limit already bounds
+    // and allocates nothing, and it keeps the readout's observed value the length
+    // the request carried rather than a capped one.
+    let parts = item_text.split(',').count();
+    if parts > MAX_MULTI_IDS {
         ferroan_diag::refuse(
             ferroan_diag::INVENTORY_MULTI_IDS,
             ferroan_diag::Kind::Hard,
             MAX_MULTI_IDS as u64,
-            ids.len() as u64,
+            parts as u64,
             "inventory",
         );
         return None;
     }
+    let ids: Vec<&str> = item_text.split(',').collect();
     let fids: Vec<Uuid> = ids
         .iter()
         .map(|id| parse_uuid(id).unwrap_or(Uuid::nil()))
