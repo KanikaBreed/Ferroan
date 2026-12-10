@@ -1390,9 +1390,16 @@ fn backup_policy(server: &Config) -> Result<ferroan_scene::BackupPolicy, RegionC
 /// signed 32-bit integer stops startup, as each `GetInt` throws; a negative
 /// one reads 0, as the C# `> 0` gate does (Q71).
 fn linkset_prims(server: &Config, regions: &Config, name: &str) -> Result<u32, RegionConfigError> {
-    // The startup key is read first, as `Scene.cs` 1048 runs before the
-    // region override at 1049–1051: a bad startup value stops startup even
-    // when the region section would replace it.
+    // The pin parses the region section first: `RegionInfo` reads its
+    // section's `LinksetPrims` when the region config loads (`RegionInfo.cs`
+    // 683, the `RegionInfo` built at `OpenSim.cs` 727 before `CreateRegion`
+    // hands it to the `Scene` constructor that reads `[Startup]` at
+    // `Scene.cs` 1048), so a bad region value throws before the startup key
+    // is read. This function resolves the startup default first and then
+    // applies the region override, matching the value resolution at
+    // `Scene.cs` 1048–1051; with both values bad it names the startup key
+    // where the pin's throw names the region section. Both stop startup
+    // either way (docs/found/Q71.md, 10 December review NIT).
     let startup = match server.get("Startup", "LinksetPrims") {
         None => 0,
         Some(text) => text
@@ -1925,9 +1932,12 @@ mod tests {
             RegionConfig::from_configs(&server, &regions),
             Err(RegionConfigError::Value { key, .. }) if key == "LinksetPrims"
         ));
-        // The startup key is read first (`Scene.cs` 1048 runs before 1049),
-        // so a bad startup value stops startup even under a positive region
-        // override.
+        // A bad startup value stops startup even under a positive region
+        // override. The pin parses the region section first (`RegionInfo.cs`
+        // 683, at region-config load, before the `Scene` constructor reads
+        // `[Startup]` at `Scene.cs` 1048), so with both bad the pin's throw
+        // names the region section; this reads the startup default first and
+        // names that. Both stop startup either way.
         regions.set("Ferroan Test", "LinksetPrims", "50");
         server.set("Startup", "LinksetPrims", "nope");
         assert!(RegionConfig::from_configs(&server, &regions).is_err());
