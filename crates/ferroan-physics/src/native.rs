@@ -16050,16 +16050,40 @@ mod tests {
     /// green; a cylinder answers the quarter turn about X that Pin9's
     /// `CookPrimShape` stores for one (`CreateFromAxisAngle(UnitX, PI/2)`,
     /// because Jolt's cylinder axis is Y and an SL cylinder's is Z), so both
-    /// halves move numbers. Placed non-physical at the recording's own tipped
-    /// rotation and toggled physical and back: the recreate carries the body's
-    /// rotation, takes the correction off it and puts it back, so the new body
-    /// answers what the old one held while the entry's wake box holds the
-    /// prim-frame rotation — the two a quarter turn apart, orders of magnitude
-    /// past the round trip's float dust.
+    /// halves move numbers. The placement is read out of `linkset-cyl.txt` —
+    /// the recording's tipped child, the one `shape` line whose rotation is
+    /// not the identity — and the expected body frame is stated as recorded
+    /// bits rather than recomputed with the helper under test: the child is
+    /// tipped by exactly the correction, so the body sits at the correction
+    /// composed with itself, and two quarter turns about one axis make a half
+    /// turn about it. Placed non-physical at that rotation and toggled
+    /// physical and back: the recreate carries the body's rotation, takes the
+    /// correction off it and puts it back, so the new body answers what the
+    /// old one held while the entry's wake box holds the prim-frame rotation —
+    /// the two a quarter turn apart, orders of magnitude past the round trip's
+    /// float dust.
     #[test]
     fn a_cylinder_toggle_round_trips_the_rotation_past_the_axis_correction() {
         let _hold = hold_jolt();
-        run_scene(|scene| {
+        // `linkset-cyl.txt`'s own tipped child: the one `shape` line whose
+        // rotation is not the identity — the recording's root stands upright.
+        // Read here so the placement below and the classifier's correction
+        // beside it are both the recording's bits, and neither is derived
+        // from the code under test.
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let tipped: Vec<[f32; 4]> = include_str!("../../../fixtures/jolt-record/linkset-cyl.txt")
+            .lines()
+            .filter(|line| line.starts_with("shape "))
+            .map(|line| {
+                let words: Vec<&str> = line.split(' ').collect();
+                let start = words.iter().position(|word| *word == "rot").expect("rot") + 1;
+                std::array::from_fn(|index| f32::from_bits(hex(words[start + index])))
+            })
+            .filter(|rot| *rot != [0.0, 0.0, 0.0, 1.0])
+            .collect();
+        assert_eq!(tipped.len(), 1, "the recording tips exactly one child");
+        let prim_rotation = tipped[0];
+        run_scene(move |scene| {
             let no_cuts = crate::PrimCuts {
                 profile_begin: 0,
                 profile_end: 0,
@@ -16081,13 +16105,13 @@ mod tests {
                 crate::AnalyticShape::Cylinder { axis, .. } => axis,
                 other => panic!("the classifier answered a {other:?}"),
             };
-            // `linkset-cyl.txt`'s own tipped child: a quarter turn about X.
-            let prim_rotation = [
-                f32::from_bits(0x3F35_04F3),
-                0.0,
-                0.0,
-                f32::from_bits(0x3F35_04F3),
-            ];
+            // The production classifier's correction is the quarter turn the
+            // recording tips the child with: the same bits, one read out of
+            // `analytic.rs`'s constant and one out of the fixture.
+            assert_eq!(
+                axis, prim_rotation,
+                "the classifier's correction is the recording's own tipped rotation"
+            );
             let part = crate::ScenePrim {
                 local: 8201,
                 shape: crate::ScenePrimShape::Analytic(shape),
@@ -16117,9 +16141,15 @@ mod tests {
                     "{what}: {a:?} and {b:?} are less than a quarter turn apart"
                 );
             };
-            // The body the placement made sits at the correction times the
-            // prim rotation, and the wake box holds the prim rotation.
-            let body_rotation = crate::analytic::numerics_multiply(axis, prim_rotation);
+            // The body the placement made sits at the correction composed with
+            // the prim rotation — and the child is tipped by exactly the
+            // correction, so that composition is a half turn about X, whose
+            // exact values are [1, 0, 0, 0] and whose float answer is a dust
+            // off them (0.70710677² × 2 = 0.99999994). Stated here as
+            // recorded bits: an expectation recomputed with
+            // `numerics_multiply`, the helper under test, cannot fail when
+            // that helper is wrong. The wake box holds the prim rotation.
+            let body_rotation = [1.0_f32, 0.0, 0.0, 0.0];
             let placed = scene.prim_body_state(8201).expect("the placed body");
             close(
                 placed.rotation,
