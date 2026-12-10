@@ -2302,10 +2302,12 @@ impl RegionScene {
     /// that the body does not overlap where it ended gets one begin contact:
     /// the point on the sensor, the negated penetration axis (or `UnitZ` on a
     /// degenerate one), the speed along that normal the body now holds, and no
-    /// impulse. A hit whose layer is not Sensor is skipped, as 3549–3551
-    /// skips it, and the phantom the filter allows is one such hit. The
-    /// overlap probe at the end pose feeds the skip set (3541–3548); the
-    /// engine's own marks feed the pair skip (3541).
+    /// impulse. A noted body whose real displacement this update fell to
+    /// `SENSOR_SWEEP_MIN_TRAVEL` or under is skipped before the cast, as
+    /// 3529–3531 skips it. A hit whose layer is not Sensor is skipped, as
+    /// 3549–3551 skips it, and the phantom the filter allows is one such
+    /// hit. The overlap probe at the end pose feeds the skip set
+    /// (3541–3548); the engine's own marks feed the pair skip (3541).
     fn finish_sensor_sweep(&mut self) {
         let swept = std::mem::take(&mut self.swept);
         let Some(law) = self.sink.law() else {
@@ -2401,6 +2403,13 @@ impl RegionScene {
                     to.y - body.from[1],
                     to.z - body.from[2],
                 ];
+                // FinishSensorSweep's own re-check
+                // (`JoltPhysicsBackend.cs` 3529–3531):
+                // `!(path.Length() > SensorSweepMinTravel)`. The note gate at
+                // 3510 reads the velocity the body held at the update's start;
+                // this reads where it ended — a body a collision stopped
+                // mid-update can fall under the minimum travel after being
+                // noted, and Pin9 casts nothing for it.
                 let path_len = (path[0] * path[0] + path[1] * path[1] + path[2] * path[2]).sqrt();
                 if path_len <= SENSOR_SWEEP_MIN_TRAVEL {
                     continue;
