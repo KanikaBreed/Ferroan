@@ -47,14 +47,14 @@
 //! and the PostgreSQL probes are at the end of this file, because a fuzz corpus
 //! cannot seed past a bound that does not exist yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ferroan_db::Pool;
 use ferroan_services::groups::{
-    GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, PgGroupsStore, StoreError, escape_like,
-    omv_uuid, search_pattern,
+    GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, PgGroupsStore, StoreError, TABLES,
+    escape_like, omv_uuid, search_pattern,
 };
 use uuid::Uuid;
 
@@ -1677,6 +1677,19 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
             Some(MAX_STORE_ROW_BYTES / 2 + 1),
             "the row under the bound keeps its own cell"
         );
+        // The bound's measured-bytes column never reaches a decoded row's
+        // `Data`: the map carries the table's own columns and no other, so a
+        // read-modify-write of it is not refused with `StoreError::Column`.
+        let want: BTreeSet<&str> = TABLES
+            .iter()
+            .find(|table| table.suffix == "_groups")
+            .expect("the groups table")
+            .data_columns
+            .iter()
+            .copied()
+            .collect();
+        let got: BTreeSet<&str> = row.data.keys().map(String::as_str).collect();
+        assert_eq!(got, want, "the decoded row carries the table's columns");
         halves.push(group);
     }
     let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);

@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::model::{
     BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
-    RoleData, RoleMembershipData, escape_like, omv_uuid, search_pattern,
+    RoleData, RoleMembershipData, TABLES, escape_like, omv_uuid, search_pattern,
 };
 use super::postgres::PgGroupsStore;
 use super::store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
@@ -5727,4 +5727,122 @@ async fn the_groups_store_refuses_a_read_past_the_byte_bound() {
         "an id cell past the bound reports through groups.store-row-bytes"
     );
     raw.close().await;
+}
+
+/// The bounds' extra column never reaches a decoded row. Every projection read
+/// carries the row's own measured text bytes as one column beyond the table's
+/// (`TEXT_BYTES`), and a DTO's `Data` is built from the table's declared
+/// `data_columns`, not from the row's column list, so a decoded row answers
+/// exactly the columns the pin's DTO carries. The two tables whose DTOs carry
+/// no `Data` answer their literal fields and no map. A read-modify-write of a
+/// decoded row is therefore accepted: a `Data` key outside `data_columns` is
+/// what `Store` refuses with `StoreError::Column`, and the measured column is
+/// not one.
+#[tokio::test]
+async fn a_decoded_row_carries_exactly_the_tables_data_columns() {
+    let (_dir, store, _path) = open_sqlite().await;
+    let base = write_base_rows(&store).await;
+    let spec = |suffix: &str| {
+        TABLES
+            .iter()
+            .find(|table| table.suffix == suffix)
+            .expect("the table the model lists")
+    };
+    let same_keys = |data: &BTreeMap<String, String>, suffix: &str| {
+        let want: BTreeSet<&str> = spec(suffix).data_columns.iter().copied().collect();
+        let got: BTreeSet<&str> = data.keys().map(String::as_str).collect();
+        assert_eq!(
+            got, want,
+            "the {suffix} row's Data carries the table's own columns and none \
+             the read measures"
+        );
+    };
+
+    let group_id = base.groups[0].group_id;
+    let group = store
+        .retrieve_group(group_id)
+        .await
+        .expect("the group reads")
+        .expect("the group row is found");
+    same_keys(&group.data, "_groups");
+    // The decoded row goes back through `Store` without a refusal.
+    store
+        .store_group(&group)
+        .await
+        .expect("the read-modify-write of a decoded row is accepted");
+
+    let member = &base.members[0];
+    same_keys(
+        &store
+            .retrieve_member(member.group_id, &member.principal_id)
+            .await
+            .expect("the member reads")
+            .expect("the member row is found")
+            .data,
+        "_membership",
+    );
+
+    let role = &base.roles[0];
+    same_keys(
+        &store
+            .retrieve_role(role.group_id, role.role_id)
+            .await
+            .expect("the role reads")
+            .expect("the role row is found")
+            .data,
+        "_roles",
+    );
+
+    let invite = &base.invites[0];
+    same_keys(
+        &store
+            .retrieve_invitation(invite.invite_id)
+            .await
+            .expect("the invite reads")
+            .expect("the invite row is found")
+            .data,
+        "_invites",
+    );
+
+    let notice = &base.notices[0];
+    same_keys(
+        &store
+            .retrieve_notice(notice.notice_id)
+            .await
+            .expect("the notice reads")
+            .expect("the notice row is found")
+            .data,
+        "_notices",
+    );
+
+    let ban = &base.bans[0];
+    same_keys(
+        &store
+            .retrieve_ban(ban.group_id, &ban.principal_id)
+            .await
+            .expect("the ban reads")
+            .expect("the ban row is found")
+            .data,
+        "_bans",
+    );
+
+    // The two tables whose DTOs carry no `Data` answer their literal fields.
+    let held = &base.memberships[0];
+    assert!(
+        store
+            .retrieve_role_member(held.group_id, held.role_id, &held.principal_id)
+            .await
+            .expect("the held role reads")
+            .is_some(),
+        "the rolemembership row reads"
+    );
+    let principal = &base.principal;
+    assert!(
+        store
+            .retrieve_principal(&principal.principal_id)
+            .await
+            .expect("the principal reads")
+            .is_some(),
+        "the principals row reads"
+    );
 }
