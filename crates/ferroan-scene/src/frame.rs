@@ -653,6 +653,24 @@ fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     (tx, Pending(rx))
 }
 
+/// Tests only: what a root's `SetInertiaData` post left behind — the stored
+/// override and every pair the hand-offs forwarded to the worker. The
+/// worker's empty virtual (`PhysicsActor.cs` 643–645) leaves no trace of a
+/// forward, so this is the observation that the store and the hand-off ran.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(crate) struct InertiaObservation {
+    /// The root's stored override: parsed and as the exact cell text the
+    /// backup writer persists (`InertiaOverlay` in `stored_scene.rs`).
+    /// `None` is no override stored — an unknown or hidden root, or a part
+    /// with neither a stored row nor a runtime entry; the inner `None`s a
+    /// cleared override.
+    pub(crate) stored: Option<(Option<crate::PhysicsInertia>, Option<String>)>,
+    /// Every `(root, data)` pair [`submit_inertia`] has forwarded, in
+    /// hand-off order.
+    pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+}
+
 enum Request {
     CameraReply {
         agent: Uuid,
@@ -754,6 +772,16 @@ enum Request {
     GetInertiaData {
         local_id: u32,
         reply: oneshot::Sender<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
+    },
+    /// Tests only: the stored override at one root and the forwards the
+    /// hand-offs have made, so a `SetInertiaData` post's store and forward
+    /// are observed rather than inferred from the get's answer. The run loop
+    /// answers it after it has drained every post made before the call and
+    /// handed the queue to the worker.
+    #[cfg(test)]
+    InertiaState {
+        root: u32,
+        reply: oneshot::Sender<InertiaObservation>,
     },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
@@ -1186,6 +1214,12 @@ struct Scene {
     /// writes nothing. Q530's OSSL bodies feed this queue; until then only
     /// tests post to it.
     inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
+    /// to the worker, in hand-off order. The worker accepts each value and
+    /// writes nothing, so this record is the only observation that the
+    /// hand-off ran.
+    #[cfg(test)]
+    inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1555,6 +1589,8 @@ impl TerrainFrame {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            #[cfg(test)]
+            inertia_forwarded: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2653,6 +2689,20 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Tests only: one root's stored override and every pair the hand-offs
+    /// have forwarded to the worker. The run loop answers the request after
+    /// it has drained every post made before the call and handed the queue
+    /// to the worker, so the answer observes the post's store and forward.
+    #[cfg(test)]
+    pub(crate) fn inertia_observation(
+        &self,
+        root: u32,
+    ) -> Result<Pending<InertiaObservation>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InertiaState { root, reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -2940,6 +2990,12 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        }
+        #[cfg(test)]
+        Request::InertiaState { root, reply } => {
+            // The frame loop answers this after the drain and the hand-off.
+            // A direct call answers with what the scene holds then.
+            let _ = reply.send(inertia_observation_for_test(scene, root));
         }
         Request::Remove {
             agent,
@@ -4204,6 +4260,23 @@ fn submit_inertia(physics: &Physics, scene: &mut Scene) {
         if let Err(error) = physics.set_inertia_data(local, &data) {
             log::error!("ferroan-scene: the inertia override did not reach the worker: {error}");
         }
+        // The worker accepts the pair and writes nothing, so the tests
+        // observe the forward here: every drained pair, in hand-off order,
+        // refused ones included — a refusal is logged above, as the water
+        // push logs one.
+        #[cfg(test)]
+        scene.inertia_forwarded.push((local, data));
+    }
+}
+
+/// Tests only: one root's stored override and every pair the hand-offs have
+/// forwarded to the worker — the observation behind [`Request::InertiaState`],
+/// shared by the frame loop's arm and `answer`'s fallback arm.
+#[cfg(test)]
+fn inertia_observation_for_test(scene: &Scene, root: u32) -> InertiaObservation {
+    InertiaObservation {
+        stored: scene.objects.inertia_overlay_for_test(root),
+        forwarded: scene.inertia_forwarded.clone(),
     }
 }
 
@@ -4424,6 +4497,10 @@ fn run(
             }
             Request::GetInertiaData { local_id, reply } => {
                 let _ = reply.send(scene.inertia_answer(&physics, local_id));
+                continue;
+            }
+            Request::InertiaState { root, reply } => {
+                let _ = reply.send(inertia_observation_for_test(&scene, root));
                 continue;
             }
             other => other,
@@ -6811,6 +6888,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            inertia_forwarded: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -8497,9 +8575,11 @@ mod tests {
 
     /// Q573: the whole surface through the frame thread. A `SetInertiaData`
     /// post stores the override on the root and the next hand-off forwards it
-    /// to the worker; a `GetInertiaData` request made after it still answers
-    /// the actor's base data — the recorded created mass, not the override's.
-    /// An unknown part answers `None`.
+    /// to the worker — both observed through [`TerrainFrame::inertia_observation`],
+    /// since the worker's empty virtual leaves no trace of its own; a
+    /// `GetInertiaData` request made after it still answers the actor's base
+    /// data — the recorded created mass, not the override's. An unknown part
+    /// answers `None`.
     #[test]
     fn an_override_post_leaves_the_get_answer_at_the_base_data() {
         let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
@@ -8546,6 +8626,52 @@ mod tests {
         assert_eq!(after.center, before.center);
         assert_eq!(after.inertia, before.inertia);
         assert_eq!(after.rotation, before.rotation);
+        // The post's store and its forward, observed: the root carries the
+        // override parsed and as the pin's recorded `ToXml2` cell text for
+        // these very values (`fixtures/regionstore/inertia.json`, the
+        // `row-values` set case's `store_cell` — the persist round trip
+        // pins the same text through the SQLite writer), and the run loop's
+        // hand-off forwarded exactly that pair to the worker, once.
+        let observed = frame
+            .inertia_observation(root)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        assert_eq!(
+            observed.stored,
+            Some((
+                Some(data.clone()),
+                Some(row["store_cell"].as_str().unwrap().to_owned())
+            )),
+            "the root stores the override, parsed and as the pin's cell text"
+        );
+        assert_eq!(
+            observed.forwarded,
+            vec![(
+                root,
+                ferroan_physics::InertiaData {
+                    mass: data.mass,
+                    center: data.center,
+                    inertia: data.inertia,
+                    rotation: data.rotation,
+                }
+            )],
+            "the hand-off forwarded the pair exactly once and drained"
+        );
         // An unknown part is answered without the worker.
         let none = frame
             .get_inertia_data(9999)
@@ -9227,6 +9353,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
             inertia_pending: Vec::new(),
+            inertia_forwarded: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,

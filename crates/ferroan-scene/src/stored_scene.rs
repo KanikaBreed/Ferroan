@@ -1876,8 +1876,12 @@ impl StoredScene {
     /// case, cleared included. This edit therefore does not stamp the dirty
     /// set: the value reaches a backup only once another edit dirties the
     /// root, as in C#. The address may be any part of the group; the stored
-    /// override always lands on the root. The answer is that root's local id,
-    /// or `None` for a hidden or unknown part.
+    /// override always lands on the root. A rezzed part is its own group's
+    /// root — `add_prim` rezzes one part per request and `root_local`
+    /// resolves a runtime part to itself — so there the addressed part is
+    /// the root too; `docs/found/Q573.md` records the evidence and the
+    /// revisit note for a future multi-part rez. The answer is that root's
+    /// local id, or `None` for a hidden or unknown part.
     #[cfg(test)]
     pub(crate) fn set_inertia_data(&self, local_id: u32, data: &PhysicsInertia) -> Option<u32> {
         if data.mass < 0.0 {
@@ -1913,6 +1917,20 @@ impl StoredScene {
             },
         );
         Some(root)
+    }
+
+    /// Tests only: the root's stored `SetInertiaData` override, parsed and
+    /// as the exact cell text the backup writer persists. `None` is no
+    /// override stored for this root; the inner `None`s a cleared override.
+    #[cfg(test)]
+    pub(crate) fn inertia_overlay_for_test(
+        &self,
+        root: u32,
+    ) -> Option<(Option<PhysicsInertia>, Option<String>)> {
+        self.runtime()
+            .inertia
+            .get(&root)
+            .map(|overlay| (overlay.parsed.clone(), overlay.raw.clone()))
     }
 
     pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
