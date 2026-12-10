@@ -85,6 +85,19 @@ static class ServiceMode
             // "!static" keeps this process's own map, so the recording does not
             // depend on what an earlier run in the same process stored.
             section.Set("ConnectionString", "!static");
+            // The Null realm needs no isolation of its own, unlike the MySQL
+            // run's `grid_service` table above. `NullRegionData` keeps its rows
+            // in the instance's own `Dictionary<UUID, RegionData>` and its
+            // constructor never reads the realm it is handed — the only other
+            // mention of `realm` in the file is the commented-out log at 52 —
+            // so naming it `regions`, the value `GridServiceBase.cs` 43 already
+            // defaults to, writes no table anywhere. Nothing else can observe
+            // it either: `"!static"` sets `m_useStaticInstance = false`
+            // (NullRegionData.cs 59–60), so this instance never delegates to
+            // the static `Instance`, and the MySQL cross-read is a different
+            // provider over a different invocation (Program.cs 12–30 dispatches
+            // one mode per run). The Rust replay builds its own map the same
+            // way (`NullRegionData::local()`, tests/grid_service.rs 87).
             section.Set("Realm", "regions");
         }
         // The flag composition runs on every registration: a default line,
