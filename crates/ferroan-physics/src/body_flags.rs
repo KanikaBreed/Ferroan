@@ -2474,6 +2474,111 @@ mod tests {
         assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
     }
 
+    /// The step owner's four body-edit refusals, on the pin's rule:
+    /// `JoltPrim.Position` (`JoltPrim.cs` 1051), `JoltPrim.Orientation` (1071),
+    /// `JoltPrim.Size` (1146) and the linked part's pose and size, each
+    /// refused by `NonFiniteGuard` (`NonFiniteGuard.cs` 46, 48-50, 52-53).
+    /// Every one leaves the body as it was and returns the unchanged reply,
+    /// which says nothing about why, so each reports `physics.prim-finite`.
+    /// An admissible value on the same path draws no report, and the refusal
+    /// count is read before and after so no other test's edits matter.
+    #[test]
+    fn a_non_finite_body_edit_reports_and_leaves_the_body_as_it_was() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        // `region.linkset-prims` is counted by another test under this lock
+        // (AGENTS.md §6: a shared counter is only sound under one lock), and
+        // this test counts a shared id, so it takes it too.
+        let _guard = crate::terrain::test_refusal_lock();
+        let mut owner = scene([0., 0., -9.8], 0.02, 1. / 11., 6);
+        owner
+            .insert(PlacedBody {
+                position: [1., 2., 3.],
+                half: [0.5; 3],
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    selected: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+        let extent = |owner: &StepOwner| owner.bodies[0].half.map(|half| half * 2.0);
+
+        // `set_size`, the size the pin guards with `OkSize`.
+        let before = hit();
+        let reply = owner.set_size(0, [f32::NAN, 1.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused size drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(reply.size, extent(&owner), "the reply moved off the body");
+        assert_eq!(extent(&owner), [1., 1., 1.], "the body took a NaN extent");
+        let reply = owner.set_size(0, [2.0, 1.0, 1.0]);
+        assert!(reply.applied, "the admissible size did not apply");
+        assert_eq!(extent(&owner), [2., 1., 1.]);
+        assert_eq!(hit(), before + 1, "the admissible size reported");
+
+        // `link_part`, the child's position and size.
+        let before = hit();
+        let reply = owner.link_part(0, [4.0, f32::NAN, 3.0], [0., 0., 0., 1.], [1.; 3]);
+        assert_eq!(hit(), before + 1, "the refused part drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert!(owner.links[0].is_empty(), "the refused part was linked");
+        let reply = owner.link_part(0, [4.0, 2.0, 3.0], [0., 0., 0., 1.], [1.; 3]);
+        assert!(reply.applied, "the admissible part did not link");
+        assert_eq!(owner.links[0].len(), 1);
+        assert_eq!(owner.links[0][0].size, [1.; 3]);
+        assert_eq!(hit(), before + 1, "the admissible part reported");
+
+        // `set_linked_size`, the same rule on a linked child.
+        let before = hit();
+        let reply = owner.set_linked_size(0, 0, [f32::NAN, 1.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused linked size drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.links[0][0].size, [1.; 3],
+            "the child took a NaN extent"
+        );
+        let reply = owner.set_linked_size(0, 0, [3.0, 1.0, 1.0]);
+        assert!(reply.applied, "the admissible linked size did not apply");
+        assert_eq!(owner.links[0][0].size, [3., 1., 1.]);
+        assert_eq!(hit(), before + 1, "the admissible linked size reported");
+
+        // `set_position`, the pose guard.
+        let before = hit();
+        let reply = owner.set_position(0, [1.0, f32::INFINITY, 3.0]);
+        assert_eq!(hit(), before + 1, "the refused pose drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.bodies[0].position,
+            [1., 2., 3.],
+            "the body moved to an infinite pose"
+        );
+        let reply = owner.set_position(0, [1.0, 2.5, 3.0]);
+        assert!(reply.applied, "the admissible pose did not apply");
+        assert_eq!(hit(), before + 1, "the admissible pose reported");
+
+        // `set_rotation`, the orientation guard. Only a component that is not
+        // a number is this id's; a finite quaternion under
+        // `MinQuaternionLengthSq` is a degenerate rotation, not a non-finite
+        // input, and the row says so.
+        let before = hit();
+        let turned = owner.bodies[0].actor_rotation;
+        let reply = owner.set_rotation(0, [f32::NAN, 0.0, 0.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused rotation drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.bodies[0].actor_rotation, turned,
+            "the body took a NaN orientation"
+        );
+        // A half turn about Z, exact in binary, so the literal is not an
+        // approximation of a constant (`clippy::approx_constant`) and the
+        // quaternion needs no renormalising on the way in.
+        let reply = owner.set_rotation(0, [0.0, 0.0, 1.0, 0.0]);
+        assert!(reply.applied, "the admissible rotation did not apply");
+        assert_eq!(hit(), before + 1, "the admissible rotation reported");
+    }
+
     fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/jolt-record/body-flags.txt")
     }
