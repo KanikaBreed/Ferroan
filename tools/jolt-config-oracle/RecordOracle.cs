@@ -47,6 +47,12 @@
 // keep, the rays down them on the Static|Dynamic filter, the convex
 // contrast that fills the hole, and each actor's mass bits
 // (PrimCellsOracle.cs).
+// It also writes linkset-cells.txt: a two-metre cut child welded into a box
+// root, the shape density the weld writes per hull through MakeShapePrivate —
+// which first re-cooks the child's cells at its own size, because the scaled
+// record it was placed with takes no density — the mass sum the welded
+// linkset carries, and rays whose answers name the struck child while the cut
+// hole stays open inside the compound (LinksetCellsOracle.cs).
 // It also writes toggle-cells.txt: the physical toggle that re-cooks a cut
 // prim, static then dynamic then static for three hollow boxes, with the
 // collision topology, the preserved pose and the layer precedence of each
@@ -212,6 +218,7 @@ static partial class RecordOracle
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
+        manifest.Append("linkset-cells").Append('\n');
         manifest.Append("toggle-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
@@ -303,6 +310,9 @@ static partial class RecordOracle
         string primCells = PrimCellsText();
         RejectMachinePaths(primCells, reference);
         File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
+        string linksetCells = LinksetCellsText();
+        RejectMachinePaths(linksetCells, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cells.txt"), linksetCells);
         string toggleCells = ToggleCellsText();
         RejectMachinePaths(toggleCells, reference);
         File.WriteAllText(Path.Combine(directory, "toggle-cells.txt"), toggleCells);

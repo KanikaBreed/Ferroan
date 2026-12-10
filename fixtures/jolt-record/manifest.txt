@@ -33,6 +33,7 @@ scene-contacts
 linkset
 linkset-cyl
 prim-cells
+linkset-cells
 toggle-cells
 cut-ray
 convex
