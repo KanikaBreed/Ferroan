@@ -91,6 +91,7 @@
 //! case against it.
 
 mod dotnet_tables;
+mod lists;
 mod net;
 mod omv;
 // The merge of origin/main into this branch met the two `functions` modules:
@@ -108,6 +109,11 @@ pub(crate) use strings::{
     char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
     int_to_char, ordinal_at, replace_sub_string_entry, reverse_string, string_length, string_trim,
     sub_string_index, sub_string_index_iw_entry, to_lower, to_upper,
+};
+
+pub use lists::{
+    IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_reverse_list,
 };
 
 use std::collections::HashSet;
@@ -799,46 +805,49 @@ pub(crate) fn single_text(value: f32, en_us: bool) -> String {
     )
 }
 
+/// The element as the pin's `llGetListEntryType` and `llList2String`
+/// read it: the type code, then the text. A string that parses as a UUID
+/// reports TYPE_KEY (4); the float, vector and rotation texts are the
+/// six-digit forms (`Encoding.Fixed`, F6). The pure-function rows' recordings
+/// are written in this form, so each one compares against the engine's own
+/// reading of the element.
+#[cfg(test)]
+pub(crate) fn render(value: &LslValue) -> (i32, String) {
+    match value {
+        LslValue::Int(i) => (1, i.to_string()),
+        LslValue::Float(f) => (2, net::fixed_six(*f)),
+        LslValue::Str(s) => {
+            if omv::uuid_try_parse(s).is_some() {
+                (4, s.clone())
+            } else {
+                (3, s.clone())
+            }
+        }
+        LslValue::Vector(v) => (
+            5,
+            format!(
+                "<{}, {}, {}>",
+                net::fixed_six(v[0]),
+                net::fixed_six(v[1]),
+                net::fixed_six(v[2])
+            ),
+        ),
+        LslValue::Rotation(q) => (
+            6,
+            format!(
+                "<{}, {}, {}, {}>",
+                net::fixed_six(q[0]),
+                net::fixed_six(q[1]),
+                net::fixed_six(q[2]),
+                net::fixed_six(q[3])
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The element as the pin's `llGetListEntryType` and `llList2String`
-    /// read it: the type code, then the text. A string that parses as a UUID
-    /// reports TYPE_KEY (4); the float, vector and rotation texts are the
-    /// six-digit forms (`Encoding.Fixed`, F6).
-    fn render(value: &LslValue) -> (i32, String) {
-        match value {
-            LslValue::Int(i) => (1, i.to_string()),
-            LslValue::Float(f) => (2, net::fixed_six(*f)),
-            LslValue::Str(s) => {
-                if omv::uuid_try_parse(s).is_some() {
-                    (4, s.clone())
-                } else {
-                    (3, s.clone())
-                }
-            }
-            LslValue::Vector(v) => (
-                5,
-                format!(
-                    "<{}, {}, {}>",
-                    net::fixed_six(v[0]),
-                    net::fixed_six(v[1]),
-                    net::fixed_six(v[2])
-                ),
-            ),
-            LslValue::Rotation(q) => (
-                6,
-                format!(
-                    "<{}, {}, {}, {}>",
-                    net::fixed_six(q[0]),
-                    net::fixed_six(q[1]),
-                    net::fixed_six(q[2]),
-                    net::fixed_six(q[3])
-                ),
-            ),
-        }
-    }
 
     #[test]
     fn an_empty_source_is_the_empty_list() {
