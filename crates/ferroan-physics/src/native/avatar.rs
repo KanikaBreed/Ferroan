@@ -11,7 +11,8 @@
 //   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
 //   SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
 //   StepCharacter 4102-4319, SetClear 4335-4343,
-//   the Step phase 1 at 5131-5147 and the record at 5530-5589),
+//   SetCharacterBuoyancy 4428-4434, the Step phase 1 at 5131-5147
+//   and the record at 5530-5589),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -40,7 +41,25 @@
 //! step, stands clear of the cube's face and finds the terrain as its
 //! ground again.
 //!
-//! Paths these three recordings cannot reach are left to their own rows. Each
+//! Q145 (P3.13b) adds four more. `avatar-run.txt` is the harness's run
+//! scenario: the walk request with always-run on, as ScenePresence sends both,
+//! so the intent is the run factor's speed against the walk recording's and the
+//! two report distinct steady speeds. `avatar-buoyancy-1.txt` and
+//! `avatar-buoyancy-half.txt` are the harness's ledge scenarios at the gravity
+//! scale's two non-zero points: `gz = Gravity.Z * (1f - rec.Buoyancy)` (4118)
+//! is zero at buoyancy 1, so the avatar leaves the platform with no ground hold
+//! and no stick-to-floor and holds its height across the air, and half of
+//! gravity at 0.5, so it falls at half. `avatar-fly-buoyancy.txt` is the
+//! harness's fly scenario with an attachment's buoyancy on the actor: the
+//! flying branch (4148-4164) reads no `gz`, the late gravity needs a `falling`
+//! the flying branch never sets, and `stick` short-circuits on `Flying`, so
+//! that run and the same scenario with no buoyancy answer the same bits.
+//! `SetCharacterBuoyancy` (4428) is the writer the scale needs, and
+//! `set_character_buoyancy` is this port's. The hover spring keeps no writer
+//! here (below), so the pin's `!hovering` terms are inert in this port and the
+//! scale cannot reach a hovering avatar.
+//!
+//! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
 //!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
@@ -199,7 +218,9 @@ pub(crate) struct CharacterEntry {
     /// `LooseAtSide`: the contact row sets it from a side contact; nothing
     /// here does, so the step-up stays on.
     pub(crate) loose_at_side: bool,
-    /// `Buoyancy`: the attachment row sets it; the gravity scale reads it.
+    /// `Buoyancy`: `SetCharacterBuoyancy` (4428) writes it through
+    /// `set_character_buoyancy`, and the gravity scale at 4118 reads it. Zero
+    /// until a worn attachment sets one (Q145).
     pub(crate) buoyancy: f32,
     pub(crate) user_data: u32,
 }
@@ -429,6 +450,30 @@ impl RegionScene {
         entry.desired = desired;
         entry.jump_requested = jump;
         entry.flying = flying;
+        Ok(())
+    }
+
+    /// `SetCharacterBuoyancy` (4428-4434): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1f - rec.Buoyancy)`, 4118). The pin checks the value
+    /// before the table, counts a non-finite one (`CountRejectedNonFinite`
+    /// 2044-2045, called at 4430) and leaves the stored one — `store_buoyancy`'s
+    /// law (`character.rs`, P3.13a1). This port refuses and leaves the stored
+    /// one, and does not move that counter, as `set_character_movement`'s and
+    /// `add_character`'s refusals do not either; `set_water_height` is the only
+    /// refusal here that counts one (Q114), and docs/found/Q145.md records the
+    /// gap. A handle the scene does not hold answers `Body`, as the pin's
+    /// `TryGet` miss does.
+    pub(crate) fn set_character_buoyancy(
+        &mut self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        if !buoyancy.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        entry.buoyancy = buoyancy;
         Ok(())
     }
 

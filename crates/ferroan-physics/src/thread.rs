@@ -1004,6 +1004,19 @@ impl Physics {
         self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
     }
 
+    /// `SetCharacterBuoyancy` (4428): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1 - buoyancy)`, 4118). C# counts a non-finite value and
+    /// leaves the stored one; the thread API refuses it and leaves the scene
+    /// unchanged.
+    pub fn set_scene_character_buoyancy(
+        &self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
+    }
+
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
     /// order after any preceding heartbeat.
     pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {

@@ -47,4 +47,8 @@ avatar-stand
 avatar-walk
 avatar-stand-up-inside
 avatar-pushes
+avatar-run
+avatar-buoyancy-1
+avatar-buoyancy-half
+avatar-fly-buoyancy
 sit-ray
