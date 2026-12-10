@@ -271,6 +271,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask inventory cross sqlite
        cargo xtask presence generate
        cargo xtask presence verify
+       cargo xtask grid generate|verify
+       cargo xtask grid cross mysql
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -537,6 +539,19 @@ fn main() -> ExitCode {
         ["jolt", "record-verify"] => jolt::record(false),
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
+        ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "generate"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "generate",
+        ),
+        ["grid", "verify"] => fixture_oracle::run(
+            "grid",
+            "GridOracle.csproj",
+            &repo_root().join("fixtures/grid"),
+            "verify",
+        ),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
