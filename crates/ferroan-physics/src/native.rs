@@ -11060,6 +11060,339 @@ mod tests {
         );
     }
 
+    /// One recorded beat against the scene's reports for it: the count, then
+    /// every field of every report, the first difference first. The Q186
+    /// terrain case reuses the Q392 cases' fields; only linux-x64 binds the
+    /// recording for the compare (D150), so the helper is gated with the loop
+    /// that reads it.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn assert_scene_reports_match(
+        case: &str,
+        beat: usize,
+        want: &[RecordedReport],
+        got: &[SceneContactReport],
+    ) {
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "{case} beat {beat}: report count\nexpected {want:?}\ngot {got:?}"
+        );
+        for (index, (report, got_report)) in want.iter().zip(got).enumerate() {
+            assert_eq!(
+                got_report.phase,
+                if report.persist {
+                    SceneContactPhase::Persist
+                } else {
+                    SceneContactPhase::Begin
+                },
+                "{case} beat {beat} report {index}: phase"
+            );
+            assert_eq!(
+                got_report.a, report.a,
+                "{case} beat {beat} report {index}: a"
+            );
+            assert_eq!(
+                got_report.b, report.b,
+                "{case} beat {beat} report {index}: b"
+            );
+            for axis in 0..3 {
+                assert_eq!(
+                    got_report.point[axis].to_bits(),
+                    report.point[axis],
+                    "{case} beat {beat} report {index}: point {axis}"
+                );
+                assert_eq!(
+                    got_report.normal[axis].to_bits(),
+                    report.normal[axis],
+                    "{case} beat {beat} report {index}: normal {axis}"
+                );
+            }
+            assert_eq!(
+                got_report.relative_speed.to_bits(),
+                report.speed,
+                "{case} beat {beat} report {index}: relative speed"
+            );
+            assert_eq!(
+                got_report.impulse.to_bits(),
+                report.impulse,
+                "{case} beat {beat} report {index}: impulse"
+            );
+        }
+    }
+
+    /// Q186 (P3.66): the engine drop against terrain, the fourth case of the
+    /// `scene-contacts` recording. The region scene cooks the flat heightfield
+    /// the oracle builds - the 256-square level map `SetTerrain` pads to 257
+    /// squares at the 1 m spacing (`JoltScene.cs` 3568-3586,
+    /// `JoltPhysicsBackend.cs` 4542-4602) - drops the same wood box from the
+    /// harness drop's own start (Course.Ground + 5 + 0.5) and steps the same
+    /// heartbeats. On linux-x64 every beat's count and every report field
+    /// compare bit for bit (D150); elsewhere the run still proves the path:
+    /// the first report is a Begin on the terrain and the box, every field is
+    /// finite and the first contact closes.
+    #[test]
+    fn the_terrain_drop_matches_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        assert_eq!(fixture_word(recording, "channel"), "backend");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        let block = case_block(recording, "terrain");
+        assert_eq!(
+            fixture_word(block, "wants"),
+            "1",
+            "the terrain case is not watched"
+        );
+        // The terrain ties to the scene's own cook: the level map is 256
+        // squares and `SetTerrain` pads it to a 257-square field by edge
+        // replication, every sample at the recorded course ground, at the
+        // recorded spacing, with the body at the origin.
+        let terrain_height = hex_f32(fixture_word(block, "terrain_field"));
+        let samples: i32 = fixture_word(block, "terrain_samples")
+            .parse()
+            .expect("terrain samples");
+        assert_eq!(
+            samples,
+            256 + 1,
+            "the terrain samples are not the padded level map"
+        );
+        assert_eq!(
+            fixture_bits(block, "terrain_scale"),
+            [1.0f32.to_bits(), 1.0f32.to_bits(), 1.0f32.to_bits()],
+            "the terrain scale is not the 1 m spacing"
+        );
+        assert_eq!(
+            fixture_bits(block, "terrain_pos"),
+            [0.0f32.to_bits(), 0.0f32.to_bits(), 0.0f32.to_bits()],
+            "the terrain body is not at the origin"
+        );
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(recording, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+        // The slice-count tie is the Q392 test's: the recording's backend
+        // stepped with the config's own count, which the rate-0 region's
+        // worker computes through the production path.
+        let collision_steps: i32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("collision steps");
+        let loaded = crate::jolt_config::load(
+            &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
+                .expect("the startup config parses"),
+            heartbeat,
+        );
+        assert_eq!(
+            collision_steps,
+            collision_steps_at(
+                0.0,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps
+            ),
+            "the fixture's slice count is not the rate-0 region's worker count"
+        );
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        let box_half = from_bits(fixture_bits(block, "box_half"));
+        let box_pos = from_bits(fixture_bits(block, "box_pos"));
+        let box_linear = from_bits(fixture_bits(block, "box_lin"));
+        let box_angular = from_bits(fixture_bits(block, "box_ang"));
+        let rotation_words: Vec<u32> = block
+            .lines()
+            .find_map(|line| line.strip_prefix("box_rot "))
+            .unwrap_or_else(|| panic!("terrain: no box_rot"))
+            .split_whitespace()
+            .map(|word| {
+                u32::from_str_radix(word, 16).unwrap_or_else(|_| panic!("terrain: box_rot {word}"))
+            })
+            .collect();
+        assert_eq!(rotation_words.len(), 4, "terrain: box_rot words");
+        let box_rotation = [
+            f32::from_bits(rotation_words[0]),
+            f32::from_bits(rotation_words[1]),
+            f32::from_bits(rotation_words[2]),
+            f32::from_bits(rotation_words[3]),
+        ];
+        let beats: usize = fixture_word(block, "beats").parse().expect("beats");
+        // The parser's own asserts (beat order, beat count, report counts
+        // against the headers) run on every host; only linux-x64 binds the
+        // reports for the bit compare, so the binding is gated with the loop
+        // that reads it.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let recorded = parse_contact_beats(block, "terrain", beats);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let _ = parse_contact_beats(block, "terrain", beats);
+        let got = run_scene(move |scene| {
+            scene.set_height_map(&level_map(terrain_height))?;
+            scene.add_scenario_box(
+                box_half,
+                box_pos,
+                box_rotation,
+                true,
+                1.0,
+                box_linear,
+                box_angular,
+                true,
+            )?;
+            // The pending-activation drain at the top of the first Simulate:
+            // the box wakes before the first step, never on insert.
+            scene.activate_more();
+            let mut out = Vec::with_capacity(beats);
+            for _ in 0..beats {
+                scene.update(heartbeat, collision_steps)?;
+                out.push(scene.drain_contacts());
+            }
+            Ok(out)
+        });
+        assert_eq!(got.len(), beats, "terrain: heartbeat count");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        for (beat, ((_index, want), got_reports)) in recorded.iter().zip(got.iter()).enumerate() {
+            assert_scene_reports_match("terrain", beat, want, got_reports);
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            // D150 pins the report bits to Linux x64; the solver's contact law
+            // carries the platform logarithm past the first touch. The path
+            // itself still has to hold everywhere.
+            let first = got
+                .iter()
+                .flatten()
+                .next()
+                .unwrap_or_else(|| panic!("terrain: no report arrived"));
+            assert_eq!(
+                first.phase,
+                SceneContactPhase::Begin,
+                "terrain: first phase"
+            );
+            let pair = [first.a, first.b];
+            assert!(
+                pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
+                "terrain: first pair was {pair:?}"
+            );
+            for report in got.iter().flatten() {
+                assert!(
+                    report
+                        .point
+                        .iter()
+                        .chain(&report.normal)
+                        .all(|v| v.is_finite())
+                        && report.relative_speed.is_finite()
+                        && report.impulse.is_finite(),
+                    "terrain: a report carried a non-finite field"
+                );
+            }
+            assert!(
+                first.relative_speed < 0.0,
+                "terrain: the first contact did not close ({})",
+                first.relative_speed
+            );
+        }
+    }
+
+    /// Q186 (P3.66): the corner reading, measured on both pairs of the engine
+    /// drop. The engine's contact point is the manifold's first point on
+    /// body 1 (`PushContact`, `JoltPhysicsBackend.cs` 1641-1644, which its own
+    /// comment verifies on a box-on-ground drop), and `DispatchContacts`
+    /// delivers that point verbatim to both sides, writing penetration 0
+    /// (`JoltScene.cs` 3329-3338). For an isolated flat-face drop Jolt's
+    /// manifold carries its points at the corners of the contact patch, so
+    /// each pair's recorded impact Begin sits at inset 0 from the falling
+    /// box's edges, on the support's surface plane within the 1 mm the
+    /// envelope allows, with the face normal inside 1 degree and the pair
+    /// closing. The corner IS the engine's face contact: "away from edges"
+    /// names the contact - a face manifold, isolated from the support's
+    /// edges - not a point inside the face, which no face manifold ever
+    /// reports. On linux-x64 the Rust scene reproduces every bit of both
+    /// records (the two `scene-contacts` tests), so the Rust-vs-C# difference
+    /// the envelope bounds is zero. This test reads the recording only, so it
+    /// runs on every host.
+    #[test]
+    fn the_engine_drop_points_are_the_corner_face_contacts() {
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        // The support plane each pair's Begin sits on: the platform's top for
+        // the box pair (its position plus its half height), the cooked field
+        // for the terrain pair.
+        let platform_top = from_bits(fixture_bits(recording, "platform_pos"))[2]
+            + from_bits(fixture_bits(recording, "platform_half"))[2];
+        let terrain_height = hex_f32(fixture_word(
+            case_block(recording, "terrain"),
+            "terrain_field",
+        ));
+        for (case, plane) in [("drop", platform_top), ("terrain", terrain_height)] {
+            let block = case_block(recording, case);
+            let box_pos = from_bits(fixture_bits(block, "box_pos"));
+            let box_half = from_bits(fixture_bits(block, "box_half"));
+            let beats: usize = fixture_word(block, "beats").parse().expect("beats");
+            let recorded = parse_contact_beats(block, case, beats);
+            let (_, reports) = recorded
+                .iter()
+                .find(|(_, held)| !held.is_empty())
+                .unwrap_or_else(|| panic!("{case}: the drop reported no contact"));
+            let report = &reports[0];
+            assert!(
+                !report.persist,
+                "{case}: the first report of the drop is not the impact Begin"
+            );
+            // The support is body 1 (A) and the box body 2 (B), the order the
+            // recording's own pair shows and the order the backend's comment
+            // verifies (ground=A -> box=B, normal +Z).
+            assert_eq!(report.a, 0x0100_0000, "{case}: the support is not body 1");
+            assert_eq!(report.b, 0x0100_0001, "{case}: the box is not body 2");
+            let point = from_bits(report.point);
+            // The point is a corner of the falling box's bottom face: the
+            // inset from both box edges is 0 (within a float ulp of the sum).
+            for (axis, centre, half) in [
+                (0usize, box_pos[0], box_half[0]),
+                (1, box_pos[1], box_half[1]),
+            ] {
+                let low = centre - half;
+                let high = centre + half;
+                assert!(
+                    (point[axis] - low).abs() <= 1e-6 || (point[axis] - high).abs() <= 1e-6,
+                    "{case}: the Begin point {point:?} is not on a bottom-face edge (inset is not 0)"
+                );
+            }
+            // The point is on the support's surface plane, within the 1 mm
+            // the envelope allows. Measured: 0 for the platform's top, and
+            // the cooked field's 1e-5 m above the nominal 25 m for the
+            // terrain (the wrapper's float surface, identical on both sides).
+            let depth = (point[2] - plane).abs();
+            assert!(
+                depth <= 0.001,
+                "{case}: the Begin point is {depth} m off the support plane"
+            );
+            // The normal is the face normal, within the 1 degree the envelope
+            // allows, pointing up from the support into the box.
+            let normal = from_bits(report.normal);
+            let horizontal = (normal[0] * normal[0] + normal[1] * normal[1]).sqrt();
+            let tilt = horizontal.atan2(normal[2].abs()).to_degrees();
+            assert!(
+                normal[2] > 0.0 && tilt <= 1.0,
+                "{case}: the Begin normal {normal:?} tilts {tilt} degrees from the face normal"
+            );
+            // The pair is closing at the impact: the speed the dispatcher
+            // carries to both sides (`JoltScene.cs` 3335-3338).
+            assert!(
+                f32::from_bits(report.speed) < 0.0,
+                "{case}: the first contact did not close"
+            );
+        }
+    }
+
     /// The frame path delivers reports: the worker's heartbeat steps the
     /// region scene and `scene_contacts` drains what the callbacks built. A
     /// wood box over the level map, created without a watcher: every report
