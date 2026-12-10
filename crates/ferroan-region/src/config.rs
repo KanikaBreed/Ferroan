@@ -1975,6 +1975,165 @@ mod tests {
         }
     }
 
+    /// Q614: the Rust resolver and the pinned module agree on every verdict
+    /// the money oracle recorded. Each variant's section text goes through
+    /// the same parse the region does, and the resolved `MoneyModuleConfig`
+    /// is compared with the fields the oracle read back out of the module. A
+    /// disabled module's price rows are the C# field initialisers, which the
+    /// resolver does not model: a disabled module answers nothing, so its
+    /// prices are unobservable and only `enabled` is compared. The packets
+    /// block ties the fixture's identities to the protocol template.
+    #[test]
+    fn money_verdicts_match_the_money_oracle() {
+        use ferroan_protocol::msgs::{AlertMessage, EconomyData, MoneyBalanceReply};
+        use ferroan_protocol::{Msg, MsgId};
+        use std::collections::HashMap;
+
+        let table = include_str!("../../../fixtures/money/config.txt");
+
+        // The variant blocks: `=== variant <name>`, then the escaped
+        // `section` row and the `key value` rows; the `=== packets` block
+        // holds the probed identities.
+        let mut sections: HashMap<String, String> = HashMap::new();
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut packets: HashMap<String, String> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(rest) = line.strip_prefix("=== variant ") {
+                block = Some(rest.to_owned());
+                rows.insert(rest.to_owned(), HashMap::new());
+                continue;
+            }
+            if line.starts_with("=== ") {
+                block = Some("packets".to_owned());
+                continue;
+            }
+            match block.as_deref() {
+                None => {}
+                Some("packets") => {
+                    let mut parts = line.splitn(3, ' ');
+                    if let (Some(label), Some(key), Some(value)) =
+                        (parts.next(), parts.next(), parts.next())
+                    {
+                        packets.insert(format!("{label}.{key}"), value.to_owned());
+                    }
+                }
+                Some(name) => {
+                    if let Some((key, value)) = line.split_once(' ') {
+                        if key == "section" {
+                            sections.insert(name.to_owned(), unescape_oracle(value));
+                        } else {
+                            rows.get_mut(name)
+                                .unwrap()
+                                .insert(key.to_owned(), value.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!rows.is_empty() && !sections.is_empty() && !packets.is_empty());
+
+        let resolve = |section: &str| {
+            let mut cfg = server();
+            let parsed = Config::parse(section).unwrap();
+            for (name, key, value) in parsed.entries() {
+                cfg.set(name, key, value);
+            }
+            RegionConfig::from_configs(&cfg, &regions()).map(|config| config.money)
+        };
+
+        for (name, row) in &rows {
+            let section = &sections[name];
+            if row.contains_key("initialise") {
+                assert!(
+                    resolve(section).is_err(),
+                    "{name}: the resolver must stop startup where the module throws"
+                );
+                continue;
+            }
+            let money = resolve(section).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                row["enabled"].parse::<bool>().unwrap(),
+                money.enabled,
+                "{name}: enabled"
+            );
+            if !money.enabled {
+                // The C# rows are the field initialisers: unobservable.
+                continue;
+            }
+            assert_eq!(
+                row["sell_enabled"].parse::<bool>().unwrap(),
+                money.sell_enabled,
+                "{name}: sell"
+            );
+            let ints = [
+                ("price_energy_unit", money.price_energy_unit),
+                ("price_group_create", money.price_group_create),
+                ("price_object_claim", money.price_object_claim),
+                ("price_parcel_claim", money.price_parcel_claim),
+                ("price_parcel_rent", money.price_parcel_rent),
+                ("price_public_object_decay", money.price_public_object_decay),
+                ("price_public_object_delete", money.price_public_object_delete),
+                ("price_rent_light", money.price_rent_light),
+                ("price_upload", money.price_upload),
+                ("teleport_min_price", money.teleport_min_price),
+            ];
+            for (key, value) in ints {
+                assert_eq!(rows[name][key].parse::<i32>().unwrap(), value, "{name}: {key}");
+            }
+            let floats = [
+                ("price_parcel_claim_factor", money.price_parcel_claim_factor),
+                ("price_object_rent", money.price_object_rent),
+                ("price_object_scale_factor", money.price_object_scale_factor),
+                ("teleport_price_exponent", money.teleport_price_exponent),
+                ("energy_efficiency", money.energy_efficiency),
+            ];
+            for (key, value) in floats {
+                assert_eq!(rows[name][key].parse::<f32>().unwrap(), value, "{name}: {key}");
+            }
+        }
+
+        // The identities the oracle probed from the loaded OpenMetaverse
+        // assembly are the template's.
+        assert_eq!(packets["money_balance_reply.id"], "314");
+        assert_eq!(packets["economy_data.id"], "25");
+        assert_eq!(packets["alert_message.id"], "134");
+        assert_eq!(<MoneyBalanceReply as Msg>::ID, MsgId::Low(314));
+        assert_eq!(<EconomyData as Msg>::ID, MsgId::Low(25));
+        assert_eq!(<AlertMessage as Msg>::ID, MsgId::Low(134));
+        assert_eq!(packets["money_balance_reply.zerocoded"], "true");
+        assert_eq!(packets["economy_data.zerocoded"], "true");
+        assert_eq!(packets["alert_message.zerocoded"], "false");
+        assert!(<MoneyBalanceReply as Msg>::ZEROCODED);
+        assert!(<EconomyData as Msg>::ZEROCODED);
+        assert!(!<AlertMessage as Msg>::ZEROCODED);
+    }
+
+    /// The money oracle's escape, reversed: `\n`, `\r`, `\t` and `\\` become
+    /// a newline, a carriage return, a tab and one backslash.
+    fn unescape_oracle(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        }
+        out
+    }
+
     #[test]
     fn an_other_prioritization_scheme_is_stored_for_the_startup_warning() {
         let plain = RegionConfig::from_configs(&server(), &regions()).unwrap();
