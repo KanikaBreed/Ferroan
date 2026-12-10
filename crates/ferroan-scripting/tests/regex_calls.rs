@@ -177,7 +177,16 @@ fn recording() -> Vec<(String, Section)> {
                         });
                     }
                     "status" => section.status = Some(rest.to_owned()),
-                    "on-run-queue" => section.on_run_queue = Some(rest.to_owned()),
+                    "on-run-queue" => {
+                        // The pin's readout of whether the script was on the run
+                        // queue when the stop landed. All five stopped sections
+                        // recorded false; asserting it here, beside the `queue`
+                        // line below, is what makes the recording's queue
+                        // readouts counted rather than stored and dropped by the
+                        // three tests that never read the field.
+                        assert_eq!(rest, "false", "the {name} section's queue readout moved");
+                        section.on_run_queue = Some(rest.to_owned());
+                    }
                     "run-state" => section.run_state = Some(rest.to_owned()),
                     "queue" => {
                         // Ferroan's region path keeps no per-script event queue,
@@ -413,7 +422,6 @@ fn the_denied_low_call_stops_the_script() {
         matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),
         "the last note is not the pin's stop: {notes:?}"
     );
-    assert_eq!(held.on_run_queue.as_deref(), Some("false"));
     assert!(
         worker
             .region_state(Uuid::from_u128(0x4347_0003))
@@ -488,7 +496,6 @@ fn the_uncaught_pattern_stops_the_script() {
         matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),
         "the last note is not the pin's stop: {notes:?}"
     );
-    assert_eq!(held.on_run_queue.as_deref(), Some("false"));
     worker.stop().unwrap();
 }
 
