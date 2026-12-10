@@ -976,19 +976,36 @@ pub(crate) fn indexed_f32(map: &ferroan_llsd::Map, key: &str) -> f32 {
     map.get(key).map_or(0.0, ferroan_llsd::Llsd::as_f32)
 }
 
-/// An `OSD` read as OpenMetaverse's `UUID` by a frame's id field: a uuid is
-/// itself, and a string goes through [`crate::objects::omv_uuid`], which is the
-/// `UUID.TryParse` rule Q33a measured — dashed or compact hex with ASCII space
-/// padding, and nil for a brace, a `urn:uuid:` prefix, a tab or any other
-/// length. [`Llsd::as_uuid`] accepts the braced and upper-case spellings the
-/// pin refuses, so the string form is narrowed here and the other forms are
-/// left to it. `fixtures/skywater/frames.json` records the pin's three answers
-/// for one id written braced and upper case, space padded and one character
-/// short; see `docs/found/Q569a.md`.
+/// An `OSD` read as OpenMetaverse's `UUID` by a frame's id field. Two forms
+/// have an answer of their own and every other form is nil:
+///
+/// * a uuid is itself, and a string goes through [`crate::objects::omv_uuid`],
+///   which is the `UUID.TryParse` rule Q33a measured — dashed or compact hex
+///   with ASCII space padding, and nil for a brace, a `urn:uuid:` prefix, a tab
+///   or any other length. [`Llsd::as_uuid`] accepts the braced and upper-case
+///   spellings the pin refuses, so the string form is narrowed here.
+/// * **everything else is nil, and the binary form is the one that matters.**
+///   Measured against OpenMetaverse 1.2.9's `OSD`-to-`UUID` operator, which
+///   `ViewerSky.cs` 339, 343, 367, 409, 417 and 435 and `ViewerWater.cs` 119
+///   each run by writing `bloom_id = otmp;` with `otmp` an `OSD`: an integer, a
+///   real, a boolean, a date, a uri, an array and a map all answer `UUID.Zero`,
+///   and so does a binary — including sixteen bytes that are a uuid's own in
+///   big-endian order. [`Llsd::as_uuid`] parses those bytes with
+///   `Uuid::from_slice`, so deferring to it would read an id the pin refuses.
+///   The forms are named here rather than left to a shared crate's fallback,
+///   which no other caller of this function can afford to change.
+///
+/// `None` is the WindLight form's `map[key]` on a key the body does not carry,
+/// which the pin answers `UUID.Zero` for too; `ViewerWater.cs` 59 is the one
+/// read that can reach it. `fixtures/skywater/frames.json` records all of it
+/// across `uuid-forms`, `id-forms-binary`, `id-forms-other` and
+/// `transparent-texture-binary` on the sky side, `windlight-one-key` on the
+/// water side, and `docs/found/Q569a.md` records the divergence.
 pub(crate) fn osd_uuid(value: Option<&Llsd>) -> Uuid {
     match value {
         Some(Llsd::String(text)) => crate::objects::omv_uuid(text),
-        other => other.map_or(Uuid::nil(), Llsd::as_uuid),
+        Some(Llsd::Uuid(uuid)) => *uuid,
+        _ => Uuid::nil(),
     }
 }
 

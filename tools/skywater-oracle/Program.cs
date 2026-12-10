@@ -467,6 +467,12 @@ static class Program
 
     static readonly string[] Coefs = ["abscoef_a", "abscoef_b"];
 
+    /// <summary>The six ids `ViewerSky.cs` 339, 343, 367, 409, 417 and 435 read.</summary>
+    static readonly string[] Ids =
+    [
+        "bloom_id", "cloud_id", "halo_id", "moon_id", "rainbow_id", "sun_id",
+    ];
+
     static List<object> SkyAssetCases(
         SkyData skyDefault,
         SkyData skyFixed,
@@ -580,6 +586,38 @@ static class Program
                 ["halo_id"] = "12149143-f599-91a7-77ac-b52a3c0f59c",
             }, false, false, ["bloom_id", "cloud_id", "halo_id"]));
 
+        // The same operator on the forms `uuid-forms` does not reach. 339, 343,
+        // 367, 409, 417 and 435 each write `bloom_id = otmp;` with otmp an OSD,
+        // so the answer is OpenMetaverse's OSD-to-UUID operator, and measured
+        // against 1.2.9 it answers UUID.Zero for every form that is neither a
+        // string nor a UUID — including a binary carrying a UUID's own sixteen
+        // bytes in big-endian order. `Llsd::as_uuid` parses those bytes, so the
+        // port has to refuse the binary form rather than defer to it.
+        cases.Add(Read("id-forms-binary", "sky_default", "Ids",
+            new OSDMap
+            {
+                ["bloom_id"] = new byte[]
+                {
+                    0x1d, 0xc1, 0x36, 0x8f, 0xe8, 0xfe, 0xf0, 0x2d,
+                    0xa0, 0x8d, 0x9d, 0x9f, 0x11, 0xc1, 0xaf, 0x6b,
+                },
+                ["cloud_id"] = new byte[] { 1, 2, 3, 4 },
+                ["halo_id"] = 7,
+                ["moon_id"] = 1.5,
+                ["rainbow_id"] = true,
+                ["sun_id"] = false,
+            }, false, false, Ids));
+        cases.Add(Read("id-forms-other", "sky_default", "Ids",
+            new OSDMap
+            {
+                ["bloom_id"] = new Uri("urn:uuid:1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b"),
+                ["cloud_id"] = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc),
+                ["halo_id"] = new OSDArray { "1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b" },
+                ["moon_id"] = new OSDMap { ["a"] = 1 },
+                ["rainbow_id"] = UUID.Parse("1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b"),
+                ["sun_id"] = "1dc1368fe8fef02da08d9d9f11c1af6b",
+            }, false, false, Ids));
+
         // 451 takes the argument, not a "name" the map happens to carry.
         cases.Add(Read("name-key-ignored", "sky_default", "ArgumentName",
             WithKey(Body(skyDefault.ToOSD()), "name", "FromTheMap"), false, false, ["name"]));
@@ -653,6 +691,18 @@ static class Program
         Read("water-fog-density-string", "water_default", "Water",
             new OSDMap { ["water_fog_density"] = "not a number" }, true, false,
             ["water_fog_density"]),
+        // 118-119 is the same OSD-to-UUID operator for the one id the water
+        // frame has, and a binary carrying a UUID's own bytes answers
+        // UUID.Zero there too.
+        Read("transparent-texture-binary", "water_default", "Ids",
+            new OSDMap
+            {
+                ["transparent_texture"] = new byte[]
+                {
+                    0x1d, 0xc1, 0x36, 0x8f, 0xe8, 0xfe, 0xf0, 0x2d,
+                    0xa0, 0x8d, 0x9d, 0x9f, 0x11, 0xc1, 0xaf, 0x6b,
+                },
+            }, true, false, ["transp_texture"]),
         Read("name-key-ignored", "water_default", "ArgumentName",
             WithKey(Body(waterDefault.ToOSD()), "name", "FromTheMap"), true, false, ["name"]),
     ];
@@ -664,5 +714,11 @@ static class Program
         Read("body-not-a-map", "water_default", "Body", OSD.FromInteger(5), true, true, WaterAll),
         Read("norm-scale-string", "water_default", "Water",
             new OSDMap { ["normScale"] = "not a vector" }, true, true, ["norm_scale"]),
+        // 59 reads `normalMap = map["normalMap"];` unconditionally, so a body
+        // that does not carry the key reaches the operator with an OSD the map
+        // has no value for. Both reads above throw before 59, so nothing else
+        // in the recording answered that; this one key does.
+        Read("windlight-one-key", "water_default", "Water",
+            new OSDMap { ["blurMultiplier"] = 0.5f }, true, true, WaterAll),
     ];
 }
