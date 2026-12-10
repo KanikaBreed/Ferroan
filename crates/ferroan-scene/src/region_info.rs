@@ -99,7 +99,7 @@ use uuid::Uuid;
 use crate::estate_store::StoredEstate;
 use crate::settings::RegionSettings;
 
-/// `OpenMetaverse.RegionFlags` (`OpenMetaverse/Simulator.cs` 41-113), the bits
+/// `OpenMetaverse.RegionFlags` (`OpenMetaverse/Simulator.cs` 41-111), the bits
 /// [`region_flags`] sets. Bits 10 and 11 are the enum's `SkipAgentAction` and
 /// `SkipUpdateInterestList`; `GetRegionFlags` reuses them for `Casino` and
 /// `GodBlockSearch` by casting the literal (160-163), which is what this
@@ -587,6 +587,97 @@ mod tests {
     /// The same table for the estate fields.
     type EstateCase = (&'static str, fn(&mut EstateInfo), u32);
 
+    /// Every bit constant in [`bit`] against the literal read off
+    /// `OpenMetaverse.RegionFlags` (`OpenMetaverse/Simulator.cs` 41–111 at
+    /// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, the
+    /// revision `fixtures/oracle/manifest.json` names).
+    ///
+    /// This exists because the per-bit tables below take their expected value
+    /// from these same constants: on their own they would pass with a
+    /// mis-shifted or swapped one, because the implementation and the
+    /// expectation would move together. Pinning the constants here makes every
+    /// table traceable to a literal, and the four handshake-only bits are
+    /// pinned beside them because [`the_word_never_sets_sun_fixed`] asserts
+    /// they stay clear.
+    #[test]
+    fn the_bit_constants_are_the_enums_own() {
+        // The nineteen `GetRegionFlags` sets.
+        assert_eq!(bit::ALLOW_DAMAGE, 1 << 0);
+        assert_eq!(bit::ALLOW_LANDMARK, 1 << 1);
+        assert_eq!(bit::ALLOW_SET_HOME, 1 << 2);
+        assert_eq!(bit::RESET_HOME_ON_TELEPORT, 1 << 3);
+        assert_eq!(bit::BLOCK_TERRAFORM, 1 << 6);
+        assert_eq!(bit::BLOCK_LAND_RESELL, 1 << 7);
+        assert_eq!(bit::SANDBOX, 1 << 8);
+        assert_eq!(bit::ALLOW_ENVIRONMENT_OVERRIDE, 1 << 9);
+        // `Casino` and `GodBlockSearch` reuse the enum's SkipAgentAction and
+        // SkipUpdateInterestList by casting the literal (162–163, 160–161).
+        assert_eq!(bit::CASINO, 1 << 10);
+        assert_eq!(bit::GOD_BLOCK_SEARCH, 1 << 11);
+        assert_eq!(bit::SKIP_COLLISIONS, 1 << 12);
+        assert_eq!(bit::SKIP_SCRIPTS, 1 << 13);
+        assert_eq!(bit::SKIP_PHYSICS, 1 << 14);
+        assert_eq!(bit::BLOCK_DWELL, 1 << 18);
+        assert_eq!(bit::NO_FLY, 1 << 19);
+        assert_eq!(bit::RESTRICT_PUSH_OBJECT, 1 << 22);
+        assert_eq!(bit::ALLOW_PARCEL_CHANGES, 1 << 26);
+        assert_eq!(bit::ALLOW_VOICE, 1 << 28);
+        assert_eq!(bit::BLOCK_PARCEL_SEARCH, 1 << 29);
+        // The four the estate module does not set, which
+        // `the_word_never_sets_sun_fixed` asserts stay clear, and the deny bit
+        // `parcels/properties.rs` clears. None of them has a constant here, so
+        // they are literals in both places.
+        const SUN_FIXED: u32 = 1 << 4;
+        const ALLOW_PARCEL_ACCESS_OVERRIDE: u32 = 1 << 5;
+        const EXTERNALLY_VISIBLE: u32 = 1 << 15;
+        const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
+        const DENY_AGE_UNVERIFIED: u32 = 1 << 30;
+        let word = plain_with_every_condition_on().region_flags();
+        assert_eq!(word & SUN_FIXED, 0);
+        assert_eq!(word & ALLOW_PARCEL_ACCESS_OVERRIDE, 0);
+        assert_eq!(word & EXTERNALLY_VISIBLE, 0);
+        assert_eq!(word & ALLOW_DIRECT_TELEPORT, 0);
+        assert_eq!(word & DENY_AGE_UNVERIFIED, 0);
+        // And the five the estate module leaves alone that a lookalike port
+        // might reach for.
+        assert_eq!(word & (1 << 16), 0, "MainlandVisible");
+        assert_eq!(word & (1 << 17), 0, "PublicAllowed");
+        assert_eq!(word & (1 << 21), 0, "EstateSkipScripts");
+        assert_eq!(word & (1 << 23), 0, "DenyAnonymous");
+        assert_eq!(word & (1 << 27), 0, "AbuseEmailToEstateOwner");
+    }
+
+    /// A model with every one of the nineteen conditions on.
+    fn plain_with_every_condition_on() -> RegionInfoModel {
+        let mut model = plain();
+        model.settings = RegionInfoSettings {
+            allow_damage: true,
+            block_terraform: true,
+            allow_land_resell: true,
+            disable_collisions: true,
+            disable_scripts: true,
+            disable_physics: true,
+            block_fly: true,
+            restrict_pushing: true,
+            allow_land_join_divide: true,
+            block_show_in_search: true,
+            god_block_search: true,
+            casino: true,
+            sandbox: true,
+            ..Default::default()
+        };
+        model.estate = EstateInfo {
+            allow_voice: true,
+            allow_landmark: true,
+            allow_set_home: true,
+            block_dwell: true,
+            reset_home_on_teleport: true,
+            allow_environment_override: true,
+            ..Default::default()
+        };
+        model
+    }
+
     /// Every bit `GetRegionFlags` can set, one at a time, from the field that
     /// sets it. A test that only checked the combined word would pass with
     /// two conditions swapped or one dropped, because the OR hides both.
@@ -795,9 +886,11 @@ mod tests {
     /// thirteen settings bits plus `SunFixed` (1 << 4) — the one condition
     /// `EstateManagementModule.cs` 165–166 comments out and this port
     /// therefore does not have. The two sets agreeing except for that one bit
-    /// is evidence the bit assignments below are the enum's, not a plausible
-    /// lookalike: the handshake's mask and this module were written from two
-    /// different C# methods.
+    /// is evidence the *settings* half of the assignments is the enum's, not a
+    /// plausible lookalike: the handshake's mask and this module were written
+    /// from two different C# methods. It says nothing about the six estate
+    /// bits, which the mask does not reach; those are pinned against literals
+    /// by [`the_bit_constants_are_the_enums_own`].
     #[test]
     fn the_settings_bits_are_the_handshake_mask_less_sun_fixed() {
         /// `handshake.rs` 124–137, copied so this test does not depend on a

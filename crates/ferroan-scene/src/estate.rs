@@ -138,8 +138,19 @@ pub async fn open_estate_on(
 /// estate row, which is what the `RegionInfo` packet reads, beside the four
 /// access columns [`open_estate_on`] returns. The `None` cases are the same —
 /// a missing SQLite file, and a MySQL or PostgreSQL store with no row for this
-/// region, which is not created. The lists inside the row keep
-/// [`MAX_ESTATE_MANAGERS`] as their bound.
+/// region, which is not created.
+///
+/// Every list this row carries is already bounded inside
+/// [`crate::estate_store::load_estate`], which this makes reachable at startup
+/// for the first time: each of the seven list queries runs with
+/// `LIMIT LIST_FETCH` (4097, one past the cap), the loaded row is checked
+/// against `LIST_ROWS` (4096) and the text cells against `TEXT_BYTES`, and a
+/// list or a cell past its cap reports `estate.list-rows` or
+/// `estate.text-bytes` through ferroan-diag and answers [`EstateError::Limit`].
+/// Both ids have a [docs/LIMITS.md](../../LIMITS.md) row. Startup treats that
+/// error as "no estate row", warns, and keeps the C# fresh `EstateSettings`
+/// defaults, so a store whose lists are past the cap starts the region rather
+/// than refusing it.
 pub async fn open_stored_estate_on(
     connection: &str,
     kind: ObjectStoreKind,
