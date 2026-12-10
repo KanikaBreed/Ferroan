@@ -357,7 +357,7 @@ A recording row adds its own file and edits no shared listing. Each run is one r
 
 ### Adding a function row (Q432b)
 
-A function row adds its own files and edits no shared listing. The Rust body goes in `crates/ferroan-scripting/src/functions/` beside the row's other bodies, cited to the pin's `LSLSystemAPI.cs` lines the way those files are. The binding goes in its own file `crates/ferroan-scripting/src/bindings/<name>.cpp`: the trampoline — a sibling's shape, marshalling the LSL signature into `FerroanPureArgs` and calling `pure_invoke` with the id — plus one marker line per function id it serves,
+A function row adds its own binding file and edits no shared listing on that side. The Rust body goes in `crates/ferroan-scripting/src/functions/` beside the row's other bodies, cited to the pin's `LSLSystemAPI.cs` lines the way those files are, and the one shared file the row still edits is `crates/ferroan-scripting/src/functions/mod.rs`: the generated dispatch names the body as `crate::functions::<rust>`, so an unexported body does not compile, and the row adds a `mod <file>;` declaration where its body's module is new and the function's name to the `pub(crate) use <module>::{ … };` list beside it. Two rows adding bodies to one module edit that one list. The binding goes in its own file `crates/ferroan-scripting/src/bindings/<name>.cpp`: the trampoline — a sibling's shape, marshalling the LSL signature into `FerroanPureArgs` and calling `pure_invoke` with the id — plus one marker line per function id it serves,
 
 ```text
 // ferroan-binding id=<n> name=<CAPS> rust=<fn> args=<s|i…> result=<int|str|outcome> lsl=<StrippedName> cfn=<ll_…> tables=ll
