@@ -836,21 +836,38 @@ mod tests {
     }
 
     /// The timeout shouts and answers the empty list the catch builds — the
-    /// groups gathered before it go with it (12397-12400). The second shape
-    /// is the discriminating one: the first match is found, `NextMatch` runs
-    /// past the deadline, and the gathered match is still discarded.
+    /// groups gathered before it go with it (12397-12400).
+    ///
+    /// The last shape is the discriminating one, and it needs a pattern whose
+    /// first alternative matches at once: `x|(a+)+b` finds `x` at unit 0 and
+    /// the next search backtracks past the deadline, so a match really was
+    /// gathered before the timeout. `(a+)+b` on its own cannot show that — on a
+    /// subject holding no `b` there is no match to discard, and an
+    /// implementation answering the groups gathered so far would pass that
+    /// shape too. The control answers the same pattern on a subject whose one
+    /// match ends the walk, so the empty answer is the timeout's and not the
+    /// pattern's.
     #[test]
     fn the_timeout_empties_the_list_and_shouts() {
-        let slow = b"(a+)+b".to_vec();
+        let slow = b"(a+)+b";
         let run = "a".repeat(40);
-        let call = os_match_string(run.as_bytes(), &slow, 0);
+        let call = os_match_string(run.as_bytes(), slow, 0);
         assert_eq!(call.shout, Some(Shout::Timeout));
         assert!(
             list(call).is_empty(),
             "a timeout answers the new empty list"
         );
+        // The discriminating pattern, the one `fixtures/regex-timeout`'s
+        // corpus holds beside `(a+)+b`, and its control.
+        let split = b"x|(a+)+b";
+        let control = os_match_string(b"x", split, 0);
+        assert_eq!(
+            list(control),
+            vec![entry("x"), index(0)],
+            "the same pattern answers its one match when the walk ends there"
+        );
         let partial = format!("x{}", "a".repeat(40));
-        let call = os_match_string(partial.as_bytes(), &slow, 0);
+        let call = os_match_string(partial.as_bytes(), split, 0);
         assert_eq!(call.shout, Some(Shout::Timeout));
         assert!(
             list(call).is_empty(),
