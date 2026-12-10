@@ -874,8 +874,8 @@ pub(crate) fn bound_rows(len: usize, context: &'static str) -> Result<(), Groups
 }
 
 /// The rows one store read answered, bounded before the reply is built from
-/// them. The store keeps no cap, as Q33a recorded, so the count is checked
-/// here, where the reply rows are named.
+/// them. The store's own bounds count rows and text per read (Q577), not
+/// reply rows, so the count is checked here, where the reply rows are named.
 fn bound<T>(rows: Vec<T>, context: &'static str) -> Result<Vec<T>, GroupsError> {
     bound_rows(rows.len(), context)?;
     Ok(rows)

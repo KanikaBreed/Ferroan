@@ -956,15 +956,15 @@ async fn groups_answers_the_failure_document_past_the_field_limit() {
 }
 
 /// `groups.reply-rows`: one row past the bound on the lightest of the seven
-/// numbered reads. The store keeps no cap, so that it stays equal to the
-/// plugin Q33a's cross-read compares against, and the rows are written
-/// straight into `os_groups_bans` in one transaction until the group's list is
-/// exactly the cap plus one, which is the fixture's two bans plus 4,095.
-/// Raising or removing the cap turns this red on the reply, dropping the
-/// `refuse` call turns it red on the readout, and a read wired to a handler
-/// that never checks it turns it red on both. The acceptance test below sends
-/// the cap itself, so the two together pin the cap at 4,096 rather than at
-/// whatever the constant says.
+/// numbered reads. The store's own bounds (Q577) count rows and text per
+/// read and never fire here, so the rows are written straight into
+/// `os_groups_bans` in one transaction until the group's list is exactly the
+/// cap plus one, which is the fixture's two bans plus 4,095. Raising or
+/// removing the cap turns this red on the reply, dropping the `refuse` call
+/// turns it red on the readout, and a read wired to a handler that never
+/// checks it turns it red on both. The acceptance test below sends the cap
+/// itself, so the two together pin the cap at 4,096 rather than at whatever
+/// the constant says.
 #[tokio::test]
 async fn groups_refuses_a_reply_past_the_row_bound() {
     let sealed = sealed("ferroan-groups-rows");
