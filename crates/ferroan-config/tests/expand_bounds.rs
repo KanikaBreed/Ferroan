@@ -33,8 +33,13 @@ fn oscillating(payload_bytes: usize) -> Config {
     Config::parse(&text).expect("parse")
 }
 
-/// `config.expand-work`: 64 KiB of payload, so 512 steps exhaust the 64 MiB
-/// budget well inside the 4,096-step cap.
+/// `config.expand-work`: a 64 KiB payload, so every step charges 65,550 bytes —
+/// 65,543 for the value it scans and 7 for its replacement — and the 64 MiB
+/// budget runs out on the 1,024th step, well inside the 4,096-step cap. The
+/// step count was measured by instrumenting the pass, not computed from it: the
+/// run reported a running total of 67,123,193 against the 67,108,864 limit,
+/// 14,329 over, on the 2,047th charge, which is the value-length charge of
+/// step 1,024.
 ///
 /// On the unfixed tree the same shape at a 15 MiB payload ran 213 s and then
 /// refused with the step cap's text. The step cap is still there and is still
