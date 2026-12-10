@@ -655,6 +655,20 @@ fn terrain_fixture_cases(region: &str) -> Vec<(&'static str, String)> {
         ),
         heights(
             region,
+            "terrain-heights-nan",
+            &["jolt", "heights", "NaN", "NaN"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
+            "terrain-heights-nan-x",
+            &["jolt", "heights", "NaN", "30"],
+            true,
+            Some(12.5),
+        ),
+        heights(
+            region,
             "terrain-heights-null",
             &["jolt", "heights", "30", "40"],
             false,
@@ -1678,6 +1692,18 @@ mod tests {
             "[JOLT SCENE] heights at (30.0,40.0):\n  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)\n  (b) OpenSim scene heightmap  : 7720.000\n  (d) region water height      : 12.500\n"
         ));
         assert!(payload.contains("  (b) OpenSim scene heightmap  : 552.000\n"));
+        // NaN reads cell 0 through the pinned saturating cast, and the y
+        // token parses on its own; the (b) line carries the cell's height.
+        assert!(payload.contains("reads 1\nread 0 x=0 y=0\n"));
+        assert!(payload.contains("reads 1\nread 0 x=0 y=30\n"));
+        assert!(payload.contains(
+            "cast 0 filter=Terrain mask=00000001 origin=FFC00000,FFC00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains(
+            "cast 0 filter=Terrain mask=00000001 origin=FFC00000,41F00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss\n"
+        ));
+        assert!(payload.contains("  (b) OpenSim scene heightmap  : 0.000\n"));
+        assert!(payload.contains("  (b) OpenSim scene heightmap  : 30.000\n"));
         assert!(payload.contains(
             "  (b) OpenSim scene heightmap  : NaN\n  (d) region water height      : 0.000\n"
         ));
@@ -1688,7 +1714,7 @@ mod tests {
         assert!(payload.contains(
             "  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.\n"
         ));
-        assert_eq!(payload.matches("case terrain-").count(), 25);
+        assert_eq!(payload.matches("case terrain-").count(), 27);
 
         let (north, north_window) = charframe_record("North", 10, None);
         let (south, south_window) = charframe_record("South", 3, Some("2"));

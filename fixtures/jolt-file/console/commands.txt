@@ -380,6 +380,30 @@ reads 0
   (b) OpenSim scene heightmap  : NaN
   (d) region water height      : 0.000
   read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-nan 517
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=FFC00000,FFC00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 1
+read 0 x=0 y=0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (NaN,NaN):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : 0.000
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-nan-x 520
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=FFC00000,41F00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 1
+read 0 x=0 y=30
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (NaN,30.0):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : 30.000
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
 case terrain-heights-null 614
 region 256x256
 casts 1
@@ -414,4 +438,4 @@ case no-backend 24
 [JOLT SCENE] no backend.
 case wrong-scene 0
 
-digest B778A965F2D6250166EF8BAB159B20DE5C450D1214A9EFD11FA0C69650867F06
+digest 7F702F27482026282BB66EBAC90CDBECFE9B5EEF3F75B0EF9D2AE625CB774138

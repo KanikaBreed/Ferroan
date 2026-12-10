@@ -287,9 +287,9 @@ fn heights_lines(
     let scene_h = match scene.heightmap {
         Some(map)
             if gx >= 0
-                && gx < i64::from(scene.size_x)
+                && i64::from(gx) < i64::from(scene.size_x)
                 && gy >= 0
-                && gy < i64::from(scene.size_y) =>
+                && i64::from(gy) < i64::from(scene.size_y) =>
         {
             map.height_at(gx as usize, gy as usize)
         }
@@ -320,16 +320,15 @@ fn heights_lines(
     ]
 }
 
-/// `(int)Math.Round(value)` (`JoltScene.cs` 789): `Math.Round` is ties to
-/// even, and the cast of NaN or of a value outside the `int` range lands on
-/// `int.MinValue` on x64, which the range check then refuses. A saturating
-/// Rust cast keeps the same answer: a value outside the region stays
-/// outside it, and NaN maps below zero instead of to cell 0.
-fn grid_index(value: f32) -> i64 {
-    if !value.is_finite() {
-        return i64::MIN;
-    }
-    f64::from(value).round_ties_even() as i64
+/// `(int)Math.Round(value)` (`JoltScene.cs` 790): `Math.Round` is ties to
+/// even, and the cast saturates as the pinned runtime's does — Pin9
+/// targets net10.0, where NaN converts to 0 and an infinity or an
+/// out-of-range value converts to an `i32` limit. The caller's range check
+/// then refuses every cell outside the region, so NaN reads cell 0, the
+/// cell the pinned cast gives it, and the saturating values stay outside
+/// every region, as the pinned `int` does.
+fn grid_index(value: f32) -> i32 {
+    f64::from(value).round_ties_even() as i32
 }
 
 /// One coordinate token of `probe` or `heights`, parsed as the pinned
@@ -821,22 +820,26 @@ mod tests {
         assert_eq!(format!("{:>7}", fmt_fixed(4974.9375, 1)), " 4974.9");
     }
 
-    /// `(int)Math.Round(value)` (`JoltScene.cs` 789): ties to even, and a
-    /// non-finite or out-of-range value stays outside every region.
+    /// `(int)Math.Round(value)` (`JoltScene.cs` 790): ties to even, and the
+    /// cast saturates as on .NET 10 — NaN becomes cell 0, and an infinity
+    /// or a huge value becomes an `i32` limit the range check refuses.
     #[test]
-    fn the_grid_index_is_ties_to_even_and_refuses_the_out_of_range() {
+    fn the_grid_index_is_ties_to_even_and_the_cast_saturates() {
         assert_eq!(grid_index(2.5), 2);
         assert_eq!(grid_index(3.5), 4);
         assert_eq!(grid_index(-0.5), 0);
         assert_eq!(grid_index(255.7), 256);
         assert_eq!(grid_index(300.0), 300);
         assert_eq!(grid_index(0.0), 0);
-        assert_eq!(grid_index(f32::NAN), i64::MIN);
-        assert_eq!(grid_index(f32::INFINITY), i64::MIN);
-        assert_eq!(grid_index(f32::NEG_INFINITY), i64::MIN);
-        // A huge value saturates away from every region; the range check
-        // refuses it exactly as the pinned `int.MinValue` does.
-        assert!(grid_index(1e38) >= 256);
+        // The pinned cast sends NaN to cell 0, not outside the region:
+        // `heights NaN NaN` reads Heightmap[0,0] on the pinned C#.
+        assert_eq!(grid_index(f32::NAN), 0);
+        // The infinities and the huge values saturate to the limits, and
+        // the range check refuses them exactly as the pinned int does.
+        assert_eq!(grid_index(f32::INFINITY), i32::MAX);
+        assert_eq!(grid_index(f32::NEG_INFINITY), i32::MIN);
+        assert_eq!(grid_index(1e38), i32::MAX);
+        assert_eq!(grid_index(-1e38), i32::MIN);
     }
 
     struct RecordingBackend {
@@ -968,7 +971,8 @@ mod tests {
     }
 
     /// The heightmap read stays inside the region size, `Math.Round` picks
-    /// the cell, and a missing heightmap or water plane answers NaN and 0.
+    /// the cell (NaN picks cell 0, as the pinned saturating cast does), and
+    /// a missing heightmap or water plane answers NaN and 0.
     #[test]
     fn heights_reads_the_cell_the_rounding_picks_and_nothing_outside() {
         let map = CountingHeightmap {
@@ -990,6 +994,28 @@ mod tests {
         assert!(lines[0].contains("heights at (2.5,40.0):"));
         assert!(lines[2].contains("7.500"));
         assert_eq!(*map.reads.borrow(), vec![(2, 40)]);
+        // NaN reads cell 0, the cell the pinned saturating cast gives it,
+        // and the y token parses on its own.
+        map.reads.borrow_mut().clear();
+        let mut backend = RecordingBackend::new();
+        let lines = terrain_command_lines(
+            &words(&["jolt", "heights", "NaN", "NaN"]),
+            &scene,
+            &mut backend,
+        )
+        .expect("heights");
+        assert!(lines[2].contains("7.500"));
+        assert_eq!(*map.reads.borrow(), vec![(0, 0)]);
+        map.reads.borrow_mut().clear();
+        let mut backend = RecordingBackend::new();
+        let lines = terrain_command_lines(
+            &words(&["jolt", "heights", "NaN", "30"]),
+            &scene,
+            &mut backend,
+        )
+        .expect("heights");
+        assert!(lines[2].contains("7.500"));
+        assert_eq!(*map.reads.borrow(), vec![(0, 30)]);
         // The region edge: cell 256 is outside a 256-wide region.
         map.reads.borrow_mut().clear();
         let mut backend = RecordingBackend::new();

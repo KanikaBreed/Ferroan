@@ -257,6 +257,11 @@ static class ConsoleOracle
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-in", new[] { "jolt", "heights", "30", "40" }, true, 12.5));
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-round", new[] { "jolt", "heights", "2.5", "40" }, true, 12.5));
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-out", new[] { "jolt", "heights", "255.7", "10" }, true, 0.0));
+            // The pinned (int)Math.Round cast saturates on .NET 10: NaN
+            // converts to 0, so both tokens read cell 0 and the second
+            // case proves the y token parses on its own.
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-nan", new[] { "jolt", "heights", "NaN", "NaN" }, true, 12.5));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-nan-x", new[] { "jolt", "heights", "NaN", "30" }, true, 12.5));
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-null", new[] { "jolt", "heights", "30", "40" }, false, 12.5));
             cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-miss", new[] { "jolt", "heights", "300", "40" }, true, 12.5));
             cases.Add(TerrainCastCase(scene, console, "terrain-heights-bad", 256, 256, new[] { "jolt", "heights", "x", "y" }));
