@@ -1,0 +1,417 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The damage door and the heal tick through the frame thread (P5.82, Q572).
+//!
+//! Every test here drives the public frame API and reads the presence's own
+//! viewer's feed, so what is checked is the packet the viewer would be sent, not
+//! a counter. The pin's numbers are in [Q572's found entry](../../../../../docs/found/Q572.md)
+//! and the C# recording beside them.
+
+use super::*;
+use crate::health::{
+    Contact, ContactPart, DamageBatch, DamageEntry, DamageListener, DamageOutcome, DamagePosted,
+    TYPE_GENERIC, TYPE_IMPACT, collision_damage,
+};
+use std::sync::Mutex;
+
+const AGENT: Uuid = Uuid::from_u128(0x5732_0000_0000_0000_0000_0000_0000_0001);
+const SOURCE: Uuid = Uuid::from_u128(0x5732_0000_0000_0000_0000_0000_0000_0002);
+const OWNER: Uuid = Uuid::from_u128(0x5732_0000_0000_0000_0000_0000_0000_0003);
+
+/// What the installed delivery saw, in the order the door raised it.
+#[derive(Default)]
+struct Recorder {
+    damage: AtomicUsize,
+    applied: AtomicUsize,
+    seen: Mutex<Vec<DamageEntry>>,
+    landed: Mutex<Vec<DamageEntry>>,
+    kills: Mutex<Vec<(u32, Uuid)>>,
+}
+
+impl DamageListener for Recorder {
+    fn avatar_damage(&self, _agent: Uuid, batch: &DamageBatch) -> DamagePosted {
+        self.damage.fetch_add(1, Ordering::Relaxed);
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = batch.snapshot();
+        // Nothing posted, so the door waits for nothing: the pin's
+        // `handler == null` case (`EventManager.cs` 2515).
+        DamagePosted::none()
+    }
+
+    fn avatar_damage_applied(&self, _agent: Uuid, batch: &DamageBatch) {
+        self.applied.fetch_add(1, Ordering::Relaxed);
+        *self.landed.lock().unwrap_or_else(|e| e.into_inner()) = batch.snapshot();
+    }
+
+    fn avatar_kill(&self, killer_local_id: u32, agent: Uuid) {
+        self.kills
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((killer_local_id, agent));
+    }
+}
+
+impl Recorder {
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.damage.load(Ordering::Relaxed),
+            self.applied.load(Ordering::Relaxed),
+        )
+    }
+
+    fn seen(&self) -> Vec<DamageEntry> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn landed(&self) -> Vec<DamageEntry> {
+        self.landed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn kills(&self) -> Vec<(u32, Uuid)> {
+        self.kills.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// The `HealthMessage` values the viewer's feed holds, in queue order.
+fn health_packets(feed: &ViewerFeed) -> Vec<f32> {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::Health(health) => Some(health),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Attach, log in and arrive, so the presence is a root the heal tick runs for
+/// (`arrive_at_rest`, 3808–3813), and install `recorder` as the delivery.
+fn rooted(frame: &TerrainFrame, agent: Uuid, viewer_god: bool) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god,
+    };
+    frame.attach(agent, link).unwrap().blocking_wait().unwrap();
+    seeds.store(true, Ordering::Release);
+    frame.handshake_reply(agent, 0x7).unwrap();
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    reuse(frame, agent);
+    wait_frames(frame, 2);
+    feed
+}
+
+fn damage(amount: f32, local_id: u32) -> DamageBatch {
+    DamageBatch::new(vec![DamageEntry::new(
+        SOURCE,
+        OWNER,
+        local_id,
+        amount,
+        TYPE_GENERIC,
+    )])
+}
+
+fn land(frame: &TerrainFrame, agent: Uuid, batch: DamageBatch, announce: bool) -> DamageOutcome {
+    frame
+        .apply_damage(agent, batch, announce)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the door landed")
+}
+
+#[test]
+fn the_door_lands_through_the_frame_and_sends_the_health_message() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    let recorder = Arc::new(Recorder::default());
+    frame
+        .set_damage_listener(Some(Arc::clone(&recorder) as Arc<dyn DamageListener>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    // 598: a presence starts invulnerable, so the guard at 5822 takes the batch
+    // and the viewer is told nothing.
+    let batch = damage(10.0, 77);
+    assert!(
+        frame
+            .apply_damage(AGENT, batch.clone(), true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(recorder.counts(), (0, 0));
+    assert!(health_packets(&feed).is_empty());
+
+    // The land row's flag cleared, the door lands 10.0 and announces it.
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let outcome = land(&frame, AGENT, batch.clone(), true);
+    assert_eq!(outcome.send, Some(90.0));
+    assert!(!outcome.dead);
+    assert_eq!(outcome.kill, None);
+    // 5826 and 5845: on_damage ran before the amounts landed and final_damage
+    // after, both with the one entry.
+    assert_eq!(recorder.counts(), (1, 1));
+    assert_eq!(
+        recorder.seen(),
+        vec![DamageEntry::new(SOURCE, OWNER, 77, 10.0, TYPE_GENERIC)]
+    );
+    assert_eq!(recorder.landed(), recorder.seen());
+    assert!(recorder.kills().is_empty());
+
+    // The `HealthMessage` the answer named is on the viewer's task outbox.
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.first(), Some(&90.0));
+}
+
+#[test]
+fn the_heal_tick_sends_after_the_door_damaged_the_presence() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // 1243 and 1047–1048: the constructor's rate is 0.5, so the per-frame value
+    // is 0.5 * FRAME_TIME.
+    assert_eq!(0.5 * FRAME_TIME, 0.04545);
+    let outcome = land(&frame, AGENT, damage(10.0, 77), true);
+    assert_eq!(outcome.send, Some(90.0));
+    // The door does not write `lastHealthSent` (1316, 1350 and 1355), so it is
+    // still 0 and the first tick's change is past 1.0: one send, then silence
+    // until the health has moved a whole point past it (1353).
+    wait_frames(&frame, 3);
+    let sent = health_packets(&feed);
+    assert!(sent.len() >= 2, "the door's send and the tick's: {sent:?}");
+    assert_eq!(sent[0], 90.0);
+    assert!(
+        sent[1] > 90.0 && sent[1] < 91.0,
+        "the tick healed by {}",
+        sent[1] - 90.0
+    );
+}
+
+#[test]
+fn the_door_stays_silent_under_one_point_without_announce() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // 5853–5854: the collision path's rule against per-frame spam. A hit of
+    // 0.5 with `announce` false sends nothing, and the health is 99.5 — which
+    // the heal tick then reports, because its own change from `lastHealthSent`
+    // 0 is past 1.0.
+    let outcome = land(&frame, AGENT, damage(0.5, 77), false);
+    assert_eq!(outcome.send, None);
+    wait_frames(&frame, 3);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.len(), 1, "only the tick sends: {sent:?}");
+    assert!(sent[0] > 99.0 && sent[0] < 100.0, "health was {}", sent[0]);
+}
+
+#[test]
+fn the_death_sends_and_fires_the_kill_once() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    let recorder = Arc::new(Recorder::default());
+    frame
+        .set_damage_listener(Some(Arc::clone(&recorder) as Arc<dyn DamageListener>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // 5840–5851: health 0, the client told, and `TriggerAvatarKill` once with
+    // the killing entry's local id.
+    let outcome = land(&frame, AGENT, damage(100.0, 77), true);
+    assert!(outcome.dead);
+    assert_eq!(outcome.kill, Some(77));
+    assert_eq!(outcome.send, Some(0.0));
+    assert_eq!(recorder.kills(), vec![(77, AGENT)]);
+    assert_eq!(recorder.counts(), (1, 1));
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    // 5848: the death send. The presence keeps healing after it (1344 tests
+    // nothing for death), but a tick from health 0 changes by the per-frame
+    // value alone, which is not past 1.0 from `lastHealthSent` 0, so the viewer
+    // hears nothing more until the health has climbed a whole point (1353).
+    assert_eq!(sent, vec![0.0], "the dead presence: {sent:?}");
+}
+
+#[test]
+fn a_god_viewer_takes_nothing() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, true);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // 5748 and 5822: `IsViewerUIGod` takes nothing, before the batch is built.
+    assert!(
+        frame
+            .apply_damage(AGENT, damage(10.0, 77), true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .is_none()
+    );
+    wait_frames(&frame, 2);
+    assert!(health_packets(&feed).is_empty());
+}
+
+#[test]
+fn an_injected_contact_batch_lands_through_the_door() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // The Phase 3 collision rows feed this; the test injects the contact set, as
+    // P3.23d injects a wind sample. A ground fall at -10 m/s is 0.01 * 100.
+    let contacts = [Contact {
+        local_id: 0,
+        relative_speed: -10.0,
+    }];
+    let part = |local_id: u32| {
+        Some(ContactPart {
+            uuid: SOURCE,
+            owner: OWNER,
+            local_id,
+            damage: 0.0,
+            volume_detect: false,
+        })
+    };
+    // 598: the presence the batch is built for is a cleared one, as the frame's
+    // own is after `set_invulnerable`.
+    let mut presence = crate::health::AvatarHealth::new(FRAME_TIME);
+    presence.set_invulnerable(false);
+    let built = collision_damage(&presence, false, &contacts, part).expect("the ground batch");
+    assert_eq!(built.entries.len(), 1);
+    assert_eq!(built.entries[0].damage_type, TYPE_IMPACT);
+    // 5794–5795: the collision path applies its batch with `announce` false, and
+    // 5853 sends only past 1.0. A 10 m/s ground fall is `0.01f * -10f * -10f`,
+    // 0.99999994 in `f32`, so the viewer is told nothing and the health is
+    // 99.00000006 — the rule against per-frame spam.
+    let outcome = land(
+        &frame,
+        AGENT,
+        DamageBatch::new(built.entries.clone()),
+        false,
+    );
+    assert_eq!(outcome.send, None);
+    assert!(!outcome.dead);
+    // The heal tick then reports the health it found: its change from
+    // `lastHealthSent` 0 is past 1.0, so one send, just under 100.
+    wait_frames(&frame, 3);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.len(), 1, "only the tick sends: {sent:?}");
+    assert!(sent[0] > 99.0 && sent[0] < 100.0, "health was {}", sent[0]);
+}
+
+#[test]
+fn a_faster_ground_fall_announces_through_the_collision_path() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // 20 m/s is 0.01 * 400 = 4.0, past the 1.0 the announce rule wants.
+    let contacts = [Contact {
+        local_id: 0,
+        relative_speed: -20.0,
+    }];
+    let mut presence = crate::health::AvatarHealth::new(FRAME_TIME);
+    presence.set_invulnerable(false);
+    let built = collision_damage(&presence, false, &contacts, |_| None).expect("the ground batch");
+    assert!((built.entries[0].amount - 4.0).abs() < 1e-5);
+    let outcome = land(&frame, AGENT, DamageBatch::new(built.entries), false);
+    assert_eq!(outcome.send, Some(96.0));
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.first(), Some(&96.0), "the door announced it: {sent:?}");
+}
+
+#[test]
+fn the_region_damage_flag_round_trips() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    // `RegionSettings.cs` 148–152 defaults it false, and the scene starts false
+    // until the region installs the stored row.
+    assert!(!frame.allow_damage(None).unwrap().blocking_wait().unwrap());
+    assert!(
+        frame
+            .allow_damage(Some(true))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+    );
+    assert!(frame.allow_damage(None).unwrap().blocking_wait().unwrap());
+    assert!(
+        !frame
+            .allow_damage(Some(false))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+    );
+    assert!(!frame.allow_damage(None).unwrap().blocking_wait().unwrap());
+}
+
+#[test]
+fn a_removed_delivery_leaves_the_door_on_the_pins_null_handler_case() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    rooted(&frame, AGENT, false);
+    let recorder = Arc::new(Recorder::default());
+    frame
+        .set_damage_listener(Some(Arc::clone(&recorder) as Arc<dyn DamageListener>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let outcome = land(&frame, AGENT, damage(10.0, 77), true);
+    assert_eq!(outcome.send, Some(90.0));
+    assert_eq!(recorder.counts(), (1, 1));
+    frame
+        .set_damage_listener(None)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let outcome = land(&frame, AGENT, damage(10.0, 77), true);
+    // 5826 and 5845 raise nothing without a subscriber, and the arithmetic is
+    // the same: health 80 and the announce rule sends it.
+    assert_eq!(outcome.send, Some(80.0));
+    assert_eq!(
+        recorder.counts(),
+        (1, 1),
+        "the removed delivery heard nothing"
+    );
+}
