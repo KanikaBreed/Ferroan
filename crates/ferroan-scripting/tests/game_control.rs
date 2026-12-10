@@ -308,7 +308,7 @@ fn the_default_run_answers_the_three_getters() {
 /// `Defaults.cs` 4510-4516) and `slua-patch/ll-declarations.patch` corrects the
 /// `integer` the engine's table ships (`builtins.txt` 324) in the copy the build
 /// makes; the recording's own statement form compiles and still says what the
-/// recording holds; and the four controls say the rule is the pin's declared
+/// recording holds; and the three controls say the rule is the pin's declared
 /// type and not the name, two further void calls being refused the same cast and
 /// an integer call's value compiling. A Ferroan that accepted a form the pin
 /// refuses, or refused one it accepts, fails here. A refusal must be the
