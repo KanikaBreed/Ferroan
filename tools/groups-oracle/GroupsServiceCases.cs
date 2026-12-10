@@ -400,6 +400,25 @@ static class GroupsServiceCases
         ("find groups no requester", "METHOD=FINDGROUPS&Query=East"),
         ("find groups neither", "METHOD=FINDGROUPS"),
         ("find groups query a list", "METHOD=FINDGROUPS&RequestingAgentID=" + Nobody + "&Query[]=East"),
+        // The `UUID(string)` constructor's acceptance, which `UUID.TryParse`
+        // does not have. The pin builds every request id with `new UUID`
+        // (GroupsServiceRobustConnector.cs 309, 400, 454, 541, 588, 621, 684,
+        // 870 and 880), and the constructor reads a leading id out of a longer
+        // text and ignores the rest, so each of these answers the record where
+        // a strict parse answers the failure document. The last one is the
+        // control: a leading tab is not U+0020, the constructor throws, and the
+        // pin answers the failure document, so the rule these steps pin is not
+        // "accept any text that contains an id".
+        ("getgroup id trailing char", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=" + East + "x"),
+        ("getgroup id trailing newline", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=" + East + "%0A"),
+        ("getgroup id trailing crlf", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=" + East + "%0D%0A"),
+        ("getgroup id uui form", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=" + East + ";http://grid.example/;East"),
+        ("getgroup id leading space", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=%20" + East),
+        ("getgroup id compact with tail", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=0000000000004000800000000000000ax"),
+        ("getgroup id leading tab refused", "METHOD=GETGROUP&RequestingAgentID=" + Nobody + "&GroupID=%09" + East),
+        ("notices id trailing char", "METHOD=GETNOTICES&RequestingAgentID=" + Nobody + "&NoticeID=" + NoticeOne + "x"),
+        ("members id uui form", "METHOD=GETGROUPMEMBERS&RequestingAgentID=" + Member + "&GroupID=" + East + ";http://grid.example/;East"),
+        ("bans id trailing newline", "METHOD=GETBANS&RequestingAgentID=" + Owner + "&GroupID=" + East + "%0A"),
     ];
 
     // ------------------------------------------------------------ the seed

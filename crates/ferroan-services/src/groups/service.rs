@@ -56,8 +56,8 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::model::{
-    BanData, GroupData, MembershipData, NoticeData, RoleData, RoleMembershipData, parse_u64,
-    parse_uuid_strict,
+    BanData, GroupData, MembershipData, NoticeData, RoleData, RoleMembershipData, omv_uuid_ctor,
+    parse_u64,
 };
 use super::rules::{self, MEMBER_VISIBLE, owner_role_of, powers_of};
 use super::store::{GroupsStore, StoreError};
@@ -911,8 +911,16 @@ fn u8_value(data: &BTreeMap<String, String>, key: &str) -> Result<u8, GroupsErro
     })
 }
 
+/// A stored id column read with OpenMetaverse's `UUID(string)` constructor, as
+/// `GroupsService.cs` 346, 789, 800, 803, 1172, 1175, 1179 and 1209 read
+/// `SelectedRoleID`, `FounderID`, `InsigniaID`, `OwnerRoleID` and
+/// `AttachmentItemID`. The acceptance is [`omv_uuid_ctor`]'s and not
+/// [`super::model::omv_uuid`]'s, so a column whose text carries a valid id
+/// followed by more still answers the record, as the pin does; the one column
+/// read with `UUID.TryParse` is `OwnerRoleID` inside the rules, which
+/// `GroupRules.OwnerRoleOf` (155) reads and `rules::owner_role_of` mirrors.
 fn uuid(data: &BTreeMap<String, String>, key: &str) -> Result<Uuid, GroupsError> {
-    convert(data, key, "a UUID", parse_uuid_strict)
+    convert(data, key, "a UUID", omv_uuid_ctor)
 }
 
 #[cfg(test)]

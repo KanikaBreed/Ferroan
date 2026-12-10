@@ -11,6 +11,16 @@ SQLite plugin: `service` records the nine `POST /groups` reads into
 `GETMEMBERSHIP` bodies in `fixtures/group-memberships`.
 `cargo xtask groups service-generate` and `service-verify` run both HTTP shapes.
 
+The `service` shape's cases are not only the nine reads' hits and misses: ten of
+them pin OpenMetaverse's `UUID(string)` constructor, whose acceptance is wider
+than the `UUID.TryParse` the store's columns use, because the connector builds
+every request id with `new UUID` and the constructor reads a leading id out of a
+longer text. Six send an id with a tail, one sends a leading tab the
+constructor refuses, and three repeat the rule on three more handlers; each
+recorded reply is compared with the step that sends the clean id, so a mirror
+that accepted any text containing an id would match the six and not the seventh.
+`fixtures/groups/README.md` lists them.
+
 The project references the pin's `OpenSim.Data`, `OpenSim.Data.SQLite`,
 `OpenSim.Data.PGSQL`, `OpenSim.Addons.Groups` and
 `OpenSim.Framework.Servers.HttpServer` through `FerroanRef` (`FERROAN_REF`,

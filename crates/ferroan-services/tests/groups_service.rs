@@ -296,6 +296,127 @@ async fn sqlite_groups_http_matches_pin10() {
     sealed.dir.assert_removed();
 }
 
+/// The reply bytes the pinned connector answered for one labelled step of
+/// `fixtures/groups/service.json`, as lower-case hex.
+fn recorded(label: &str) -> String {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("fixture");
+    for step in fixture["steps"].as_array().expect("steps") {
+        if step["label"].as_str() == Some(label) {
+            return step["reply"].as_str().expect("a reply").to_string();
+        }
+    }
+    panic!("the fixture holds no step labelled {label:?}");
+}
+
+/// Send one body and answer its bytes as lower-case hex, the form the fixture
+/// stores.
+async fn post(http: &GroupsHttp, body: &str) -> String {
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(body.to_owned()))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200, "the reply to {body}");
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A stored id column the pin reads with OpenMetaverse's `UUID(string)`
+/// constructor answers the same record when its text carries a valid id
+/// followed by more: `GroupsService.cs` 800 reads `FounderID`, 789 reads
+/// `SelectedRoleID` and 1209 reads `AttachmentItemID` with it, and the
+/// constructor ignores the tail. Each column below is put to a value no write
+/// path produces — the pin's own columns hold `UUID.ToString()` output — with
+/// the one statement that changes that column, and the reply is then compared
+/// byte for byte with the step of the fixture that recorded the same request
+/// against the clean value. Before the constructor mirror existed the first of
+/// the three answered the 212-byte failure document and the comparison was red
+/// on all three.
+///
+/// `rules::owner_role_of` is the one id the pin reads with `UUID.TryParse`
+/// (`GroupRules.cs` 155), and `omv_uuid_ctor_matches_the_probed_constructor_
+/// spellings` holds that the two mirrors do not collapse into one.
+#[tokio::test]
+async fn a_stored_id_with_a_tail_answers_the_recorded_record() {
+    let sealed = sealed("ferroan-groups-id-tail");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+
+    const EAST: &str = "00000000-0000-4000-8000-00000000000a";
+    const NOBODY: &str = "00000000-0000-4000-8000-ffffffffffff";
+    const MEMBER: &str = "00000000-0000-4000-8000-000000000001";
+    const NOTICE: &str = "00000000-0000-4000-8000-0000000000a2";
+    /// One stored column, the odd text put in it, the row it belongs to, the
+    /// request that reads it and the fixture step that recorded it.
+    struct Tail {
+        statement: &'static str,
+        value: &'static str,
+        row: [&'static str; 2],
+        body: String,
+        label: &'static str,
+    }
+    let tails = [
+        Tail {
+            statement: "update os_groups_groups set FounderID = ? where GroupID = ?",
+            value: "00000000-0000-4000-8000-000000000002x",
+            row: [EAST, ""],
+            body: format!("METHOD=GETGROUP&RequestingAgentID={NOBODY}&GroupID={EAST}"),
+            label: "getgroup by id",
+        },
+        Tail {
+            statement: "update os_groups_membership set SelectedRoleID = ? \
+                        where GroupID = ? and PrincipalID = ?",
+            value: "00000000-0000-0000-0000-000000000000x",
+            row: [EAST, MEMBER],
+            body: format!(
+                "METHOD=GETMEMBERSHIP&RequestingAgentID={NOBODY}&AgentID={MEMBER}&GroupID={EAST}"
+            ),
+            label: "membership one",
+        },
+        Tail {
+            statement: "update os_groups_notices set AttachmentItemID = ? where NoticeID = ?",
+            value: "00000000-0000-4000-8000-0000000000b2x",
+            row: [NOTICE, ""],
+            body: format!("METHOD=GETNOTICES&RequestingAgentID={NOBODY}&NoticeID={NOTICE}"),
+            label: "notices one with attachment",
+        },
+    ];
+
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    for tail in &tails {
+        let mut query = sqlx::query(tail.statement).bind(tail.value);
+        for key in tail.row {
+            if !key.is_empty() {
+                query = query.bind(key);
+            }
+        }
+        query
+            .execute(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .expect("the column");
+        assert_eq!(
+            post(&http, &tail.body).await,
+            recorded(tail.label),
+            "the {} step's record must not change when a stored id carries a tail",
+            tail.label
+        );
+    }
+    pool.close().await;
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
 /// Whether the process reported a refusal of `id`. Every bound in this file
 /// promises a readout through `docs/LIMITS.md`, and a refusal that reports
 /// nothing is the same defect as no refusal at all once a grid is running: the

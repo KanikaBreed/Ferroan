@@ -457,9 +457,14 @@ fn form_text(field: &Field) -> String {
     }
 }
 
-/// `new UUID(request[key].ToString())`, which throws on text that is not an id.
+/// `new UUID(request[key].ToString())`, which throws on text the constructor
+/// refuses. That acceptance is [`super::model::omv_uuid_ctor`]'s, and it is
+/// wider than `UUID.TryParse`'s: a leading id with trailing text constructs, so
+/// `…00000000000ax`, `…00000000000a%0A` and the Hypergrid UUI form
+/// `…00000000000a;http://grid/;Name` all reach the record, and
+/// `fixtures/groups/service.json` records each one against the pin.
 fn parse_id(text: &str) -> Result<Uuid, Thrown> {
-    super::model::parse_uuid_strict(text).map_err(|_| {
+    super::model::omv_uuid_ctor(text).map_err(|_| {
         tracing::debug!("[GROUPS HANDLER]: an id in the request is not a UUID");
         Thrown
     })

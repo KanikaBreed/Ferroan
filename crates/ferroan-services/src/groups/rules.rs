@@ -64,9 +64,18 @@ pub const GROUP_BAN_ACCESS: u64 = 1 << 51;
 /// role, or nil when the row has none or its text is not an id. The pin parses
 /// the text with `UUID.TryParse`, so the acceptance is [`omv_uuid`]'s — ASCII
 /// space padding and compact hex included — and not `Uuid::parse_str`'s, which
-/// refuses both. `service.rs` reads the same column through the store, which
-/// uses `omv_uuid` too, so the two paths answer one spelling alike: a padded
-/// owner id is the owners role here and `AllPowers` follows in [`powers_of`].
+/// refuses both.
+///
+/// `service.rs` renders the same column into a group record through
+/// [`super::model::omv_uuid_ctor`], the constructor's mirror, so the two paths
+/// over one column answer a text differently on purpose: a padded or compact
+/// owner id is the owners role here and nil there, and an owner id with a tail
+/// is the owners role there and nil here. That is the pin's own pair of calls
+/// and not a defect in either: `GroupRules.OwnerRoleOf` 155 reads with
+/// `UUID.TryParse` and feeds `PowersOf`, while
+/// `GroupsService._GroupDataToRecord` 1179 reads with `new UUID(...)` and
+/// feeds the record's `OwnerRoleID` field. A padded owner id is the owners role
+/// here and `AllPowers` follows in [`powers_of`].
 pub fn owner_role_of(group: Option<&GroupData>) -> Uuid {
     group
         .and_then(|data| data.data.get("OwnerRoleID"))
