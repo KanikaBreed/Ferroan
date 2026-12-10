@@ -125,8 +125,8 @@ static class Program
         // and the sun sits 19.5 degrees below the horizon. The other four sky
         // frames put the sun at or above it, which is the first branch, or
         // within 0.12 of it — sky_fixed's v.Z is -0.006734, the second — so
-        // nothing recorded reached this branch and a sign or component error in
-        // it would have left every frame and all 63 reads green.
+        // nothing recorded reached this branch then and a sign or component
+        // error in it would have left every frame and every read green.
         var skyBelowHorizon = new SkyData
         {
             sun_rotation = new Quaternion(1, 2, 3, 4),

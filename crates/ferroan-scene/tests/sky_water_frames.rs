@@ -7,9 +7,9 @@
 //! `ViewerWater.cs`) and from `ViewerEnvironment`'s four angle statics.
 //!
 //! Three things are compared, and none of them is a Ferroan round trip. The
-//! seven recorded frames: a Rust frame built from the recorded fields writes
+//! eight recorded frames: a Rust frame built from the recorded fields writes
 //! back the notation the pin wrote, in both forms, and gathers the assets the
-//! pin gathered. The 63 recorded reads: a fresh Rust frame reads the recorded
+//! pin gathered. The 91 recorded reads: a fresh Rust frame reads the recorded
 //! body and answers the fields, the notation and the error the pin answered.
 //! And the two default frames: the port's own field initialisers are the pin's.
 //!
