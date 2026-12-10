@@ -4827,7 +4827,8 @@ impl Scene {
         }
         // The outer `SetAppearance` calls `SetSize` after the inner one; the
         // deferred save reads the height when it fires, so only the look needs
-        // it now. The physics body resize (`ScenePresence.SetSize`) is not here.
+        // it now. The physics body resize (`ScenePresence.SetSize`) is not
+        // here, and neither are the clamped X and Y (D166).
         let (_size, height) = apply_size(input.size);
         viewer.link.look = Arc::new(AvatarLook {
             first_name: current.first_name.clone(),
