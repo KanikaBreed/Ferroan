@@ -17064,6 +17064,28 @@ mod tests {
         assert_eq!(live.children[0].offset, [10.0, 0.0, 0.0]);
         assert_eq!(live.children[0].group_position, [120.0, 128.0, 30.0]);
 
+        // The committed wire blocks carry the copy's own numbering: each part's
+        // block is built fresh and revised onto the copy's root, so the child's
+        // block's parent is the copy's root and the root's block has parent 0 —
+        // never the part's own id.
+        let block_parent = |id: u32| {
+            let view = frame.objects.view(id).expect("the copy's view");
+            match &*view.update {
+                Ok(update) => update.wire_parent_id(),
+                Err(err) => panic!("the committed block for {id}: {err:?}"),
+            }
+        };
+        assert_eq!(
+            block_parent(copy_root),
+            0,
+            "the copy's root block has parent 0"
+        );
+        assert_eq!(
+            block_parent(copy_child),
+            copy_root,
+            "the copy's child block names the copy's root"
+        );
+
         // The source linkset is untouched, part for part.
         assert_eq!(
             *frame.objects.view(first_id).expect("root").part,

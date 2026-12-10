@@ -255,6 +255,13 @@ impl StoredPrimUpdate {
         self.block.crc
     }
 
+    /// The wire block's parent id: 0 for a root, the root's local id for a
+    /// child. The duplicate's committed blocks are read through it (Q71).
+    #[cfg(test)]
+    pub(crate) fn wire_parent_id(&self) -> u32 {
+        self.block.parent_id
+    }
+
     /// Rebuild the block after a move, rotation or scale. The owner still
     /// consumes `CreateSelected` once. Each schedule increments the CRC.
     pub fn revise(
