@@ -113,10 +113,15 @@
 //! live region settings, the estate from `estate_map` when there is one, and
 //! the environment module's version counter from `RegionLoaded`. A kept
 //! member whose scene has no seeded state aborts the walk, a state C# cannot
-//! represent. The parse-failure subjects on the outcome are Ferroan's own
-//! descriptions, not the exception messages C# logs; the quoted element text
-//! is bounded. The spawn list is bounded by the kept-member cap on the way
-//! in and by `region.spawn-points` on the write, as every other path.
+//! represent. A parse-failure subject on the outcome is either the reader's
+//! own -- the pin's `XmlException` texts, recorded in
+//! `fixtures/oar-control/load.json`, unbounded because all they carry is what
+//! `oar.settings-bytes` lets a member hold -- or a description this file
+//! raises. The latter are Ferroan's own and bound every quote in them: element
+//! text and an element name to 80 characters through `quoted`, and a member
+//! path to `oar.path-bytes` on the way in. The spawn list is bounded by the
+//! kept-member cap on the way in and by `region.spawn-points` on the write, as
+//! every other path.
 
 use std::collections::HashMap;
 
@@ -614,9 +619,13 @@ impl Cursor {
     fn start_element(&mut self, name: &str) -> Result<(), String> {
         match self.current.take() {
             Some(Event::Start(element)) if element.name == name => self.read(),
+            // `name` is one of `read_start_element`'s four literals. The found
+            // name is the archive's, so it is bounded like every other quote
+            // this file raises: a member can be four megabytes and a name can
+            // be most of one.
             Some(Event::Start(element)) => Err(format!(
                 "Element '{name}' was not found (found '{}').",
-                element.name
+                quoted(&element.name)
             )),
             Some(Event::End) => Err(invalid_node("EndElement")),
             Some(Event::Text(_)) => Err(invalid_node("Text")),
@@ -934,12 +943,28 @@ fn invalid_node(node: &str) -> String {
     format!("'{node}' is an invalid XmlNodeType.")
 }
 
+/// The first 80 characters of `text`, with an ellipsis when there is more.
+///
+/// A parse-failure subject quotes what came out of a member, and a member can
+/// be four megabytes, so every quote this file raises is bounded here rather
+/// than at each call site. The slice is by `char` and never by byte, so a
+/// multibyte quote cannot be cut in half. The reader's own messages are not
+/// bounded by this: they reproduce the pin's `XmlException` texts, which
+/// `fixtures/oar-control/load.json` records, and only carry what the member
+/// that holds them carries.
+fn quoted(text: &str) -> String {
+    let shown: String = text.chars().take(80).collect();
+    if text.chars().count() > 80 {
+        format!("{shown}…")
+    } else {
+        shown
+    }
+}
+
 /// A parse-failure subject. C# exception messages carry the whole element
 /// text; a member can be four megabytes, so the quoted text is bounded.
 fn invalid_text(text: &str, expected: &str) -> String {
-    let shown: String = text.chars().take(80).collect();
-    let ellipsis = if text.chars().count() > 80 { "…" } else { "" };
-    format!("the {expected} value '{shown}{ellipsis}' is not valid")
+    format!("the {expected} value '{}' is not valid", quoted(text))
 }
 
 /// `bool.Parse`: `true` or `false`, any case, trimmed. `None` is the
@@ -1716,6 +1741,54 @@ mod tests {
         let estate = holder.unwrap();
         assert!(estate.allow_direct_teleport);
         assert!(!estate.allow_environment_override);
+    }
+
+    #[test]
+    fn a_long_element_name_is_bounded_in_the_parse_failure_subject() {
+        // The found name comes out of the member and a member can be four
+        // megabytes, so the subject this file keeps quotes it bounded, with
+        // the same 80 characters `invalid_text` applies. The reader's own
+        // messages are deliberately not bounded: they reproduce the pin's
+        // `XmlException` texts, which `fixtures/oar-control/load.json`
+        // records, and carry only what the member that holds them carries.
+        // Removing the bound turns this red -- the subject then runs to the
+        // length of the name, past 400 characters.
+        let long = "x".repeat(400);
+        let body = member(&format!("  <{long}/>\n"));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("was not found"), "{error}");
+        assert!(error.contains(&"x".repeat(80)), "{error}");
+        assert!(error.contains('…'), "{error}");
+        assert!(
+            error.chars().count() < 200,
+            "the subject kept {} characters: {error}",
+            error.chars().count()
+        );
+    }
+
+    #[test]
+    fn quoted_bounds_a_quote_without_cutting_a_character() {
+        // `invalid_text` quotes element text, which is UTF-8 and can be
+        // multibyte, so the bound has to count characters. Byte 80 of this
+        // string is the second byte of a two-byte character: `&text[..80]`
+        // panics on that boundary, and a lossy byte slice answers a replacement
+        // character and so 80 characters rather than 81. Either way this is the
+        // red, and the lossy form is the one tried. The element name the reader
+        // quotes cannot be multibyte -- `is_name` accepts only ASCII -- but the
+        // helper is shared, so both are covered here.
+        let wide = format!("{}é{}", "a".repeat(79), "b".repeat(200));
+        let shown = quoted(&wide);
+        assert_eq!(shown.chars().count(), 81, "{shown}");
+        assert_eq!(
+            shown,
+            format!("{}…", wide.chars().take(80).collect::<String>())
+        );
+        // At the bound there is no ellipsis; one past it there is; empty stays
+        // empty, so a missing value cannot read as a truncated one.
+        let exact = "a".repeat(80);
+        assert_eq!(quoted(&exact), exact);
+        assert_eq!(quoted(&format!("{exact}b")), format!("{exact}…"));
+        assert_eq!(quoted(""), "");
     }
 
     #[test]
