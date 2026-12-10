@@ -1556,6 +1556,52 @@ mod tests {
         );
     }
 
+    /// The ceiling on [`culture_target`]'s build, measured through the port's
+    /// own output and not read off the table (Q347, the self-review's finding).
+    /// `the_widest_decomposition_bounds_the_target_build` in `dotnet_tables.rs`
+    /// pins what the recorded table holds; this pins what the table makes. The
+    /// ceiling is the figure both the `script.match-search-steps` row and
+    /// [`iw_culture_match`]'s doc quote — at most four code points for each code
+    /// point of a pattern, so a pattern at [`REGEX_INPUT_BYTES`] builds at most
+    /// 2,097,152 of them, the 3.1% of [`MATCH_SEARCH_STEPS`] that doc names —
+    /// and nothing else drove it through [`decompose`] or through the build, so
+    /// a [`decompose`] that answered three code points for U+1F82 would have
+    /// left every test here green while both documents quoted four. The four
+    /// code points are the probe's answer for U+1F82, recorded in
+    /// [found/Q347.md](../../../../docs/found/Q347.md): Greek small letter
+    /// alpha with dasia and prosgegrammeni.
+    #[test]
+    fn the_ceiling_is_measured_through_the_build_and_not_off_the_table() {
+        // The probe's answer, as a literal: no table entry and no maximum over
+        // one is read here.
+        let widest: [u32; 4] = [0x3B1, 0x313, 0x300, 0x345];
+
+        // Through the function the build calls.
+        let mut buf: Vec<u32> = Vec::new();
+        decompose(0x1F82, &mut buf);
+        assert_eq!(buf, widest, "decompose did not answer the probe's four");
+
+        // Through the build itself. U+1F82 is outside the BMP, so it reaches
+        // `culture_target` as a surrogate pair, and a completely ignorable code
+        // point beside it is dropped without shortening the four.
+        let target = culture_target(&units("\u{1F82}\u{200B}".as_bytes()));
+        assert_eq!(
+            target, widest,
+            "the build did not lay out the four code points"
+        );
+
+        // The figure both documents quote, from the bound's own constants and
+        // not from a second literal that could drift beside them.
+        assert_eq!(REGEX_INPUT_BYTES, 524_288, "the row's figure moved");
+        let ceiling = REGEX_INPUT_BYTES * 4;
+        assert_eq!(ceiling, 2_097_152, "the build's ceiling moved");
+        assert_eq!(
+            ceiling * 32,
+            MATCH_SEARCH_STEPS,
+            "the ceiling is not the 3.1% of the steps cap the doc quotes"
+        );
+    }
+
     /// The input bound stops a call before it converts anything and reports the
     /// id and the byte count that crossed (`script.regex-bytes`, Q347). Every
     /// body checks every incoming string, so an over-cap pattern stops a call
