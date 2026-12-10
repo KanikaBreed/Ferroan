@@ -279,19 +279,37 @@ pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
 /// which `ProcessSetupService` applies at startup (its options default to
 /// true) and the UDP server per thread. The grammar is the probe's,
 /// recorded 10 December 2026 on runtime 10.0.14, the version the pin
-/// ships, spelling by spelling in `the_to_single_grammar_matches_the_probe`:
-/// a trailing run of U+0000 dropped first, then leading and trailing
-/// numeric whitespace (U+0009–U+000D and U+0020 only — U+00A0 and U+3000
-/// are not), en-US group separators in the integer portion only (after a
-/// digit; later groups may be empty or any width; a trailing comma kept;
-/// a leading comma, or a comma in the fraction or the exponent, refused),
-/// the `NaN` keywords accepted at the runtime's own bits, and the
-/// `Infinity` keyword family refused — the runtime refuses it outside the
-/// invariant culture, where it parses. Every spelling the probe recorded
-/// as `FormatException` is refused. It is the shape `ferroan-physics`'s
-/// `invariant_float` gives the mesh header's `Double.TryParse`, ported to
-/// this call's surface: f32, the Infinity family refused, NaN normalized
-/// to the bits the runtime answers.
+/// ships, spelling by spelling in `the_to_single_grammar_matches_the_probe`,
+/// in the runtime's two paths:
+///
+/// The numeric path (`parse_numeric`) drops a trailing run of U+0000 first,
+/// then trims leading and trailing numeric whitespace (U+0009–U+000D and
+/// U+0020 only — U+00A0 and U+3000 are not), strips the en-US group
+/// separators in the integer portion only (after a digit; later groups may
+/// be empty or any width; a trailing comma kept; a leading comma, or a
+/// comma in the fraction or the exponent, refused), and refuses the ASCII
+/// `inf`/`infinity`/`nan` keyword family in every case and sign before
+/// `f32::parse` — the reference culture refuses those spellings (the
+/// probe's `FormatException` rows) and Rust's parser takes them. The
+/// runtime parses the `Infinity` keyword family only under the invariant
+/// culture, which Ferroan does not model.
+///
+/// The special-value fallback (`special_value`) then answers the words the
+/// runtime reads as special values: a full Unicode whitespace trim
+/// (`char.IsWhiteSpace` — U+00A0 and U+3000 padding included — and no NUL
+/// strip, so a `NaN` with a trailing NUL throws as the probe records),
+/// then case-insensitive `[+-]?nan` at the runtime's NaN bits
+/// (`FFC00000` — .NET's NaN carries its sign bit under every spelling) and
+/// the en-US infinity symbols the `NumberFormatInfo` carries: `∞`
+/// (U+221E) with an optional `+` at `7F800000` and `-∞` at `FF800000`,
+/// ASCII- or Unicode-whitespace padded on either side. The ASCII
+/// `Infinity` family is not in the fallback — the reference culture
+/// refuses it, and the numeric path above refuses it first.
+///
+/// Every spelling the probe recorded as `FormatException` is refused. It
+/// is the shape `ferroan-physics`'s `invariant_float` gives the mesh
+/// header's `Double.TryParse`, ported to this call's surface: f32, the
+/// reference culture's spellings only.
 ///
 /// A server running the pin under another locale reads other separators —
 /// the de-DE probe reads `1.000` as 1000 and `1,5` as 1.5 — and Ferroan
@@ -301,6 +319,18 @@ pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
 /// that is not a number.
 fn to_single(text: Option<&str>) -> Option<f32> {
     let text = text?;
+    if let Some(value) = parse_numeric(text) {
+        return Some(value);
+    }
+    // The runtime's special-value fallback trims with the full Unicode
+    // whitespace set and does not strip trailing NULs.
+    special_value(text.trim())
+}
+
+/// The runtime's numeric path: trailing NULs, the numeric whitespace set,
+/// the en-US group separators, and the ASCII keyword family refused
+/// before Rust's parser sees it.
+fn parse_numeric(text: &str) -> Option<f32> {
     let bytes = text.as_bytes();
     let mut end = bytes.len();
     while end > 0 && bytes[end - 1] == 0 {
@@ -318,19 +348,36 @@ fn to_single(text: Option<&str>) -> Option<f32> {
     }
     let trimmed = text.get(start..end)?;
     let plain = strip_en_us_groups(trimmed)?;
-    // The runtime parses `NaN` under every culture but refuses the
-    // `Infinity` family outside the invariant one; Rust's parser takes
-    // both, so the Infinity forms are refused before it sees them.
-    if is_infinity_keyword(&plain) {
+    if is_refused_keyword(&plain) {
         return None;
     }
-    let value = plain.parse::<f32>().ok()?;
-    // The runtime's NaN carries its sign bit under every culture and
-    // every spelling; Ferroan answers the recorded bits.
-    if value.is_nan() {
+    Some(plain.parse::<f32>().ok()?)
+}
+
+/// The runtime's special-value fallback: `[+-]?nan` at the runtime's NaN
+/// bits and the en-US infinity symbols at the runtime's infinity bits, on
+/// the Unicode-trimmed text. The trim happened before this call and strips
+/// no NULs, so `NaN\u{0}` is not a special word here and throws, as the
+/// probe records.
+fn special_value(trimmed: &str) -> Option<f32> {
+    let (sign, word) = match trimmed.as_bytes().first() {
+        Some(b'+') | Some(b'-') => (&trimmed[..1], &trimmed[1..]),
+        _ => ("", trimmed),
+    };
+    if word.eq_ignore_ascii_case("nan") {
+        // The runtime's NaN carries its sign bit under every spelling.
         return Some(f32::from_bits(0xFFC0_0000));
     }
-    Some(value)
+    if word == "\u{221E}" {
+        // The en-US `NumberFormatInfo` infinity symbols: an optional `+`
+        // and a required `-`, as the probe records.
+        return Some(f32::from_bits(if sign == "-" {
+            0xFF80_0000
+        } else {
+            0x7F80_0000
+        }));
+    }
+    None
 }
 
 /// Whitespace `NumberStyles.AllowLeadingWhite` and `AllowTrailingWhite`
@@ -383,14 +430,45 @@ fn strip_en_us_groups(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// `[+-]?(inf|infinity)` in any case: the keyword family the runtime
-/// refuses outside the invariant culture.
-fn is_infinity_keyword(text: &str) -> bool {
+/// `[+-]?(inf|infinity|nan)` in any case: the ASCII keyword family the
+/// runtime refuses under the reference culture and Rust's parser accepts,
+/// so the numeric path refuses it before parsing. The words the runtime
+/// does read as special values — the `nan` keyword on the Unicode-trimmed
+/// text and the `∞` symbols — are the fallback's, not this family's: a
+/// NUL-padded or otherwise malformed spelling never reaches them.
+fn is_refused_keyword(text: &str) -> bool {
     let bare = match text.as_bytes().first() {
         Some(b'+') | Some(b'-') => &text[1..],
         _ => text,
     };
-    bare.eq_ignore_ascii_case("inf") || bare.eq_ignore_ascii_case("infinity")
+    bare.eq_ignore_ascii_case("inf")
+        || bare.eq_ignore_ascii_case("infinity")
+        || bare.eq_ignore_ascii_case("nan")
+}
+
+/// The per-object refusal alert's coordinate format: C#'s `{1:F3}` (and
+/// its siblings) on the float coordinates under the reference culture
+/// (`InventoryAccessModule.cs` 1194–1198 at Pin10
+/// 7dbaf74dd6…). The probe (runtime 10.0.14, en-US) records .NET 10's F3
+/// rounding exact ties to even — 0.0625 reads "0.062", 2.3125 "2.312",
+/// 0.3125 "0.312" and 1048575.9375 "1048575.938" — exactly as Rust's
+/// `{:.3}` does, and the two agree on every finite spelling of the
+/// battery: the exact decimal expansions (1e20 reads
+/// 100000002004087734272.000), the minimum subnormal, `-0.000` and the
+/// maximum. The one divergence is the infinity symbols: the culture
+/// carries "∞"/"-∞" (U+221E) where Rust writes "inf"/"-inf", and NaN
+/// reads "NaN" on both. A coordinate reaches the alert non-finite through
+/// an overflowed offset ("1e400" reads Infinity on both sides) or the `∞`
+/// symbols `to_single` now accepts.
+fn alert_coord(value: f32) -> String {
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-\u{221E}".to_owned()
+        } else {
+            "\u{221E}".to_owned()
+        };
+    }
+    format!("{:.3}", value)
 }
 
 /// `GetAxisAlignedBoundingBox`: the box of every part's rotated half scale
@@ -546,8 +624,13 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
                 .parcel_name(pos)
                 .unwrap_or_else(|| "Unknown".to_owned());
             plan.alert = Some(format!(
-                "Can't rez object '{}' at <{:.3}, {:.3}, {:.3}> on parcel '{}' in region {}.",
-                item.name, pos[0], pos[1], pos[2], parcel, rez.region_name
+                "Can't rez object '{}' at <{}, {}, {}> on parcel '{}' in region {}.",
+                item.name,
+                alert_coord(pos[0]),
+                alert_coord(pos[1]),
+                alert_coord(pos[2]),
+                parcel,
+                rez.region_name
             ));
             return plan;
         }
@@ -1283,14 +1366,18 @@ mod tests {
     /// under en-US — the culture the pin fixes (`Culture.cs`, applied by
     /// `ProcessSetupService` at startup and by the UDP server per thread)
     /// — on runtime 10.0.14, the version the pin ships, recorded
-    /// 10 December 2026. Every spelling and every answer below is the
-    /// probe's, not hand-measured: the accepted table carries the probe's
-    /// bits, the NaN spellings the runtime's own `FFC00000`, and the
-    /// refused table every spelling the probe answered `FormatException`.
-    /// docs/found/Q73.md records the culture divergences the probe
-    /// settled: the Infinity family parses under the invariant culture
-    /// and is refused here with the reference culture's answer, and a
-    /// de-DE server reads other separators, which Ferroan does not model.
+    /// 10 December 2026, the special-value and ∞ spellings re-recorded in
+    /// the review round's probe. Every spelling and every answer below is
+    /// the probe's, not hand-measured: the accepted table carries the
+    /// probe's bits, the special-value spellings the runtime's own
+    /// `FFC00000` and its infinity bits, and the refused table every
+    /// spelling the probe answered `FormatException`. docs/found/Q73.md
+    /// records the culture divergences the probe settled: the ASCII
+    /// Infinity and inf families parse under the invariant culture and
+    /// are refused here with the reference culture's answer, the en-US
+    /// `∞` symbols the culture carries parse at the runtime's infinity
+    /// bits, and a de-DE server reads other separators, which Ferroan
+    /// does not model.
     #[test]
     fn the_to_single_grammar_matches_the_probe() {
         let accepted: &[(&str, u32)] = &[
@@ -1352,14 +1439,40 @@ mod tests {
             ("12\u{0000}", 0x4140_0000),
             ("12 \u{0000}", 0x4140_0000),
             ("1,024 \u{0000}", 0x4480_0000),
+            // the review round's numeric edges, at the probe's bits
+            ("12.0", 0x4140_0000),
+            ("+0", 0x0000_0000),
+            ("-5.", 0xC0A0_0000),
+            ("0.000000000000000000000001", 0x179A_BE15),
         ];
         for (text, bits) in accepted {
             let got = to_single(Some(text)).unwrap_or_else(|| panic!("'{text}' must parse"));
             assert_eq!(got.to_bits(), *bits, "the probe's bits for '{text}'");
         }
-        // The runtime's NaN carries its sign bit under every culture and
-        // every spelling; Ferroan answers the recorded bits.
-        for text in ["NaN", "nan", "Nan", "-NaN", "+NaN"] {
+        // The special-value fallback: NaN in every case, sign and
+        // Unicode-or-ASCII-whitespace padding, at the runtime's own bits —
+        // the runtime's NaN carries its sign bit under every spelling.
+        for text in [
+            "NaN",
+            "nan",
+            "Nan",
+            "-NaN",
+            "+NaN",
+            "NAN",
+            "nAn",
+            "-nan",
+            "+nan",
+            "NaN ",
+            " NaN",
+            "  NaN  ",
+            "NaN\t",
+            "\tNaN",
+            "NaN\r\n",
+            "NaN\u{00A0}",
+            "\u{3000}NaN",
+            "\u{00A0}-NaN",
+            "\u{00A0}+NaN",
+        ] {
             let got = to_single(Some(text)).unwrap_or_else(|| panic!("'{text}' must parse"));
             assert!(got.is_nan(), "'{text}' is NaN");
             assert_eq!(
@@ -1367,6 +1480,23 @@ mod tests {
                 0xFFC0_0000,
                 "the runtime's NaN bits for '{text}'"
             );
+        }
+        // The en-US infinity symbols the NumberFormatInfo carries, with
+        // the optional sign and the padding the probe recorded.
+        for (text, bits) in [
+            ("\u{221E}", 0x7F80_0000),
+            ("+\u{221E}", 0x7F80_0000),
+            ("-\u{221E}", 0xFF80_0000),
+            (" \u{221E} ", 0x7F80_0000),
+            ("\u{221E} ", 0x7F80_0000),
+            (" \u{221E}", 0x7F80_0000),
+            ("+\u{221E} ", 0x7F80_0000),
+            ("-\u{221E}\u{00A0}", 0xFF80_0000),
+            ("\u{00A0}\u{221E}", 0x7F80_0000),
+            ("\u{3000}\u{221E}", 0x7F80_0000),
+        ] {
+            let got = to_single(Some(text)).unwrap_or_else(|| panic!("'{text}' must parse"));
+            assert_eq!(got.to_bits(), bits, "the probe's bits for '{text}'");
         }
         let refused: &[&str] = &[
             // a leading comma, or a comma in the fraction
@@ -1384,11 +1514,30 @@ mod tests {
             "iNf",
             "+inf",
             "+Inf",
+            "inf",
+            "-inf",
             " Infinity",
             "Infinity ",
             // the NaN keyword must be the whole number
             "NaNx",
             "xNaN",
+            // a special word with a NUL or a stray byte is not one: the
+            // fallback trims Unicode whitespace and strips no NULs
+            "NaN\u{0000}",
+            "\u{0000}NaN",
+            "NaN\n\u{0000}",
+            "NaN\u{00A0}\u{0000}",
+            // the ∞ symbols with the forms the probe throws on
+            "\u{221E}\u{0000}",
+            "\u{0000}\u{221E}",
+            "+-\u{221E}",
+            "--\u{221E}",
+            "++\u{221E}",
+            "+ \u{221E}",
+            "- \u{221E}",
+            "\u{221E}x",
+            "\u{221E}12",
+            "12\u{221E}",
             // not numbers at all
             "1_000",
             "0x10",
@@ -1485,6 +1634,192 @@ mod tests {
             objects.offsets.len(),
             1,
             "the second member's offset is lost"
+        );
+
+        // The en-US infinity symbols the review round's probe recorded:
+        // the reader answers the bare symbol at the runtime's infinity
+        // bits, and a NUL behind the symbol breaks the document exactly
+        // as the runtime's throw does.
+        let mut xml = two_members();
+        let range = second_offset(&xml);
+        xml.replace_range(range, "\u{221E}");
+        let objects = objects_to_rez(xml.as_bytes());
+        assert!(!objects.broken, "the runtime reads the infinity symbol");
+        assert_eq!(objects.offsets.len(), 2, "both offsets read");
+        assert!(
+            objects.offsets[1][0].is_infinite() && objects.offsets[1][0] > 0.0,
+            "the symbol reads +Infinity"
+        );
+
+        let mut xml = two_members();
+        let range = second_offset(&xml);
+        xml.replace_range(range, "\u{221E}\u{0000}");
+        let objects = objects_to_rez(xml.as_bytes());
+        assert!(objects.broken, "the runtime refuses a NUL-padded symbol");
+    }
+
+    /// The refusal alert's coordinate format: the probe's F3 recording
+    /// under en-US on runtime 10.0.14, value by value at the probe's
+    /// bits. The exact ties round to even on both sides — the review's
+    /// away-from-zero reading of F3 fails these rows, and the probe's
+    /// rows are the proof.
+    #[test]
+    fn the_alert_coordinates_match_the_pinned_format() {
+        let cases: &[(f32, &str)] = &[
+            // the ties: u/16 with u odd, exact in f32
+            (0.0625, "0.062"),
+            (-0.0625, "-0.062"),
+            (0.1875, "0.188"),
+            (2.3125, "2.312"),
+            (0.9375, "0.938"),
+            (-2.3125, "-2.312"),
+            (1000.0625, "1000.062"),
+            (65535.9375, "65535.938"),
+            (1048575.9375, "1048575.938"),
+            (0.3125, "0.312"),
+            (5.0625, "5.062"),
+            // the finite battery at the probe's bits
+            (f32::from_bits(0x3DCC_CCCD), "0.100"),
+            (f32::from_bits(0x402B_3333), "2.675"),
+            (f32::from_bits(0x8000_0000), "-0.000"),
+            (0.0, "0.000"),
+            (12.5, "12.500"),
+            (f32::from_bits(0x3A03_126F), "0.001"),
+            (f32::from_bits(0x60AD_78EC), "100000002004087734272.000"),
+            (f32::from_bits(0x47F1_2065), "123456.789"),
+            (f32::from_bits(0xC7F1_2065), "-123456.789"),
+            (f32::MAX, "340282346638528859811704183484516925440.000"),
+            (f32::from_bits(0x0000_0001), "0.000"),
+            (-1.5, "-1.500"),
+            (f32::from_bits(0x3F80_1062), "1.000"),
+            // the divergence: the culture's infinity symbols, and NaN
+            (f32::INFINITY, "\u{221E}"),
+            (f32::NEG_INFINITY, "-\u{221E}"),
+            (f32::from_bits(0xFFC0_0000), "NaN"),
+            (f32::from_bits(0x7FC0_0000), "NaN"),
+        ];
+        for (value, want) in cases {
+            assert_eq!(
+                alert_coord(*value),
+                *want,
+                "the probe's F3 for {value:?}"
+            );
+        }
+    }
+
+    /// The refusal alert end to end through `plan_rez`: the pinned alert
+    /// template with the probe's coordinate format — the tie coordinates
+    /// reading "0.062" and the non-finite ones "\u{221E}", "-\u{221E}"
+    /// and "NaN" exactly as the pinned `string.Format` answers them under
+    /// en-US (the probe's two ALERT rows, with the same item name, parcel
+    /// and region).
+    #[test]
+    fn the_refusal_alert_matches_the_pinned_template() {
+        use crate::xml::blank_part;
+
+        struct AlertScene {
+            placed: [f32; 3],
+            allow_first: bool,
+        }
+
+        impl RezScene for AlertScene {
+            fn place(&mut self, _scale: [f32; 3]) -> [f32; 3] {
+                self.placed
+            }
+            fn can_rez(&mut self, _count: usize, _position: [f32; 3]) -> bool {
+                let answer = self.allow_first;
+                self.allow_first = false;
+                answer
+            }
+            fn parcel_name(&self, _position: [f32; 3]) -> Option<String> {
+                Some("Home".to_owned())
+            }
+        }
+
+        let member = || {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(0x71);
+            part.name = "Box".into();
+            part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        };
+        let xml = crate::to_coalesced_xml(&[member()]).expect("the coalesced asset writes");
+        let objects = objects_to_rez(xml.as_bytes());
+        assert!(!objects.broken, "the asset reads");
+        assert!(!objects.single, "a coalesced document");
+        assert_eq!(objects.groups.len(), 1, "the member reads");
+        let bbox = objects.bbox;
+
+        let rez = RezFromInventory {
+            item: RezItem {
+                id: Uuid::from_u128(0x101),
+                asset_id: Uuid::from_u128(0x202),
+                folder: Uuid::from_u128(0x303),
+                owner: Uuid::parse_str(REZZER).expect("rezzer"),
+                name: "Box".into(),
+                description: String::new(),
+                current_permissions: PERM_COPY,
+                base_permissions: PERM_COPY,
+                next_permissions: PERM_COPY,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(xml.as_bytes().to_vec()),
+            ray_start: [0.0; 3],
+            ray_end: [0.0; 3],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: false,
+            bypass: false,
+            region_name: "Ferroan".into(),
+        };
+
+        // The tie case: the placed vector minus the coalesced bbox half is
+        // the coordinate the alert prints; the round trip is exact in f32.
+        let placed = [
+            0.0625 + bbox[0] / 2.0,
+            0.0625 + bbox[1] / 2.0,
+            0.0625 + bbox[2] / 2.0,
+        ];
+        let back = [
+            placed[0] - bbox[0] / 2.0,
+            placed[1] - bbox[1] / 2.0,
+            placed[2] - bbox[2] / 2.0,
+        ];
+        assert_eq!(back, [0.0625; 3], "the placement round trip is exact");
+        let mut scene = AlertScene {
+            placed,
+            allow_first: true,
+        };
+        let plan = plan_rez(&rez, &mut scene);
+        assert_eq!(
+            plan.alert.as_deref(),
+            Some("Can't rez object 'Box' at <0.062, 0.062, 0.062> on parcel 'Home' in region Ferroan."),
+            "the probe's tie alert"
+        );
+
+        // The non-finite case: an overflowed or \u{221E}-spelled
+        // coordinate reaches the alert as the culture's symbols.
+        let mut scene = AlertScene {
+            placed: [f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
+            allow_first: true,
+        };
+        let plan = plan_rez(&rez, &mut scene);
+        assert_eq!(
+            plan.alert.as_deref(),
+            Some("Can't rez object 'Box' at <\u{221E}, -\u{221E}, NaN> on parcel 'Home' in region Ferroan."),
+            "the probe's non-finite alert"
         );
     }
 }
