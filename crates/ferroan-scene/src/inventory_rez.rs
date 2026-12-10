@@ -269,10 +269,128 @@ pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
     out
 }
 
-/// `Convert.ToSingle(string)`: a missing attribute is the empty string, which
-/// throws, as does text that is not a number.
+/// `Convert.ToSingle(string)` under the culture the pin fixes for number
+/// processing.
+///
+/// The pin reads the coalesced bounding box and each member's offsets with
+/// `Convert.ToSingle` (`Scene.Inventory.cs` 3187–3208 at Pin10
+/// 7dbaf74dd6…), and `Culture.cs` fixes the project's culture at en-US —
+/// "Set Culture to en-US to make string processing of numbers simpler" —
+/// which `ProcessSetupService` applies at startup (its options default to
+/// true) and the UDP server per thread. The grammar is the probe's,
+/// recorded 10 December 2026 on runtime 10.0.14, the version the pin
+/// ships, spelling by spelling in `the_to_single_grammar_matches_the_probe`:
+/// a trailing run of U+0000 dropped first, then leading and trailing
+/// numeric whitespace (U+0009–U+000D and U+0020 only — U+00A0 and U+3000
+/// are not), en-US group separators in the integer portion only (after a
+/// digit; later groups may be empty or any width; a trailing comma kept;
+/// a leading comma, or a comma in the fraction or the exponent, refused),
+/// the `NaN` keywords accepted at the runtime's own bits, and the
+/// `Infinity` keyword family refused — the runtime refuses it outside the
+/// invariant culture, where it parses. Every spelling the probe recorded
+/// as `FormatException` is refused. It is the shape `ferroan-physics`'s
+/// `invariant_float` gives the mesh header's `Double.TryParse`, ported to
+/// this call's surface: f32, the Infinity family refused, NaN normalized
+/// to the bits the runtime answers.
+///
+/// A server running the pin under another locale reads other separators —
+/// the de-DE probe reads `1.000` as 1000 and `1,5` as 1.5 — and Ferroan
+/// models the reference culture alone, as docs/found/Q73.md records.
+///
+/// A missing attribute is the empty string, which throws, as does text
+/// that is not a number.
 fn to_single(text: Option<&str>) -> Option<f32> {
-    text?.trim().parse::<f32>().ok()
+    let text = text?;
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == 0 {
+        end -= 1;
+    }
+    while end > 0 && is_numeric_white(bytes[end - 1]) {
+        end -= 1;
+    }
+    let mut start = 0;
+    while start < end && is_numeric_white(bytes[start]) {
+        start += 1;
+    }
+    if start == end {
+        return None;
+    }
+    let trimmed = text.get(start..end)?;
+    let plain = strip_en_us_groups(trimmed)?;
+    // The runtime parses `NaN` under every culture but refuses the
+    // `Infinity` family outside the invariant one; Rust's parser takes
+    // both, so the Infinity forms are refused before it sees them.
+    if is_infinity_keyword(&plain) {
+        return None;
+    }
+    let value = plain.parse::<f32>().ok()?;
+    // The runtime's NaN carries its sign bit under every culture and
+    // every spelling; Ferroan answers the recorded bits.
+    if value.is_nan() {
+        return Some(f32::from_bits(0xFFC0_0000));
+    }
+    Some(value)
+}
+
+/// Whitespace `NumberStyles.AllowLeadingWhite` and `AllowTrailingWhite`
+/// accept. U+00A0 is not in this set.
+fn is_numeric_white(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
+}
+
+/// The en-US group separator, stripped the way the runtime's parser
+/// strips it: a comma is a group separator only in the integer portion,
+/// and only after a digit. Later groups may be empty or any width, and a
+/// trailing comma is kept. A leading comma, or a comma in the fraction or
+/// the exponent, fails.
+fn strip_en_us_groups(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut out = String::with_capacity(text.len());
+    if bytes[0] == b'+' || bytes[0] == b'-' {
+        out.push(bytes[0] as char);
+        index = 1;
+    }
+    let mut seen_digit = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_digit() {
+            seen_digit = true;
+            out.push(byte as char);
+            index += 1;
+            continue;
+        }
+        if byte == b',' {
+            if !seen_digit {
+                return None;
+            }
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    if index < bytes.len() {
+        let rest = &text[index..];
+        if rest.as_bytes().contains(&b',') {
+            return None;
+        }
+        out.push_str(rest);
+    }
+    if out.is_empty() || out == "+" || out == "-" {
+        return None;
+    }
+    Some(out)
+}
+
+/// `[+-]?(inf|infinity)` in any case: the keyword family the runtime
+/// refuses outside the invariant culture.
+fn is_infinity_keyword(text: &str) -> bool {
+    let bare = match text.as_bytes().first() {
+        Some(b'+') | Some(b'-') => &text[1..],
+        _ => text,
+    };
+    bare.eq_ignore_ascii_case("inf") || bare.eq_ignore_ascii_case("infinity")
 }
 
 /// `GetAxisAlignedBoundingBox`: the box of every part's rotated half scale
@@ -1159,5 +1277,214 @@ mod tests {
         assert!(!plan.bulk_update, "no refusal puts the item back");
         assert!(!plan.consume, "DoPostRezWhenFromItem never runs");
         assert!(scene.checks.is_empty(), "the plan returns before any check");
+    }
+
+    /// Q73 self-review: the probe's record of `Convert.ToSingle(string)`
+    /// under en-US — the culture the pin fixes (`Culture.cs`, applied by
+    /// `ProcessSetupService` at startup and by the UDP server per thread)
+    /// — on runtime 10.0.14, the version the pin ships, recorded
+    /// 10 December 2026. Every spelling and every answer below is the
+    /// probe's, not hand-measured: the accepted table carries the probe's
+    /// bits, the NaN spellings the runtime's own `FFC00000`, and the
+    /// refused table every spelling the probe answered `FormatException`.
+    /// docs/found/Q73.md records the culture divergences the probe
+    /// settled: the Infinity family parses under the invariant culture
+    /// and is refused here with the reference culture's answer, and a
+    /// de-DE server reads other separators, which Ferroan does not model.
+    #[test]
+    fn the_to_single_grammar_matches_the_probe() {
+        let accepted: &[(&str, u32)] = &[
+            ("0", 0x0000_0000),
+            ("5", 0x40A0_0000),
+            ("-5", 0xC0A0_0000),
+            ("+5", 0x40A0_0000),
+            ("0.1", 0x3DCC_CCCD),
+            ("-0.0", 0x8000_0000),
+            ("1.5", 0x3FC0_0000),
+            ("256.0", 0x4380_0000),
+            ("12", 0x4140_0000),
+            ("00012", 0x4140_0000),
+            ("-0", 0x8000_0000),
+            ("0.0000", 0x0000_0000),
+            (".5", 0x3F00_0000),
+            ("5.", 0x40A0_0000),
+            ("1.", 0x3F80_0000),
+            ("-.5", 0xBF00_0000),
+            ("+.5", 0x3F00_0000),
+            ("1,000", 0x447A_0000),
+            ("1,02,4", 0x4480_0000),
+            ("1,,024", 0x4480_0000),
+            ("1024,", 0x4480_0000),
+            ("1,000.5", 0x447A_2000),
+            ("1,000e2", 0x47C3_5000),
+            ("12,345.678", 0x4640_E6B6),
+            ("1,000,000", 0x4974_2400),
+            ("12,34,56,7", 0x4996_B438),
+            ("1,000 ", 0x447A_0000),
+            ("12,345.678e1", 0x47F1_2064),
+            ("1,000.5e-2", 0x4120_147B),
+            ("1e3", 0x447A_0000),
+            ("1E3", 0x447A_0000),
+            ("1e-3", 0x3A83_126F),
+            ("1e+3", 0x447A_0000),
+            ("1e400", 0x7F80_0000),
+            ("-1e400", 0xFF80_0000),
+            ("1e-400", 0x0000_0000),
+            ("1e999", 0x7F80_0000),
+            ("-1e-999", 0x8000_0000),
+            ("1e999999999999999999999", 0x7F80_0000),
+            ("1e308", 0x7F80_0000),
+            ("1e309", 0x7F80_0000),
+            ("3.4028235e38", 0x7F7F_FFFF),
+            ("3.4028236e38", 0x7F80_0000),
+            ("99999999999999999999", 0x60AD_78EC),
+            ("1e-45", 0x0000_0001),
+            ("5e-46", 0x0000_0000),
+            ("1.4e-45", 0x0000_0001),
+            (" 12 ", 0x4140_0000),
+            ("\t12", 0x4140_0000),
+            ("12\n", 0x4140_0000),
+            ("\u{000B}12", 0x4140_0000),
+            ("\u{000C}12", 0x4140_0000),
+            ("\r12", 0x4140_0000),
+            ("  12  ", 0x4140_0000),
+            (" 1,000 ", 0x447A_0000),
+            ("12\u{0000}", 0x4140_0000),
+            ("12 \u{0000}", 0x4140_0000),
+            ("1,024 \u{0000}", 0x4480_0000),
+        ];
+        for (text, bits) in accepted {
+            let got = to_single(Some(text)).unwrap_or_else(|| panic!("'{text}' must parse"));
+            assert_eq!(got.to_bits(), *bits, "the probe's bits for '{text}'");
+        }
+        // The runtime's NaN carries its sign bit under every culture and
+        // every spelling; Ferroan answers the recorded bits.
+        for text in ["NaN", "nan", "Nan", "-NaN", "+NaN"] {
+            let got = to_single(Some(text)).unwrap_or_else(|| panic!("'{text}' must parse"));
+            assert!(got.is_nan(), "'{text}' is NaN");
+            assert_eq!(
+                got.to_bits(),
+                0xFFC0_0000,
+                "the runtime's NaN bits for '{text}'"
+            );
+        }
+        let refused: &[&str] = &[
+            // a leading comma, or a comma in the fraction
+            ",1000",
+            "1.000,5",
+            // the Infinity keyword family, every case and sign
+            "Infinity",
+            "-Infinity",
+            "+Infinity",
+            "infinity",
+            "INF",
+            "Inf",
+            "INFINITY",
+            "InFiNiTy",
+            "iNf",
+            "+inf",
+            "+Inf",
+            " Infinity",
+            "Infinity ",
+            // the NaN keyword must be the whole number
+            "NaNx",
+            "xNaN",
+            // not numbers at all
+            "1_000",
+            "0x10",
+            "1d",
+            "1f",
+            "TRUE",
+            "e3",
+            ".e3",
+            "1e",
+            "1.5e",
+            "1.2e3.4",
+            "",
+            " ",
+            "-",
+            ".",
+            "1.2.3",
+            "--1",
+            "++1",
+            ",",
+            "12 12",
+            // the NUL edges the probe recorded as refused
+            "12\u{0000} ",
+            "\u{0000}12",
+            "1,024\u{0000} ",
+            // whitespace the numeric set does not carry
+            "\u{00A0}12",
+            "12\u{00A0}",
+            "\u{3000}12",
+            "12\u{3000}",
+            // digit shapes the reference culture does not read
+            "\u{FF11}\u{FF12}\u{FF13}",
+            "\u{0661}\u{0662}\u{0663}",
+        ];
+        for text in refused {
+            assert!(to_single(Some(text)).is_none(), "'{text}' must be refused");
+        }
+        assert!(
+            to_single(None).is_none(),
+            "a missing attribute is the empty string"
+        );
+    }
+
+    /// The same grammar through the production reader: a grouped member
+    /// offset is the number the runtime reads, and a U+00A0-padded one is
+    /// a spelling the runtime refuses — the document breaks at the member
+    /// exactly as the pinned `Convert.ToSingle` throws.
+    #[test]
+    fn the_coalesced_reader_takes_the_runtime_s_number_spellings() {
+        use crate::xml::blank_part;
+        let member = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        };
+        let two_members = || {
+            crate::to_coalesced_xml(&[member(0x71, "First"), member(0x72, "Second")])
+                .expect("the coalesced asset writes")
+        };
+        let second_offset = |xml: &String| {
+            // `offsetx` is written only on the wrappers, so the last one
+            // is the second member's.
+            let marker = "offsetx=\"";
+            let at = xml.rfind(marker).expect("the second member's offset");
+            let start = at + marker.len();
+            let end = start + xml[start..].find('"').expect("the offset's close");
+            start..end
+        };
+
+        let mut xml = two_members();
+        let range = second_offset(&xml);
+        xml.replace_range(range, "1,024");
+        let objects = objects_to_rez(xml.as_bytes());
+        assert!(!objects.broken, "the runtime reads a grouped offset");
+        assert!(!objects.single, "a coalesced document");
+        assert_eq!(objects.groups.len(), 2, "both members read");
+        assert_eq!(objects.offsets.len(), 2, "both offsets read");
+        assert_eq!(objects.offsets[1][0], 1024.0, "the grouped offset's value");
+
+        let mut xml = two_members();
+        let range = second_offset(&xml);
+        xml.replace_range(range, "\u{A0}12");
+        let objects = objects_to_rez(xml.as_bytes());
+        assert!(objects.broken, "the runtime refuses a NBSP-padded offset");
+        assert_eq!(objects.groups.len(), 1, "the first member was read");
+        assert_eq!(
+            objects.offsets.len(),
+            1,
+            "the second member's offset is lost"
+        );
     }
 }
