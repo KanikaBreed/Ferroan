@@ -262,12 +262,14 @@ fn the_store_rules_scenario_matches_the_pin() {
     create!("radius_and_lifetime_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 129.0, 0.0, 0.5, 3601.0, [1.0, 2.0, 3.0]));
     create!("lifetime_and_speed_over", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 3601.0, [51.0, 0.0, 0.0]));
     out.push(format!("count {}", store.count()));
+    // The lifetime product is a float multiply, then the cast. The fractional
+    // volumes are listed too, so their expiry times are recorded: 2.675
+    // seconds must expire 2675 ms out, which an f64 product truncates to 2674.
+    create!("fractional", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 2.675, [1.0, 2.0, 3.0]));
+    create!("fractional_small", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 0.1, [1.0, 2.0, 3.0]));
     for v in store.list(Uuid::nil()) {
         out.push(volume_line(&v));
     }
-    // The lifetime product is a float multiply, then the cast.
-    create!("fractional", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 2.675, [1.0, 2.0, 3.0]));
-    create!("fractional_small", spec_at(WindVolumeShape::Sphere, [10.0, 20.0, 30.0], 5.0, 0.0, 0.5, 0.1, [1.0, 2.0, 3.0]));
     assert_eq!(out, scenario(&round(), "store", "rules"));
 }
 

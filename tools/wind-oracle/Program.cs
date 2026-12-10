@@ -364,13 +364,16 @@ static class Program
             Create("radius_and_lifetime_over", Spec(radius: 129f, lifetime: 3601f));
             Create("lifetime_and_speed_over", Spec(lifetime: 3601f, velocity: new Vector3(51f, 0f, 0f)));
             rules.Lines.Add("count " + store.Count);
+            // The lifetime product is a float multiply, then the cast. The
+            // fractional volumes are listed too, so their expiry times are
+            // recorded: 2.675 seconds must expire 2675 ms out, which an f64
+            // product would truncate to 2674.
+            Create("fractional", Spec(lifetime: 2.675f));
+            Create("fractional_small", Spec(lifetime: 0.1f));
             foreach (var v in store.List(UUID.Zero))
             {
                 rules.Lines.Add(Volume(v));
             }
-            // The lifetime product is a float multiply, then the cast.
-            Create("fractional", Spec(lifetime: 2.675f));
-            Create("fractional_small", Spec(lifetime: 0.1f));
         }
         scenarios.Add(rules);
 
