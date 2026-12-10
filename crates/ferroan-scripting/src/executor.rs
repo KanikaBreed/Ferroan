@@ -4308,10 +4308,12 @@ pub unsafe extern "C" fn ferroan_format_call(
     // Re-charge the call against the budget before the boundary copies it:
     // the member blocks plus the format text and the member texts between
     // them, the same arithmetic the shim ran through
-    // [`ferroan_format_entries_ok`] before it built the blocks. A count past
-    // the block ceiling answers the refusal without scanning the blocks the
-    // shim would not have built.
-    if count > FORMAT_BUDGET / FORMAT_MEMBER_BLOCK {
+    // [`ferroan_format_entries_ok`] before it built the blocks. The blocks
+    // charge alone first, so a count past the block ceiling answers the
+    // refusal without scanning the blocks the shim would not have built —
+    // and reports it here like every other refusal, for a direct caller the
+    // shim's own pre-check never guarded.
+    if format_entries_charge(count, 0).is_none() {
         write_err(
             err,
             err_cap,
@@ -5519,6 +5521,270 @@ seen = 1
             refuse_hits(id),
             before + 2,
             "the charge at the budget is not a refusal"
+        );
+    }
+
+    /// One zeroed member block: `FORMAT_MEMBER_INT`, so the charge loops read
+    /// it without following any pointer — the format twin of [`int_value`].
+    fn int_member() -> FerroanFormatMember {
+        FerroanFormatMember {
+            tag: FORMAT_MEMBER_INT,
+            str_ptr: std::ptr::null(),
+            str_len: 0,
+            int_value: 0,
+            float_bits: [0; 4],
+        }
+    }
+
+    /// The NUL-terminated text `write_err` left in an `err` buffer.
+    fn err_text(err: &[i8]) -> String {
+        let bytes: Vec<u8> = err
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The entries charge at the format boundary (docs/LIMITS.md,
+    /// `script.format-bytes`): a member list whose blocks alone pass the
+    /// budget, a list whose texts pass it mid-walk and a format text past it
+    /// answer [`FORMAT_THROW`] with the refusal's text — the plain fault the
+    /// shim raises verbatim, the marshalling's false branch and the throw
+    /// branch alike (`src/executor.cpp`) — and report the id; the calls at
+    /// the charge exactly, blocks alone and blocks plus texts, stay through
+    /// with their formatted results and no report, so the counters are the
+    /// difference between the two. The shim's pre-copy check
+    /// ([`ferroan_format_entries_ok`], the arithmetic `marshal_format_members`
+    /// runs before it resizes and after every text it adds) answers the same
+    /// boundary. No run-level test exists because none can: the engine's
+    /// 128 KiB script memory limit refuses a script-built list or text past
+    /// the charge first — the LIMITS.md row says the boundary does not rely
+    /// on it — so the budget is proven here, at the boundary itself.
+    #[test]
+    fn the_entry_charge_bounds_the_format_calls() {
+        let id = ferroan_diag::SCRIPT_FORMAT_BYTES;
+        let before = refuse_hits(id);
+        let max = (FORMAT_BUDGET / FORMAT_MEMBER_BLOCK) as usize;
+
+        // The blocks alone, one past: refused before any copy, so `out`
+        // keeps its zeroed block and no result exists to free.
+        let members: Vec<FerroanFormatMember> = (0..=max).map(|_| int_member()).collect();
+        let mut out = FerroanFormatOut {
+            result_ptr: std::ptr::null_mut(),
+            result_len: 0,
+            result_cap: 0,
+            over_limit: 0,
+            sleep_ms: 0,
+        };
+        let mut err = [0i8; 512];
+        // SAFETY: `members` names exactly the `max + 1` blocks this test
+        // built, the format is its two bytes, `out` and `err` are this test's
+        // writable buffers, and the refusal writes no result block.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                b"{}".as_ptr(),
+                2,
+                members.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, FORMAT_THROW,
+            "the refusal is an answer, not an internal error"
+        );
+        assert!(
+            out.result_ptr.is_null(),
+            "the refusal fires before any copy"
+        );
+        assert!(
+            err_text(&err).contains(SCRIPT_FORMAT_BYTES),
+            "the fault text names the id"
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the block ceiling reports script.format-bytes"
+        );
+
+        // The texts on top of the blocks, past it mid-walk: twenty elements
+        // of 61,440 bytes cross the budget at the eighteenth.
+        let text = vec![b'x'; 61_440];
+        let members: Vec<FerroanFormatMember> = (0..20)
+            .map(|_| FerroanFormatMember {
+                tag: FORMAT_MEMBER_TEXT,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_member()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                b"{}".as_ptr(),
+                2,
+                members.as_ptr(),
+                20,
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_THROW);
+        assert!(
+            err_text(&err).contains(SCRIPT_FORMAT_BYTES),
+            "the text crossing's fault names the id"
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the text crossing reports script.format-bytes"
+        );
+
+        // The format text alone, past the budget: the charge starts at it.
+        let format = vec![b'a'; (FORMAT_BUDGET + 1) as usize];
+        // SAFETY: the format names `format.len()` bytes valid for the call,
+        // the call names no members, and the refusal writes no result block.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                format.as_ptr(),
+                format.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_THROW);
+        assert!(
+            err_text(&err).contains(SCRIPT_FORMAT_BYTES),
+            "the format text's fault names the id"
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 3,
+            "the format text past the budget reports script.format-bytes"
+        );
+
+        // At the charge exactly, blocks alone: 21,845 elements stay through,
+        // and the os body renders the first member's integer.
+        let mut members: Vec<FerroanFormatMember> = (0..max).map(|_| int_member()).collect();
+        members[0].int_value = 42;
+        // SAFETY: the same contract as the first call, with `max` blocks; the
+        // block the call writes is read and freed exactly once below.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                b"{0}".as_ptr(),
+                3,
+                members.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, FORMAT_OK,
+            "the charge at the budget is not a refusal"
+        );
+        assert_eq!(out.over_limit, 0, "the os body never over-limits");
+        assert_eq!(out.sleep_ms, -1, "the os body sleeps never");
+        // SAFETY: the block came from this call; it is read here and freed
+        // exactly once below.
+        let bytes = unsafe { std::slice::from_raw_parts(out.result_ptr, out.result_len).to_vec() };
+        assert_eq!(bytes, b"42", "the call at the charge formats");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 3,
+            "the staying calls report nothing"
+        );
+
+        // At the charge exactly with texts: the blocks (1,048,560) plus a
+        // 16-byte format text is 1,048,576 — the budget — and stays through
+        // with the format's own text; one byte more refuses.
+        let format = b"0123456789abcdef";
+        let members: Vec<FerroanFormatMember> = (0..max).map(|_| int_member()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks and
+        // the format's 16 bytes.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                format.as_ptr(),
+                format.len(),
+                members.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_OK);
+        // SAFETY: the block came from this call; it is read here and freed
+        // exactly once below.
+        let bytes = unsafe { std::slice::from_raw_parts(out.result_ptr, out.result_len).to_vec() };
+        assert_eq!(
+            bytes, format,
+            "the format with no placeholders passes through"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap) };
+        assert_eq!(refuse_hits(id), before + 3);
+
+        let format = b"0123456789abcdefg";
+        // SAFETY: the same contract, one byte past the budget.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                format.as_ptr(),
+                format.len(),
+                members.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_THROW);
+        assert_eq!(
+            refuse_hits(id),
+            before + 4,
+            "one byte past the budget reports script.format-bytes"
+        );
+
+        // The shim's pre-copy check answers the same boundary: the count at
+        // the block ceiling with texts inside the budget passes, one more
+        // block refuses, and a text past the budget refuses with no blocks.
+        // SAFETY: pure arithmetic and a diagnostic report: no pointer is
+        // named and nothing is kept.
+        assert_eq!(unsafe { ferroan_format_entries_ok(max as u64, 16) }, 1);
+        assert_eq!(
+            refuse_hits(id),
+            before + 4,
+            "the pre-copy check passes at the budget"
+        );
+        // SAFETY: the same.
+        assert_eq!(unsafe { ferroan_format_entries_ok((max + 1) as u64, 0) }, 0);
+        assert_eq!(refuse_hits(id), before + 5);
+        // SAFETY: the same.
+        assert_eq!(
+            unsafe { ferroan_format_entries_ok(0, FORMAT_BUDGET + 1) },
+            0
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 6,
+            "the text past the budget reports through the pre-copy check too"
         );
     }
 
