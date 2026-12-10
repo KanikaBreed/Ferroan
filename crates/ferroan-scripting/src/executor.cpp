@@ -1877,13 +1877,19 @@ void populate_vector(IEnvironment &, lua_State *L) {
 // The 15 ms chat pause ScriptShoutError adds is not modelled, as the say
 // throttle is not (the strings recording's note).
 void shout_not_implemented(lua_State *L, const char *name) {
-    std::string text = std::string("Script error: Command not implemented: ") + name;
     lua_getglobal(L, "ll");
     if (lua_istable(L, -1)) {
         lua_rawgetfield(L, -1, "Say");
         if (lua_isfunction(L, -1)) {
             luaSL_pushnativeinteger(L, kDebugChannel);
-            lua_pushlstring(L, text.data(), text.size());
+            // Neither call below may run with a Rust-owned container live.
+            // `lua_pushfstring` interns its text and the memory check can
+            // refuse the interning with the VM's longjmp, and `lua_call`
+            // runs the environment's `ll.Say`; that refusal is one no C++
+            // catch sees, so nothing Rust-owned may exist when it fires (the
+            // rule `pure_invoke`'s comment states). The stack owns the text
+            // instead, through the collector.
+            lua_pushfstring(L, "Script error: Command not implemented: %s", name);
             lua_call(L, 2, 0);
         } else {
             lua_pop(L, 1);
@@ -1900,8 +1906,8 @@ int ll_get_game_control_mode(lua_State *L) {
 
 // llGetGameControlModeAxes (LSLSystemAPI.cs 10539): a new empty LSLList, the
 // same "no data" read. An empty LSL list is an empty table, the way the
-// engine's own list functions read one (lll.cpp's lua_objlen) and the way
-// push_lsl_default answers a list-typed form.
+// engine's list functions read one (`lll.cpp` 547-553 checks `LUA_TTABLE` and
+// takes the length with `lua_objlen`) and the way push_lsl_default answers one.
 int ll_get_game_control_mode_axes(lua_State *L) {
     lua_createtable(L, 0, 0);
     return 1;
