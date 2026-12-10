@@ -32,19 +32,26 @@
 
 //! A lazy XML cursor for the OAR control file, modelled on `XmlTextReader`.
 //!
-//! `LoadControlFile` walks `Read` and `ReadElementContentAsString`. Comments
-//! and processing instructions are skipped. The XML declaration is skipped only
-//! when it is the first bytes of the document, and only version 1.0 is accepted.
-//! CDATA is character data. Character references and the five predefined
-//! entities are decoded. A surrogate reference is stored as U+FFFD, which is
-//! the id the fixture records for `&#xD800;`. The caller's loop reads the next
-//! element. It does not skip the element that follows a content read.
+//! `LoadControlFile` walks `Read` and `ReadElementContentAsString`. The XML
+//! declaration is skipped only when it is the first bytes of the document, and
+//! only version 1.0 is accepted. CDATA is character data. Character references
+//! and the five predefined entities are decoded. A surrogate reference is stored
+//! as U+FFFD, which is the id the fixture records for `&#xD800;`. The caller's
+//! loop reads the next element. It does not skip the element that follows a
+//! content read.
 //!
 //! The settings member parser (`oar/settings.rs`) reads the raw node stream
-//! with [`XmlText::next_event`], which also sees end tags, text and CDATA:
-//! its section loops end at an end element and its optional-section checks
-//! stop at the first visible node, so it needs the nodes
-//! [`XmlText::next_element`] skips.
+//! with [`XmlText::next_event`], which also sees end tags, text, CDATA,
+//! comments and processing instructions: its section loops end at an end
+//! element and its optional-section checks stop at the first visible node, so
+//! it needs the nodes [`XmlText::next_element`] skips. [`XmlTextReader`]
+//! returns every comment and processing instruction as its own node with
+//! `Name == ""` for a comment (the target for a PI), and the serializer's
+//! loops and checks step over them node by node — a stream that hides them
+//! shifts the parity of every skip after the first one. [`XmlText::next_element`]
+//! and [`XmlText::read_content`] keep skipping both, which is what the control
+//! file's walk and the content reads do; `Read`'s own sequence is what
+//! `next_event` shows.
 //!
 //! The fixture is what this reader is checked against. A missing root, a
 //! character reference whose value fits in a code point, a DOCTYPE whose
@@ -85,6 +92,13 @@ enum Node {
     /// `IsStartElement` does not skip it, even when it is whitespace only,
     /// which is why [`Event`] keeps it apart from [`Node::Text`].
     Cdata(String),
+    /// A comment. `XmlTextReader` returns it as its own node with an empty
+    /// name; [`XmlText::next_element`] and the content read skip it.
+    Comment,
+    /// A processing instruction other than the XML declaration. `XmlTextReader`
+    /// returns it as its own node named after its target; the control walk and
+    /// the content read skip it.
+    ProcessingInstruction,
 }
 
 /// One node of the reader's stream, the shape `XmlTextReader.Read` returns.
@@ -92,12 +106,17 @@ pub(super) enum Event {
     Start(StartEl),
     End,
     /// Character data. Whitespace text and other text share this variant;
-    /// the caller's skip checks tell them apart by content.
+    /// the caller's skip checks tell them apart by content — XML whitespace
+    /// is #x20, #x9, #xA and #xD and nothing else.
     Text(String),
     /// A CDATA section. `IsStartElement` does not skip it, even when its
     /// content is whitespace only, which is why it is not [`Event::Text`].
     /// A content read appends the section's text through [`Node::Cdata`].
     Cdata,
+    /// A comment node, as `XmlTextReader.Read` returns it.
+    Comment,
+    /// A processing instruction node, as `XmlTextReader.Read` returns it.
+    ProcessingInstruction,
 }
 
 pub(super) struct XmlText {
@@ -121,22 +140,31 @@ impl XmlText {
         }
     }
 
-    /// The next element start. Whitespace, comments, text and end tags are skipped.
+    /// The next element start. Whitespace, comments, processing instructions,
+    /// text and end tags are skipped.
     pub(super) fn next_element(&mut self) -> Result<Option<StartEl>, String> {
         loop {
             match self.read_node()? {
                 None => return Ok(None),
                 Some(Node::Start(element)) => return Ok(Some(element)),
-                Some(Node::End(_) | Node::Text(_) | Node::Cdata(_)) => {}
+                Some(
+                    Node::End(_)
+                    | Node::Text(_)
+                    | Node::Cdata(_)
+                    | Node::Comment
+                    | Node::ProcessingInstruction,
+                ) => {}
             }
         }
     }
 
     /// `XmlTextReader.Read`: the next node, or `None` at the end of the
     /// stream. [`XmlText::next_element`] hides the nodes a settings section
-    /// loop inspects; this shows them. At the end of the stream an unclosed
-    /// element is an error and an empty stack is `None`, which is also the
-    /// validation `XmlTextReader.Close` performs.
+    /// loop inspects; this shows them, comments and processing instructions
+    /// included, which is the sequence the serializer's `Read` calls walk. At
+    /// the end of the stream an unclosed element is an error and an empty
+    /// stack is `None`, which is also the validation `XmlTextReader.Close`
+    /// performs.
     pub(super) fn next_event(&mut self) -> Result<Option<Event>, String> {
         Ok(match self.read_node()? {
             None => None,
@@ -144,10 +172,14 @@ impl XmlText {
             Some(Node::End(_)) => Some(Event::End),
             Some(Node::Text(text)) => Some(Event::Text(text)),
             Some(Node::Cdata(_)) => Some(Event::Cdata),
+            Some(Node::Comment) => Some(Event::Comment),
+            Some(Node::ProcessingInstruction) => Some(Event::ProcessingInstruction),
         })
     }
 
     /// `ReadElementContentAsString` for the element `next_element` just returned.
+    /// A comment inside the content is stepped over and contributes nothing,
+    /// as it does the pin's content read.
     pub(super) fn read_content(&mut self, element: &StartEl) -> Result<String, String> {
         if element.empty {
             return Ok(String::new());
@@ -164,6 +196,7 @@ impl XmlText {
                         child.line, child.pos
                     ));
                 }
+                Some(Node::Comment) | Some(Node::ProcessingInstruction) => {}
                 Some(Node::End(_)) | None => return Err(self.eof_error()),
             }
         }
@@ -211,10 +244,7 @@ impl XmlText {
                 self.parse_end()
             }
             Some(b'!') => self.read_bang(),
-            Some(b'?') => {
-                self.parse_pi(at_start)?;
-                Ok(None)
-            }
+            Some(b'?') => self.parse_pi(at_start),
             Some(_) => self.parse_start(),
             None => Err(self.eof_error()),
         }
@@ -600,7 +630,7 @@ impl XmlText {
                 self.bump();
                 self.bump();
                 self.bump();
-                return Ok(None);
+                return Ok(Some(Node::Comment));
             }
             if self.starts_with(b"--") {
                 return Err(format!(
@@ -650,7 +680,10 @@ impl XmlText {
         Ok(Some(Node::Cdata(out)))
     }
 
-    fn parse_pi(&mut self, at_start: bool) -> Result<(), String> {
+    /// A processing instruction, or the XML declaration. The declaration is
+    /// the document's own and `XmlTextReader` never returns it as a node, so
+    /// it answers `None`; every other PI is the node the reader returns.
+    fn parse_pi(&mut self, at_start: bool) -> Result<Option<Node>, String> {
         self.bump();
         let line = self.line;
         let pos = self.col;
@@ -673,8 +706,11 @@ impl XmlText {
         }
         if target == "xml" && at_start {
             self.check_version()?;
+            self.skip_until(b"?>")?;
+            return Ok(None);
         }
-        self.skip_until(b"?>")
+        self.skip_until(b"?>")?;
+        Ok(Some(Node::ProcessingInstruction))
     }
 
     /// `version` must be `1.0` when the declaration carries one.

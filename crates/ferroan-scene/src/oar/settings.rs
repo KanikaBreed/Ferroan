@@ -52,20 +52,33 @@
 //! walk that completes runs the archive's tail for every scene a member
 //! resolved to; this loader models the settings-visible half of it —
 //! `LoadObjects`' last check zeroes a live telehub that no loaded object
-//! matched and clears its spawn points, with no save.
+//! matched and clears its spawn points, with no save. A walk that errors
+//! applies the retained members the walk read before the error, in order —
+//! the pin applies each member inline in the walk loop, so the earlier ones
+//! are stored by the time a later member throws — keeps the walk error as
+//! the report's error, and skips the tail, as the pin's catch returns.
 //!
 //! The parser reproduces the reader sequence of `Deserialize` over the raw
-//! node stream, quirks included. `ReadStartElement` leaves the cursor after
+//! node stream, quirks included. Comments and processing instructions are
+//! nodes of that stream: `Read` returns each as its own node, the section
+//! loops step over them one `Read` at a time, and `ReadStartElement` and
+//! `IsStartElement` step over them too — a comment directly after a content
+//! read therefore costs the pin one `Read` and keeps the element after it,
+//! so a loop that never saw the comment would skip that element instead.
+//! `ReadStartElement` leaves the cursor after
 //! the matched start tag, so a compact member skips its first child element
 //! and ends that section early. A section loop ends at the first end element
 //! and `ReadEndElement` consumes whatever it finds there without checking the
 //! name, which turns an unknown paired element into a parse failure inside
 //! `General`, `GroundTextures` or `Terrain`, and into a truncated member past
 //! them. The three optional sections are three sequential `IsStartElement`
-//! checks — Telehub, Environment, Estate: each skips whitespace text, stops
+//! checks — Telehub, Environment, Estate: each skips XML whitespace (#x20,
+//! #x9, #xA and #xD only), comments and processing instructions, stops
 //! at the first visible node and leaves it there even when the check does not
 //! match, and only the check whose name matches the node fires; a CDATA
-//! section, text, an end element or any other element stops all three. The
+//! section, text that is not all XML whitespace — `&#160;` among them, which
+//! Rust's `trim` would call blank — an end element or any other element stops
+//! all three. The
 //! checks run once each, in order, so a section that appears after a
 //! later-checked one is never parsed: `<Estate>` before `<Environment>`
 //! leaves the Environment element unread, and so does `<Environment/>`
@@ -583,12 +596,15 @@ fn parse_member(body: &[u8], estate: &mut Option<StoredEstate>) -> Result<Parsed
 /// `XmlTextReader`'s state the serializer's call sequence depends on: the
 /// node `Read` last returned (`current`), which sits after the byte cursor
 /// of the underlying reader. Each C# call is one step here: `Read` returns
-/// the next node; `ReadStartElement` consumes a matched start tag — the
-/// current node when it already is one — and advances, so a section loop's
-/// first read steps over the element's first node; `ReadElementContentAsString`
+/// the next node — comments and processing instructions included, each its
+/// own node; `ReadStartElement` consumes a matched start tag — the current
+/// node when it already is one — stepping whitespace text, comments and
+/// processing instructions over, and advances, so a section loop's first
+/// read steps over the element's first node; `ReadElementContentAsString`
 /// consumes an element and leaves the node after its end tag current;
 /// `ReadEndElement` advances past the end the loop stopped at;
-/// `IsStartElement` checks the current node, skipping whitespace text.
+/// `IsStartElement` checks the current node after the scan skips whitespace
+/// text, comments and processing instructions.
 struct Cursor {
     reader: XmlText,
     current: Option<Event>,
@@ -607,40 +623,34 @@ impl Cursor {
     }
 
     /// `ReadStartElement(name)`: a start element that is current is checked
-    /// immediately, matched or not; whitespace text is scanned past; a
-    /// non-whitespace text node, a CDATA section, an end element, a
-    /// differently named start element or the end of the stream throws. The
-    /// match consumes the start tag and advances, so the caller's first read
-    /// lands after the element's first node.
+    /// immediately, matched or not; whitespace text, comments and processing
+    /// instructions are stepped over to the next node, as the pin's reader
+    /// steps over all three; a non-whitespace text node, a CDATA section, an
+    /// end element, a differently named start element or the end of the
+    /// stream throws. The match consumes the start tag and advances, so the
+    /// caller's first read lands after the element's first node.
     fn read_start_element(&mut self, name: &str) -> Result<(), String> {
         loop {
-            let skip = match &self.current {
-                Some(Event::Text(text)) if text.trim().is_empty() => true,
-                None if !self.eof => true,
-                _ => false,
-            };
-            if !skip {
-                return self.start_element(name);
+            match self.current.take() {
+                Some(Event::Start(element)) if element.name == name => return self.read(),
+                // `name` is one of the deserializer's literals. The found
+                // name is the archive's, so it is bounded like every other
+                // quote this file raises: a member can be four megabytes and
+                // a name can be most of one.
+                Some(Event::Start(element)) => {
+                    return Err(format!(
+                        "Element '{name}' was not found (found '{}').",
+                        quoted(&element.name)
+                    ));
+                }
+                Some(Event::End) => return Err(invalid_node("EndElement")),
+                Some(Event::Text(text)) if is_xml_whitespace(&text) => self.read()?,
+                Some(Event::Text(_)) => return Err(invalid_node("Text")),
+                Some(Event::Cdata) => return Err(invalid_node("Text")),
+                Some(Event::Comment) | Some(Event::ProcessingInstruction) => self.read()?,
+                None if !self.eof => self.read()?,
+                None => return Err(invalid_node("None")),
             }
-            self.read()?;
-        }
-    }
-
-    fn start_element(&mut self, name: &str) -> Result<(), String> {
-        match self.current.take() {
-            Some(Event::Start(element)) if element.name == name => self.read(),
-            // `name` is one of `read_start_element`'s four literals. The found
-            // name is the archive's, so it is bounded like every other quote
-            // this file raises: a member can be four megabytes and a name can
-            // be most of one.
-            Some(Event::Start(element)) => Err(format!(
-                "Element '{name}' was not found (found '{}').",
-                quoted(&element.name)
-            )),
-            Some(Event::End) => Err(invalid_node("EndElement")),
-            Some(Event::Text(_)) => Err(invalid_node("Text")),
-            Some(Event::Cdata) => Err(invalid_node("Text")),
-            None => Err(invalid_node("None")),
         }
     }
 
@@ -648,6 +658,11 @@ impl Cursor {
     /// loop. `true` stopped at the section's end element; `false` is the end
     /// of the stream, which `ReadEndElement` rejects. `known` sees every
     /// start element; a section's match ignores the ones it does not read.
+    /// Text, CDATA, comments and processing instructions carry no case in
+    /// the pin's switch — a comment's `Name` is empty and neither node kind
+    /// is an element — so the loop steps over all four and reads on; a
+    /// comment after a content read therefore costs the pin one `Read` and
+    /// keeps the element after it, which is the parity this loop models.
     fn section_loop(
         &mut self,
         mut known: impl FnMut(&mut Self, &StartEl) -> Result<(), String>,
@@ -657,7 +672,10 @@ impl Cursor {
             match self.current.take() {
                 None => return Ok(false),
                 Some(Event::End) => return Ok(true),
-                Some(Event::Text(_)) | Some(Event::Cdata) => {}
+                Some(Event::Text(_))
+                | Some(Event::Cdata)
+                | Some(Event::Comment)
+                | Some(Event::ProcessingInstruction) => {}
                 Some(Event::Start(element)) => known(self, &element)?,
             }
         }
@@ -834,13 +852,24 @@ impl Cursor {
         Ok(())
     }
 
-    /// `IsStartElement`'s scan: whitespace text is skipped past; the first
-    /// visible node stays current, matched or not.
+    /// `IsStartElement`'s scan: whitespace text, comments and processing
+    /// instructions are skipped past; the first other node stays current,
+    /// matched or not. A text node that is not all XML whitespace — `&#160;`
+    /// among its characters — stops the scan there, so the three optional
+    /// checks all answer false and their sections stay unloaded, as the
+    /// pin's reader answers them at that node.
     fn skip_whitespace_text(&mut self) -> Result<(), String> {
-        while matches!(&self.current, Some(Event::Text(text)) if text.trim().is_empty()) {
+        loop {
+            let skip = match &self.current {
+                Some(Event::Text(text)) if is_xml_whitespace(text) => true,
+                Some(Event::Comment) | Some(Event::ProcessingInstruction) => true,
+                _ => false,
+            };
+            if !skip {
+                return Ok(());
+            }
             self.read()?;
         }
-        Ok(())
     }
 
     fn at_start_element(&self, name: &str) -> bool {
@@ -951,6 +980,19 @@ impl Cursor {
 
 fn invalid_node(node: &str) -> String {
     format!("'{node}' is an invalid XmlNodeType.")
+}
+
+/// XML whitespace: #x20, #x9, #xA and #xD, and nothing else.
+///
+/// `XmlTextReader` classifies a text node by these four characters: a run
+/// containing any other character is a `Text` node, not `Whitespace`, even
+/// when Rust's `trim` would call the whole run blank. `&#160;` is the case
+/// that matters — probed at net10.0, `</Terrain>&#160;<Telehub>` leaves the
+/// reader on a `Text` node, `ReadStartElement` throws "'Text' is an invalid
+/// XmlNodeType." on it before a required section, and `IsStartElement`
+/// answers false on it, so the optional sections after it stay unloaded.
+fn is_xml_whitespace(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
 }
 
 /// The first 80 characters of `text`, with an ellipsis when there is more.
@@ -1675,6 +1717,138 @@ mod tests {
             .as_bytes(),
         );
         assert!(no_estate(&body).is_ok());
+    }
+
+    // The node-stream cases the review round recorded against the pin. Each
+    // shape is one the fixture records too (`comment-between-cases`,
+    // `comment-before-section-end`, `nbsp-before-telehub`,
+    // `comment-before-telehub`, `pi-before-telehub`,
+    // `nbsp-before-required-section`); these are the parse-level mirrors.
+
+    #[test]
+    fn a_comment_between_two_cases_keeps_the_next_element() {
+        // The comment directly after a case's end tag costs the pin's loop
+        // one `Read` and it parses the element after the comment. A stream
+        // that hid the comment steps over that element instead.
+        let body = member(&format!(
+            "  <General>\n{}    <!--x-->{}  </General>\n{}{}{}",
+            scalar("AllowDamage", "true"),
+            scalar("BlockFly", "true"),
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert!(parsed.settings.block_fly);
+    }
+
+    #[test]
+    fn a_comment_before_a_section_end_tag_keeps_the_section() {
+        // The comment after the last case's end tag, before `</General>`:
+        // the pin's loop still stops at General's end element. A stream
+        // that hid the comment steps over that end and runs the loop into
+        // the next section, which fails the member.
+        let body = member(&format!(
+            "  <General>\n{}    <!--x-->\n  </General>\n{}{}{}",
+            scalar("AllowDamage", "true"),
+            ground(&scalar("Texture1", "12345678-90ab-cdef-1234-567890abcdef")),
+            terrain(&scalar("WaterHeight", "30")),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert_eq!(parsed.settings.water_height, 30.0);
+    }
+
+    #[test]
+    fn a_comment_right_after_a_section_start_tag_is_stepped_over() {
+        let body = member(&format!(
+            "  <General>\n    <!--x-->\n{}{}  </General>\n{}{}{}",
+            scalar("AllowDamage", "true"),
+            scalar("BlockFly", "true"),
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert!(parsed.settings.block_fly);
+    }
+
+    #[test]
+    fn a_comment_between_sections_is_stepped_over_by_read_start_element() {
+        let body = member(&format!(
+            "{}<!--x-->\n{}{}{}",
+            general(&scalar("AllowDamage", "true")),
+            ground(&scalar("Texture1", "12345678-90ab-cdef-1234-567890abcdef")),
+            terrain(&scalar("WaterHeight", "30")),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert_eq!(parsed.settings.water_height, 30.0);
+    }
+
+    #[test]
+    fn a_nbsp_text_node_stops_the_optional_checks() {
+        // `&#160;` is a `Text` node to `XmlTextReader`, not whitespace: all
+        // three optional checks answer false at it and the Telehub stays
+        // unloaded, while Rust's `trim` would call the run blank and skip it.
+        let body = member(&format!(
+            "{}{}{}  &#160;\n  <Telehub>\n    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n  </Telehub>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert!(parsed.settings.telehub_object.is_nil());
+    }
+
+    #[test]
+    fn a_nbsp_text_node_throws_before_a_required_section() {
+        let body = member(&format!(
+            "  &#160;\n{}{}{}",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(
+            error.contains("'Text' is an invalid XmlNodeType."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_comment_before_telehub_is_stepped_over_by_the_checks() {
+        let body = member(&format!(
+            "{}{}{}  <!--x-->\n  <Telehub>\n    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n  </Telehub>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert_eq!(
+            parsed.settings.telehub_object.to_string(),
+            "abcdef01-2345-6789-abcd-ef0123456789"
+        );
+    }
+
+    #[test]
+    fn a_pi_before_telehub_is_stepped_over_by_the_checks() {
+        let body = member(&format!(
+            "{}{}{}  <?pi d?>\n  <Telehub>\n    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n  </Telehub>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert_eq!(
+            parsed.settings.telehub_object.to_string(),
+            "abcdef01-2345-6789-abcd-ef0123456789"
+        );
     }
 
     #[test]
