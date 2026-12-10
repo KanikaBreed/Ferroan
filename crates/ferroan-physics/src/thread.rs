@@ -978,6 +978,14 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.prim_state(local)))
     }
 
+    /// `GetShapeDensity` for the shape one part holds
+    /// (`JoltPhysicsBackend.cs` 2744–2756): a hull compound answers its
+    /// first hull's density, a convex shape its own, and every other shape
+    /// zero. None for a local the scene does not hold.
+    pub fn scene_shape_density(&self, local: u32) -> Result<Option<f32>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.shape_density(local)))
+    }
+
     /// The two live counts `Run.Capacity` reports
     /// (`JoltPhysicsBackend.cs` 4995–4996): the system's body count and the
     /// shape handle table's live count.

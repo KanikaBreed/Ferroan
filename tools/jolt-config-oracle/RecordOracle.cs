@@ -47,6 +47,12 @@
 // keep, the rays down them on the Static|Dynamic filter, the convex
 // contrast that fills the hole, and each actor's mass bits
 // (PrimCellsOracle.cs).
+// It also writes linkset-cells.txt: a two-metre cut child welded into a box
+// root, the shape density the weld writes per hull through MakeShapePrivate —
+// which first re-cooks the child's cells at its own size, because the scaled
+// record it was placed with takes no density — the mass sum the welded
+// linkset carries, and rays whose answers name the struck child while the cut
+// hole stays open inside the compound (LinksetCellsOracle.cs).
 // It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
 // JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
 // (CutRayOracle.cs).
@@ -208,6 +214,7 @@ static partial class RecordOracle
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
+        manifest.Append("linkset-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
@@ -299,6 +306,9 @@ static partial class RecordOracle
         string primCells = PrimCellsText();
         RejectMachinePaths(primCells, reference);
         File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
+        string linksetCells = LinksetCellsText();
+        RejectMachinePaths(linksetCells, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cells.txt"), linksetCells);
         string cutRay = CutRayText();
         RejectMachinePaths(cutRay, reference);
         File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
