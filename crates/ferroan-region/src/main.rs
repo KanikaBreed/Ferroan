@@ -59,7 +59,7 @@ use ferroan_client::{
     SceneReply, ShapeUpdate,
 };
 use ferroan_config::{Config, RegionLoad};
-use ferroan_region::config::{RegionConfig, RegionConfigError};
+use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::inventory::InventoryClient;
@@ -337,7 +337,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut appearance_save = None;
     let mut cross_drive = None;
+    let mut rez_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -399,6 +401,26 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the take queue was already taken");
             }
         }
+        // The appearance save worker (Q52). The frame's appearance timer fills
+        // the channel; an empty avatar service URI writes no row, as the login
+        // `getavatar` is skipped then too. The receiver is taken either way: with
+        // no worker it is dropped, which closes the queue, so the frame takes the
+        // silent closed path instead of filling the channel and reporting a
+        // full-queue refusal for a write nothing would perform.
+        match frame.appearance_inbox() {
+            Some(inbox) if !config.avatar_server_uri.is_empty() => {
+                appearance_save = Some(ferroan_region::appearance_save::spawn(
+                    inbox,
+                    config.avatar_server_uri.clone(),
+                ));
+            }
+            Some(_inbox) => {
+                // No avatar service: dropping the receiver closes the queue.
+            }
+            None => {
+                tracing::warn!("ferroan-region: the appearance save queue was already taken");
+            }
+        }
         // The object crossing worker (Q77). A missing worker leaves the
         // channel closed, so a crossing keeps its object.
         match (
@@ -415,6 +437,51 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             (None, _) => tracing::warn!("ferroan-region: the crossing queue was already taken"),
             (_, Err(error)) => {
                 tracing::warn!("ferroan-region: objects will not cross: {error}");
+            }
+        }
+        // The rez worker (Q73). The frame holds the sender; the worker is the
+        // queue's one receiver. A closed queue — no rez worker holds the
+        // receiver, a missing inventory or asset URI, or an inbox already
+        // taken — is not the bound: the request drops with its own log line
+        // instead. Only a full queue reports `region.inventory-rez-jobs`
+        // (docs/LIMITS.md).
+        // `BypassPermissions` is the module's `m_bypassPermissions`
+        // (`PermissionsModule.cs` 158): true while server-side object
+        // permissions are off, and true with no module at all, where
+        // `Scene.Permissions.BypassPermissions` finds no handler and answers
+        // true (`Scene.Permissions.cs` 221–233).
+        match frame.inventory_rez_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        rez_drive = Some(ferroan_region::rez_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                            assets,
+                            fetch.library().clone(),
+                            config.propagate_permissions,
+                            bypass,
+                            config.name.clone(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: inventory rezzes will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the rez queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -539,7 +606,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = appearance_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = cross_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(task) = rez_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -623,8 +698,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
     }
     // The copy worker goes with it: a copy in flight is abandoned the way the
-    // pin's worker thread dies with the process.
+    // pin's worker thread dies with the process. The rez worker too.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The appearance save worker goes with it: a row write in flight is
+    // abandoned the same way.
+    if let Some(task) = appearance_save.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -632,6 +713,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // cancelled before it answers, so the frame never hears and the object
     // stays, as the pin's crossing thread dies with the process.
     if let Some(task) = cross_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = rez_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -983,6 +1068,8 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame.set_physical_prims(config.physical_prims);
+    frame.set_linkset_capacity(config.linkset_prims);
+    frame.set_propagate_permissions(config.propagate_permissions);
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -1366,6 +1453,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
+        SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(
@@ -1396,6 +1484,18 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             local_ids,
         } => queued(frame.derez_take(agent, take_copy, destination_id, local_ids)),
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
+        SceneCall::RezObject(rez) => queued(frame.rez_object(
+            ferroan_scene::inventory_rez::RezObjectRequest {
+                agent,
+                item_id: rez.item_id,
+                group: rez.group,
+                ray_start: rez.ray_start,
+                ray_end: rez.ray_end,
+                ray_target: rez.ray_target,
+                ray_end_is_intersection: rez.ray_end_is_intersection,
+                rez_selected: rez.rez_selected,
+            },
+        )),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
@@ -1412,6 +1512,16 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::PrimPermissions(edits) => {
             queued(frame.prim_permissions(agent, permissions_of(edits)))
         }
+        SceneCall::ObjectLink { parent, children } => {
+            queued(frame.object_link(agent, parent, children))
+        }
+        SceneCall::ObjectDelink(local_ids) => queued(frame.object_delink(agent, local_ids)),
+        SceneCall::ObjectDuplicate {
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
     }
 }
 

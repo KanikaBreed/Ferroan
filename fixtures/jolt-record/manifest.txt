@@ -42,3 +42,10 @@ landing-ray
 rez-ray
 hull-fallback
 complexity
+float-on-water
+ray-budgets
+avatar-stand
+avatar-walk
+avatar-stand-up-inside
+avatar-pushes
+sit-ray

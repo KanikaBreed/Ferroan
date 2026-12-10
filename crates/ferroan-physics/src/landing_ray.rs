@@ -295,6 +295,7 @@ pub(crate) fn landing_cast(
     length: f32,
     count: u32,
     limits: CastLimits,
+    account: &mut crate::ray_casts::RayCastAccount<'_>,
 ) -> Vec<LandingHit> {
     let Some(scene) = scene else {
         return Vec::new();
@@ -313,15 +314,12 @@ pub(crate) fn landing_cast(
         .unwrap_or(usize::MAX)
         .clamp(1, limits.max_hits);
     let mut hits = vec![crate::native::SceneRayHit::default(); want];
-    let budget_ms = if limits.simulator_budget_ms > 0.0 {
-        limits.simulator_budget_ms
-    } else {
-        crate::camera_ray::DEFAULT_SIMULATOR_BUDGET_MS
-    };
-    // The deadline is set inside `ray_cast_limited`, once it holds the lock,
-    // as `RayCastBounded` reads the clock after `_simLock` (305–312).
-    let budget =
-        std::time::Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0).unwrap_or_default();
+    // The arrival cast is the five-argument entry's, so it is charged to the
+    // simulator's budget and counted against what this heartbeat has already
+    // spent on it (`JoltScene.cs` 2266–2271 and 2283–2284, `BudgetFor` 2359).
+    // The deadline and the charge are set inside `ray_cast_limited`, once it
+    // holds the lock, as `RayCastBounded` reads the clock after `_simLock`
+    // (305–312 and 354–360).
     let Ok(found) = scene.ray_cast_limited(
         start,
         unit,
@@ -329,8 +327,12 @@ pub(crate) fn landing_cast(
         crate::native::CastStop {
             filter: LANDING_FILTER_BITS,
             max_tested: limits.max_tested,
-            budget,
+            budget: crate::ray_budget::RayCastBudget::Simulator,
+            only_body: crate::native::INVALID_BODY,
+            part_user_data: 0,
+            back_faces: false,
         },
+        account,
         &mut hits,
     ) else {
         return Vec::new();
@@ -994,5 +996,140 @@ mod tests {
             .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
             .expect("answered");
         assert_eq!(hits.len(), 2, "the ordinary cast answers both boxes");
+    }
+
+    /// The arrival cast is the five-argument entry's, so it is admitted against
+    /// what this heartbeat has already spent on the simulator's budget, and
+    /// refused once that is gone (`RayCastBounded` 277–284, `BudgetFor` 2359).
+    /// What the entry answers there is recorded: the `simulator-spent` run's
+    /// `filtered-second` in `fixtures/jolt-record/ray-budgets.txt` is refused,
+    /// with no hits and no message, because the five-argument entry cannot be
+    /// told (`JoltScene.cs` 2262–2264). This is the arrival path's wiring to
+    /// that admission, on a clock the test drives so the arithmetic is exact:
+    /// the parser's floor of 0.1 ms is 100 ticks at the clock's frequency, less
+    /// than one reading, so the first cast is cut short at its first candidate:
+    /// three readings, charged from the first to the last for 500 ticks and
+    /// moving the clock 750. The second is refused without reading it at all.
+    #[test]
+    fn a_refused_arrival_cast_answers_no_hits() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 0.1\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+            .expect("terrain");
+        physics
+            .add_scene_static(
+                crate::AnalyticKind::Box,
+                [4.0, 4.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7341,
+            )
+            .expect("shape");
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let first = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(first.is_empty(), "the cast cut short answers nothing");
+        let second = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(second.is_empty(), "the refused cast answers nothing");
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(stats.simulator.casts, 2, "both casts were counted");
+        assert_eq!(stats.simulator.cut_short, 1, "the first was cut short");
+        assert_eq!(stats.simulator.refused, 1, "the second was refused");
+        assert_eq!(
+            stats.simulator.ticks_total, 500,
+            "the cut-short cast's charge: its first and last readings, with the \
+             deadline check's between them"
+        );
+        assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
+    }
+
+    /// The pin runs `BeginRayCastBudget` as the first thing every `Simulate`
+    /// does (`JoltScene.cs` 2794, "per heartbeat, at every PhysicsStepRate"),
+    /// and says a cast charged to a spent budget "is refused until the next
+    /// heartbeat" (`JoltPhysicsBackend.RayCasts.cs` 22). Its own test for the
+    /// reset drives many heartbeats: the flood test asserts the budget was
+    /// spent in at least 30 of 33 (`RayCastAndPushLimitTests.cs` 561,
+    /// 611–613), which only holds if each heartbeat starts the spent time
+    /// again. This is the wiring's end of that behaviour on a driven clock:
+    /// the two casts of `a_refused_arrival_cast_answers_no_hits` spend and
+    /// exhaust the floor budget, a second heartbeat runs the reset, and the
+    /// third cast is admitted like the first — cut short and charged its own
+    /// 500 ticks. The answers alone cannot tell the two worlds apart, because
+    /// the five-argument entry cannot be told a refusal (`JoltScene.cs`
+    /// 2262–2264) and both answer nothing; the counters are the readout, as
+    /// the pin's own test reads them. With the worker's `begin_heartbeat` call
+    /// removed this test is red on three assertions: the refusal count reads 2
+    /// where 1 was refused, the cut-short count reads 1 where 2 were cut
+    /// short, and the cumulative total reads 500 where both heartbeats'
+    /// charges sum to 1000. `casts` (3) and `used_ticks` (500) hold in both
+    /// worlds — a refused cast still counts as made (277–284), and the reset's
+    /// zero plus the third cast's charge is the same 500 the exhausted budget
+    /// already held — so they pin the counting semantics, not this wiring.
+    #[test]
+    fn the_next_heartbeat_admits_what_the_last_refused() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 0.1\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+            .expect("terrain");
+        physics
+            .add_scene_static(
+                crate::AnalyticKind::Box,
+                [4.0, 4.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7342,
+            )
+            .expect("shape");
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let first = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(first.is_empty(), "the cast cut short answers nothing");
+        let second = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(second.is_empty(), "the refused cast answers nothing");
+        // The second heartbeat runs `BeginRayCastBudget` before its own casts
+        // (`JoltScene.cs` 2794), so the spent time starts again and the third
+        // cast is admitted like the first.
+        physics.heartbeat(1.0 / 11.0).expect("second heartbeat");
+        let third = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(
+            third.is_empty(),
+            "the admitted cast is cut short like the first"
+        );
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(stats.simulator.casts, 3, "all three casts were counted");
+        assert_eq!(
+            stats.simulator.refused, 1,
+            "only the middle cast was refused: the reset admitted the third"
+        );
+        assert_eq!(
+            stats.simulator.cut_short, 2,
+            "the first and the third were both cut short"
+        );
+        assert_eq!(
+            stats.simulator.used_ticks, 500,
+            "the spent time started again at the second heartbeat and the \
+             third cast charged its own 500"
+        );
+        assert_eq!(
+            stats.simulator.ticks_total, 1000,
+            "the cumulative total keeps both heartbeats' charges"
+        );
+        assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
     }
 }

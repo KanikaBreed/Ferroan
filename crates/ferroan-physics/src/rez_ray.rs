@@ -136,6 +136,7 @@ pub(crate) fn rez_cast(
     length: f32,
     count: u32,
     limits: CastLimits,
+    account: &mut crate::ray_casts::RayCastAccount<'_>,
 ) -> Vec<RezHit> {
     let Some(scene) = scene else {
         return Vec::new();
@@ -153,15 +154,12 @@ pub(crate) fn rez_cast(
         .unwrap_or(usize::MAX)
         .clamp(1, limits.max_hits);
     let mut hits = vec![crate::native::SceneRayHit::default(); want];
-    let budget_ms = if limits.simulator_budget_ms > 0.0 {
-        limits.simulator_budget_ms
-    } else {
-        crate::camera_ray::DEFAULT_SIMULATOR_BUDGET_MS
-    };
-    // The deadline is set inside `ray_cast_limited`, once it holds the lock,
-    // as `RayCastBounded` reads the clock after `_simLock` (305–312).
-    let budget =
-        std::time::Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0).unwrap_or_default();
+    // The rez cast is the five-argument entry's, so it is charged to the
+    // simulator's budget and counted against what this heartbeat has already
+    // spent on it (`JoltScene.cs` 2266–2271 and 2283–2284, `BudgetFor` 2359).
+    // The deadline and the charge are set inside `ray_cast_limited`, once it
+    // holds the lock, as `RayCastBounded` reads the clock after `_simLock`
+    // (305–312 and 354–360).
     let Ok(found) = scene.ray_cast_limited(
         start,
         unit,
@@ -169,8 +167,12 @@ pub(crate) fn rez_cast(
         crate::native::CastStop {
             filter: REZ_FILTER_BITS,
             max_tested: limits.max_tested,
-            budget,
+            budget: crate::ray_budget::RayCastBudget::Simulator,
+            only_body: crate::native::INVALID_BODY,
+            part_user_data: 0,
+            back_faces: false,
         },
+        account,
         &mut hits,
     ) else {
         return Vec::new();
@@ -764,5 +766,54 @@ mod tests {
             Some([2.0, 2.0, 3.0]),
             "each axis takes its own scale"
         );
+    }
+
+    /// The rez cast is the five-argument entry's, so it spends the simulator's
+    /// budget and nothing else. At the parser's floor of 0.1 ms, which is 100
+    /// ticks on the driven clock's microsecond frequency and so less than one
+    /// reading, the first cast is admitted and cut short and answers nothing,
+    /// the second is refused, and the report counts both on the simulator's
+    /// budget with the script's untouched. That is the pin's own reading:
+    /// `BudgetFor` (`JoltScene.cs` 2356–2359) answers `RayCastBudget.Simulator`
+    /// for every flag set, and 2268–2271 names the simulator's rez placement
+    /// among that entry's callers. No recorded case can tell the three variants
+    /// apart, because the recording's budget is an hour and every cast in it is
+    /// admitted; the two counter assertions below are what catch a
+    /// `rez_cast` charged to `RayCastBudget::None`, which the module's warm-up
+    /// casts take and which is counted nowhere, or to `RayCastBudget::Script`.
+    #[test]
+    fn a_rez_cast_spends_the_simulator_budget_and_nothing_else() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 0.1\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+            .expect("terrain");
+        physics
+            .add_scene_static(
+                crate::AnalyticKind::Box,
+                [4.0, 4.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7341,
+            )
+            .expect("shape");
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        // The arrival test's own downward ray through the rez entry: the terrain
+        // and the box are both in `REZ_FILTER_BITS`, unlike the landing filter.
+        let first = physics
+            .rez_ray([64.5, 64.5, 300.0], [0.0, 0.0, -1.0], 275.0, REZ_HIT_COUNT)
+            .expect("answered");
+        assert!(first.is_empty(), "the cast cut short answers nothing");
+        let second = physics
+            .rez_ray([64.5, 64.5, 300.0], [0.0, 0.0, -1.0], 275.0, REZ_HIT_COUNT)
+            .expect("answered");
+        assert!(second.is_empty(), "the refused cast answers nothing");
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(stats.simulator.casts, 2, "both rez casts were counted");
+        assert_eq!(stats.simulator.refused, 1, "the second was refused");
+        assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
     }
 }
