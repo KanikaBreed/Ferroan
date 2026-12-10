@@ -403,12 +403,20 @@ fn the_directory_total_is_bounded() {
         ),
         Err(()) => panic!("store_versions_in_dir panicked"),
     }
+    // One limit id per test, the rule `tests/config_limits.rs` was
+    // restructured to follow. `ferroan_diag::metrics()` is process-global and
+    // cargo runs one binary's tests in parallel threads, and the
+    // oversized-resource test above raises `db.migration-file-bytes` beside
+    // this one, so an `||` over the two ids would be satisfied by the other
+    // test's counter and stay green if this bound's own report were deleted.
+    // Nothing else in the binary can raise `db.migration-total-bytes`: both
+    // fuzz tests write one resource per directory and clear it between
+    // iterations, with the generated text bounded by `MAX_TEXT` plus one more
+    // line, so only nine 1 MiB files reach the 8 MiB total.
     assert!(
         ferroan_diag::metrics().contains(
             "ferroan_limit_hits_total{limit=\"db.migration-total-bytes\",action=\"refuse\"}"
-        ) || ferroan_diag::metrics().contains(
-            "ferroan_limit_hits_total{limit=\"db.migration-file-bytes\",action=\"refuse\"}"
         ),
-        "neither total bound was reported"
+        "the total bound was not reported through ferroan-diag"
     );
 }
