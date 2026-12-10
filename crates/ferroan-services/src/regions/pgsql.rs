@@ -159,12 +159,30 @@ pub(super) const COLUMNS: [&str; 38] = [
 /// (274–283). The comparison is ordinal and exact, as the C# is.
 pub(super) const STRUCTURAL: [&str; 5] = ["uuid", "ScopeID", "regionName", "locX", "locY"];
 
-/// `select "uuid"::text as "uuid", ...` over all 38 columns. The cast is what
-/// `result[s].ToString()` produces for a `uuid`, `bigint`, `integer` or text
-/// cell read through Npgsql 10.0.4 — a `Guid` spells hyphenated and lower
-/// case, the integers spell canonically — and it leaves NULL as NULL, which
-/// [`decode`] then reads as the empty string.
+/// The column [`SELECT`] carries after the 38 cells: the measured byte total
+/// of the row. [`decode`] reads it before it touches a cell, so a row past
+/// [`MAX_ROW_BYTES`] is refused without one of its cells being copied into a
+/// Rust `String`. The name is not a column of the table.
+const MEASURED_COLUMN: &str = "ferroan_regions_bytes";
+
+/// `select "uuid"::text as "uuid", ...` over all 38 columns, then the measured
+/// total. The cast is what `result[s].ToString()` produces for a `uuid`,
+/// `bigint`, `integer` or text cell read through Npgsql 10.0.4 — a `Guid`
+/// spells hyphenated and lower case, the integers spell canonically — and it
+/// leaves NULL as NULL, which [`decode`] then reads as the empty string.
+///
+/// The measure is one `bigint` term per cell, so the addition cannot overflow
+/// `int4` at the altered column widths [`MAX_ROW_BYTES`] contemplates, plus
+/// the constant the budget counts beyond the cells: the 72 the row formula
+/// adds and the 33 field keys' names. The two ids are `uuid` columns whose own
+/// octet lengths the measure already carries.
 static SELECT: LazyLock<String> = LazyLock::new(|| {
+    let key_bytes: usize = 72
+        + COLUMNS
+            .iter()
+            .filter(|name| !STRUCTURAL.contains(name))
+            .map(|name| name.len())
+            .sum::<usize>();
     let mut text = String::from("select ");
     for (index, name) in COLUMNS.iter().enumerate() {
         if index > 0 {
@@ -176,6 +194,19 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
         text.push_str(name);
         text.push('"');
     }
+    text.push_str(", coalesce(octet_length(\"");
+    text.push_str(COLUMNS[0]);
+    text.push_str("\"::text), 0)::bigint");
+    for name in COLUMNS.iter().skip(1) {
+        text.push_str(" + coalesce(octet_length(\"");
+        text.push_str(name);
+        text.push_str("\"::text), 0)::bigint");
+    }
+    text.push_str(" + ");
+    text.push_str(&key_bytes.to_string());
+    text.push_str(" as \"");
+    text.push_str(MEASURED_COLUMN);
+    text.push('"');
     text
 });
 
@@ -246,9 +277,10 @@ impl PgsqlRegionData {
     }
 
     /// One `select` with the result bound the way this port bounds it: the
-    /// query carries `limit 1025`, every row is decoded as it arrives, and the
-    /// lookup is refused past [`MAX_RESULTS`]. The pin's `RunCommand` reads
-    /// every matching row with no cap (238–291); the bound is Ferroan's.
+    /// query carries `limit 1025`, every row carries the measured byte total
+    /// [`decode`] reads before any of its cells, and the lookup is refused
+    /// past [`MAX_RESULTS`]. The pin's `RunCommand` reads every matching row
+    /// with no cap (238–291); both bounds are Ferroan's.
     async fn read(
         &self,
         sql: &str,
@@ -331,10 +363,21 @@ fn number(row: &PgRow, column: &str) -> Result<i32, RegionStoreError> {
 /// A NULL among the four numeric cells throws (256–259, TB271) and is refused
 /// here the same way.
 fn decode(row: &PgRow) -> Result<Arc<RegionData>, RegionStoreError> {
-    // The structural cells come first, so the running total below starts from
-    // the same terms `validate` sums — the region name, the constant 72 and
-    // both id strings — and a refusal mid-loop reports that formula's total
-    // at the point it passes the bound.
+    // The measured total is its own column, so the read stops on a row past
+    // the bound before any of its cells is copied into a Rust `String`. The
+    // measure is PostgreSQL's own octet lengths plus the constant the budget
+    // also counts, which is the total `validate` sums below: the same terms,
+    // the region name, the constant 72, both id strings and every field key
+    // and value.
+    let measured: i64 = row
+        .try_get(MEASURED_COLUMN)
+        .map_err(|_| RegionStoreError::Row)?;
+    check(
+        REGIONS_ROW_BYTES,
+        MAX_ROW_BYTES,
+        usize::try_from(measured).unwrap_or(usize::MAX),
+    )?;
+
     let region_name = text(row, "regionName")?.unwrap_or_default();
     let region_id = id_cell(row, "uuid")?;
     let scope_id = id_cell(row, "ScopeID")?;
@@ -342,25 +385,13 @@ fn decode(row: &PgRow) -> Result<Arc<RegionData>, RegionStoreError> {
     let loc_y = number(row, "locY")?;
     let size_x = number(row, "sizeX")?;
     let size_y = number(row, "sizeY")?;
-    let mut charged = region_name
-        .len()
-        .saturating_add(72)
-        .saturating_add(region_id.to_string().len())
-        .saturating_add(scope_id.to_string().len());
 
-    // Every cell is charged as it arrives and the read stops the moment the
-    // running total passes the bound — before the copy is inserted and before
-    // the next cell is read.
     let mut data = BTreeMap::new();
     for name in COLUMNS {
         if STRUCTURAL.contains(&name) {
             continue;
         }
         let value = Some(text(row, name)?.unwrap_or_default());
-        charged = charged
-            .saturating_add(name.len())
-            .saturating_add(value.as_ref().map_or(0, String::len));
-        check(REGIONS_ROW_BYTES, MAX_ROW_BYTES, charged)?;
         data.insert(name.to_owned(), value);
     }
     let region = Arc::new(RegionData::new(
@@ -375,7 +406,7 @@ fn decode(row: &PgRow) -> Result<Arc<RegionData>, RegionStoreError> {
     ));
     // A row from the server is outside input like any other, so the field and
     // byte bounds a store enforces are enforced on the way back too; the
-    // loop above is the early refusal, this stays the aggregate check.
+    // measure above is the early refusal, this stays the aggregate check.
     region.validate()?;
     Ok(region)
 }

@@ -1075,6 +1075,29 @@ async fn postgres_regions_lookup_bound_refuses_the_extra_row() {
         other => panic!("expected a limit refusal, got {other:?}"),
     }
 
+    // The bound is the first thing a row meets. This one is past the byte
+    // bound and has no position, which `decode` refuses as a malformed row;
+    // the row above is well-formed and reaches the bound only after its
+    // cells are read. The bound's refusal answering here is what says the
+    // measured column is read before any cell is copied.
+    sqlx::query(&format!(
+        "INSERT INTO {realm} (uuid, \"regionName\", \"Token\", \"ScopeID\", flags) \
+         values ($1, 'Bound Before Cells', $2, $3, 1)"
+    ))
+    .bind(Uuid::new_v4())
+    .bind("w".repeat(MAX_ROW_BYTES + 1))
+    .bind(scope)
+    .execute(&pool)
+    .await
+    .unwrap();
+    match store.get_specific("Bound Before Cells", scope).await {
+        Err(RegionStoreError::Limit(limit)) => {
+            assert_eq!(limit.id, "regions.row-bytes");
+            assert!(limit.observed > MAX_ROW_BYTES);
+        }
+        other => panic!("expected the bound before the cells were read, got {other:?}"),
+    }
+
     sqlx::query(&format!("DROP TABLE IF EXISTS {realm}"))
         .execute(&pool)
         .await
