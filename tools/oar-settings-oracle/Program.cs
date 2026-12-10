@@ -410,6 +410,29 @@ static class Program
                     + Ground("") + Terrain("")))],
             Estate: true, EnvVersion: SeedEnvVersion)));
 
+        // A comment directly against a case's end tag, with no text node
+        // between the two. ReadElementContentAsString leaves the reader on the
+        // comment, the loop's next Read steps over it and parses the element
+        // after; a stream that hides the comment leaves that element in the
+        // slot the loop's first Read discards, and the case is never parsed.
+        // The writer-indented cases cannot show this — their whitespace text
+        // absorbs the discard either way — so the adjacency is the point.
+        cases.Add(Observe(index++, new CaseSpec(
+            "comment-adjacent-to-case-end", false, SingleControl(),
+            [Settings("comment-adjacent", Member(
+                General("    <AllowDamage>True</AllowDamage><!--x--><BlockFly>True</BlockFly>\n")
+                    + Ground("") + Terrain("")))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // The same shape with a processing instruction, which the reader
+        // returns as its own node named after its target.
+        cases.Add(Observe(index++, new CaseSpec(
+            "pi-adjacent-to-case-end", false, SingleControl(),
+            [Settings("pi-adjacent", Member(
+                General("    <AllowDamage>True</AllowDamage><?pi d?><BlockFly>True</BlockFly>\n")
+                    + Ground("") + Terrain("")))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
         var fixture = new { revision = args[3], cases };
         string json = JsonSerializer.Serialize(
             fixture,
