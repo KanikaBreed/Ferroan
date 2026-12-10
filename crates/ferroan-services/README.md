@@ -58,8 +58,9 @@ Its Null implementation shares session rows across instances in a process. Both 
 
 ### Regions store
 
-The `regions` grid store is the Null provider and the MySQL provider on the
-`GridStore` version 11 table; there is no SQLite regions store at the pin. The
+The `regions` grid store is the Null provider, the MySQL provider on the
+`GridStore` version 11 table and the PostgreSQL provider on the version 10
+table; there is no SQLite regions store at the pin. The
 Null provider keeps one process-wide instance unless its connection string is
 `"!static"`, is keyed by region id alone and never reads the scope, answers null
 to a name search where the MySQL provider answers an empty list, keeps the
@@ -71,12 +72,32 @@ strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, reads a
 `uuid` cell through `DBGuid.FromDB` so a NULL or unparseable one is the nil UUID
 and never refuses the lookup while a malformed `ScopeID` cell does, cuts a
 stored name to 128 UTF-16 code units on the caller's row, never updates
-`regionName`, and answers false when a statement fails. `Store` removes the nine
-reserved keys from the caller's field map. Four bounds report through
+`regionName`, and answers false when a statement fails. The PostgreSQL provider
+binds integers and ids as `int` and `uuid`, types each field parameter from the
+realm's `INFORMATION_SCHEMA` column types, folds both sides of a name
+comparison with the server's `lower()` and sends no `ESCAPE` clause, so the
+server's own default backslash escape applies, reads a NULL cell as the empty
+string and a NULL or unparseable id cell as the nil UUID without refusing the
+lookup, never updates `regionName`, truncates nothing, and swallows a failed
+statement and answers true, so false remains the answer only for an insert that
+reports zero rows (TB281, TB282). A field whose column is `bigint` is bound as
+the `Int64` `CreateParameterValue` answers for it — `long.TryParse` of its text,
+zero when it does not parse — and an `integer` field as the `Int32` the same
+ladder answers through `int.TryParse`, and both are written, so registration
+through the store
+writes what the pin's registration writes and the read-modify-write paths write
+where the pin swallows the refusal (TB281, D175). The spellings and the answers
+are recorded, not transcribed: [`fixtures/friends/dotnet-parse.json`](../../fixtures/friends/dotnet-parse.json)
+holds what the pin's own ladder answered for each of the 29 `bigint` and 20 `integer` spellings
+under both cultures,
+`cargo xtask friends parse-generate` writes it and `parse-verify` re-checks it,
+and the bind fold's test reads it ([tools/friends-oracle](../../tools/friends-oracle/README.md)). `Store` removes the nine
+reserved keys from the caller's field map. Five bounds report through
 `ferroan-diag` and are listed in [docs/LIMITS.md](../../docs/LIMITS.md):
-`regions.null-regions`, `regions.results`, `regions.fields` and
-`regions.row-bytes`, the last of them on a row read back as well as on one
-stored. [Pin10 recording](../../fixtures/grid/null.json)
+`regions.null-regions`, `regions.results`, `regions.fields`,
+`regions.row-bytes`, the last of the four on a row read back as well as on one
+stored, and `regions.field-types`, the PostgreSQL realm's field-type map.
+[Pin10 recording](../../fixtures/grid/null.json)
 
 ### Authorization and authentication
 

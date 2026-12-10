@@ -280,6 +280,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
+       cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
@@ -288,6 +289,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence verify
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
+       cargo xtask grid cross postgres
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -572,6 +574,7 @@ fn main() -> ExitCode {
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
         ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "cross", "postgres"] => asset_oracle::grid_postgres_cross(),
         ["grid", "generate"] => fixture_oracle::run(
             "grid",
             "GridOracle.csproj",
@@ -602,6 +605,8 @@ fn main() -> ExitCode {
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["friends", "parse-generate"] => friends_oracle::parse(true),
+        ["friends", "parse-verify"] => friends_oracle::parse(false),
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
