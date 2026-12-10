@@ -112,7 +112,10 @@ const MIN_TERRAIN: f64 = -100.0;
 const MAX_TERRAIN: f64 = 4000.0;
 const MIN_WATER: f64 = 0.0;
 const MAX_WATER: f64 = 8000.0;
-const DEFAULT_TEXTURES: [u128; 4] = [
+/// `DEFAULT_TERRAIN_TEXTURE_1` to `_4` (`RegionSettings.cs`). The OAR
+/// settings load substitutes them through the classic texture setter when it
+/// copies a zero, as [`prepared`] does on the write side.
+pub(crate) const DEFAULT_TEXTURES: [u128; 4] = [
     0xb8d3_965a_ad78_bf43_699b_bff8_eca6_c975,
     0xabb7_83e6_3e93_26c0_248a_2476_6685_5da3,
     0x179c_dabd_398a_9b6b_1391_4dc3_33ba_321f,
@@ -252,6 +255,44 @@ async fn read_region_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
         spawn_points,
         ..settings
     }))))
+}
+
+/// The store's read half: one region's stored row and spawn points exactly
+/// as they stand, with no `Scene.Init` terrain fill. A C# readback instance
+/// reads a row this way; the OAR settings fixture comparison uses it to
+/// check what a load wrote.
+#[cfg(test)]
+pub(crate) async fn read_stored_settings(
+    pool: &Pool,
+    region: Uuid,
+) -> Result<Option<RegionSettings>, ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let wanted = region.as_hyphenated().to_string();
+    let Some(row) = sqlx::query(SETTINGS_SQL)
+        .bind(&wanted)
+        .fetch_optional(sqlite)
+        .await
+        .map_err(|error| ObjectError::Store(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let settings = read_settings_row(&row, region)?;
+    let spawns = sqlx::query(SPAWN_SQL)
+        .bind(&wanted)
+        .bind(SPAWN_FETCH)
+        .fetch_all(sqlite)
+        .await
+        .map_err(|error| ObjectError::Store(error.to_string()))?;
+    let mut spawn_points = Vec::with_capacity(spawns.len());
+    for spawn in bound_spawns(spawns) {
+        spawn_points.push(read_spawn(&spawn)?);
+    }
+    Ok(Some(RegionSettings {
+        spawn_points,
+        ..settings
+    }))
 }
 
 const MYSQL_SETTINGS_SQL: &str = "\
@@ -406,8 +447,9 @@ fn prepared(settings: &RegionSettings) -> RegionSettings {
 
 /// `Utils.Clamp` (`Util.cs` 644): above the maximum returns the maximum,
 /// below the minimum returns the minimum. .NET's `Double.CompareTo` ranks a
-/// NaN above every value, so a NaN returns the maximum.
-fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
+/// NaN above every value, so a NaN returns the maximum. The OAR settings
+/// load applies the same comparison through the property setters.
+pub(crate) fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
     if value.is_nan() {
         return max;
     }

@@ -43,7 +43,8 @@ pub const REFERENCE_TRANQUILLITY_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a3
 pub const MAX_XML_CHARS: usize = 50_000_000;
 
 /// Nesting Ferroan refuses. Tranquillity's reader has no depth cap and would
-/// recurse until the stack overflows. Robust replies are a few maps deep.
+/// recurse until the stack overflows, and so would the scan that looks for the
+/// `ServerResponse` root. Robust replies are a few maps deep.
 pub const MAX_XML_DEPTH: usize = 64;
 
 /// Query strings and HTTP bodies larger than this are refused. Tranquillity

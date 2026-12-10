@@ -678,6 +678,120 @@ mod tests {
         worker.abort();
     }
 
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same coordinates and a finding names its
+    /// iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    /// A coordinate the crossing arithmetic must survive: ordinary positions,
+    /// the edges of the float range, NaN, both infinities, and the values a
+    /// viewer's position update can carry after the cast.
+    fn fuzz_coordinate(rng: &mut FuzzRng) -> f32 {
+        match rng.below(8) {
+            0 => *rng.pick(&[0.0, -0.0, 0.2, -0.2, 255.8, 256.0, -256.0]),
+            1 => *rng.pick(&[
+                f32::MAX,
+                f32::MIN,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ]),
+            2 => f32::from_bits(rng.next() as u32),
+            3 => (rng.next() % 512) as f32 - 256.0,
+            4 => (rng.next() % 1000) as f32 / 8.0,
+            5 => f32::from_bits(1) * (rng.next() % 100) as f32,
+            6 => 1.0e-45 * (rng.next() % 1000) as f32,
+            _ => *rng.pick(&[0.0, 0.2, -0.2, 255.8, 256.0]),
+        }
+    }
+
+    /// Seeded fuzz (Q579): the crossing arithmetic under random coordinates
+    /// and a random neighbour. The target is a viewer position (outside
+    /// bytes once the frame carries it), the neighbour is a grid reply, and
+    /// `destination_point` and `entry_position` feed both to a grid lookup
+    /// and a `CreateObject` post. None of them may panic: the casts saturate
+    /// as .NET's do and the sums wrap as C#'s unchecked ints do. The entry
+    /// point stays inside the neighbour's border, or is NaN, on every input.
+    /// The test asserts no behaviour of the production `utils_clamp` (Q77
+    /// code, which this item does not change). The shipped `Utils.Clamp` —
+    /// `EntityTransferModule.cs` 2953–2954 calls it under `using
+    /// OpenMetaverse`, so the binding is libopenmetaverse's
+    /// `OpenMetaverse.Types/Utils.cs` 87–90 at `a3596616`,
+    /// `(value < max) ? (value > min ? value : min) : max`, not OpenSim's
+    /// own generic `Util.Clamp<T>` (`Source/OpenSim.Framework/Util.cs`
+    /// 644–652), which that path does not call — answers `max` for a NaN
+    /// value where the port answers NaN unchanged, and at a value equal to
+    /// `max` under unordered bounds the port answers `min` and the shipped
+    /// clamp answers `max`. Asserting either answer here would record the
+    /// port's as the contract; a follow-up row aligns `utils_clamp` with
+    /// the pin and asserts the pin's rule there.
+    #[test]
+    fn the_crossing_arithmetic_holds_on_fuzzed_coordinates() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0007);
+        for iteration in 0..20_000usize {
+            let target = [
+                fuzz_coordinate(&mut rng),
+                fuzz_coordinate(&mut rng),
+                fuzz_coordinate(&mut rng),
+            ];
+            let world = [
+                (rng.next() % (1u64 << 20)) as u32 * 256,
+                (rng.next() % (1u64 << 20)) as u32 * 256,
+            ];
+            let found = LocatedRegion {
+                region_id: Uuid::from_u128(iteration as u128 + 1),
+                name: String::new(),
+                loc_x: rng.next() as u32,
+                loc_y: rng.next() as u32,
+                size_x: if rng.below(16) == 0 {
+                    0
+                } else {
+                    rng.next() as u32 % 513
+                },
+                size_y: if rng.below(16) == 0 {
+                    0
+                } else {
+                    rng.next() as u32 % 513
+                },
+                server_uri: String::new(),
+                endpoint: "127.0.0.1:9000".parse().unwrap(),
+            };
+            let _ = destination_point(target, world);
+            let entry = entry_position(target, world, &found);
+            for (axis, size) in [(entry[0], found.size_x), (entry[1], found.size_y)] {
+                let border = if size == 0 { REGION_SIZE } else { size as f32 };
+                let max = border - ENTER_DISTANCE;
+                assert!(
+                    axis.is_nan() || (ENTER_DISTANCE..=max).contains(&axis),
+                    "iteration {iteration}: entry {axis:?} left the border \
+                     {ENTER_DISTANCE}..{max} (target {target:?}, size {size})"
+                );
+            }
+            assert!(
+                entry[2] == target[2] || (entry[2].is_nan() && target[2].is_nan()),
+                "iteration {iteration}: Z moved from {target:?} to {entry:?}"
+            );
+        }
+    }
+
     /// The worker reaps each finished crossing, so its set stays bounded over
     /// the region's lifetime (AGENTS.md §6): tokio's `JoinSet` keeps every
     /// finished task's handle and task cell until reaped, and the frame's

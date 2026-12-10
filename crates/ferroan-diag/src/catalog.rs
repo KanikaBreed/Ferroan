@@ -17,6 +17,7 @@ pub const HTTP_XML_DEPTH: &str = "http.xml-depth";
 pub const HTTP_QUERY_BYTES: &str = "http.query-bytes";
 pub const HTTP_FIELDS: &str = "http.fields";
 pub const HTTP_LIST_ITEMS: &str = "http.list-items";
+pub const HTTP_BUILT_BYTES: &str = "http.built-bytes";
 pub const HTTP_RESPONSE_BODY: &str = "http.response-bytes";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";
@@ -25,6 +26,8 @@ pub const INVENTORY_REPLY: &str = "inventory.reply";
 pub const INVENTORY_ROWS: &str = "inventory.rows";
 pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
+pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
+pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -86,6 +89,8 @@ pub const OTLP_ENDPOINT_BYTES: &str = "otlp.endpoint-bytes";
 pub const LLSD_PARSED_BYTES: &str = "llsd.parsed-bytes";
 pub const LLSD_BINARY_DEPTH: &str = "llsd.binary-depth";
 pub const LLSD_XML_DEPTH: &str = "llsd.xml-depth";
+pub const LLSD_XML_ATTRS: &str = "llsd.xml-attrs";
+pub const LLSD_XML_NS_DECLS: &str = "llsd.xml-ns-decls";
 pub const LLSD_NOTATION_DEPTH: &str = "llsd.notation-depth";
 pub const DB_POOL: &str = "db.pool";
 pub const DB_TIMEZONE: &str = "db.timezone";
@@ -106,6 +111,7 @@ pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
@@ -120,6 +126,8 @@ pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
+pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
+pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
@@ -141,6 +149,9 @@ pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
+/// Appearance save jobs the frame has made due and the region's save worker
+/// has not taken yet (`region.appearance-saves`).
+pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
@@ -193,6 +204,7 @@ pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
+pub const PHYSICS_SCENE_CHARACTERS: &str = "physics.scene-characters";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
@@ -290,6 +302,11 @@ pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
+pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
+/// The memory limit one restored payload may carry: the engine default,
+/// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
+pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
 pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
 pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
 pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
@@ -331,6 +348,29 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
+
+/// Bytes of scan and substitution work one `Config::expand` pass may spend.
+/// The charge is on the scan, taken before the two searches run, so a value
+/// carrying no token is charged its whole length once.
+pub const CONFIG_EXPAND_WORK: &str = "config.expand-work";
+
+/// Bytes in one INI file, and in the text one substitution pass holds.
+pub const CONFIG_INI_BYTES: &str = "config.ini-bytes";
+/// Sections one parsed INI file holds, and the sections one merged configuration
+/// holds.
+pub const CONFIG_SECTIONS: &str = "config.sections";
+/// Keys in one section of one parsed INI file, and in one section of one merged
+/// configuration.
+pub const CONFIG_KEYS: &str = "config.keys";
+/// Substitution steps one value may take before the pass gives up on it.
+pub const CONFIG_EXPAND_STEPS: &str = "config.expand-steps";
+/// Distinct files one configuration load reads, master and includes together.
+pub const CONFIG_INCLUDE_FILES: &str = "config.include-files";
+
+/// Bytes in one `*.migrations` resource read from a directory.
+pub const DB_MIGRATION_FILE_BYTES: &str = "db.migration-file-bytes";
+/// Bytes one directory scan of `*.migrations` resources reads in total.
+pub const DB_MIGRATION_TOTAL_BYTES: &str = "db.migration-total-bytes";
 
 /// Bytes in one OSSL gate function name.
 pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
