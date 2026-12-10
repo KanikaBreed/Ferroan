@@ -667,7 +667,7 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
     // The start hands the pin's says and the events it ran, and nothing else.
     // The ran note is the timer row's: a region start that completed events
     // hands them as `RegionNote::Ran` (`hand_ran`,
-    // `crates/ferroan-scripting/src/thread.rs` 1113-1118), so the exclusion
+    // `crates/ferroan-scripting/src/thread.rs` 1126-1131), so the exclusion
     // below is that no `Fault` and no `Killed` accompanies them, which is what
     // the doc above means by the script going on and the start finishing. The
     // ran events are the state entry alone: the unimplemented call sits inside

@@ -84,7 +84,7 @@ fn one_replacement_pass_allocates_nothing_past_the_bound() {
     // bytes and one member's text is 1023 more, so the boundary charges that
     // member's 48-byte block with them — 1048071 against
     // `script.format-bytes`' 1048576 (`FORMAT_BUDGET`, `format_entries_charge`
-    // at executor.rs 4195-4211) — with 505 bytes to spare. One unguarded pass
+    // at executor.rs 4221-4237) — with 505 bytes to spare. One unguarded pass
     // over the format leaves 357027000 units.
     let format = "{0}".repeat(349_000);
     let value = LslValue::Str("a".repeat(1023));
