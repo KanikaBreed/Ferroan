@@ -18,11 +18,19 @@
 //! Every input comes from a fixed seed and a pool of edge cases, every
 //! iteration count is a constant, and the whole file runs in `cargo test` in
 //! seconds. The contract each loop holds is the one the brief sets: no input
-//! panics, hangs, or grows an allocation or a loop past its bound. An operation
-//! that does not answer within [`OP_TIMEOUT`] fails the test as a hang; a
-//! result past a published bound fails it as an unbounded growth; anything else
+//! panics, hangs, or grows an allocation or a loop past its bound. A result
+//! past a published bound fails the test as an unbounded growth; anything else
 //! must be a structured refusal naming one of the module's own `Bound`
 //! variants, which are the published ones.
+//!
+//! A hang is bounded in the three loops that drive a listener — the router, the
+//! post ceiling and the neighbour connector — where every operation is awaited
+//! under [`OP_TIMEOUT`] and one that does not answer fails the test as a hang.
+//! It is **not** bounded in the seven synchronous loops, and the distinction is
+//! not a small one: a call that never returns cannot be interrupted from
+//! outside, so [`tick`] fails an iteration that *finished* past the bound and
+//! reports a hang only as a run that stops. See the note on [`tick`] for why
+//! those seven are not run on a thread of their own.
 //!
 //! Nothing leaves the machine. The three listeners this file opens — the
 //! router's, the seed read's and the neighbour's — bind `127.0.0.1:0` and are
@@ -453,7 +461,18 @@ where
 
 /// Time one iteration of a loop. A parser that walks a whole document once
 /// per entry turns a bounded input into a quadratic one; this fails the test
-/// with the iteration that did it instead of stalling the run.
+/// with the iteration that did it, which a quadratic read would otherwise show
+/// only as a leg that takes minutes and names no input.
+///
+/// It cannot fail a **hang**, and the header says so rather than leaving this
+/// doc to imply otherwise: `tick` runs after the iteration has returned, so an
+/// operation that never returns is never timed. Bounding one would mean running
+/// it on a thread of its own and abandoning it at the bound, and an abandoned
+/// thread keeps running and keeps whatever it held — a lock the next test in the
+/// same binary needs, among other things — which trades a stalled run for a
+/// deadlocked one. The three loops that drive a listener can afford the real
+/// bound because their operations are futures awaited under [`OP_TIMEOUT`], and
+/// the seven synchronous ones are left with the iteration-level bound above.
 fn tick(started: Instant, iteration: usize, target: &str) {
     let spent = started.elapsed();
     assert!(
