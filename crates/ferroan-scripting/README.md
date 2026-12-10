@@ -54,7 +54,7 @@ The pin's bodies (`LSLSystemAPI.cs` 10534-10543, 11328-11329, 21169-21194) read 
 
 `llCloseFloater` is one of the Phlox-only `ll*` names the pinned engine's `builtins.txt` does not declare, so an LSL script calling it would not compile here while the pin compiles it; `slua-patch/ll-builtins.txt` declares it, appended to the copy's `builtins.txt` beside `ossl-builtins.txt` (the build's patch, [D167](../../docs/DECISIONS.md)), and `PATCH_FINGERPRINT` covers it. The other Phlox-only `ll*` names stay undeclared until their own rows bind them.
 
-`fixtures/script-oracle/gamecontrol.txt` (Q481, `tools/script-oracle`) is the pass rule: one script calls each of the seven and says what it observed — the three getters' answers for a string and a key-cast argument, each not-implemented shout immediately before the say that follows its own call, and the say after each floater call with no line of its own. `tests/game_control.rs` replays the run through the region start and compares every line, and exercises the family in the default and quanta environments beside it.
+`fixtures/script-oracle/gamecontrol.txt` (Q481, `tools/script-oracle`) is the pass rule: one script calls each of the seven and says what it observed — the three getters' answers for a string and a key-cast argument, each not-implemented shout immediately before the say that follows its own call, and the say after each floater call with no line of its own. `tests/game_control.rs` replays the run through the region start and compares every line, and exercises the three getters in the default environment and all seven in the quanta one beside it.
 
 ### Memory
 

@@ -23,9 +23,11 @@
 //! faulted or was killed would hand a `Fault` or `Killed` note instead of the
 //! says, so the comparison also proves neither not-implemented call stopped
 //! the script and neither floater call threw. The two tests beside it exercise
-//! the family in the other two environments that install it, the default run
-//! and the quanta (scheduled) run, where a registration missing there would
-//! answer `nil` as the JSON getters' review found (Q360).
+//! the names in the other two environments that install them — the default run,
+//! which compares the three getters' answers in one say because `run_script`
+//! keeps only the first, and the quanta (scheduled) run, which prints all seven
+//! — where a registration missing there would answer `nil` as the JSON getters'
+//! review found (Q360).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -219,24 +221,33 @@ fn the_game_control_run_matches_the_phlox_recording() {
     worker.stop().unwrap();
 }
 
-/// The default-script run resolves the family too: the mode answers the pin's
-/// -1 through `run_script`, the environment a fresh default script runs in.
+/// The default-script run resolves the three getters too, in the environment a
+/// fresh default script runs in. The reads sit in one `llSay` because
+/// `run_script` keeps the first say and drops the rest — `ll_say` returns once
+/// the record already holds one (`executor.cpp` 418-420) — so three separate
+/// lines would leave the buttons and axes answers computed and unobserved, and
+/// a binding answering the wrong integer for either would pass here. One line
+/// compares all three against the pin's no-data reads at once: -1, 0 and the
+/// empty list's length 0 (`LSLSystemAPI.cs` 10537-10541). A getter this
+/// environment did not install would fault the expression, and the run phase
+/// returns a fault as an error (`executor.rs` 399-401), so the `unwrap` below
+/// fails. The four calls beside the getters stay unobserved in this
+/// environment for the same first-say reason; the quanta test below covers all
+/// seven, its record taking every `print`.
 #[test]
-fn the_default_run_answers_the_family() {
+fn the_default_run_answers_the_three_getters() {
     let source = b"default\n{\n    state_entry()\n    {\n\
-        llSay(0, \"mode \" + (string)llGetGameControlMode(\"not a key\"));\n\
-        llSay(0, \"buttons \" + (string)llGetGameControlModeButtons(\"not a key\"));\n\
-        llSay(0, \"axes \" + (string)llGetListLength(llGetGameControlModeAxes(\"not a key\")));\n\
+        llSay(0, \"mode \" + (string)llGetGameControlMode(\"not a key\") + \" buttons \" + (string)llGetGameControlModeButtons(\"not a key\") + \" axes \" + (string)llGetListLength(llGetGameControlModeAxes(\"not a key\")));\n\
     }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     let (say, _) = worker.run_script(source, true).unwrap();
-    // The single-say record keeps the first say.
     assert_eq!(
         say,
         HostSay {
             channel: 0,
-            message: b"mode -1".to_vec(),
-        }
+            message: b"mode -1 buttons 0 axes 0".to_vec(),
+        },
+        "the default run did not answer all three getters"
     );
     worker.stop().unwrap();
 }
