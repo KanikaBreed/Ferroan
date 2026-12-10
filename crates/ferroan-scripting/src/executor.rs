@@ -6887,6 +6887,107 @@ seen = 1
         );
     }
 
+    /// The list argument's decode path — the same `decode_scene_args` the
+    /// scene arm runs over the slot the shim's walk fills — on the shapes
+    /// the boundary can produce and the malformed shapes it cannot: a
+    /// nested list in preorder with a text element's bytes, an empty list,
+    /// a null pointer with slots to show and a kind outside the engine's
+    /// numbers. No shipped binding carries a list yet (the G12 rows ahead
+    /// do, and the first of them drives this through a script), so this is
+    /// the executor-level entry the Rust half of the marshalling can have
+    /// until then; the shim's own walk and push stay the recorded gap
+    /// (docs/found/Q432c.md, D179's Notes).
+    #[test]
+    fn a_list_argument_decodes_the_way_the_shim_fills_it() {
+        let element = |kind: c_int| FerroanSceneElement {
+            kind,
+            int_value: 0,
+            float_value: 0.0,
+            components: [0.0; 4],
+            text_ptr: ptr::null(),
+            text_len: 0,
+            child_count: 0,
+            child_span: 0,
+        };
+        let args_block = || FerroanSceneArgs {
+            text_ptr: [ptr::null(); 4],
+            text_len: [0; 4],
+            text_count: 0,
+            ints: [0; 4],
+            int_count: 0,
+            floats: [0.0; 2],
+            float_count: 0,
+            vectors: [[0.0; 3]; 2],
+            vector_count: 0,
+            rotations: [[0.0; 4]; 2],
+            rotation_count: 0,
+            lists: [ptr::null(); 2],
+            list_slots: [0; 2],
+            list_tops: [0; 2],
+            list_count: 0,
+        };
+        // The flat preorder of [7, [2.5, null], "text"]: the child list
+        // names its two children one slot ahead, and the text's bytes ride
+        // beside the array, as the shim's walk leaves them.
+        let text = b"text".to_vec();
+        let mut elements = vec![
+            element(SCENE_KIND_INTEGER),
+            element(SCENE_KIND_LIST),
+            element(SCENE_KIND_FLOATINGPOINT),
+            element(SCENE_KIND_NULL),
+            element(SCENE_KIND_STRING),
+        ];
+        elements[0].int_value = 7;
+        elements[1].child_count = 2;
+        elements[1].child_span = 2;
+        elements[2].float_value = 2.5;
+        elements[4].text_ptr = text.as_ptr();
+        elements[4].text_len = text.len();
+        let mut args = args_block();
+        args.lists[0] = elements.as_ptr();
+        args.list_slots[0] = elements.len();
+        args.list_tops[0] = 3;
+        args.list_count = 1;
+        let decoded = decode_scene_args(&args).expect("the slot is well formed");
+        assert_eq!(
+            decoded.lists,
+            vec![vec![
+                ListValue::Int(7),
+                ListValue::List(vec![ListValue::Float(2.5), ListValue::Null]),
+                ListValue::Text(text.clone()),
+            ]],
+            "the nested list does not decode the way the preorder names"
+        );
+        // The empty list: the shim's arena holds no element, its pointer is
+        // null and its slots say so.
+        let mut args = args_block();
+        args.list_count = 1;
+        let decoded = decode_scene_args(&args).expect("the empty list is well formed");
+        assert_eq!(
+            decoded.lists,
+            vec![vec![]],
+            "the empty list did not decode empty"
+        );
+        // A null pointer with slots to show is the malformed shape a charged
+        // walk cannot produce.
+        let mut args = args_block();
+        args.list_slots[0] = 3;
+        args.list_tops[0] = 1;
+        args.list_count = 1;
+        let error = decode_scene_args(&args).expect_err("the slot is malformed");
+        assert!(error.contains("malformed"), "{error}");
+        // A kind outside the engine's numbers is the same shape one level
+        // down: the walk cannot produce it, and the decode refuses it.
+        let mut elements = vec![element(99)];
+        let mut args = args_block();
+        args.lists[0] = elements.as_ptr();
+        args.list_slots[0] = 1;
+        args.list_tops[0] = 1;
+        args.list_count = 1;
+        let error = decode_scene_args(&args).expect_err("the kind is impossible");
+        assert!(error.contains("kind the engine does not have"), "{error}");
+    }
+
     /// The hash family's refused push holds no string (P4.F1.9's review
     /// fix): a std::string alive at a push the VM refuses is skipped by the
     /// VM's longjmp and its copy leaks — the review's finding, whose scenario
