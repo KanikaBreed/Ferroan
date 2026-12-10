@@ -2833,6 +2833,13 @@ impl RegionScene {
         {
             return Err(NativeError::Bounds);
         }
+        // The half extents the pin's `Size` setter leaves on `_size` before
+        // `Rebuild` (`JoltPrim.cs` 1141–1151), so the `WakeWhatRestsOn`
+        // query (1129–1137) a later `SetContactMaterial` (1431) runs reads
+        // the resized box. Every branch below carries the new size onto the
+        // wake box its part holds, and a refused re-cook leaves the old one,
+        // as the pin's refusal before the assignment leaves `_size` old.
+        let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
         let welded_root = self.linked_to.get(&prim.local).copied();
         let entry = self.prims.get(&prim.local).map(|held| held.compound);
         if entry.is_none() && welded_root.is_none() {
@@ -2873,6 +2880,9 @@ impl RegionScene {
                 // `RebuildCompoundNow` places it with (2119).
                 child.part.axis = axis_correction;
                 child.part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                // The wake box a delink carries onto the part's new entry
+                // follows the new size too.
+                child.place.half = half;
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
                 }
@@ -2896,6 +2906,7 @@ impl RegionScene {
                 // rebuild, which gives the root's new body
                 // `BodyOrientationOf(_orientation)` (572).
                 held.axis = axis_correction;
+                held.place.half = half;
                 if let Some(part) = held.weld.as_mut() {
                     part.axis = axis_correction;
                     part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
@@ -2946,6 +2957,7 @@ impl RegionScene {
             // the entry's copy and from the weld's, which `with_body` writes
             // the prim rotation back with.
             held.axis = axis_correction;
+            held.place.half = half;
             if let Some(part) = held.weld.as_mut() {
                 part.axis = axis_correction;
                 part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
