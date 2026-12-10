@@ -13763,10 +13763,17 @@ mod tests {
     /// The pose the recording read back at every phase of one case: buoyancy 1
     /// leaves the body at the place it was placed at, and `Rebuild` swaps the new
     /// shape on with `recomputeMass: false`, so the body keeps its transform and
-    /// its velocity. The scene exposes no per-prim pose read for a placed part —
-    /// `Physics::scene_dynamic_bodies` reads the bodies added beside the scene's
-    /// prims — so on the Rust side the pose is what the rays' hit points carry,
-    /// compared bit for bit above.
+    /// its velocity. Both sides of this compare are the parsed recording — one
+    /// case and part's state words at every phase must be the same words — so it
+    /// checks the recording's own stability claim and the fixture parser, not
+    /// the port: it fires if a re-recording moves a body or drifts between
+    /// phases, and no change to `recook_prim` can turn it red. The scene's own
+    /// pose evidence for these cases is `compare_resize_rays` below, which
+    /// compares every hit point bit for bit (the stated linkset allowance
+    /// apart) and every distance within `RESIZE_WELDED_ULPS` at each phase, so
+    /// a body the port moved fails there; and the axis and cook tests read the
+    /// scene's pose directly through `Physics::scene_prim_state` (`thread.rs`:
+    /// the pose, velocity and spin the part's `JoltPrim` cache holds).
     fn compare_resize_pose(fixture: &ResizeFixture, case: &str, which: &str) {
         let mut placed: Option<([u32; 3], [u32; 3])> = None;
         for (key, read) in &fixture.reads {
@@ -13930,6 +13937,54 @@ mod tests {
             "{case} {phase}: the recording cast no rays there"
         );
         seen
+    }
+
+    /// The scene's own first-hit distance for every named ray of one phase, in
+    /// the recording's ray order. These must be captured while the scene stands
+    /// in that phase: a later phase's cast answers the geometry the rebuilds
+    /// already replaced, and the recording's words are not a substitute for the
+    /// scene's — a relation between two phases' distances is a claim about what
+    /// the port answers, not about what the recording read. The cast is the one
+    /// `compare_resize_rays` makes, with the recording's own ray parameters, so
+    /// the two see the same answer.
+    fn scene_first_distances(
+        physics: &crate::Physics,
+        fixture: &ResizeFixture,
+        case: &str,
+        phase: &str,
+        filter: u32,
+    ) -> Vec<(String, f32)> {
+        fixture
+            .rays(case, phase)
+            .iter()
+            .map(|ray| {
+                let hits = physics
+                    .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                    .expect("rays");
+                (ray.name.clone(), hits.first().expect("a hit").distance)
+            })
+            .collect()
+    }
+
+    /// Every scene hit's struck child for one phase's rays, captured while the
+    /// scene stands in that phase, in the recording's ray and hit order. As
+    /// above, the cast is `compare_resize_rays`' own, which compares every hit's
+    /// struck child against the recording bit for bit.
+    fn scene_struck_children(
+        physics: &crate::Physics,
+        fixture: &ResizeFixture,
+        case: &str,
+        phase: &str,
+        filter: u32,
+    ) -> Vec<u32> {
+        let mut struck = Vec::new();
+        for ray in fixture.rays(case, phase) {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            struck.extend(hits.iter().map(|hit| hit.child_user_data));
+        }
+        struck
     }
 
     /// Q137 (P3.41b): a size change and a shape change on a hollow prim whose
@@ -14925,6 +14980,8 @@ mod tests {
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let notched_body =
             compare_resize_rays(&physics, &fixture, "linkroot", "notched", filter, false);
+        let notched_struck =
+            scene_struck_children(&physics, &fixture, "linkroot", "notched", filter);
         let notched = fixture
             .find("linkroot", "notched", "root")
             .expect("a read")
@@ -14954,7 +15011,8 @@ mod tests {
         // Both children are still in the compound the root's rebuilds make, and
         // the east one — the part that is never edited — is named as its struck
         // child on the one body that answers. No hit names a part the linkset
-        // does not hold.
+        // does not hold. The named set is the scene's own struck-child words at
+        // the notched phase, captured above.
         let east = fixture
             .part("linkroot", "east")
             .expect("the east child")
@@ -14964,12 +15022,7 @@ mod tests {
             .expect("the west child")
             .local;
         let own = fixture.part("linkroot", "root").expect("the root").local;
-        let mut named: Vec<u32> = fixture
-            .rays("linkroot", "notched")
-            .iter()
-            .flat_map(|ray| ray.hits.iter())
-            .map(|hit| hit.child_user_data)
-            .collect();
+        let mut named = notched_struck;
         named.sort_unstable();
         named.dedup();
         let mut want = vec![own, west, east];
@@ -15025,6 +15078,7 @@ mod tests {
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let resting_body = compare_resize_rays(&physics, &fixture, "cyl", "resting", filter, false);
+        let resting_d = scene_first_distances(&physics, &fixture, "cyl", "resting", filter);
         compare_resize_pose(&fixture, "cyl", "child");
         let resting = fixture.find("cyl", "resting", "root").expect("a read");
 
@@ -15036,6 +15090,8 @@ mod tests {
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let cyl_body = compare_resize_rays(&physics, &fixture, "cyl", "cyl", filter, false);
+        let cyl_d = scene_first_distances(&physics, &fixture, "cyl", "cyl", filter);
+        let cyl_struck = scene_struck_children(&physics, &fixture, "cyl", "cyl", filter);
         let cyl = fixture.find("cyl", "cyl", "root").expect("a read");
         assert_ne!(cyl.handle, resting.handle, "the compound was not rebuilt");
 
@@ -15047,6 +15103,7 @@ mod tests {
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let boxed_body = compare_resize_rays(&physics, &fixture, "cyl", "boxed", filter, false);
+        let boxed_d = scene_first_distances(&physics, &fixture, "cyl", "boxed", filter);
         let boxed = fixture.find("cyl", "boxed", "root").expect("a read");
         assert_ne!(
             boxed.handle, cyl.handle,
@@ -15088,63 +15145,57 @@ mod tests {
             "box"
         );
 
-        // The rays that tell the upright cylinder from a lying one are the
-        // recording's own readings: `cap` and `wall` answer where the box's top
-        // answered — a cylinder placed without its correction answers half a
-        // metre and 0.7 metres under it — and `flank` answers at the round
-        // shoulder 0.2 m inside the box's face and comes back to the face with
-        // the box. The comparisons carry the compound's own round trip: the
-        // recording's box top answers one ULP under the cylinder's cap
-        // (distance `41B80001` and point `41D7FFFF` where the cap reads
-        // `41B80000` and `41D80000`), the same engine round trip
-        // `RESIZE_WELDED_ULPS` states, and the differences that tell the two
-        // placements apart are two to four orders of magnitude above it.
-        let distance = |phase: &str, ray: &str| {
-            f32::from_bits(
-                fixture
-                    .rays("cyl", phase)
-                    .into_iter()
-                    .find(|found| found.name == ray)
-                    .expect(ray)
-                    .hits
-                    .first()
-                    .expect("a hit")
-                    .distance_bits,
-            )
+        // The rays that tell the upright cylinder from a lying one, read off
+        // the scene's own answers: each phase's distances were captured while
+        // the scene stood in that phase, because a later phase's cast reads the
+        // geometry the rebuilds already replaced. `cap` and `wall` answer where
+        // the box's top answered — a cylinder placed without its correction
+        // answers half a metre and 0.7 metres under it — and `flank` answers at
+        // the round shoulder 0.2 m inside the box's face and comes back to the
+        // face with the box. The scene's words carry the compound's own round
+        // trip, as `compare_resize_rays` states above: the recording's box top
+        // answers one ULP under the cylinder's cap (distance `41B80001` and
+        // point `41D7FFFF` where the cap reads `41B80000` and `41D80000`), the
+        // same engine round trip `RESIZE_WELDED_ULPS` states, and the
+        // differences that tell the two placements apart are two to four
+        // orders of magnitude above it.
+        let at = |distances: &[(String, f32)], ray: &str| {
+            distances
+                .iter()
+                .find(|(name, _)| name == ray)
+                .map(|(_, value)| *value)
+                .expect(ray)
         };
         let near = |a: f32, b: f32| (a - b).abs() <= 1e-4;
         assert!(
-            near(distance("resting", "cap"), distance("cyl", "cap")),
+            near(at(&resting_d, "cap"), at(&cyl_d, "cap")),
             "the re-cooked cylinder's cap did not answer where the box's top did"
         );
         assert!(
-            near(distance("cyl", "cap"), distance("boxed", "cap")),
+            near(at(&cyl_d, "cap"), at(&boxed_d, "cap")),
             "the change back did not restore the box's top"
         );
         assert!(
-            near(distance("resting", "cap"), distance("cyl", "wall")),
+            near(at(&resting_d, "cap"), at(&cyl_d, "wall")),
             "the wall ray did not answer the cylinder's cap"
         );
         assert!(
-            !near(distance("resting", "flank"), distance("cyl", "flank")),
+            !near(at(&resting_d, "flank"), at(&cyl_d, "flank")),
             "the flank ray did not read the cylinder's round shoulder"
         );
         assert!(
-            near(distance("resting", "flank"), distance("boxed", "flank")),
+            near(at(&resting_d, "flank"), at(&boxed_d, "flank")),
             "the change back did not restore the box's face"
         );
 
         // From `resting` on the compound answers for the child, and each of the
-        // child's three rays names it as the struck child of the one body.
+        // child's three rays names it as the struck child of the one body — the
+        // scene's own struck-child words, captured at the `cyl` phase above.
         let child_local = fixture.part("cyl", "child").expect("a child").local;
-        let struck = fixture.rays("cyl", "cyl").iter().fold(0, |count, ray| {
-            count
-                + ray
-                    .hits
-                    .iter()
-                    .filter(|hit| hit.child_user_data == child_local)
-                    .count()
-        });
+        let struck = cyl_struck
+            .iter()
+            .filter(|named| **named == child_local)
+            .count();
         assert_eq!(
             struck, 3,
             "the child's rays did not all name it as the struck child"
@@ -15194,6 +15245,7 @@ mod tests {
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let resting_body =
             compare_resize_rays(&physics, &fixture, "cylroot", "resting", filter, false);
+        let resting_d = scene_first_distances(&physics, &fixture, "cylroot", "resting", filter);
         compare_resize_pose(&fixture, "cylroot", "root");
         compare_resize_pose(&fixture, "cylroot", "child");
         let resting = fixture.find("cylroot", "resting", "root").expect("a read");
@@ -15208,6 +15260,8 @@ mod tests {
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let cyl_body = compare_resize_rays(&physics, &fixture, "cylroot", "cyl", filter, false);
+        let cyl_d = scene_first_distances(&physics, &fixture, "cylroot", "cyl", filter);
+        let cyl_struck = scene_struck_children(&physics, &fixture, "cylroot", "cyl", filter);
         let cyl = fixture.find("cylroot", "cyl", "root").expect("a read");
         assert_ne!(cyl.handle, resting.handle, "the compound was not rebuilt");
 
@@ -15219,6 +15273,7 @@ mod tests {
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let boxed_body = compare_resize_rays(&physics, &fixture, "cylroot", "boxed", filter, false);
+        let boxed_d = scene_first_distances(&physics, &fixture, "cylroot", "boxed", filter);
         let boxed = fixture.find("cylroot", "boxed", "root").expect("a read");
         assert_ne!(
             boxed.handle, cyl.handle,
@@ -15271,71 +15326,56 @@ mod tests {
             );
         }
 
-        // The same readings as the welded case, on the recording's own numbers:
-        // `cap` and `wall` answer where the box's top answered, `flank` reads
-        // the cylinder's round shoulder 0.2 m inside the box's face and comes
-        // back to it, and the compound's own round trip — one ULP, the band
-        // `RESIZE_WELDED_ULPS` states — stays two orders of magnitude under
-        // the differences that tell the placements apart.
-        let distance = |phase: &str, ray: &str| {
-            f32::from_bits(
-                fixture
-                    .rays("cylroot", phase)
-                    .into_iter()
-                    .find(|found| found.name == ray)
-                    .expect(ray)
-                    .hits
-                    .first()
-                    .expect("a hit")
-                    .distance_bits,
-            )
+        // The same readings as the welded case, on the scene's own numbers,
+        // captured while the scene stood in each phase: `cap` and `wall` answer
+        // where the box's top answered, `flank` reads the cylinder's round
+        // shoulder 0.2 m inside the box's face and comes back to it, and the
+        // compound's own round trip — one ULP, the band `RESIZE_WELDED_ULPS`
+        // states — stays two orders of magnitude under the differences that
+        // tell the placements apart.
+        let at = |distances: &[(String, f32)], ray: &str| {
+            distances
+                .iter()
+                .find(|(name, _)| name == ray)
+                .map(|(_, value)| *value)
+                .expect(ray)
         };
         let near = |a: f32, b: f32| (a - b).abs() <= 1e-4;
         assert!(
-            near(distance("resting", "cap"), distance("cyl", "cap")),
+            near(at(&resting_d, "cap"), at(&cyl_d, "cap")),
             "the re-cooked root's cylinder did not answer where the box's top did"
         );
         assert!(
-            near(distance("cyl", "cap"), distance("boxed", "cap")),
+            near(at(&cyl_d, "cap"), at(&boxed_d, "cap")),
             "the change back did not restore the box's top"
         );
         assert!(
-            near(distance("resting", "cap"), distance("cyl", "wall")),
+            near(at(&resting_d, "cap"), at(&cyl_d, "wall")),
             "the wall ray did not answer the cylinder's cap"
         );
         assert!(
-            !near(distance("resting", "flank"), distance("cyl", "flank")),
+            !near(at(&resting_d, "flank"), at(&cyl_d, "flank")),
             "the flank ray did not read the cylinder's round shoulder"
         );
         assert!(
-            near(distance("resting", "flank"), distance("boxed", "flank")),
+            near(at(&resting_d, "flank"), at(&boxed_d, "flank")),
             "the change back did not restore the box's face"
         );
 
         // From `resting` on the compound answers for the root's geometry, and
         // each of its three rays names the root as the struck child; the
-        // sibling ray names the untouched child instead.
+        // sibling ray names the untouched child instead — the scene's own
+        // struck-child words, captured at the `cyl` phase above.
         let root_local = fixture.part("cylroot", "root").expect("a root").local;
         let child_local = fixture.part("cylroot", "child").expect("a child").local;
-        let (struck, sibling) = fixture
-            .rays("cylroot", "cyl")
+        let struck = cyl_struck
             .iter()
-            .fold((0, 0), |count, ray| {
-                (
-                    count.0
-                        + ray
-                            .hits
-                            .iter()
-                            .filter(|hit| hit.child_user_data == root_local)
-                            .count(),
-                    count.1
-                        + ray
-                            .hits
-                            .iter()
-                            .filter(|hit| hit.child_user_data == child_local)
-                            .count(),
-                )
-            });
+            .filter(|named| **named == root_local)
+            .count();
+        let sibling = cyl_struck
+            .iter()
+            .filter(|named| **named == child_local)
+            .count();
         assert_eq!(
             (struck, sibling),
             (3, 1),
