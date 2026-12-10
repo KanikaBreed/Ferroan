@@ -2702,8 +2702,8 @@ impl AgentFields {
 /// stored so far, and the claim the second one makes with it.
 ///
 /// The pin makes the test as one `Dictionary.ContainsKey`
-/// (`AgentCircuitData.cs` 288 at Pin10) and stores with `TryAdd`
-/// (`ChildAgentDataUpdate.cs` 209 at Pin10), so an entry costs one hash lookup
+/// (`AgentCircuitData.cs` 291 at Pin10) and stores with `TryAdd`
+/// (`ChildAgentDataUpdate.cs` 210 at Pin10), so an entry costs one hash lookup
 /// and the whole read is one pass over the array.
 ///
 /// Both readers reach their duplicate test through one of these two functions
