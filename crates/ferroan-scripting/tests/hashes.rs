@@ -422,8 +422,7 @@ fn an_os_sha256_script_compiles_and_meets_the_unbound_routing() {
         Err(other) => panic!("the declared osSHA256 script failed another way: {other:?}"),
     };
     assert_eq!(
-        run.fault,
-        None,
+        run.fault, None,
         "the script faulted rather than meeting the placeholder"
     );
     assert_eq!(
@@ -441,7 +440,10 @@ fn an_os_sha256_script_compiles_and_meets_the_unbound_routing() {
         format!("Script error: Command not implemented: {PENDING_FUNCTION}").into_bytes(),
         "the shout is not the routing's own text for the held name"
     );
-    assert_eq!(run.says[1].channel, 0, "the case's own say was not on channel 0");
+    assert_eq!(
+        run.says[1].channel, 0,
+        "the case's own say was not on channel 0"
+    );
     assert!(
         run.says[1].message.is_empty(),
         "the placeholder answered a value for the held name: {:?}",
