@@ -539,11 +539,13 @@ mod tests {
             folds
                 .iter()
                 .any(|fold| fold.ok && fold.value < i64::from(i32::MIN)),
-            "no recorded spelling parses below the i32 range, so a range the port              never reaches would go unnoticed"
+            "no recorded spelling parses below the i32 range, so a range \
+             the port never reaches would go unnoticed"
         );
         assert!(
             folds.iter().any(|fold| !fold.ok),
-            "the recording holds no refusal, so a fold that answered a value where              the pin answers zero would match"
+            "the recording holds no refusal, so a fold that answered a value \
+             where the pin answers zero would match"
         );
         for fold in &folds {
             assert_eq!(
