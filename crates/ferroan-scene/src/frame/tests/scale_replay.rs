@@ -9,6 +9,11 @@
 //! owns the scene state, and the script thread blocks for the answer while
 //! this frame thread answers its own request loop).
 //!
+//! The two rules the recording cannot carry are tested beside the replay —
+//! the gone part's null-host answer and the one-call-in-flight refusal —
+//! together with the rezzed script's own-part owner, driven on the frame's
+//! rez path where the pin posts the part by local id.
+//!
 //! The recording holds three sections, one per part state: the root prim's
 //! own scale written and read back, the physical prim's no-op, and the
 //! linkset child's own scale with the root's untouched. Every case's answer
@@ -573,6 +578,75 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
         .expect("the frame is running");
     rx.recv_timeout(SCALE_WAIT)
         .expect("the frame did not answer")
+}
+
+/// The rezzed script's scene context (D178): the thread's `Command::Rez`
+/// runs the script's drive under `SceneOwner::Local(routing.object)` — the
+/// part's local id, the `LocalId` the pin's `TriggerRezScript` posts
+/// (`SceneObjectPartInventory.cs` 557-558). The recording cannot carry this
+/// path — the oracle rezzes through the region's own entry — and the
+/// null-host test's local id resolves to no part, so this drives the frame's
+/// rez path on a linkset child whose scale is distinctive from the root's:
+/// the script reads the part's own scale and writes it, so an owner that
+/// resolved to the linkset root, to no part, or to nothing at all says a
+/// different line, and the frame's own reads after the run show the write
+/// landing on the child with the root untouched. The script says truncated
+/// integers — exact for these values — because this path proves the owner,
+/// not the recording's hex format.
+#[test]
+fn a_rezzed_script_answers_its_own_part() {
+    let live = Uuid::from_u128(SCALE_ROOT_UUID);
+    let child = Uuid::from_u128(SCALE_CHILD_UUID);
+    let frame = scale_frame(vec![
+        scale_part(live, SCALE_ROOT_SCALE, 0, None),
+        scale_part(child, SCALE_CHILD_SCALE, 0, None),
+    ]);
+    let child_local = frame
+        .objects
+        .local_id_of_uuid(child)
+        .expect("the frame holds the child");
+    // LSL reads no meaning in the layout, so the continuation's own
+    // whitespace-skip is the script's shape. The cast style is the
+    // recording script's own: a cast wraps a parenthesized expression.
+    let source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                vector s = llGetScale();\n\
+                integer ix = (integer)(s.x);\n\
+                integer iy = (integer)(s.y);\n\
+                integer iz = (integer)(s.z);\n\
+                llSay(0, \"read \" + (string)(ix) + \" \" + (string)(iy) + \" \" + (string)(iz));\n\
+                llSetScale(<9.0, 8.0, 7.0>);\n\
+            }\n\
+        }\n";
+    let routing = RezRouting {
+        object: u64::from(child_local),
+        flags: 0,
+        layout: shipped_layout(),
+    };
+    let answer = frame
+        .rez_script(7, source, true, routing)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let say = match answer {
+        Ok(say) => say,
+        Err(error) => panic!("the rez did not run: {error:?}"),
+    };
+    assert_eq!(say.channel, 0, "the script did not say on channel 0");
+    assert_eq!(
+        &say.message, b"read 1 2 0",
+        "the rezzed script did not read the child's own scale (the root would say <2,0,1> and a gone host <1,1,1>)"
+    );
+    assert!(
+        same_scale(read_scale(&frame, child), [9.0, 8.0, 7.0]),
+        "the child's write did not land on the child"
+    );
+    assert!(
+        same_scale(read_scale(&frame, live), SCALE_ROOT_SCALE),
+        "the root moved"
+    );
 }
 
 /// A scale as the recording's V text names it, for a failure message.

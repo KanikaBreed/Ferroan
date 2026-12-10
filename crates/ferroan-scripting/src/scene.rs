@@ -52,12 +52,14 @@ pub(crate) const SCENE_LIST_DEPTH: u64 = 16;
 /// bounded by [`SCENE_LIST_BYTES`] instead, as every text in that list is.
 pub(crate) const SCENE_KEY_BYTES: u64 = 64;
 
-/// The block one element charges: the fixed-width field the flat element
-/// carries across the boundary. Sixteen keeps the count past
-/// [`SCENE_LIST_BYTES`] at 65,536 elements, far above any list the engine's
-/// own memory budget lets a script build, so a numeric list cannot ride the
-/// byte charge past it.
-pub(crate) const SCENE_ELEMENT_BYTES: u64 = 16;
+/// The block one element charges: the element's own wire width — one
+/// `FerroanSceneElement` is 64 bytes on the wire (28 bytes of fields, 4 of
+/// padding to the pointer, the four 8-byte fields after it), and the flat
+/// block the boundary copies is that width per element. Sixty-four keeps the
+/// count past [`SCENE_LIST_BYTES`] at 16,384 elements, far above any list the
+/// engine's own memory budget lets a script build, so a numeric list cannot
+/// ride the byte charge past it.
+pub(crate) const SCENE_ELEMENT_BYTES: u64 = 64;
 
 /// The charge both ends run before they copy: the shim's list walk reports
 /// through the entry that calls this before it resizes, and the answer
@@ -615,10 +617,12 @@ mod tests {
     /// and the depth checked ahead of the bytes.
     #[test]
     fn the_charge_adds_the_block_and_the_text() {
-        // Inside: 16 per element plus the text.
+        // Inside: 64 per element plus the text, and 16,384 elements alone
+        // exactly fill the budget.
         assert!(charge_ok(100, 1000, 0));
-        // Past the bytes: 65,537 elements alone are past 1 MiB.
-        assert!(!charge_ok(65_537, 0, 0));
+        assert!(charge_ok(16_384, 0, 0));
+        // Past the bytes: one element more is past 1 MiB.
+        assert!(!charge_ok(16_385, 0, 0));
         // The depth is checked ahead of the bytes and refuses on its own id.
         assert!(!charge_ok(0, 0, SCENE_LIST_DEPTH + 1));
         assert!(charge_ok(0, 0, SCENE_LIST_DEPTH));
