@@ -1,0 +1,11 @@
+{
+  "kind": "query-parse",
+  "input": "n=\uD83E\uDD8A",
+  "parsed": {
+    "n": {
+      "t": "str",
+      "v": "\uD83E\uDD8A"
+    }
+  },
+  "built": "n=%f0%9f%a6%8a"
+}
