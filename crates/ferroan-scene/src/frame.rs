@@ -14444,6 +14444,131 @@ mod tests {
         );
     }
 
+    /// Q73 review: both halves of the rez group's membership check
+    /// (`HandlerRezObject`, `LLClientView.cs` 9200–9202): an agent rezzing
+    /// with a group they hold keeps it on the rezzed part and its task items,
+    /// as `SceneObjectGroup.SetGroup` (6597–6617) stamps them, and a group
+    /// they do not hold zeroes both.
+    #[test]
+    fn the_rez_group_survives_for_a_member_and_zeroes_for_a_stranger() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let owner = Uuid::from_u128(0x71);
+        let held = Uuid::from_u128(0x99);
+        let stranger = Uuid::from_u128(0x9A);
+        let stored_group = Uuid::from_u128(0x9B);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        // The login membership map carries the held group, the way
+        // `IsGroupMember` answers it.
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(held, 1);
+        frame.set_delete_rights(owner, rights).unwrap();
+        wait_frames(&frame, 2);
+
+        let item_id = Uuid::from_u128(0x72);
+        let asset_id = Uuid::from_u128(0x73);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x74);
+        part.name = "Stored".into();
+        part.owner_id = owner;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        // A task item whose stored group differs from both rezzed groups:
+        // `set_group` stamps it last, so either branch moves it.
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = Uuid::from_u128(0x75);
+        item.name = "task".into();
+        item.group_id = stored_group;
+        part.items.push(item);
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let asset = to_original_xml(&group).into_bytes();
+        let rez = |with: Uuid| RezFromInventory {
+            item: RezItem {
+                id: item_id,
+                asset_id,
+                folder: Uuid::from_u128(0x76),
+                // `RezObject` overwrites the owner with the rezzer (924).
+                owner,
+                name: "Inv Box".into(),
+                description: "from the inventory".into(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(asset.clone()),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: with,
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+
+        // The member's group survives on the part and its task items.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(held))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let first = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(first).unwrap().part;
+        assert_eq!(part.group_id, held, "the member's group survives the rez");
+        assert_eq!(part.items.len(), 1, "the task item rode along");
+        assert_eq!(part.items[0].group_id, held, "SetGroup stamps the items");
+
+        // The stranger's group zeroes on the part and its task items.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(stranger))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "the copyable item stays for the second rez too");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let second = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .find(|id| *id != first)
+            .expect("the second prim");
+        let part = frame.objects.view(second).unwrap().part;
+        assert!(part.group_id.is_nil(), "a stranger's group zeroes");
+        assert_eq!(part.items.len(), 1);
+        assert!(
+            part.items[0].group_id.is_nil(),
+            "the items zero with the part"
+        );
+    }
+
     /// Q73 self-review: the corners of the rezzed root's queue flags word.
     /// `ScheduleGroupForUpdate` (`SceneObjectGroup.cs` 4096–4115) strips the
     /// Animations bit unless the root's shape carries the mesh-flags entry, so
