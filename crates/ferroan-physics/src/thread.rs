@@ -821,9 +821,9 @@ impl Physics {
     /// queue as the pin runs it off the caller's thread
     /// (`JoltScene.cs` 2345–2354, `JoltSitAvatar.cs` 68–348). `local` is the
     /// part's local id and 0 for no actor; `camera` the avatar's camera
-    /// position; `offset` the clicked point on the part relative to the
-    /// avatar's position; `av_offset` the avatar's sit offset, core's
-    /// `(0.35, 0, 0.65)` (`ScenePresence.cs` 3684). The answer is what
+    /// position; `offset` the clicked point relative to the part's position;
+    /// `av_offset` the avatar's sit offset, core's `(0.35, 0, 0.65)`
+    /// (`ScenePresence.cs` 3695 at Pin10). The answer is what
     /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
     /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
     /// gate and core's own seating are the sit rows' (P3.78, P3.79).

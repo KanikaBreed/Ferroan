@@ -38,8 +38,11 @@
 //   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs
 //     (`SitAvatarCallback` 39, `RayFilterFlags` 45-72, `ContactResult` 80-86)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (`PhysicsSit`
-//     3663-3688, `PhysicsSitResponse` 3706-3730)
-//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+//     3673-3698, `PhysicsSitResponse` 3716-3740)
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4,
+//     and ScenePresence.cs at OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10, the reference pin for
+//     core files); the cited code is identical at the two pins.
 // The Sit computation transcribes `JoltSitAvatar.cs` and remains available
 // under that file's OpenSimulator notice; the callback's delegate and the
 // filter flags remain available under BSD-3-Clause; the cast entry it composes
@@ -65,10 +68,10 @@
 //! `fixtures/jolt-record/sit-ray.txt`).
 //!
 //! The answer is what the callback core passes (`PhysicsSitResponse`,
-//! `ScenePresence.cs` 3706–3730): status below zero ignore, zero no suitable
-//! surface (core sends its alert), one seated, three seated on a wide top with
-//! no edge in reach (core plays SIT_GROUND); the offset and orientation are
-//! relative to the part.
+//! `ScenePresence.cs` 3716–3740 at Pin10): status below zero ignore, zero no
+//! suitable surface (core sends its alert), one seated, three seated on a wide
+//! top with no edge in reach (core plays SIT_GROUND); the offset and
+//! orientation are relative to the part.
 //!
 //! Two parts of the C# seam are not this module's. `Sit`'s `avPos` parameter
 //! is unread — ubODE's `ODESitAvatar.Sit` does not read it either — so the
@@ -87,7 +90,7 @@ use crate::ray_casts::WorldCast;
 use crate::vehicle_math as om;
 
 /// `PhysicsSitResponse`'s statuses (`JoltSitAvatar.cs` 39–44,
-/// `ScenePresence.cs` 3706–3719).
+/// `ScenePresence.cs` 3716–3729 at Pin10).
 pub const STATUS_IGNORE: i32 = -1;
 /// No suitable surface: the fundamental ray missed, the face points down, or
 /// the edge walk found no edge.
@@ -172,9 +175,9 @@ pub type SitCast<'a> = &'a mut dyn FnMut([f32; 3], [f32; 3], f32, u32, u32) -> W
 ///
 /// `local` is the part's local id for the answer's `part_id`, and 0 for no
 /// actor; `part` is `None` for the part the first check ignores. `camera` is
-/// the avatar's camera position, `offset` the clicked point on the part
-/// relative to it, and `av_offset` the avatar's sit offset — core's
-/// `(0.35, 0, 0.65)` (`ScenePresence.cs` 3684).
+/// the avatar's camera position, `offset` the clicked point relative to the
+/// part's position, and `av_offset` the avatar's sit offset — core's
+/// `(0.35, 0, 0.65)` (`ScenePresence.cs` 3695 at Pin10).
 pub fn sit(
     local: u32,
     part: Option<SitPart>,
