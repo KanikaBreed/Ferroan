@@ -221,6 +221,7 @@ static partial class RecordOracle
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
+        manifest.Append("resize-cells").Append('\n');
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
         manifest.Append("hull-fallback").Append('\n');
@@ -323,6 +324,9 @@ static partial class RecordOracle
         string materials = MaterialsText();
         RejectMachinePaths(materials, reference);
         File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
+        string resizeCells = ResizeCellsText();
+        RejectMachinePaths(resizeCells, reference);
+        File.WriteAllText(Path.Combine(directory, "resize-cells.txt"), resizeCells);
         string landingRay = LandingRayText();
         RejectMachinePaths(landingRay, reference);
         File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
