@@ -717,6 +717,71 @@ mod tests {
         assert_eq!(kept[0].parts[0].uuid, Uuid::from_u128(0x678_0001));
     }
 
+    /// `every_part_must_pass_for_the_group_to_survive`: `CanUserArchiveObject`
+    /// (ArchiveWriteRequest.cs 352–421) walks every part of the group and
+    /// omits the group when any one part fails the filter — "If any part
+    /// can't be exported then the entire SOG can't be exported", the creator
+    /// exemption answering per part and the loop breaking on the first
+    /// failure. Every recorded group is a single-part box, so the loop's
+    /// shape is pinned here in memory against that reading: one failing part
+    /// omits whether it is the root's or the child's, and an all-passing
+    /// group survives. The failing part fails T alone — its BaseMask carries
+    /// Copy — so a check that reads only C, or only the root, or only the
+    /// last part, answers differently on at least one of the three.
+    #[test]
+    fn every_part_must_pass_for_the_group_to_survive() {
+        let estate_owner = Uuid::from_u128(0x678_0020);
+        let creator = Uuid::from_u128(0x678_0021).to_string();
+        let both = PERM_COPY | PERM_TRANSFER;
+        let part = |tail: u128, mask: u32| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(tail);
+            part.base_mask = mask;
+            part.creator_id = creator.clone();
+            part
+        };
+        let classes = RecordedClasses(
+            [
+                0x678_0001u128,
+                0x678_0002,
+                0x678_0003,
+                0x678_0004,
+                0x678_0005,
+                0x678_0006,
+            ]
+            .iter()
+            .map(|tail| (Uuid::from_u128(*tail), PermissionClass::Owner))
+            .collect(),
+        );
+        let root_fails = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part(0x678_0001, PERM_COPY), part(0x678_0002, both)],
+        };
+        assert!(
+            !can_archive_object(estate_owner, &root_fails, Some("CT"), Some(&classes)),
+            "the root's failed T omits the group"
+        );
+        let child_fails = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part(0x678_0003, both), part(0x678_0004, PERM_COPY)],
+        };
+        assert!(
+            !can_archive_object(estate_owner, &child_fails, Some("CT"), Some(&classes)),
+            "the child's failed T omits the group"
+        );
+        let all_pass = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part(0x678_0005, both), part(0x678_0006, both)],
+        };
+        assert!(
+            can_archive_object(estate_owner, &all_pass, Some("CT"), Some(&classes)),
+            "an all-passing group survives the loop"
+        );
+    }
+
     /// `the_recorded_perm_cases_answer_what_the_pin_answered`: every entity in
     /// the scene with the class the pin's own permissions module answered for
     /// it, under each recorded `--perm` value, against the member list the
