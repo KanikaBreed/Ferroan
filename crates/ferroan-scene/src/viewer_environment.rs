@@ -2284,6 +2284,170 @@ mod tests {
         assert!(!negative_zero.skyfrac.is_sign_negative());
     }
 
+    /// The three blend-path arms the fixture's two cases never reach, and the
+    /// both-absent refusal: a first frame the dictionary does not hold answers
+    /// the second frame standing in, a second the dictionary does not hold
+    /// answers the first alone, and a track spanning exactly one day makes the
+    /// wrap arm's two fracs equal and answers the first frame alone. Every
+    /// one of those arms keeps the caller's raw dayfrac — sign of a zero and
+    /// values outside `[0, 1]` included — where the blend arm's clamp answers
+    /// `+0.0` for `-0.0` and `1.0` for `1.5`, as the test above pins.
+    ///
+    /// The expected answers are recorded from the pin's own `FindSkies`
+    /// (`ViewerEnvironment.cs` 596–666): a scratch probe built the frames
+    /// dictionary by reflection, called the pin's method on each track and
+    /// logged the rows at `.scratch/tmp/findskies-probe.log`, the same DLL's
+    /// four reproduction rows answering the committed fixture's geometry rows
+    /// for the Dawn/Noon/Dusk track. The probe is not committed — the gap
+    /// `docs/found/Q569b.md` records for the item's other scratch harnesses —
+    /// so these literals are the recording, and the rows the fixture does
+    /// reach stay the oracle's.
+    #[test]
+    fn find_skies_missing_frame_arms_answer_the_pins_raw_dayfrac() {
+        let mut environment = ViewerEnvironment::new();
+        let frame = |name: &str| crate::sky::SkyData {
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        environment.cycle.sky_frames = vec![
+            ("Alpha".to_owned(), frame("Alpha")),
+            ("Beta".to_owned(), frame("Beta")),
+        ];
+
+        // The stand-in arm, else branch: the middle keyframe names a frame the
+        // dictionary does not hold and the third does. `sky1` takes `sky2` and
+        // `skyfrac` is the caller's raw 0.6 — neither a quotient nor clamped.
+        let track = [
+            TrackEntry {
+                time: 0.25,
+                frame_name: "Alpha".to_owned(),
+            },
+            TrackEntry {
+                time: 0.5,
+                frame_name: "Ghost1".to_owned(),
+            },
+            TrackEntry {
+                time: 0.75,
+                frame_name: "Beta".to_owned(),
+            },
+        ];
+        let skies = environment
+            .find_skies(&track, 0.6)
+            .expect("the second frame stands in");
+        assert_eq!(skies.skyfrac.to_bits(), 0x3f19_999a, "0.6 raw");
+        assert_eq!(skies.sky1.name, "Beta", "the stand-in is the second frame");
+        assert!(skies.sky2.is_none());
+
+        // The second-frame-absent arm: the first frame answers alone and the
+        // dayfrac stays raw.
+        let track = [
+            TrackEntry {
+                time: 0.25,
+                frame_name: "Alpha".to_owned(),
+            },
+            TrackEntry {
+                time: 0.5,
+                frame_name: "Beta".to_owned(),
+            },
+            TrackEntry {
+                time: 0.75,
+                frame_name: "Ghost2".to_owned(),
+            },
+        ];
+        let skies = environment
+            .find_skies(&track, 0.6)
+            .expect("the first frame alone");
+        assert_eq!(skies.skyfrac.to_bits(), 0x3f19_999a, "0.6 raw");
+        assert_eq!(skies.sky1.name, "Beta");
+        assert!(skies.sky2.is_none());
+
+        // Both absent: the pin returns false and the port answers None.
+        let track = [
+            TrackEntry {
+                time: 0.25,
+                frame_name: "G1".to_owned(),
+            },
+            TrackEntry {
+                time: 0.5,
+                frame_name: "G2".to_owned(),
+            },
+            TrackEntry {
+                time: 0.75,
+                frame_name: "G3".to_owned(),
+            },
+        ];
+        assert!(
+            environment.find_skies(&track, 0.6).is_none(),
+            "both frames absent"
+        );
+
+        // The repeated-time arm through the wrap: a track spanning exactly one
+        // day makes `second_frac` (the first keyframe plus a day) equal
+        // `firstFrac` (the last keyframe), and the dayfrac stays raw — inside
+        // or outside `[0, 1]`, because no clamp runs on this arm.
+        let track = [
+            TrackEntry {
+                time: 0.5,
+                frame_name: "Alpha".to_owned(),
+            },
+            TrackEntry {
+                time: 1.5,
+                frame_name: "Beta".to_owned(),
+            },
+        ];
+        let skies = environment
+            .find_skies(&track, 0.4)
+            .expect("the repeated-time arm");
+        assert_eq!(skies.skyfrac.to_bits(), 0x3ecc_cccd, "0.4 raw");
+        assert_eq!(skies.sky1.name, "Beta", "the wrap names the last keyframe");
+        assert!(skies.sky2.is_none());
+        let skies = environment
+            .find_skies(&track, 1.7)
+            .expect("the repeated-time arm past the day");
+        assert_eq!(skies.skyfrac.to_bits(), 0x3fd9_999a, "1.7 unclamped");
+
+        // The sign of a zero through the raw-dayfrac arms: -0.0 stays -0.0 in
+        // the stand-in and second-absent arms, where the blend arm's clamp
+        // answers +0.0 (the test above). The stand-in track's last keyframe is
+        // the missing one, so the wrap arm's `first_frac` goes to -1.
+        let track = [
+            TrackEntry {
+                time: 0.5,
+                frame_name: "Alpha".to_owned(),
+            },
+            TrackEntry {
+                time: 0.75,
+                frame_name: "Ghost".to_owned(),
+            },
+        ];
+        let skies = environment
+            .find_skies(&track, -0.0)
+            .expect("the stand-in arm keeps the dayfrac");
+        assert_eq!(skies.skyfrac.to_bits(), 0x8000_0000, "the raw -0.0");
+        assert!(skies.skyfrac.is_sign_negative());
+        assert_eq!(skies.sky1.name, "Alpha");
+        assert!(skies.sky2.is_none());
+        // The second-absent arm through the wrap: the first keyframe is held
+        // and the second names the missing frame.
+        let track = [
+            TrackEntry {
+                time: 0.5,
+                frame_name: "Ghost".to_owned(),
+            },
+            TrackEntry {
+                time: 0.75,
+                frame_name: "Alpha".to_owned(),
+            },
+        ];
+        let skies = environment
+            .find_skies(&track, -0.0)
+            .expect("the second-absent arm keeps the dayfrac");
+        assert_eq!(skies.skyfrac.to_bits(), 0x8000_0000, "the raw -0.0");
+        assert!(skies.skyfrac.is_sign_negative());
+        assert_eq!(skies.sky1.name, "Alpha");
+        assert!(skies.sky2.is_none());
+    }
+
     /// A legacy WindLight array in the shape `ViewerEnvironment.ToWLOSD`
     /// writes: slot 0 the message and region map, slot 1 the sky track, slot 2
     /// the sky frames and slot 3 the water.
