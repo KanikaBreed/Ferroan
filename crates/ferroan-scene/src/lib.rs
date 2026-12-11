@@ -124,6 +124,7 @@ mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+pub mod region_info;
 mod region_start;
 mod rez;
 mod row_cell;
@@ -166,9 +167,13 @@ pub use environment::{
     store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
-pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
+pub use estate::{
+    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on,
+    open_stored_estate_on,
+};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
+pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
