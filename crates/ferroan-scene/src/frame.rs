@@ -411,7 +411,7 @@ const CHILD_VIEW_MAX: f32 = 255.0;
 /// `Vector3.Normalize` leaves a zero vector alone — so the look falls through
 /// the zero-velocity test to the pin's fallback `(0.99, 0.042, 0)`, and
 /// `RotateToLookAt` (2298–2315) turns it to a small yaw. A ported constant:
-/// DECISIONS.md D190 records the citation and why no oracle runs the chain.
+/// DECISIONS.md D193 records the citation and why no oracle runs the chain.
 const NPC_LOOK_AT: [f32; 3] = [0.99, 0.042, 0.0];
 /// `RegionInfo.DefaultLandingPoint`'s field initial (`RegionInfo.cs` 117),
 /// the landing point `CompleteMovement` substitutes for the (128, 128, 22.5)
@@ -13286,7 +13286,7 @@ mod tests {
         // (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`'s formula
         // (2298–2315) give (0, 0, 0.021197397, 0.9997753) in f32. Ported
         // constants, not fixture keys: no oracle compiles the pinned
-        // `ScenePresence.cs`, and DECISIONS.md D190 records the citation,
+        // `ScenePresence.cs`, and DECISIONS.md D193 records the citation,
         // the tolerance and the removal of the oracle's transcription from
         // the fixture. The tolerance is the f32 chain's: `acos` near 1
         // amplifies a few ulps of the cosine into a few 1e-7 of the angle,
@@ -14162,7 +14162,7 @@ mod tests {
     /// comparison; `movement_calls` is a call count Ferroan's arrival layer
     /// keeps no tally of (the promotion is `root_after_create`, and the turn
     /// the call would have produced is asserted against the ported formula's
-    /// pinned result in each block, DECISIONS.md D190);
+    /// pinned result in each block, DECISIONS.md D193);
     /// `movement_ground_false` is the `ground` flag
     /// of that same call — the pin's `CompleteMovement(npcAvatar, false)` —
     /// and Ferroan keeps no tally of it either, the create's position being
@@ -14275,7 +14275,7 @@ mod tests {
             );
             // The arrival's turn is the ported formula's result, not a
             // fixture value: no oracle compiles the pinned `ScenePresence.cs`,
-            // and DECISIONS.md D190 records the cited chain
+            // and DECISIONS.md D193 records the cited chain
             // (`ScenePresence.cs` 2357–2367, `RotateToLookAt` 2298–2315),
             // the constant and the tolerance. The same chain the region
             // ports at `arrival_look` (QR21).
@@ -14395,7 +14395,7 @@ mod tests {
             );
             // The arrival's turn is the ported formula's result, not a
             // fixture value: no oracle compiles the pinned `ScenePresence.cs`,
-            // and DECISIONS.md D190 records the cited chain
+            // and DECISIONS.md D193 records the cited chain
             // (`ScenePresence.cs` 2357–2367, `RotateToLookAt` 2298–2315),
             // the constant and the tolerance. The same chain the region
             // ports at `arrival_look` (QR21).

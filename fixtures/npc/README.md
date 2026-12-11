@@ -77,7 +77,7 @@ draws (agent ids, circuit codes, born instants) is recorded as a relation —
 nonzero, distinct, matching, below the bound — never as a value, so the bytes
 are stable across runs. The arrival's look and turn are not fixture keys: the
 pinned look chain is cited and its constants recorded in
-[DECISIONS.md](../../docs/DECISIONS.md) (D190), and the scene tests pin the
+[DECISIONS.md](../../docs/DECISIONS.md) (D193), and the scene tests pin the
 constant and the formula's f32 result themselves.
 
 The Rust side compares against these files, never a Ferroan round trip:

@@ -23,7 +23,7 @@ cleanup. Every drawn value is recorded as a relation, never as a value, so the
 bytes are stable; see [the fixture README](../../fixtures/npc/README.md). The
 oracle does not record the arrival's look and turn: the pinned
 `ScenePresence.cs` is not compiled here, and [DECISIONS.md](../../docs/DECISIONS.md)
-D190 records the cited constants instead.
+D193 records the cited constants instead.
 
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
