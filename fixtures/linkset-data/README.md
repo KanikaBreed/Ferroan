@@ -19,7 +19,7 @@ documents and the escapes, and checks the fixture's own `revision` against
 The header carries the pin, the culture the run was in — the invariant
 culture, whose empty name is what the oracle pins rather than inherits, so
 the key orders and the name are the same on any host — whether that runtime
-had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the fifteen
+had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the twenty-two
 cases is a `name`, the `steps` that were run and the `log` the pin answered for
 them, so the steps are the input both sides replay and the log is the evidence.
 
@@ -27,7 +27,7 @@ them, so the steps are the input both sides replay and the log is the evidence.
 records `bytes_used` and `bytes_free` beside its return code, and every step
 that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
-Ferroan's is ordinal, so the two differ on seven of the 44 key-listing
+Ferroan's is ordinal, so the two differ on nineteen of the 125 key-listing
 steps, and the membership differs only for a key built from U+001C–U+001F,
 which the pin's comparer makes one key and this store keeps four. Every
 `json` step records the document twice, in that cultural order and
