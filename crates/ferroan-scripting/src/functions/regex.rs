@@ -1662,6 +1662,19 @@ mod tests {
             );
         }
 
+        // The readout is asserted here and not in
+        // `the_engine_bound_stops_os_regex_is_match_with_its_own_id` below,
+        // which records why it drops its own. That test's two ids are refused
+        // inside `ferroan-regex` at sites other tests reach — `char_limit` for
+        // the subject's, `lib.rs`'s pattern check for the pattern's — so a test
+        // running in parallel can answer the `contains` there. This id has one
+        // producer in the workspace, the `refuse` in `over_input_budget`, and
+        // of the diagnostic catalog's 333 ids no other contains the string
+        // `script.regex-bytes`, so the only way this readout goes empty is that
+        // call going away. That is what the assertion catches, and it was
+        // measured rather than argued: with the `refuse` deleted this test is
+        // red alone, red in its own module with the other over-cap test
+        // racing, and red in the whole library target (358 passed, 1 failed).
         assert!(
             ferroan_diag::metrics().contains(SCRIPT_REGEX_BYTES),
             "the refusal left no readout"
