@@ -742,6 +742,27 @@ mod tests {
         0
     }
 
+    /// The guard the two tests that raise `maptile.texture-samples` take in turn.
+    ///
+    /// `limit_hits` reads a counter `ferroan_diag` carries for the whole process,
+    /// and cargo runs one binary's tests on parallel threads, so an exact delta
+    /// is sound only where no other test raises the id between the two reads. Two
+    /// tests raise it: the one that refuses a codestream past the bound on its
+    /// declared size, and the one that refuses a sample count no `int` holds.
+    ///
+    /// The pattern is the synchronous form of the shared-resource guard
+    /// `crates/ferroan-region/src/groups.rs` uses for its column bytes.
+    static SAMPLE_REFUSAL_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the guard above, recovering one a panic in the test that held it left
+    /// poisoned, so a failing assertion cannot wedge the other.
+    fn serialise_sample_refusals() -> std::sync::MutexGuard<'static, ()> {
+        match SAMPLE_REFUSAL_SERIAL.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     /// `maptile.texture-samples` is the one refusal Ferroan makes that the pin
     /// does not, so it is exercised here rather than only written down.
     ///
@@ -752,6 +773,7 @@ mod tests {
     /// prove the same thing.
     #[test]
     fn a_codestream_past_the_sample_bound_is_refused_on_its_declared_size() {
+        let _serial = serialise_sample_refusals();
         let id = Uuid::parse_str("11111111-2222-3333-4444-555555555558").unwrap();
         let (width, height) = (8192u32, 1024u32);
         let mut bytes = solid_codestream(1, 2, 3);
@@ -794,8 +816,10 @@ mod tests {
             }),
             "the refusal has to name the bound and the size that crossed it"
         );
-        // No other test in this crate raises this id, and cargo runs one
-        // binary's tests in parallel, so a delta of one is sound here.
+        // A delta of one is sound because the guard above is held across both
+        // reads and these are the only two tests in the crate that raise this
+        // id. Cargo runs one binary's tests on parallel threads, so without the
+        // guard the other test's two refusals could land between them.
         assert_eq!(
             limit_hits(ferroan_diag::MAPTILE_TEXTURE_SAMPLES) - before,
             1,
@@ -932,6 +956,9 @@ mod tests {
 
     #[test]
     fn a_sample_count_no_int_holds_is_refused_rather_than_narrowed() {
+        // This test raises the id twice, so it takes the same guard the test
+        // above holds across its own two reads.
+        let _serial = serialise_sample_refusals();
         // `average_colour` divides by the sample count as a C# `int`. 2^32
         // narrows to 0 and divides by zero; 2^31 narrows to `i32::MIN` and
         // divides by a negative, which answers a mean of zero rather than
