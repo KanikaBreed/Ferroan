@@ -3475,11 +3475,13 @@ impl StoredScene {
     /// Both halves then rebuild the group's cached update blocks with the live
     /// fact ([`Self::revise_attachment_blocks`]): the permission word every
     /// part's block carries comes from `IsAttachment` (`PermissionsModule.cs`
-    /// 961 and 1014 return 0 for a worn group that is not the viewer's), and a
-    /// runtime root's `State` byte changed with the seat, so the next full
-    /// update — which the pin schedules at `AttachToAgent` 1175, and P2.13c's
-    /// attach path schedules here — must not carry the world prim's word or
-    /// the old byte.
+    /// 961 and 1014 return 0 for a worn group that is not the viewer's), and
+    /// the root's `State` byte changed with the seat — a runtime root's live
+    /// byte is rewritten here, and an admitted root's block is revised from a
+    /// clone carrying the registry's point, its stored byte being immutable —
+    /// so the next full update — which the pin schedules at `AttachToAgent`
+    /// 1175, and P2.13c's attach path schedules here — must not carry the
+    /// world prim's word or the old byte.
     ///
     /// The attach's other field writes are **not** this part's: the parent,
     /// `AttachedPos`, the group position, `AttachedAvatar` and the experience id
@@ -3545,7 +3547,12 @@ impl StoredScene {
     /// `store_edit`'s stored branch does, and a part without a view — hidden
     /// or removed — is left alone because no update can leave for it. The
     /// fact is re-read from the registry at this point, not carried from the
-    /// caller, as every other revise site reads it (Q571a).
+    /// caller, as every other revise site reads it. The root's block is
+    /// revised from a clone carrying the registry's seated point — 0 on the
+    /// lift — because an admitted root's stored byte is immutable and the pin
+    /// reads `Shape.State`, which its setter wrote on a mutable part
+    /// (`SceneObjectGroup.cs` 453–457); the clone is what the posed entry
+    /// stores (Q571a).
     fn revise_attachment_blocks(&self, root: u32) {
         let Some(ids) = self.group_local_ids(root) else {
             return;
@@ -3572,9 +3579,32 @@ impl StoredScene {
         };
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
         let attachment = self.is_attachment(root_local);
+        // The root's block carries the seated point, not the stored byte. At
+        // the pin both halves read `Shape.State`, which the setter wrote on a
+        // mutable part (`SceneObjectGroup.cs` 453–457); an admitted root's
+        // stored byte is immutable here, so the registry — written before this
+        // call on a seat and lifted before it on a clear — is the mutable
+        // half, and the root's block is revised from a clone carrying it: the
+        // seated point while the registry holds the root, 0 on the lift, where
+        // the pin's setter wrote 0. A runtime root's live byte already holds
+        // the same value, so the clone changes nothing there. The clone is
+        // what the posed entry stores, as `rewrite_attach_state` stores its
+        // modified part, and the compressed payload is rebuilt from the same
+        // part (`StoredPrimUpdate::revise_steps`).
+        let seated = {
+            let runtime = self.runtime();
+            runtime.attachments.get(&root_local).copied().unwrap_or(0)
+        };
         for (id, view) in views {
+            let block_part = if id == root_local {
+                let mut part = (*view.part).clone();
+                part.shape.state = seated;
+                Arc::new(part)
+            } else {
+                Arc::clone(&view.part)
+            };
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise(&view.part, &linkset, root_local, attachment),
+                Ok(block) => block.revise(&block_part, &linkset, root_local, attachment),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -3585,7 +3615,7 @@ impl StoredScene {
                 runtime.posed.insert(
                     id,
                     PosedPart {
-                        part: Arc::clone(&view.part),
+                        part: block_part,
                         update: revised,
                     },
                 );
@@ -3942,8 +3972,24 @@ impl StoredScene {
                 let last = runtime.changed.get(&root).copied().unwrap_or(0);
                 (window.0, window.1, window.2, last)
             };
+            // The pin's `Backup` flag and `IsAttachment`, both read from the
+            // registry. The seat takes the group out of backup: the only path
+            // to `AttachToAgent` is `AttachObjectInternal`, which first calls
+            // `group.DetachFromBackup()` (`AttachmentsModule.cs` 709 — a rez
+            // from inventory arrives through 1359 into the same method), and
+            // that unsubscribes `ProcessBackup` and sets `Backup = false`
+            // (`SceneObjectGroup.cs` 4786–4795), so `ProcessBackup` returns at
+            // 3224–3229 on `!Backup` before its `isTimeToPersist() ||
+            // forcedBackup` test (3294): the pin never stores a worn group,
+            // forced or not. Ferroan carries no per-group flag, so the
+            // registry — the group-side `IsAttachment` — answers for it here;
+            // the drop-to-ground path's `AttachToBackup`
+            // (`AttachmentsModule.cs` 885) is the lift, which for Ferroan is
+            // `clear_attachment`. No runtime guard is held here, which
+            // `is_attachment`'s own lock needs (Q571a).
+            let attached = self.is_attachment(root);
             let facts = crate::persist::BackupFacts {
-                backup: true,
+                backup: !attached,
                 deleted: false,
                 in_transit: self.in_transit(root),
                 uuid_zero: root_part.uuid.is_nil(),
@@ -3953,11 +3999,11 @@ impl StoredScene {
                 // (`SceneObjectGroup.cs` 293–296), and the attach already took
                 // the group out of the store (`DeleteFromStorage`,
                 // `AttachmentsModule.cs` 1130), so a seated group's later
-                // edits do not reach the region store. The forced save still
-                // stores it (`ProcessBackup`'s `isTimeToPersist() ||
-                // forcedBackup`, `SceneObjectGroup.cs` 3294). No runtime guard
-                // is held here, which `is_attachment`'s own lock needs (Q571a).
-                attachment: self.is_attachment(root),
+                // edits do not reach the region store. The forced save does
+                // not either: the seat's `DetachFromBackup` (709) is what the
+                // `backup` fact above reads, and `ProcessBackup` returns on
+                // `!Backup` (3224–3229) before the forced test (3294).
+                attachment: attached,
                 dirty: true,
                 use_backup: policy.use_backup,
                 forced,
@@ -5338,16 +5384,20 @@ mod backup_tests {
         assert!(again.batch.save.is_empty());
     }
 
-    /// `isTimeToPersist`'s attachment term (`SceneObjectGroup.cs` 293–296):
-    /// a seated group that later turns dirty is not written to the region
-    /// store by the periodic backup — the pin takes it out of the store at
-    /// the seat (`DeleteFromStorage`, `AttachmentsModule.cs` 1130) and keeps
-    /// it out while it is worn — while the forced save still stores it
-    /// (`ProcessBackup`'s `isTimeToPersist() || forcedBackup`, 3294). The
-    /// control leg is the same call on the same group before it is seated, so
-    /// the skip can only be the registry read; a builder that keeps
-    /// hardcoding `attachment: false` saves the seated group and this test
-    /// goes red (Q571a).
+    /// A seated group is out of the region store, periodic and forced alike.
+    /// The seat takes it out three times over: `DeleteFromStorage` at the
+    /// attach (`AttachmentsModule.cs` 1130), `isTimeToPersist`'s attachment
+    /// term (`SceneObjectGroup.cs` 293–296), and the only path to
+    /// `AttachToAgent` first calling `group.DetachFromBackup()`
+    /// (`AttachmentsModule.cs` 709 — a rez from inventory arrives through
+    /// 1359 into the same method), which unsubscribes `ProcessBackup` and
+    /// sets `Backup = false` (`SceneObjectGroup.cs` 4786–4795), so
+    /// `ProcessBackup` returns at 3224–3229 on `!Backup` before its
+    /// `isTimeToPersist() || forcedBackup` test (3294). The control leg is
+    /// the same call on the same group before it is seated, so the skip can
+    /// only be the registry read; a builder that keeps hardcoding
+    /// `attachment: false` or `backup: true` saves the seated group and this
+    /// test goes red (Q571a).
     #[test]
     fn a_seated_group_is_skipped_by_the_periodic_backup() {
         let mut root = crate::xml::blank_part();
@@ -5366,7 +5416,9 @@ mod backup_tests {
         scene.commit_backup(&control.roots);
 
         // Seated, then dirty again: the periodic backup skips it and leaves
-        // the mark, and the forced save still stores it.
+        // the mark, and the forced save does not store it either — the seat
+        // took the group out of backup (709), and `ProcessBackup` returns on
+        // `!Backup` (3224–3229) before the forced test (3294).
         scene.set_attachment(id, 4);
         assert!(scene.set_text(id, Some("worn".to_owned()), None));
         let skipped = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
@@ -5377,16 +5429,26 @@ mod backup_tests {
         assert!(skipped.roots.is_empty());
         assert!(
             scene.runtime().dirty.contains(&id),
-            "the skip leaves the mark for the forced save"
+            "the skip leaves the mark"
         );
         let forced = scene.collect_backup(i64::MAX, &policy(), true, false, &mut || 0);
-        assert_eq!(
-            forced.batch.save.len(),
-            1,
-            "the forced save stores a seated group"
+        assert!(
+            forced.batch.save.is_empty(),
+            "the pin never stores a worn group, forced or not (709, 3224)"
         );
-        assert_eq!(forced.batch.save[0].parts[0].name, "worn");
-        scene.commit_backup(&forced.roots);
+        assert!(forced.roots.is_empty());
+        // The state rewrite never runs for a skipped group either: it lives
+        // inside the branch the `!Backup` return skips, so a worn group's
+        // live `State` is not moved into `LastAttachPoint` while the registry
+        // still says worn.
+        assert!(
+            forced.full.is_empty(),
+            "the rewrite does not run for a group out of backup"
+        );
+        assert!(
+            scene.runtime().dirty.contains(&id),
+            "the forced skip leaves the mark too"
+        );
 
         // Lifted and dirty again: the periodic path is back.
         scene.clear_attachment(id);
@@ -6708,6 +6770,108 @@ mod link_runtime_tests {
                 .state,
             0,
             "the lift restores the world prim's byte"
+        );
+    }
+
+    /// The same rebuild on an admitted root, whose stored byte is immutable:
+    /// the block must carry the registry's seated point, not the stored zero,
+    /// because at the pin both halves read `Shape.State`, which the setter
+    /// wrote on a mutable part (`SceneObjectGroup.cs` 453–457). The runtime
+    /// writer test above cannot see this — a runtime root's byte is rewritten
+    /// in place by `set_attachment` — while an admitted root's block is
+    /// revised from the stored snapshot, so without the registry read the
+    /// seated leg here sends the stored 0 while the terse block already sends
+    /// the registry's 4 (Q571a, the review's second finding).
+    #[test]
+    fn seating_an_admitted_root_rebuilds_the_block_with_the_seated_point() {
+        use crate::client_flags::{PermissionMode, ViewerPermissions};
+        use crate::terse::{AvatarBoard, ViewerFeed, ViewerUpdate};
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(57);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        let mut next = 10u32;
+        let scene = Arc::new(StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        ));
+        let root_id = scene.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([0.0, 0.0, 0.0], 16.0);
+        let viewer = ViewerPermissions {
+            agent: Uuid::from_u128(0x999),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            friend_grant_from: None,
+            membership: None,
+        };
+
+        // Control: the admitted block carries the stored zero byte.
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the unseated block carries the stored byte"
+        );
+
+        // Seated: the byte the writer sends is the registry's seated point,
+        // over the stored zero the admitted half can never write.
+        scene.set_attachment(root_id, 4);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            4,
+            "the writer's block follows the seat on an admitted root"
+        );
+
+        // Lifted: the stored byte is back.
+        scene.clear_attachment(root_id);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the lift restores the stored byte"
         );
     }
 
