@@ -1,0 +1,306 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Source/OpenSim.Region.Framework/Scenes/LinksetData.cs at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a has no licence header.
+// LICENSE.txt at that revision says OpenSimulator-originated code is BSD
+// (Copyright (c) Contributors, http://opensimulator.org/, the notice above)
+// and new Tranquillity files are MPL-2.0:
+//
+// Copyright (c) 2025 Utopia Skye LLC
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The file's history in Tranquillity starts in 2023, so which of the two
+// applies is not certain. This port keeps both. Both allow the port to
+// form part of Ferroan's MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/LinksetData.cs
+//     (`LINKSETDATA_MAX` 15, the constructor 30–35, `AddOrUpdateLinksetDataKey`
+//      127–157, `LinksetDataOverLimit` 307–312, `ReadLinksetData` 364–377,
+//      `LinksetDataAccountingDelta` 385–391, `CheckPassword` 417–421,
+//      `CheckPasswordAndGetValue` 424–427 and `GetCost` 440–457)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// That file is byte-identical at Pin9 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// (git blob bedc85c3254ec682bd6e33be4df4ac9dd3a53da3 at both revisions), so the
+// row's "compiled Pin9 call" and this Pin10 port read the same bytes.
+// `Clear` 42–50, `Count` 52–58, `DeleteLinksetDataKey` 170–194,
+// `FindLinksetDataKeys` 205–221, `GetLinksetDataSubList` 229–243,
+// `LinksetDataCountMatches` 250–267, `LinksetDataMultiDelete` 270–280 belong to
+// P5.49 (Q601); `MergeLinksetData` 321–355 and the stored column belong to
+// P5.50 (Q667); `SerializeLinksetData` 60–67 and `DeserializeLinksetData`
+// 69–115 are the existing parser's, in `payloads.rs` and `xml.rs`, and the
+// old-format fallback at 84–105 is not ported here. The LLS functions, the
+// `linkset_data` event and the empty-value-is-a-delete rule are
+// `LSL_Api.cs` 21306–21466 and belong to P4.G4.1 and P4.G4.2 (Q440, Q441).
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The live linkset data store: the write, the read, the password and the
+//! byte account (Q600).
+//!
+//! Tranquillity keeps one [`LinksetStore`] on the root prim of a linkset
+//! (`SceneObjectPart.LinksetData`). There is no packet and no capability for
+//! it: the only limit is [`LINKSETDATA_MAX`], and the cost of an entry is the
+//! UTF-8 length of its key, plus its value when the value is not whitespace,
+//! plus `max(password length, 32)` when a password is set.
+//!
+//! Two behaviours of the pin are kept exactly and are easy to get wrong. The
+//! full-store test runs *before* the blank-key test and before the old cost of
+//! an update is removed, so a store at the cap refuses even a write that would
+//! shrink an entry, and one write can carry `BytesUsed` past
+//! [`LINKSETDATA_MAX`] and still answer success (TB224, section 5 item 6 of
+//! [the plan](../../../docs/plans/PHASE5-REGION-FEATURES.md), decided by the
+//! maintainer on 10 December 2026). And an entry whose stored password is
+//! empty accepts *any* supplied pass, including one that is not empty, while
+//! the comment above that line in the pin describes the opposite.
+//!
+//! The keys are held in a [`BTreeMap`], so they are ordered ordinally. The
+//! pin's `SortedList<string, LinksetDataEntry>` orders them with
+//! `Comparer<string>.Default`, which is `String.CompareTo` and therefore
+//! culture-sensitive; the two orders differ (`docs/found/Q600.md`). The order
+//! reaches only the key sequence inside the stored JSON document, whose
+//! members are the same either way, and the pin's own read path re-sorts on
+//! deserialize.
+
+use std::collections::BTreeMap;
+
+use crate::payloads::{self, utf8_len};
+
+/// `LinksetData.LINKSETDATA_MAX` (15): the byte account a fresh store opens
+/// with, and the figure [`LinksetStore::over_limit`] tests.
+pub const LINKSETDATA_MAX: i32 = 131_072;
+
+/// The cost a stored password adds when it is shorter than this
+/// (`LinksetDataEntry.GetCost` 456, "For parity, the password adds 32 bytes
+/// regardless of the length. See LL caveats").
+const PASSWORD_FLOOR: i32 = 32;
+
+/// The pin's `AddOrUpdateLinksetDataKey` return codes (120–126). The doc
+/// comment above that method says −1 for protected data and −1 for a blank
+/// key; the code returns 2 for a blank key and never reports protection here,
+/// and the code is what a script observes.
+pub mod code {
+    /// 0: the entry was added or updated (156).
+    pub const OK: i32 = 0;
+    /// 1: `BytesFree` was already at or below 0 (131–132).
+    pub const NO_MEMORY: i32 = 1;
+    /// 2: the key was blank (134–135), or the stored value already equals the
+    /// new one (142–143).
+    pub const NO_UPDATE: i32 = 2;
+    /// −1: the stored password did not match the supplied one (139–140).
+    pub const PROTECTED: i32 = -1;
+}
+
+/// One stored entry: `LinksetDataEntry`'s `Value` and `Password` (413–415).
+///
+/// The pin's two string properties are nullable, and a null can only arrive
+/// from a deserialized blob; a store built through
+/// [`LinksetStore::add_or_update_key`] always holds both. Loading a stored
+/// column into a live store is P5.50 (Q667).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksetStoreEntry {
+    value: String,
+    password: String,
+}
+
+impl LinksetStoreEntry {
+    /// `LinksetDataEntry.CheckPassword` (417–421). A comment above that line
+    /// in the pin says an unprotected value is still protected when a pass is
+    /// supplied; the code returns true whenever the stored password is empty,
+    /// whatever the supplied pass is, and this port keeps the code.
+    pub fn check_password(password: &str, pass: &str) -> bool {
+        password.is_empty() || password == pass
+    }
+
+    /// `LinksetDataEntry.GetCost` (440–457): the UTF-8 length of `key`, plus
+    /// the UTF-8 length of `value` when the value is not whitespace, plus
+    /// `max(password length, 32)` when a password is set. A blank key costs 0.
+    pub fn cost(key: &str, value: &str, password: &str) -> i32 {
+        if is_blank(key) {
+            return 0;
+        }
+        let mut cost = utf8_len(key);
+        if !is_blank(value) {
+            cost = cost.wrapping_add(utf8_len(value));
+        }
+        if !password.is_empty() {
+            cost = cost.wrapping_add(utf8_len(password).max(PASSWORD_FLOOR));
+        }
+        cost
+    }
+}
+
+/// The root prim's linkset data store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksetStore {
+    entries: BTreeMap<String, LinksetStoreEntry>,
+    bytes_used: i32,
+    bytes_free: i32,
+}
+
+impl LinksetStore {
+    /// `LinksetData()` (30–35): an empty store with the whole account free.
+    pub fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            bytes_used: 0,
+            bytes_free: LINKSETDATA_MAX,
+        }
+    }
+
+    /// `AddOrUpdateLinksetDataKey` (127–157). The order of the four tests is
+    /// the pin's and is observable: the full-store test first, then the blank
+    /// key, then the stored password, then the unchanged value, and only then
+    /// the old cost is removed and the new one charged.
+    pub fn add_or_update_key(&mut self, key: &str, value: &str, pass: &str) -> i32 {
+        if self.over_limit() {
+            return code::NO_MEMORY;
+        }
+        if is_blank(key) {
+            return code::NO_UPDATE;
+        }
+        if let Some(entry) = self.entries.get(key) {
+            if !LinksetStoreEntry::check_password(&entry.password, pass) {
+                return code::PROTECTED;
+            }
+            if entry.value == value {
+                return code::NO_UPDATE;
+            }
+            let old = LinksetStoreEntry::cost(key, &entry.value, &entry.password);
+            self.accounting_delta(old.wrapping_neg());
+        }
+        // The pin replaces the entry and charges the new cost; an update that
+        // changes only the password is a change, because the value test above
+        // already answered.
+        self.entries.insert(
+            key.to_owned(),
+            LinksetStoreEntry {
+                value: value.to_owned(),
+                password: pass.to_owned(),
+            },
+        );
+        let cost = LinksetStoreEntry::cost(key, value, pass);
+        self.accounting_delta(cost);
+        code::OK
+    }
+
+    /// `ReadLinksetData` (364–377) with `CheckPasswordAndGetValue` (424–427).
+    /// An empty store, an absent key and a password that does not match all
+    /// answer the empty string, as the pin's `string.Empty` does.
+    pub fn read_key(&self, key: &str, pass: &str) -> &str {
+        if self.entries.is_empty() {
+            return "";
+        }
+        match self.entries.get(key) {
+            Some(entry) if LinksetStoreEntry::check_password(&entry.password, pass) => &entry.value,
+            _ => "",
+        }
+    }
+
+    /// `LinksetDataOverLimit` (307–312): `BytesFree` at or below 0. The test
+    /// is `<=`, so a store with exactly one byte free still admits a write.
+    pub fn over_limit(&self) -> bool {
+        self.bytes_free <= 0
+    }
+
+    /// `BytesUsed` (28). The pin does not clamp it, so one write that still
+    /// saw a positive `BytesFree` can carry it past [`LINKSETDATA_MAX`].
+    pub fn bytes_used(&self) -> i32 {
+        self.bytes_used
+    }
+
+    /// `BytesFree` (21), clamped at 0 by `LinksetDataAccountingDelta`.
+    pub fn bytes_free(&self) -> i32 {
+        self.bytes_free
+    }
+
+    /// The stored keys, ordinally. The pin's `SortedList` order is cultural
+    /// and differs; see the module comment and `docs/found/Q600.md`.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    /// One entry's value and password, for the byte account's readout.
+    pub fn get(&self, key: &str) -> Option<(&str, &str)> {
+        self.entries
+            .get(key)
+            .map(|entry| (entry.value.as_str(), entry.password.as_str()))
+    }
+
+    /// The store as the region-store payload, which is what the object XML
+    /// writer serialises and the existing parser reads back.
+    pub fn to_payload(&self) -> payloads::LinksetData {
+        payloads::LinksetData {
+            entries: Some(
+                self.entries
+                    .iter()
+                    .map(|(key, entry)| payloads::LinksetEntry {
+                        key: key.clone(),
+                        value: Some(entry.value.clone()),
+                        password: Some(entry.password.clone()),
+                    })
+                    .collect(),
+            ),
+            bytes_used: self.bytes_used,
+            bytes_free: self.bytes_free,
+        }
+    }
+
+    /// `LinksetDataAccountingDelta` (385–391): add the delta, recompute
+    /// `BytesFree` from it, and clamp that at 0. `BytesUsed` itself is not
+    /// clamped, which is how one write passes [`LINKSETDATA_MAX`].
+    ///
+    /// The pin's `int` arithmetic is unchecked and wraps. So is this, and the
+    /// overflow is unreachable: a write is refused once `BytesFree` is at or
+    /// below 0, so `BytesUsed` only passes [`LINKSETDATA_MAX`] by the cost of
+    /// the one entry that carried it there, and a cost is the UTF-8 length of
+    /// text the script engine already holds.
+    fn accounting_delta(&mut self, delta: i32) {
+        self.bytes_used = self.bytes_used.wrapping_add(delta);
+        self.bytes_free = LINKSETDATA_MAX.wrapping_sub(self.bytes_used);
+        if self.bytes_free < 0 {
+            self.bytes_free = 0;
+        }
+    }
+}
+
+impl Default for LinksetStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `string.IsNullOrWhiteSpace` (134, 444, 448): null, empty, or every
+/// character Unicode whitespace. A Rust `&str` is never null.
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests;
