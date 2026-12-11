@@ -207,8 +207,10 @@ fn region_info_model_for(
 }
 
 /// The region values the frame's parcel elements and `SimStats` report
-/// read: the estate flags, `RegionInfo.ObjectCapacity`, and `RegionLocX` and
-/// `RegionLocY` (`SimStatsReporter.cs` 185 and 405–409).
+/// read: the parcel element's D108 flags and `RegionInfo.ObjectCapacity`, the
+/// `EstateManagementModule.GetRegionFlags` word the report writes at offset
+/// 18 (`SimStatsReporter.cs` 185, 260–266 and 405–409), and `RegionLocX` and
+/// `RegionLocY`.
 async fn install_region_values(
     frame: &TerrainFrame,
     config: &RegionConfig,
@@ -224,6 +226,22 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
+        }
+    }
+    // `estateModule.GetRegionFlags()` (`SimStatsReporter.cs` 260–266), computed
+    // from the same loaded rows the pin's module reads. The parcel element
+    // keeps its D108 word; this is the report's own.
+    let stats_flags = ferroan_scene::estate_region_flags(settings, estate);
+    match frame.stats_region_flags(Some(stats_flags)) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!(
+                    "ferroan-region: sim stats region flags were not installed: {error}"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: sim stats region flags were not installed: {error}");
         }
     }
     match frame.set_region_location(config.location) {
@@ -3245,6 +3263,86 @@ mod tests {
         );
     }
 
+    /// The estate word the report sends is computed from the rows the install
+    /// was given, not from fresh defaults: a stored settings row and a stored
+    /// estate produce the word `estate_region_flags` computes for exactly
+    /// those two, read back through the frame's own request. The estate-side
+    /// bits are asserted on their own so an install that passed fresh defaults
+    /// or dropped the estate fails here and not only in the comparison.
+    #[tokio::test]
+    async fn the_installed_estate_word_comes_from_the_stored_rows() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-estate-word");
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert_eq!(
+            frame
+                .stats_region_flags(None)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            0,
+            "the scene starts the word at 0, as the pin's report sends while \
+             its estate module is missing"
+        );
+        let stored = load_stored_settings(&mut config).await.unwrap();
+        let stored = stored.as_deref().expect("the fixture stores a row");
+        let estate = ferroan_scene::EstateAccess {
+            owner: None,
+            managers: Vec::new(),
+            tax_free: false,
+            allow_environment_override: true,
+            allow_landmark: false,
+            allow_set_home: true,
+            allow_voice: false,
+            block_dwell: true,
+            reset_home_on_teleport: false,
+        };
+        install_region_values(&frame, &config, Some(stored), Some(&estate)).await;
+        let installed = frame
+            .stats_region_flags(None)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            installed,
+            ferroan_scene::estate_region_flags(Some(stored), Some(&estate)),
+            "the install writes the word the loaded rows compute"
+        );
+        // The estate's `AllowSetHome` and `BlockDwell` are in the word and its
+        // `AllowVoice` is not, so an install that passed fresh defaults
+        // (0x14000006) or dropped the estate fails on these too.
+        assert_eq!(installed & (1 << 2), 1 << 2, "AllowSetHome");
+        assert_eq!(installed & (1 << 18), 1 << 18, "BlockDwell");
+        assert_eq!(installed & (1 << 28), 0, "AllowVoice");
+        assert_ne!(installed, 0x1400_0006, "not the fresh-default word");
+    }
+
     /// The region process applies the document stored in a C#-written settings
     /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
     #[tokio::test]
@@ -4672,6 +4770,12 @@ mod tests {
         assert_eq!(idle.region.region_x, 1000);
         assert_eq!(idle.region.region_y, 1001);
         assert_eq!(idle.region.object_capacity, 22);
+        // The report's region flags are the estate module's word
+        // (`SimStatsReporter.cs` 260–266, 408), computed here from no stored
+        // row and no estate: the pin's fresh defaults, the four bits the
+        // oracle records for its fresh pair. The parcel element's D108 word
+        // (0x14108026 on a fresh region) is not what this packet carries.
+        assert_eq!(idle.region.region_flags, 0x1400_0006);
         // `StatsID.Agents` 13 and `ChildAgents` 14.
         assert_eq!(sim_stat(&idle, 13), 1.0, "root agents");
         assert_eq!(sim_stat(&idle, 14), 0.0, "child agents");
@@ -7430,6 +7534,11 @@ mod tests {
             managers: Vec::new(),
             tax_free: false,
             allow_environment_override: true,
+            allow_landmark: true,
+            allow_set_home: false,
+            allow_voice: true,
+            block_dwell: false,
+            reset_home_on_teleport: true,
         };
         let region = parcel_region(&config, Some(settings.as_ref()), Some(&estate));
         assert_eq!(region.object_bonus, 2.0);
@@ -7437,6 +7546,15 @@ mod tests {
         assert_eq!(region.region_flags & (1 << 22), 1 << 22);
         assert_eq!(region.region_flags & (1 << 9), 1 << 9);
         assert!(!region.tax_free);
+        // The report's own word reads the same two rows: the estate's
+        // `ResetHomeOnTeleport` and the missing `AllowSetHome`, and the stored
+        // `RestrictPushing` as `RestrictPushObject`.
+        let stats_flags =
+            ferroan_scene::estate_region_flags(Some(settings.as_ref()), Some(&estate));
+        assert_eq!(stats_flags & (1 << 3), 1 << 3);
+        assert_eq!(stats_flags & (1 << 2), 0);
+        assert_eq!(stats_flags & (1 << 22), 1 << 22);
+        assert_eq!(stats_flags & (1 << 28), 1 << 28);
 
         let parcels =
             ferroan_scene::parcels::open_parcels(None, config.id, [256, 256], Uuid::nil())

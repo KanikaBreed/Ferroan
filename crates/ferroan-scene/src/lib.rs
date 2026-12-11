@@ -183,8 +183,8 @@ pub use environment::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on,
-    open_stored_estate_on,
+    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
+    open_estate_on, open_stored_estate_on,
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
