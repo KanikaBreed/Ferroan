@@ -73,8 +73,10 @@ const NON_TUPLE_HEAD: &str = "[OSP RESOLVER]: Ignoring non-tuple component ";
 const NON_TUPLE_TAIL: &str = " in OSPA ";
 /// The fixed part of the pin's unseparated-name warning (`OspResolver.cs` 171).
 const UNSEPARATED_HEAD: &str = "[OSP RESOLVER]: Ignoring unseparated name ";
-/// The route name the OSPA readout carries, as the walk's other readouts do.
-const ROUTE: &str = "iar-load";
+/// The route name the OSPA readout carries: the walk's other readouts —
+/// `refuse_load`'s refusals and the tar `Caps` — report under `iar`, and
+/// this one joins them, so one feature reports one route.
+const ROUTE: &str = "iar";
 /// The bytes of OSPA warnings one load retains (`iar.ospa-notice-bytes`).
 ///
 /// The pin logs every component with no `=` carrying the whole OSPA string, so
