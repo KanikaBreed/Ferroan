@@ -105,6 +105,12 @@ static class Program
         // The refusals of GiveInventoryItem and of the module's own guards.
         new("given-missing-item") { MissingItem = true },
         new("given-link") { ItemType = (int)AssetType.Link },
+        // 1226 compares the item's own int against the enum's with no cast of
+        // the item's value, so a type outside AssetType's -2..59 is copied and
+        // not refused. 280 has 24 in its low byte, which is what narrowing the
+        // int to a sbyte before comparing would have refused; the element's Type
+        // at 501 and the folder type at 1401 still carry the cast.
+        new("given-out-of-range-type") { ItemType = 280 },
         new("given-owner-mismatch") { OwnedByOther = true },
         new("given-zero-item-id") { ZeroItemId = true },
         new("given-no-folder") { NoFolderForType = true, NoRootFolder = true },

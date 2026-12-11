@@ -263,7 +263,17 @@ pub fn copy_item(item: &GiveSource, input: &CopyInput) -> Result<GiveCopy, Strin
     // does), so the check admits; Ferroan has no Hypergrid module either.
     // 1217-1224 and 1232-1239 are the worker's: it holds the item and the
     // sender.
-    if item.asset_type as i8 == ASSET_TYPE_LINK || item.asset_type as i8 == ASSET_TYPE_LINK_FOLDER {
+    // 1226: `item.AssetType == (int)AssetType.Link || item.AssetType ==
+    // (int)AssetType.LinkFolder`. The item's own `int` against the enum's, with
+    // no cast of the item's value, so the comparison is over the whole `i32` and
+    // an asset type outside the enum's range — the service's column is an int and
+    // nothing validates it — is copied rather than refused. Narrowing to `i8`
+    // belongs only where the pin casts: `(sbyte)item.AssetType` at 1401 for the
+    // folder type and at `EventQueueGetHandlers.cs` 501 and 507 for the element's
+    // Type and its CRC, which [`bulk_update_element`] does below.
+    if item.asset_type == i32::from(ASSET_TYPE_LINK)
+        || item.asset_type == i32::from(ASSET_TYPE_LINK_FOLDER)
+    {
         return Err(REFUSE_LINKS.to_owned());
     }
     if item.owner != input.sender {
@@ -881,6 +891,50 @@ mod tests {
         assert_eq!(copy_item(&item, &input()), Err(REFUSE_OWNER.to_owned()));
     }
 
+    /// 1226 compares the item's own `int` against the enum's with no cast of the
+    /// item's value, so an asset type outside the enum's range is copied and not
+    /// refused. The pin's `AssetType` runs from -2 to 59 — 28 entries in the
+    /// fixture's `enums.assetType`, the two the comparison names among them — and
+    /// the service's column is an int nothing validates on the way in.
+    ///
+    /// 280 and -232 are the two the narrowing to `i8` would have refused: both
+    /// have 24 in their low byte, and -231 and 281 have 25.
+    #[test]
+    fn an_asset_type_outside_the_enum_is_copied_not_refused() {
+        for (asset_type, low_byte) in [(280i32, 24i8), (-232, 24), (281, 25), (-231, 25)] {
+            let mut item = source();
+            item.asset_type = asset_type;
+            let copy = copy_item(&item, &input())
+                .unwrap_or_else(|error| panic!("{asset_type} was refused: {error}"));
+            // The copy keeps the service's own value; the narrowing happens where
+            // the pin casts, and not here.
+            assert_eq!(
+                copy.asset_type, asset_type,
+                "the copy keeps what the service sent"
+            );
+            assert!(
+                asset_type > i8::MAX as i32 || asset_type < i8::MIN as i32,
+                "{asset_type} fits an i8, so it is not the case this test is about"
+            );
+            // The element's Type is `EventQueueGetHandlers.cs` 501's
+            // `(sbyte)item.AssetType`, so the viewer is told the low byte.
+            let element = bulk_update_element(Uuid::from_u128(2), Uuid::from_u128(0x200), &copy);
+            assert!(
+                element.contains(&format!("<key>Type</key><integer>{low_byte}</integer>")),
+                "{asset_type}: the element's Type is not the pin's cast of it: {element}"
+            );
+        }
+        // 24 and 25 themselves are still refused, at both widths.
+        for asset_type in [
+            i32::from(ASSET_TYPE_LINK),
+            i32::from(ASSET_TYPE_LINK_FOLDER),
+        ] {
+            let mut item = source();
+            item.asset_type = asset_type;
+            assert_eq!(copy_item(&item, &input()), Err(REFUSE_LINKS.to_owned()));
+        }
+    }
+
     #[test]
     fn the_transfer_permission_is_refused_and_bypass_admits() {
         let mut item = source();
@@ -1062,6 +1116,7 @@ mod replay {
     #[serde(rename_all = "camelCase")]
     struct Enums {
         dialog: BTreeMap<String, u8>,
+        asset_type: BTreeMap<String, String>,
         folder_type: BTreeMap<String, String>,
         inventory_item_flags: BTreeMap<String, String>,
     }
@@ -1266,7 +1321,9 @@ mod replay {
     /// declares. `FOLDER_TYPES` decides whether the scene asks for a folder of
     /// the item's type at all, so a missing or an extra entry would silently
     /// change which given items resolve a type folder; nothing else in the
-    /// recording compares the two.
+    /// recording compares the two. `ASSET_TYPE_LINK` and `ASSET_TYPE_LINK_FOLDER`
+    /// are the two 1226 compares the item's int against, and the recorded range
+    /// of `AssetType` is what makes an int outside it a case worth answering.
     #[test]
     fn the_recorded_enums_pin_the_rows_constants() {
         let enums = fixture().enums;
@@ -1292,6 +1349,49 @@ mod replay {
             recorded,
             FOLDER_TYPES.iter().copied().collect(),
             "FOLDER_TYPES is the pin's FolderType, entry for entry"
+        );
+        // `AssetType` is declared over `int` and runs from -2 to 59 over 28
+        // entries, so the two values 1226 compares against are the enum's and not
+        // a narrowing of them: an item whose type the service stored outside that
+        // range is copied, and the copy's element still carries the `(sbyte)` cast
+        // the pin makes at `EventQueueGetHandlers.cs` 501.
+        let asset = |name: &str| {
+            let value = enums
+                .asset_type
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording names {name}"));
+            value
+                .parse::<i32>()
+                .unwrap_or_else(|error| panic!("{name} is not an integer: {error}"))
+        };
+        assert_eq!(
+            asset("Link"),
+            i32::from(ASSET_TYPE_LINK),
+            "1226's first comparison"
+        );
+        assert_eq!(
+            asset("LinkFolder"),
+            i32::from(ASSET_TYPE_LINK_FOLDER),
+            "1226's second comparison"
+        );
+        let types: BTreeSet<i32> = enums
+            .asset_type
+            .values()
+            .map(|value| value.parse::<i32>().expect("a recorded asset type"))
+            .collect();
+        assert_eq!(
+            types.len(),
+            enums.asset_type.len(),
+            "the asset types are distinct"
+        );
+        assert_eq!(
+            (
+                types.len(),
+                *types.first().expect("the recording names some"),
+                *types.last().expect("the same")
+            ),
+            (28, -2, 59),
+            "AssetType's own range, which is what an int outside it is a case for"
         );
         let flag = |name: &str| {
             let value = enums

@@ -5914,8 +5914,19 @@ impl Scene {
     /// Queue one element on an agent's event queue, as `emit_parcel` does for
     /// the parcel properties.
     fn emit_give(&self, agent: Uuid, element: &[u8]) {
-        if let Some(send) = &self.give_out {
-            send(agent, element);
+        match &self.give_out {
+            Some(send) => send(agent, element),
+            // The two docs on `give_out` and `set_give_sender` promise this log,
+            // and the state is worth one: the region installs the sink before
+            // logins, so a give that reaches here is a mis-wired region, and the
+            // recipient still gets the instant message at 250-257 telling them of
+            // a copy whose element never reached their queue. `emit_parcel` stays
+            // silent because its own doc says so.
+            None => tracing::warn!(
+                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and the recipient is told of a copy they cannot see",
+                element.len(),
+                agent
+            ),
         }
     }
 

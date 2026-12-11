@@ -889,6 +889,127 @@
     },
     {
       "input": {
+        "name": "given-out-of-range-type",
+        "present": true,
+        "selfRecipient": false,
+        "propagate": true,
+        "bypass": false,
+        "bucketType": 6,
+        "bucketLength": 17,
+        "zeroItemId": false,
+        "itemType": 280,
+        "itemInvType": 6,
+        "itemCurrent": 647168,
+        "itemBase": 647168,
+        "itemNext": 532480,
+        "itemEveryone": 0,
+        "itemGroup": 0,
+        "itemFlags": 0,
+        "ownedByOther": false,
+        "missingItem": false,
+        "noFolderForType": false,
+        "noRootFolder": false,
+        "addItemFails": false,
+        "itemName": "Given Item",
+        "itemDescription": "a description",
+        "salePrice": 0,
+        "saleType": 0
+      },
+      "expected": {
+        "calls": [
+          "getItem",
+          "rootFolder",
+          "addItem",
+          "bulkUpdate",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "alerts": [],
+        "added": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-000000000041",
+            "folder": "00000000-0000-4000-8000-000000000012",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "name": "Given Item",
+            "description": "a description",
+            "assetType": 280,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "creatorData": "",
+            "currentPermissions": 532480,
+            "basePermissions": 532481,
+            "nextPermissions": 532480,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 256,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "deleted": [],
+        "bulkUpdates": [
+          {
+            "idGenerated": true,
+            "assetId": "00000000-0000-4000-8000-000000000041",
+            "folder": "00000000-0000-4000-8000-000000000012",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "name": "Given Item",
+            "description": "a description",
+            "assetType": 280,
+            "invType": 6,
+            "creatorId": "00000000-0000-4000-8000-000000000004",
+            "creatorData": "",
+            "currentPermissions": 532480,
+            "basePermissions": 532481,
+            "nextPermissions": 532480,
+            "everyOnePermissions": 0,
+            "groupPermissions": 0,
+            "flags": 256,
+            "groupId": "00000000-0000-0000-0000-000000000000",
+            "groupOwned": false,
+            "saleType": 0,
+            "salePrice": 0,
+            "creationDateIsNow": true,
+            "creationDateFromSource": false,
+            "experienceId": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "recipientMessages": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000001",
+            "fromAgentName": "Fixture Sender",
+            "toAgentId": "00000000-0000-4000-8000-000000000002",
+            "dialog": 4,
+            "fromGroup": false,
+            "message": "here you go",
+            "sessionId": "\u00ABid\u00BB",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06\u00ABid-hex\u00BB",
+            "bucketLength": 17,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": [],
+        "elements": [
+          "\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EBulkUpdateInventory\u003C/string\u003E\u003Ckey\u003Ebody\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003EAgentData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EAgentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000002\u003C/uuid\u003E\u003Ckey\u003ETransactionID\u003C/key\u003E\u003Cuuid\u003E\u00ABtransaction\u00BB\u003C/uuid\u003E\u003C/map\u003E\u003C/array\u003E\u003Ckey\u003EFolderData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003EParentID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid \u003E\u003Ckey\u003EType\u003C/key \u003E\u003Cinteger\u003E-1\u003C/integer\u003E\u003C/map \u003E\u003C/array\u003E\u003Ckey\u003EItemData\u003C/key\u003E\u003Carray\u003E\u003Cmap\u003E\u003Ckey\u003EItemID\u003C/key\u003E\u003Cuuid\u003E\u00ABid\u00BB\u003C/uuid\u003E\u003Ckey\u003EAssetID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000041\u003C/uuid\u003E\u003Ckey\u003ECreatorID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000004\u003C/uuid\u003E\u003Ckey\u003EBaseMask\u003C/key\u003E\u003Cbinary\u003EAAggAQ==\u003C/binary\u003E\u003Ckey\u003ECreationDate\u003C/key\u003E\u003Cinteger\u003E\u00ABdate\u00BB\u003C/integer\u003E\u003Ckey\u003EDescription\u003C/key\u003E\u003Cstring\u003Ea description\u003C/string\u003E\u003Ckey\u003EEveryoneMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFolderID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000012\u003C/uuid\u003E\u003Ckey\u003EInvType\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003Ckey\u003EName\u003C/key\u003E\u003Cstring\u003EGiven Item\u003C/string\u003E\u003Ckey\u003ENextOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003EGroupID\u003C/key\u003E\u003Cuuid /\u003E\u003Ckey\u003EGroupMask\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EGroupOwned\u003C/key\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003Ckey\u003EOwnerID\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000002\u003C/uuid\u003E\u003Ckey\u003EOwnerMask\u003C/key\u003E\u003Cbinary\u003EAAggAA==\u003C/binary\u003E\u003Ckey\u003ESalePrice\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003ESaleType\u003C/key\u003E\u003Cinteger /\u003E\u003Ckey\u003EType\u003C/key\u003E\u003Cinteger\u003E24\u003C/integer\u003E\u003Ckey\u003ECallbackID\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003EFlags\u003C/key\u003E\u003Cbinary\u003EAAAAAA==\u003C/binary\u003E\u003Ckey\u003ECRC\u003C/key\u003E\u003Cbinary\u003E\u00ABcrc\u00BB\u003C/binary\u003E\u003C/map\u003E\u003C/array\u003E\u003C/map\u003E\u003C/map\u003E"
+        ]
+      }
+    },
+    {
+      "input": {
         "name": "given-owner-mismatch",
         "present": true,
         "selfRecipient": false,
