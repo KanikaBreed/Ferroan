@@ -372,7 +372,10 @@ fn failed_osd_response() -> Llsd {
 /// `IPAddress.Parse` over the part as written — no trim, so a padded first
 /// part is a parse failure. A parsable-failure answers `None` — the pin
 /// logs a warning and keeps the connection's own address; the log text is
-/// not wire and is not reproduced.
+/// not wire and is not reproduced. Rust's `IpAddr` parse is stricter than the
+/// pin's at two exotic edges — it refuses a scope-id IPv6 (`fe80::1%eth0`) and
+/// a leading-zero IPv4 (`010.1.1.1`) the runtime accepts — and keeping that
+/// stricter parse rather than reproducing the runtime's quirks is D188.
 fn client_ip_from_xff(header: &str) -> Option<IpAddr> {
     if header.is_empty() {
         return None;
