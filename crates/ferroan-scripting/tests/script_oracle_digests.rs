@@ -66,7 +66,7 @@ fn every_recording_set_matches_its_digest() {
     // row's `ossl-aes` beside them, and Q348's `formatstrings` joins on this
     // branch's side of the merge that carries this wording, so the floor is
     // thirty-one. The count is the directory's own and not a remembered one:
-    // the directory holds thirty-two against the floor's thirty-one, and the
+    // the directory holds thirty-three against the floor's thirty-one, and the
     // floor main carried was nineteen against the twenty its own tree holds.
     // A set is only ever added, so fewer means a digest went missing.
     assert!(sets >= 31, "found {sets} recording sets");
