@@ -766,6 +766,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RezObject(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
+            | SceneCall::ObjectSaleInfo(_)
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -3614,6 +3615,141 @@ async fn object_add_checks_the_session_and_a_rename_does_not() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert!(matches!(seen[0], SceneCall::ObjectAdd(_)));
     assert!(matches!(seen[1], SceneCall::ObjectName(_)));
+}
+
+/// `ObjectSaleInfo` posts every block in packet order, and a packet whose
+/// AgentData does not name this circuit is dropped: the pin's
+/// `NeedValidateIDs` check (`LLUDPServer.cs` 1327–1331) runs on the packet's
+/// ids before the handler, and `HandleObjectSaleInfo`
+/// (`LLClientView.cs` 11443–11457) then reads the client's own agent and
+/// session, never the packet's.
+#[tokio::test]
+async fn object_sale_info_posts_every_block_and_drops_a_mismatch() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut sale = ferroan_protocol::msgs::ObjectSaleInfo::default();
+    sale.agent_data.agent_id = expect.agent_id;
+    sale.agent_data.session_id = Uuid::nil();
+    sale.object_data
+        .push(ferroan_protocol::msgs::object_sale_info::ObjectData {
+            local_id: 7,
+            sale_type: 1,
+            sale_price: 100,
+        });
+    let bytes = wire(&sale, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
+
+    sale.agent_data.session_id = expect.session_id;
+    sale.object_data
+        .push(ferroan_protocol::msgs::object_sale_info::ObjectData {
+            local_id: 9,
+            sale_type: 2,
+            sale_price: -5,
+        });
+    let bytes = wire(&sale, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSaleInfo(blocks)] => {
+            assert_eq!(blocks.as_slice(), &[(7, 1, 100), (9, 2, -5)]);
+        }
+        other => panic!("expected the sale info, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectSaleInfo`:
+/// `fixtures/oracle/packet/ObjectSaleInfo.bin`, generated from the
+/// libopenmetaverse revision REFERENCES.md names as the OpenMetaverse build
+/// Tranquillity ships (NuGet `UtopiaSkye.OpenMetaverse` 1.2.9). Its AgentData
+/// and its one block carry the generator's fill values — agent and session
+/// `00112233-…-eeff`, local id and price `0x04030201`, sale type `42` — so
+/// the circuit must post exactly those blocks and no others. A field mapped
+/// to the wrong slot cannot pass: the three values differ.
+#[tokio::test]
+async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSaleInfo.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSaleInfo(blocks)] => {
+            // The fixture fills LocalID and SalePrice with the bytes
+            // 04 03 02 01. The wire is little-endian, so the production
+            // decoder reads 0x01020304; the protocol crate's rebuild test
+            // holds the same bytes.
+            let local = u32::from_le_bytes([0x04, 0x03, 0x02, 0x01]);
+            assert_eq!(blocks.as_slice(), &[(local, 42, local as i32)]);
+        }
+        other => panic!("expected the sale info, got {other:?}"),
+    }
 }
 
 #[tokio::test]
