@@ -424,3 +424,26 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+/// Wind volumes alive at one time in one region.
+pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
+
+/// Wind volumes alive at one time that one creating object holds.
+pub const WIND_VOLUMES_OBJECT: &str = "wind.volumes-object";
+
+/// The horizontal radius of one wind volume, in metres, and for a sphere its
+/// radius. A refusal reports whole metres: the cap rounds down and the refused
+/// radius rounds up, so the pair always reads as the radius past the cap.
+pub const WIND_VOLUME_RADIUS: &str = "wind.volume-radius";
+
+/// The vertical extent of one cylindrical wind volume, in metres, reported in
+/// whole metres under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_HEIGHT: &str = "wind.volume-height";
+
+/// The longest velocity one wind volume may be given, in metres per second, and
+/// the clamp on the sum of all volumes at a point, reported in whole metres per
+/// second under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
+
+/// The longest lifetime one wind volume may be given, in seconds, reported in
+/// whole seconds under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";

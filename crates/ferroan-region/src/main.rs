@@ -316,12 +316,21 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     .await;
     let fetch = Arc::new(FetchCaps::new(&config));
     let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
+    // LandManagementModule.EventManagerOnRegisterCaps registers
+    // RemoteParcelRequest on every agent. It reads the region's parcel map off
+    // the frame, so it holds the same frame the simulation does.
+    let parcel_caps = Arc::new(ferroan_region::parcel_id::ParcelIdCaps::new(
+        terrain.clone(),
+        config.handle(),
+        config.id,
+    ));
+    let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            bakes.service(),
-            fetch.service(),
+            parcel_caps.service(),
+            inventory_caps,
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
@@ -1065,6 +1074,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         config.physics_scale_limits,
         config.collidable_prims,
         config.viewer_objects_cache,
+        config.name.clone(),
         config.server.clone(),
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
@@ -2339,6 +2349,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
 
     fn take_land_pass(&self) -> bool {
         self.feed.take_land_pass()
+    }
+
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        self.feed.take_wind()
     }
 
     fn time_dilation(&self) -> f32 {
