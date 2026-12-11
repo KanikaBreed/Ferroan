@@ -1538,10 +1538,20 @@ mod replay {
                 "transferSend",
             ] {
                 if let Some(at) = calls.iter().position(|call| call == late) {
-                    assert!(
-                        store.is_none_or(|stored| stored < at),
-                        "{name}: {late} follows the store"
-                    );
+                    // A late call with no store is the anomaly and not a pass.
+                    // The pin stores before any hand-off, so a recording that
+                    // shows one of these without an `addItem` ahead of it is not
+                    // something the ordering guard can bless; `is_none_or` would
+                    // have. Eight of the 32 cases carry no `addItem` at all and
+                    // every one of them is a refusal carrying the alert alone or
+                    // the reads beside it, so requiring the store binds without
+                    // excluding a case the pin can produce.
+                    match store {
+                        Some(stored) => {
+                            assert!(stored < at, "{name}: {late} follows the store")
+                        }
+                        None => panic!("{name}: {late} with no `addItem` ahead of it"),
+                    }
                 }
             }
             assert!(
