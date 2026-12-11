@@ -39,6 +39,16 @@ const MINIMUM_CASES: usize = 15;
 /// The number of fields a case line carries.
 const FIELDS: usize = 26;
 
+/// The revision `fixtures/maptile/cases.txt` line 1 has to name.
+///
+/// `tools/maptile-oracle/Program.cs` carries the same literal as its
+/// `const string Pin` and `cargo xtask maptile generate` writes the fixture at
+/// it, so a fixture regenerated at another pin fails here and not only in the
+/// live workflow's `maptile verify`. Testing the length alone would accept any
+/// 40-hex revision, and this row's evidence is the bitmap the pin at this
+/// revision answered.
+const FIXTURE_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/maptile")
@@ -116,9 +126,8 @@ fn cases() -> Vec<Case> {
         panic!("cases.txt line 1 is not a pin: {first:?}");
     };
     assert_eq!(
-        revision.len(),
-        40,
-        "the fixture was generated at {revision:?}, which is not a revision"
+        revision, FIXTURE_REVISION,
+        "the fixture was generated at {revision:?}, not at the recorded revision"
     );
     let layout = lines
         .next()
