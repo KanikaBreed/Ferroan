@@ -17,7 +17,7 @@
 //         LandManagementModule.cs              RemoteParcelRequest      2212-2292
 //     OpenSim.Region.CoreModules/World/Land/
 //         LandObject.cs                        UpdateGeometryValues     1203-1253
-//   KanikaBreed/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //
 // usage: ParcelIdOracle generate|verify <directory>
 

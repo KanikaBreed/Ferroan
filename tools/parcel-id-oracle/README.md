@@ -31,7 +31,7 @@ The arithmetic pieces are copied verbatim from the pin below and cited in
 `UtopiaSkye.OpenMetaverse` 1.2.9 packages the pin references, so the recorded
 bytes are the pinned ones.
 
-KanikaBreed/OpenSim-Tranquillity @ `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+OpenSim-NGC/OpenSim-Tranquillity @ `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 
 ## Regenerating
 
