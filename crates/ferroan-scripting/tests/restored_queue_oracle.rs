@@ -564,12 +564,14 @@ fn the_restored_queue_recording_is_what_the_row_names() {
     }
 
     // The listing is the stopped section's, and the document it lists is the one the running
-    // section was fed. The running section does not read the queue: by the time
+    // section was fed. The running section reads the queue exactly once, after the pump has reached
+    // the run's last said line, and does two things with it: it requires the count it found to be 0
+    // and it records that count. What it does not take is a listing, because by the time
     // CreateScriptInstances returns the engine has appended its own region-start changed to what
-    // the reader left, and the run thread may already be taking events off, so a listing read
-    // there would be a race. The two fixtures carry the same <Queue> — they differ only in the
-    // Running flag, the item and the asset — and that equality is what ties the stopped section's
-    // listing to the running section's delivery.
+    // the reader left and the run thread may already be taking events off, so a listing read there
+    // would be a race. The two fixtures carry the same <Queue> — they differ only in the Running
+    // flag, the item and the asset — and that equality is what ties the stopped section's listing
+    // to the running section's delivery.
     assert_eq!(
         queue_body(document),
         queue_body(stopped),
