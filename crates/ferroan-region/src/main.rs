@@ -3309,6 +3309,94 @@ mod tests {
         assert_ne!(installed, 0x1400_0006, "not the fresh-default word");
     }
 
+    /// The region's estate install, from the stored rows to the doors the
+    /// scene answers through: `install_region_values` — the seam `serve`
+    /// calls — installs the estate row's `DenyMinors` and `DenyAnonymous` on
+    /// the parcel map and the settings row's `AllowLandResell` on the scene.
+    /// Nothing else drives either install line: the frame tests drive the
+    /// setters and the request directly, and the word test's estate literal
+    /// stores both deny bits false, the `EstateBan` default. The fixture's
+    /// settings row stores the resell flag off (read off
+    /// `fixtures/regionstore/settings.db`), and the scene and the pin's
+    /// initializer (`RegionSettings.cs` 162) both start it on, so each
+    /// install has exactly one direction that can pass without running.
+    #[tokio::test]
+    async fn the_region_installs_the_estate_deny_bits_and_the_resell_flag() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-estate-install");
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let parcels =
+            ferroan_scene::parcels::open_parcels(None, config.id, [256, 256], Uuid::nil())
+                .await
+                .unwrap();
+        let frame = Arc::new(TerrainFrame::start_region(None, Some(parcels)).unwrap());
+        let flags = frame.parcels().unwrap().estate_flags();
+        assert!(
+            !flags.deny_minors && !flags.deny_anonymous,
+            "the map starts the deny bits off, as the EstateBan default does"
+        );
+        assert!(
+            frame.allow_land_resell().unwrap().wait().await.unwrap(),
+            "the scene starts the flag on, as the pin's initializer does"
+        );
+        let stored = load_stored_settings(&mut config).await.unwrap();
+        let stored = stored.as_deref().expect("the fixture stores a row");
+        assert!(
+            !stored.allow_land_resell,
+            "the region store fixture must store the flag off"
+        );
+        let estate = ferroan_scene::EstateAccess {
+            owner: None,
+            managers: Vec::new(),
+            tax_free: false,
+            allow_environment_override: true,
+            allow_landmark: true,
+            allow_set_home: false,
+            allow_voice: true,
+            block_dwell: false,
+            reset_home_on_teleport: true,
+            deny_minors: true,
+            deny_anonymous: true,
+        };
+        install_region_values(&frame, &config, Some(stored), Some(&estate)).await;
+        let flags = frame.parcels().unwrap().estate_flags();
+        assert!(
+            flags.deny_minors,
+            "the install writes the estate row's DenyMinors"
+        );
+        assert!(
+            flags.deny_anonymous,
+            "the install writes the estate row's DenyAnonymous"
+        );
+        assert!(
+            !frame.allow_land_resell().unwrap().wait().await.unwrap(),
+            "the install writes the stored row's flag, not the pin's initializer"
+        );
+    }
+
     /// The region process applies the document stored in a C#-written settings
     /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
     #[tokio::test]

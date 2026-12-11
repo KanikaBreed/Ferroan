@@ -3783,6 +3783,17 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
         update.parcel_data.user_location = glam::Vec3::new(8.0, 8.0, 22.0);
         update.parcel_data.user_look_at = glam::Vec3::new(10.0, 10.0, 22.0);
         update.parcel_data.landing_type = 2;
+        // Distinct non-default values for the seven fields the first draft
+        // left at their packet defaults on both sides: four are Uuids, so a
+        // swap among them is observable, and the three scalars catch an
+        // omission or a transposition (docs/found/Q647.md).
+        update.parcel_data.auth_buyer_id = Uuid::from_u128(0xa11ce);
+        update.parcel_data.group_id = Uuid::from_u128(0xb11ce);
+        update.parcel_data.media_id = Uuid::from_u128(0xc11ce);
+        update.parcel_data.snapshot_id = Uuid::from_u128(0xd11ce);
+        update.parcel_data.media_auto_scale = 1;
+        update.parcel_data.pass_hours = 2.5;
+        update.parcel_data.pass_price = 13;
         wire(&update, sequence, &[])
     };
 
@@ -3810,6 +3821,13 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
                 assert_eq!(args.user_location, [8.0, 8.0, 22.0]);
                 assert_eq!(args.user_look_at, [10.0, 10.0, 22.0]);
                 assert_eq!(args.landing_type, 2);
+                assert_eq!(args.auth_buyer, Uuid::from_u128(0xa11ce));
+                assert_eq!(args.group, Uuid::from_u128(0xb11ce));
+                assert_eq!(args.media_id, Uuid::from_u128(0xc11ce));
+                assert_eq!(args.snapshot, Uuid::from_u128(0xd11ce));
+                assert_eq!(args.media_auto_scale, 1);
+                assert_eq!(args.pass_hours, 2.5);
+                assert_eq!(args.pass_price, 13);
                 assert!(args.without_media_details);
             }
             other => panic!("expected an update post, got {other:?}"),
