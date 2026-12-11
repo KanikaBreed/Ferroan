@@ -6907,6 +6907,102 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
     );
 }
 
+/// Q625, the other half of the same packet: the arm of `take_avatar_packets` that
+/// builds it, driven through the circuit rather than through the function it calls.
+/// The test above pins `im_payload` against the capture, but it calls `im_payload`
+/// and `send_payload` directly, so it would still pass if `circuit.rs`'s arm asked
+/// `encode_payload` instead -- and `encode_payload` follows the template, which
+/// marks message 254 `Zerocoded`, giving flag byte 0x60 where the pin's hand-built
+/// header writes 0x40. Nothing else in the workspace can catch that substitution:
+/// `AvatarPacket::InstantMessage` is constructed in one place only, the region's
+/// feed adapter at `main.rs` 2688-2689, which is production code, and the feed
+/// adapters in this file queue `Animations`, `EconomyData`, `MoneyBalanceReply`,
+/// `PayPriceReply` and `Health`. This is the test that fails on it. The Health arm
+/// has the same shape at `the_health_packet_leaves_the_outbox_as_the_captured_packet`,
+/// and this is the one arm of the drain whose coder is not the template's.
+#[tokio::test]
+async fn the_drain_sends_the_instant_message_unencoded() {
+    use ferroan_protocol::Msg;
+    use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+    let mut message = ImprovedInstantMessage::default();
+    message.agent_data.agent_id = Uuid::from_u128(1);
+    message.message_block.to_agent_id = Uuid::from_u128(2);
+    message.message_block.dialog = ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED;
+    message.message_block.binary_bucket = vec![6u8; 17];
+
+    // The template's own answer, taken before the message moves into the feed. It
+    // sets both bits, which is what the arm overrides, so the byte asserted below
+    // is a difference and not a default.
+    let templated = encode_payload(&message).unwrap();
+    assert!(
+        matches!(templated.coding, Coding::Zero),
+        "the template marks the message zerocoded, so the arm's coding is a choice"
+    );
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::InstantMessage(Box::new(message)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // No throttle priming here, unlike the Health test above: `drain_task` spends the
+    // task budget itself, and a test that spends it first leaves the packet in
+    // `pending_task` rather than on the socket. This test wants the socket.
+    state.maintain(&io).await.unwrap();
+
+    // The datagram that reached the socket, found by its message number rather than
+    // by position: `maintain` also flushes acknowledgements, a ping and the initial
+    // land pass, so the instant message is not the first thing written. A datagram
+    // is what `parse_packet` takes, not a packet body -- `state.pending_task` holds
+    // bodies and `io.sent` holds headers over them.
+    let sent = io.sent.lock().unwrap().clone();
+    let ours: Vec<Vec<u8>> = sent
+        .iter()
+        .filter(|d| parse_packet(d).is_ok_and(|p| p.id == <ImprovedInstantMessage as Msg>::ID))
+        .cloned()
+        .collect();
+    assert_eq!(
+        ours.len(),
+        1,
+        "exactly one instant message reached the socket"
+    );
+    let raw = &ours[0];
+    let packet = parse_packet(raw).unwrap();
+    assert!(
+        raw.len() > ferroan_protocol::packet::HEADER_SIZE,
+        "the header and a body"
+    );
+    assert_eq!(raw[0], 0x40, "reliable and not zero-coded");
+    assert_eq!(
+        raw[0], TRAILING_INSTANT_MESSAGE[0],
+        "the capture's own flag byte"
+    );
+    assert!(
+        packet.reliable(),
+        "`SendInstantMessage` writes a reliable packet"
+    );
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the packet class's zero coding does not apply"
+    );
+    // The body is not re-compared here. The test above compares `im_payload`'s bytes
+    // against the template's own answer and its fields against the capture's, and
+    // what this arm chooses is the coding: the one byte the capture fixes and the
+    // one the template gets wrong.
+}
+
 /// The `AgentSetAppearance` datagrams the viewer-bakes oracle recorded from
 /// the pinned C# (`tools/viewer-bakes-oracle`, Pin10): a baked texture entry
 /// on faces 8..=11 with a repeat on face 8, and the same packet with an
