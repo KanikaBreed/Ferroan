@@ -68,8 +68,9 @@ use ferroan_scripting::{RegionInputs, RegionReport, ScriptThread, sim_stats_mess
 use crate::avatars::AvatarPacket;
 use crate::terse::ViewerFeed;
 
-/// `SimStatsReporter`'s default `m_statsUpdatesEveryMS`. Pin9 has no caller
-/// of `SetUpdateMS`, so the interval stays three seconds.
+/// `SimStatsReporter`'s default `m_statsUpdatesEveryMS` (`SimStatsReporter.cs`
+/// 96 at Pin10 `7dbaf74dd6`, as the test beside it cites). The pin has no
+/// caller of `SetUpdateMS`, so the interval stays three seconds.
 pub(crate) const STATS_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The region words and counts one report reads, as the last frame left them.

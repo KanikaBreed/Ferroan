@@ -255,6 +255,8 @@ The member bodies are not this row's. `settings/` and `landdata/` are P5.66's, `
 
 `cargo xtask estate cross` is the MySQL and PostgreSQL evidence: Pin8 migrates and stores the canonical estate, Ferroan reads it, Ferroan writes a decoy, Pin8 reads that decoy, Ferroan writes the same estate, and Pin8 reads that store again. The cross also has Pin8 read Ferroan's first `estate_map` row, and on MySQL the settings row `REPLACE` inserts. The [estate oracle](../../tools/estate-oracle/README.md) is the Pin8 side. `open_estate` stays the SQLite access read.
 
+The stats report's `RegionFlags` is `estateModule.GetRegionFlags()` (`SimStatsReporter.cs` 260–266), not the handshake word: `estate_region_flags` ports `EstateManagementModule.GetRegionFlags` (`EstateManagementModule.cs` 134–191 at Pin10 `7dbaf74dd6`), ORing the thirteen `RegionSettings` and six `EstateSettings` flags it reads, with the fresh defaults a missing settings row leaves (`SQLiteEstateData.DoLoad`). `EstateAccess` carries the five of those flags no other Ferroan path reads (`AllowLandmark`, `AllowSetHome`, `AllowVoice`, `BlockDwell`, `ResetHomeOnTeleport`). The region installs the word on the frame before logins and the report reads it; the parcel element keeps its D108 word.
+
 ## Parcels
 
 The frame also holds the immutable four-metre parcel map loaded at startup from SQLite, MySQL or PostgreSQL, and the bounding box each parcel had at that load.

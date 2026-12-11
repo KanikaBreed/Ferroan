@@ -30,6 +30,9 @@
 //   Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The Q699 division and the fixture it is recorded against cite Pin10
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a; the ported bodies are identical at
+// both revisions, and the header names the revision the port followed.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -237,7 +240,9 @@ pub struct RegionReport {
     pub region_x: u32,
     /// `RegionInfo.RegionLocY`. The short constructor leaves this 0.
     pub region_y: u32,
-    /// Estate flags. The oracle's short scene has no estate module, so this is 0.
+    /// `IEstateModule.GetRegionFlags`, the word the report sends at offset 18.
+    /// The recording carries the pinned module's value for each case's
+    /// settings pair, and 0 where the short scene has no estate module.
     pub region_flags: u32,
     /// `RegionInfo.ObjectCapacity`.
     pub object_capacity: u32,
