@@ -88,8 +88,10 @@ impl Rgba {
 /// neither renderer catches it, so the throw reaches `MapImageModule.CreateMapTile`'s
 /// `catch (Exception)` and the whole tile comes back null. Ferroan reports it
 /// instead of drawing a black tile. The white the parser trims is measured, not
-/// assumed — see `is_hex_white` — and a key with one in it draws at the pin, so
-/// a space beside the `#` is not an error.
+/// assumed — see `is_hex_leading_white` and `is_hex_trailing_white`, which are
+/// not the same set, U+0000 being white at the back and refused at the front —
+/// and a key with one in it draws at the pin, so a space beside the `#` is not
+/// an error.
 ///
 /// The length test counts **UTF-16 code units**, because C#'s `string.Length`
 /// does (`ShadedMapTileRenderer.cs` 64, `htmlColor.StartsWith("#") &&
@@ -142,11 +144,12 @@ impl std::error::Error for ColourError {}
 ///
 /// That style is `AllowLeadingWhite | AllowTrailingWhite | AllowHexSpecifier`,
 /// 0x203, measured on .NET 10 rather than recalled, so the parser trims white
-/// from both ends before it reads the digits. A two-unit substring then holds
-/// either two digits, or one digit and one white unit at either end, or nothing
-/// the pin can read — which is what `is_hex_white` measures. A sign, a `0x`
-/// prefix and a code point outside that set all throw at the pin and are errors
-/// here.
+/// from both ends before it reads the digits. The two ends are **not the same
+/// set**: U+0000 is white at the back and refused at the front, so there are
+/// two predicates and a two-unit substring holds either two digits, one digit
+/// and one white unit at either end, or nothing the pin can read. A sign, a
+/// `0x` prefix and a code point outside those sets all throw at the pin and are
+/// errors here.
 ///
 /// A surrogate half is a non-digit, which is what makes an emoji key an error
 /// rather than a black tile: `#A589€6` is seven units over nine bytes, so the
@@ -154,10 +157,10 @@ impl std::error::Error for ColourError {}
 fn hex_pair(pair: &[u16]) -> Option<u8> {
     let mut start = 0usize;
     let mut end = pair.len();
-    while start < end && is_hex_white(pair[start]) {
+    while start < end && is_hex_leading_white(pair[start]) {
         start += 1;
     }
-    while end > start && is_hex_white(pair[end - 1]) {
+    while end > start && is_hex_trailing_white(pair[end - 1]) {
         end -= 1;
     }
     let digits = &pair[start..end];
@@ -181,18 +184,32 @@ fn hex_pair(pair: &[u16]) -> Option<u8> {
     Some(value)
 }
 
-/// The white `byte.Parse` trims under `AllowLeadingWhite` and
-/// `AllowTrailingWhite`, measured on .NET 10 by parsing `c + "1"` and `"1" + c`
-/// for every code point from U+0001 to U+3000: exactly U+0009, U+000A, U+000B,
-/// U+000C, U+000D and U+0020 are accepted, and every other `char::is_whitespace`
-/// code point in that range throws — U+0085, U+00A0, U+1680, U+2000 to U+200A,
-/// U+2028, U+2029, U+202F, U+205F and U+3000 among them.
-///
-/// So this is the measured set and not Rust's `char::is_whitespace`, which is
-/// wider and would draw a tile the pin refuses. `0x09..=0x0D` is the five ASCII
-/// controls tab, line feed, vertical tab, form feed and carriage return.
-fn is_hex_white(unit: u16) -> bool {
+/// The white `byte.Parse` trims under `AllowLeadingWhite`, measured on .NET 10
+/// by parsing `c + "1"` for every code point from U+0000 to U+FFFF: exactly
+/// U+0009, U+000A, U+000B, U+000C, U+000D and U+0020. Every other
+/// `char::is_whitespace` code point in that range throws — U+0085, U+00A0,
+/// U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000 among
+/// them — so this is the measured set and not Rust's wider one, which would
+/// draw a tile the pin refuses. `0x09..=0x0D` is the five ASCII controls tab,
+/// line feed, vertical tab, form feed and carriage return.
+fn is_hex_leading_white(unit: u16) -> bool {
     matches!(unit, 0x09..=0x0D | 0x20)
+}
+
+/// The white it trims under `AllowTrailingWhite`, measured by parsing
+/// `"1" + c` over the same range: the six above **and U+0000**, which the front
+/// refuses. `"F\0"` answers 0x0F at the pin and `"\0F"` throws, so one predicate
+/// for both ends is wrong in one direction or the other. A NUL as the second
+/// unit of a pair is reachable inside a seven-unit key — `"#F\0FFF"` is one, as
+/// are `"#FFF\0FF"` and `"#FFFFF\0"` — and draws a tile there while this crate
+/// refused the whole key.
+///
+/// The asymmetry is measured on two-unit substrings, which is all the pin's
+/// three `Substring(…, 2)` calls ever hand the parser. Over longer strings the
+/// trailing run does not simply repeat — `"FF\0"` and `"FF \0"` both answer
+/// 0xFF and `"FF\0 \0"` throws — and none of that is reachable from a key.
+fn is_hex_trailing_white(unit: u16) -> bool {
+    matches!(unit, 0x00 | 0x09..=0x0D | 0x20)
 }
 
 /// `TexturedMapTileRenderer`'s `HSV`: hue, saturation and value, the space the
@@ -356,9 +373,10 @@ mod tests {
     #[test]
     fn a_non_digit_pair_is_the_exception_the_pin_throws() {
         // `byte.Parse` with HexNumber takes one or two digits and, at either end
-        // of the pair, one of the six white code points `is_hex_white` measures.
+        // of the pair, one of the white code points the two predicates measure.
         // A sign, a `0x` prefix and a non-digit are what it refuses; the white
-        // cases moved to the test below, which asserts them as accepts.
+        // cases moved to the tests below, which assert them as accepts and as
+        // refusals, U+0000 being one on one side only.
         assert!(html_to_rgba("#GGGGGG").is_err());
         assert!(html_to_rgba("#-1FFFF").is_err());
         assert!(html_to_rgba("#0x1FFF").is_err());
@@ -394,6 +412,31 @@ mod tests {
         assert!(html_to_rgba("#\u{00a0}1FFFF").is_err());
         assert!(html_to_rgba("#1\u{2000}FFFF").is_err());
         assert!(html_to_rgba("#\u{3000}1FFFF").is_err());
+    }
+
+    /// The two ends of a pair are not the same white set: U+0000 is white at the
+    /// back and refused at the front. Every answer asserted here is the pin's own
+    /// `HtmlToSKColor` — the `Length == 7` test and the three
+    /// `Substring(…, 2)` calls at `ShadedMapTileRenderer.cs` 61–74 — run over the
+    /// key, and not this crate's answer to it.
+    #[test]
+    fn a_nul_at_the_back_of_a_pair_is_white_and_at_the_front_is_not() {
+        // A NUL as the second unit of a pair, in each of the three positions a
+        // seven-unit key allows, draws a tile at the pin.
+        assert_eq!(html_to_rgba("#F\0FFFF").unwrap(), Rgba::rgb(15, 255, 255));
+        assert_eq!(html_to_rgba("#FFF\0FF").unwrap(), Rgba::rgb(255, 15, 255));
+        assert_eq!(html_to_rgba("#FFFFF\0").unwrap(), Rgba::rgb(255, 255, 15));
+        assert_eq!(html_to_rgba("#1\0FFFF").unwrap(), Rgba::rgb(1, 255, 255));
+        // The same unit as the first unit of a pair throws at the pin, in each of
+        // those positions, and so does a pair of nothing but NULs and a NUL
+        // beside a space. One set used at both ends answers the four accepts
+        // above wrong; a wider set at the front answers the first three
+        // refusals after it wrong.
+        assert!(html_to_rgba("#\0FFFFF").is_err());
+        assert!(html_to_rgba("#FF\0FFF").is_err());
+        assert!(html_to_rgba("#FFFF\0F").is_err());
+        assert!(html_to_rgba("#\0\0FFFF").is_err());
+        assert!(html_to_rgba("#\0 FFFF").is_err());
     }
 
     /// The length test counts UTF-16 code units, as `string.Length` does at
