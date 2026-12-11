@@ -72,12 +72,17 @@ pub fn run_oar_save_verify() -> ExitCode {
             }
             // `cargo test` exits 0 when its filter matches no test, and the
             // test's own env-gate skip path also passes, so the status alone
-            // proves nothing: require the exact test's line, the sentinel the
-            // test prints once the archive is written and before the oracle
-            // runs, and a one-test pass count.
-            let proof_ran = stdout.contains(
-                "test oar::save_bodies::tests::pin_loads_the_member_ferroan_wrote ... ok",
-            ) && stdout.contains("oar-save load proof:")
+            // proves nothing: require the harness's line for the exact test
+            // (up to its result word — under `--nocapture` the test's own
+            // stdout can land between the prefix and the word, so the full
+            // contiguous line is not a contract), the sentinel the test
+            // prints once the archive is written and before the oracle runs,
+            // and a one-test pass count. A failed test leaves the sentinel
+            // but not the pass count, and the status check above already
+            // refuses a non-zero run.
+            let proof_ran = stdout
+                .contains("oar::save_bodies::tests::pin_loads_the_member_ferroan_wrote ... ")
+                && stdout.contains("oar-save load proof:")
                 && stdout.contains("test result: ok. 1 passed");
             if proof_ran {
                 // Show the captured run: the verify log carries the proof
