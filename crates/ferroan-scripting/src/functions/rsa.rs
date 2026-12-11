@@ -861,30 +861,54 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
         let canonical = WIDE_KEY_PEM;
         assert!(import_private(canonical.as_bytes()).is_some(), "canonical");
         let one_line = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
-        assert!(import_private(one_line.as_bytes()).is_some(), "one-line body");
-        assert!(import_public(one_line.as_bytes()).is_some(), "one-line body");
+        assert!(
+            import_private(one_line.as_bytes()).is_some(),
+            "one-line body"
+        );
+        assert!(
+            import_public(one_line.as_bytes()).is_some(),
+            "one-line body"
+        );
         let mut width76 = String::from("-----BEGIN PRIVATE KEY-----\n");
         for chunk in body.as_bytes().chunks(76) {
             width76.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
             width76.push('\n');
         }
         width76.push_str("-----END PRIVATE KEY-----\n");
-        assert!(import_private(width76.as_bytes()).is_some(), "width-76 body");
+        assert!(
+            import_private(width76.as_bytes()).is_some(),
+            "width-76 body"
+        );
         let indented_body: String = lines[1..lines.len() - 1]
             .iter()
             .map(|l| format!("  {l}\n"))
             .collect();
         let indented =
             format!("-----BEGIN PRIVATE KEY-----\n{indented_body}-----END PRIVATE KEY-----\n");
-        assert!(import_private(indented.as_bytes()).is_some(), "indented body");
+        assert!(
+            import_private(indented.as_bytes()).is_some(),
+            "indented body"
+        );
         let trailing = format!("{one_line}trailing text after the block\n");
-        assert!(import_private(trailing.as_bytes()).is_some(), "trailing text");
+        assert!(
+            import_private(trailing.as_bytes()).is_some(),
+            "trailing text"
+        );
         let leading = format!("text before\n{one_line}");
-        assert!(import_private(leading.as_bytes()).is_some(), "text on its own line");
+        assert!(
+            import_private(leading.as_bytes()).is_some(),
+            "text on its own line"
+        );
         let crlf = one_line.replace('\n', "\r\n");
-        assert!(import_private(crlf.as_bytes()).is_some(), "CRLF line endings");
+        assert!(
+            import_private(crlf.as_bytes()).is_some(),
+            "CRLF line endings"
+        );
         let all_indented = format!("  {one_line}");
-        assert!(import_private(all_indented.as_bytes()).is_some(), "indented begin line");
+        assert!(
+            import_private(all_indented.as_bytes()).is_some(),
+            "indented begin line"
+        );
 
         // The refusals. Two blocks in one argument are the runtime's "The
         // input contains multiple keys"; an empty-body block counts toward
@@ -909,10 +933,17 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
 
         // The end marker must be the begin label's, and the label must be one
         // of the four.
-        let mismatched_end = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PUBLIC KEY-----\n");
-        assert!(import_private(mismatched_end.as_bytes()).is_none(), "mismatched end marker");
+        let mismatched_end =
+            format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PUBLIC KEY-----\n");
+        assert!(
+            import_private(mismatched_end.as_bytes()).is_none(),
+            "mismatched end marker"
+        );
         let unknown_label = one_line.replace("PRIVATE KEY", "CERTIFICATE");
-        assert!(import_private(unknown_label.as_bytes()).is_none(), "unknown label");
+        assert!(
+            import_private(unknown_label.as_bytes()).is_none(),
+            "unknown label"
+        );
 
         // Text on the begin marker's own line is not the whitespace the scan
         // allows before it. A marker whose own closing dash run never comes
@@ -921,12 +952,21 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
         // closes at its own first dash run and leaves the rest to a body that
         // is not base64.
         let same_line = format!("text before{one_line}");
-        assert!(import_private(same_line.as_bytes()).is_none(), "text before the marker");
+        assert!(
+            import_private(same_line.as_bytes()).is_none(),
+            "text before the marker"
+        );
         let unclosed = format!("-----BEGIN PRIVATE KEY\n{body}\n-----END PRIVATE KEY-----\n");
-        assert!(import_private(unclosed.as_bytes()).is_none(), "unclosed begin marker");
+        assert!(
+            import_private(unclosed.as_bytes()).is_none(),
+            "unclosed begin marker"
+        );
         let extra_dashes =
             format!("-----BEGIN PRIVATE KEY--------\n{body}\n-----END PRIVATE KEY-----\n");
-        assert!(import_private(extra_dashes.as_bytes()).is_none(), "extra dashes");
+        assert!(
+            import_private(extra_dashes.as_bytes()).is_none(),
+            "extra dashes"
+        );
 
         // A body holding a vertical tab, a form feed or an NBSP refuses: the
         // four characters the scan's decode strips are a space, a tab, a CR
