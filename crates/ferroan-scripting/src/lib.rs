@@ -123,6 +123,7 @@ mod object;
 mod ossl_gate;
 mod permissions;
 mod routing;
+mod scene;
 mod sensors;
 mod slots;
 mod snapshot;
@@ -194,6 +195,17 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
+pub use scene::{
+    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue,
+};
+/// The scene-call function ids (Q432c), generated from the binding markers
+/// by build.rs from the one scan the pure ids and the shim's enums come
+/// from. The region frame's scene-call handler matches on these, and the
+/// generated dispatch in the executor module reads them through the same
+/// module, so the frame and the shim cannot drift from the markers.
+pub mod scene_ids {
+    include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
+}
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
