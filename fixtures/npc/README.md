@@ -69,7 +69,9 @@ and active group, the group title stored after the arrival, the appearance copy
 the circuit data carries, the arrival's `ground false`, the attachments rez, the
 local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
 answer, the refusal log line's presence name and the untouched seat; the
-appearance scenarios record the delete–rez–send order, the replaced look and the
+appearance scenarios record the delete–rez–send order — the send entry being
+the pair `AvatarFactoryModule.SendAppearance` runs, the appearance and then the
+animator's pack — the replaced look and the
 id `SendAppearance` carried; the delete scenarios record the cleanup — presence,
 circuit and client record gone, the kill of the seat's local id, the derez — and
 the record check that refuses an unknown or non-NPC id. Every value the module

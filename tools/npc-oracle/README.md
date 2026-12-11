@@ -18,7 +18,9 @@ pinned `CreateNPC` (151–244), `SetNPCAppearance` (121–149) and `DeleteNPC`
 and its stored owner, sense flag, born instant, active group, group title and
 appearance copy, the arrival's `ground false`, the attachments rez, the
 collision refusal and the ids it refuses, the appearance change's
-delete–rez–send order and the id `SendAppearance` carried, and the delete's
+delete–rez–send order — the send entry being the pair
+`AvatarFactoryModule.SendAppearance` (274–282) runs, the appearance and then
+the animator's pack — the id `SendAppearance` carried, and the delete's
 cleanup. Every drawn value is recorded as a relation, never as a value, so the
 bytes are stable; see [the fixture README](../../fixtures/npc/README.md). The
 oracle does not record the arrival's look and turn: the pinned
@@ -155,7 +157,14 @@ appearance changes and five deletes:
 - `set-appearance-full` and `set-appearance-no-attachments` record the
   delete–rez–send order with the `silent` argument, the replaced look and the id
   `SendAppearance` carried, and the null-module case where the two gated calls
-  do not run.
+  do not run. The `send-appearance` entry is the avatar-factory double standing
+  in for `AvatarFactoryModule.SendAppearance(ScenePresence)` (274–282), which
+  sends the appearance and then `sp.Animator.SendAnimPack()` (854–868, reaching
+  `ScenePresence.SendAnimPack` 4652–4665); the double has no scene to fan
+  either one out to, so it logs both and Ferroan's counterpart is the
+  `Appearance` and `Animations` packets the other open viewer's feed receives.
+  The interface's `bool` answer (IAvatarFactoryModule.cs 45) matches the pin's
+  declaration; `NPCModule` ignores it (145–146), so no verdict reads it.
 - `set-appearance-not-npc`, `set-appearance-child` and `set-appearance-missing`
   record the three refusals (123–129) and that none runs a module-interface
   call.

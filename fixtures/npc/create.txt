@@ -79,7 +79,7 @@ viewer_survives true
 viewer_not_npc true
 scenario set-appearance-full
 changed true
-call_order delete-silent-false,rez,send-appearance
+call_order delete-silent-false,rez,send-appearance,send-anim-pack
 appearance_replaced true
 copy_flag true
 copy_source_is_input true
@@ -90,7 +90,7 @@ send_appearance_calls 1
 send_appearance_id_matches true
 scenario set-appearance-no-attachments
 changed true
-call_order send-appearance
+call_order send-appearance,send-anim-pack
 delete_calls 0
 rez_calls 0
 send_appearance_calls 1

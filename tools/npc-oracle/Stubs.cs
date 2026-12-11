@@ -132,11 +132,12 @@ namespace OpenSim.Region.Framework.Interfaces
 
     /// <summary>
     /// The avatar factory NPCModule.cs requests (145-146): SendAppearance.
-    /// Source/OpenSim.Region.Framework/Interfaces/IAvatarFactoryModule.cs.
+    /// Source/OpenSim.Region.Framework/Interfaces/IAvatarFactoryModule.cs,
+    /// whose declaration at line 45 answers `bool`.
     /// </summary>
     public interface IAvatarFactoryModule
     {
-        void SendAppearance(UUID agentID);
+        bool SendAppearance(UUID agentID);
     }
 
     /// <summary>
@@ -172,7 +173,18 @@ namespace OpenSim.Region.Framework.Interfaces
         public void DeRezAttachments(ScenePresence avatar) => log.Add("derez");
     }
 
-    /// <summary>An avatar-factory double that records every id it is told to send.</summary>
+    /// <summary>
+    /// An avatar-factory double that records every id it is told to send, and
+    /// the pair the pinned implementation runs behind that call:
+    /// `AvatarFactoryModule.SendAppearance(ScenePresence)` (274-282) sends the
+    /// appearance and then `sp.Animator.SendAnimPack()` (854-868, reaching
+    /// `ScenePresence.SendAnimPack` 4652-4665). The double has no scene to fan
+    /// either one out to, so the two log entries record that the pin's chain
+    /// runs both — an implementation that sent the appearance alone would not
+    /// match. `SendAppearance(UUID)` (284-292) answers whether it found the
+    /// presence; this double was handed the id, so it answers `true`, and
+    /// `NPCModule` ignores the answer either way (145-146).
+    /// </summary>
     public sealed class RecordingAvatarFactoryModule : IAvatarFactoryModule
     {
         private readonly CallLog log;
@@ -181,10 +193,12 @@ namespace OpenSim.Region.Framework.Interfaces
 
         public RecordingAvatarFactoryModule(CallLog log) => this.log = log;
 
-        public void SendAppearance(UUID agentID)
+        public bool SendAppearance(UUID agentID)
         {
             Sent.Add(agentID);
             log.Add("send-appearance");
+            log.Add("send-anim-pack");
+            return true;
         }
     }
 }

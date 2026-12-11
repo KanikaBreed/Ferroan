@@ -2854,10 +2854,13 @@ impl TerrainFrame {
     /// attachments from the scene first (`DeleteAttachmentsFromScene(npc,
     /// false)`, 132–133) and rezzes the new ones after (142–143); with no door
     /// installed both are skipped and the change still completes, as the pin's
-    /// null-module case does. `SendAppearance` (145–146) then reaches every
-    /// other open viewer: `SendAppearanceToAllOtherAgents`
-    /// (`ScenePresence.cs` 4539–4560) sends to each non-NPC presence but this
-    /// one, skipping a recipient a hidden parcel hides, and Ferroan's other
+    /// null-module case does. `SendAppearance` (145–146) then reaches
+    /// `AvatarFactoryModule.SendAppearance` (274–292), which sends the
+    /// appearance and then the animator's pack: every other open viewer gets
+    /// the appearance (`SendAppearanceToAllOtherAgents`,
+    /// `ScenePresence.cs` 4539–4560 — a recipient a hidden parcel hides is
+    /// counted but not sent to) and every open viewer that can see it gets the
+    /// pack (`ScenePresence.SendAnimPack` 4652–4665). Ferroan's other
     /// presences with a circuit are its open viewers.
     pub fn set_npc_appearance(
         &self,
@@ -6233,40 +6236,17 @@ impl Scene {
             attachments.rez_attachments(agent);
         }
         // `module.SendAppearance(npc.UUID)` (145–146) reaches
-        // `SendAppearanceToAllOtherAgents` (`ScenePresence.cs` 4539–4560):
-        // every other non-NPC presence, this one skipped by its local id, a
-        // recipient a hidden parcel hides skipped by the send but counted, and
-        // the count reported. Ferroan's other presences with a circuit are its
-        // open viewers, and the NPC has none of its own to skip.
-        let Some(look) = self
-            .presences
-            .get(&agent)
-            .and_then(|avatar| avatar.npc.as_ref())
-            .map(|seat| Arc::clone(&seat.look))
-        else {
-            // Unreachable after the checks above; the look is the seat's.
-            return true;
-        };
-        let mut shown = 0_usize;
-        for (other, _) in self.viewer_order() {
-            if other == agent {
-                continue;
-            }
-            if !self.is_open(&other) {
-                continue;
-            }
-            if !self.hides_from(agent, other) {
-                self.send(
-                    &other,
-                    AvatarPacket::Appearance {
-                        agent,
-                        look: Arc::clone(&look),
-                    },
-                );
-            }
-            shown = shown.saturating_add(1);
-        }
-        self.count_agent_updates(shown);
+        // `AvatarFactoryModule.SendAppearance(UUID)` (284–292), which runs
+        // `SendAppearance(sp)` (274–282): `sp.SendAppearanceToAllOtherAgents()`
+        // and then `sp.Animator.SendAnimPack()`. `broadcast_appearance` ports
+        // that pair — the appearance to every other open viewer that can see it,
+        // a hidden recipient counted but not sent to (`ScenePresence.cs`
+        // 4539–4560), then the pack (`ScenePresenceAnimator.cs` 854–868 →
+        // `ScenePresence.SendAnimPack` 4652–4665), which has no self-skip.
+        // `full_of` reads the NPC's seat, so the look replaced above is what
+        // goes out. Ferroan's other presences with a circuit are its open
+        // viewers, and the NPC has none of its own to skip.
+        self.broadcast_appearance(agent);
         true
     }
 
@@ -13520,8 +13500,11 @@ mod tests {
 
     /// Q628: `SetNPCAppearance` (121–149) replaces the look's appearance fields
     /// as a whole, keeps the name and the title beside them, leaves the record
-    /// untouched, and `SendAppearance` (145–146) reaches the other open viewer
-    /// with the appearance and nothing else.
+    /// untouched, and `SendAppearance` (145–146) reaches the pair
+    /// `AvatarFactoryModule.SendAppearance` runs — the appearance to the other
+    /// open viewer, then the animator's pack to every open viewer that can see
+    /// it (`AvatarFactoryModule.cs` 274–282, `ScenePresence.SendAnimPack`
+    /// 4652–4665).
     #[test]
     fn set_npc_appearance_replaces_the_look_and_tells_the_viewers() {
         let mut scene = bare_scene();
@@ -13535,10 +13518,59 @@ mod tests {
             )
             .is_some()
         );
+        // A distinctive animation on the NPC, so the payload comparison below
+        // reads a set with content and an implementation that sent an empty or
+        // stale pack fails here rather than passing on the animator's default.
+        let dance = Uuid::from_u128(0xd629);
+        scene
+            .presences
+            .get_mut(&npc)
+            .unwrap()
+            .body
+            .viewer_animations(&[(dance, true)]);
         let _ = feed.take_avatar_packets(usize::MAX);
         assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
-        let kinds = packet_kinds(&feed);
-        assert_eq!(kinds, vec![('A', npc.as_u128())]);
+        let mut kinds = Vec::new();
+        let mut packs: Vec<Vec<Anim>> = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match &packet {
+                AvatarPacket::Appearance { agent, .. } => kinds.push(('A', agent.as_u128())),
+                AvatarPacket::Animations { agent, animations } => {
+                    kinds.push(('M', agent.as_u128()));
+                    packs.push(animations.clone());
+                }
+                AvatarPacket::Full(full) => kinds.push(('F', full.agent.as_u128())),
+                AvatarPacket::Kill(ids) => kinds.push(('K', u128::from(ids[0]))),
+                AvatarPacket::CreateUpdate(packet) => {
+                    kinds.push(('C', packet.agent_data.agent_id.as_u128()))
+                }
+                _ => kinds.push(('_', 0)),
+            }
+        }
+        assert_eq!(
+            kinds,
+            vec![('A', npc.as_u128()), ('M', npc.as_u128())],
+            "the appearance, then the pack AvatarFactoryModule.SendAppearance \
+             (274-282) sends after it"
+        );
+        let current = scene
+            .presences
+            .get(&npc)
+            .unwrap()
+            .body
+            .animator()
+            .animations()
+            .arrays();
+        assert!(
+            !current.is_empty(),
+            "the seeded animation is in the NPC's set, so the payload below \
+             is not the animator's default"
+        );
+        assert_eq!(
+            packs,
+            vec![current],
+            "the pack carries the NPC's current animation set"
+        );
         let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
         assert_eq!(seat.look.first_name, "Looks");
         assert_eq!(seat.look.title, "- NPC -");
@@ -14598,10 +14630,12 @@ mod tests {
 
     /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
     /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
-    /// module; Ferroan's counterpart is the appearance packet the other open
+    /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the
+    /// appearance send and then the animator's pack; Ferroan's counterpart is
+    /// the appearance packet and the `Animations` packet the other open
     /// viewer's feed receives, and the call order the fixture records is
-    /// rebuilt from the attachments recorder plus that packet. The object-
-    /// identity verdicts (`appearance_replaced`, `copy_flag`,
+    /// rebuilt from the attachments recorder plus those two packets. The
+    /// object-identity verdicts (`appearance_replaced`, `copy_flag`,
     /// `copy_source_is_input`) compare on the look's values, Ferroan's
     /// counterpart. The pin's module-interface call counts have no
     /// one-to-one Ferroan counterpart and are skipped with the reason:
@@ -14649,10 +14683,11 @@ mod tests {
             let kinds = packet_kinds(&feed);
             assert_eq!(
                 kinds,
-                vec![('A', npc.as_u128())],
-                "{s}: the send reaches the viewer alone"
+                vec![('A', npc.as_u128()), ('M', npc.as_u128())],
+                "{s}: the appearance and the pack after it reach the viewer alone"
             );
             order.push("send-appearance".to_string());
+            order.push("send-anim-pack".to_string());
             assert_eq!(text(s, "call_order"), order.join(","), "{s}: call_order");
             let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
             assert_eq!(
@@ -14721,7 +14756,7 @@ mod tests {
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
             let kinds = packet_kinds(&feed);
             let order: Vec<String> = if kinds.iter().any(|(kind, _)| *kind == 'A') {
-                vec!["send-appearance".to_string()]
+                vec!["send-appearance".to_string(), "send-anim-pack".to_string()]
             } else {
                 Vec::new()
             };
@@ -14729,12 +14764,12 @@ mod tests {
             assert_eq!(number(s, "delete_calls"), 0, "{s}: delete_calls");
             assert_eq!(number(s, "rez_calls"), 0, "{s}: rez_calls");
             // The pin's factory call counted once; Ferroan's counterpart is
-            // the appearance packet to the other open viewer (the skip
-            // list), asserted by kind and id.
+            // the appearance packet and the pack after it to the other open
+            // viewer (the skip list), asserted by kind and id.
             assert_eq!(
                 kinds,
-                vec![('A', npc.as_u128())],
-                "{s}: the send reaches the viewer alone"
+                vec![('A', npc.as_u128()), ('M', npc.as_u128())],
+                "{s}: the appearance and the pack after it reach the viewer alone"
             );
             let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
             assert_eq!(
