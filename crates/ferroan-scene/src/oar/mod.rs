@@ -57,7 +57,7 @@ mod assets;
 mod console;
 mod control;
 mod settings;
-mod tar;
+pub(crate) mod tar;
 mod xml_text;
 
 pub use assets::{
