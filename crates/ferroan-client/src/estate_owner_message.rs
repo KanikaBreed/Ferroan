@@ -241,6 +241,30 @@ fn pow10(scale: u32) -> i128 {
     value
 }
 
+/// The white characters .NET's number parsers skip: U+0009 through U+000D
+/// and U+0020, and nothing else. The fixture's `unicode` rows measure the
+/// three parsers the (260) conversion runs — `Convert.ToDecimal`, the
+/// single-argument `Convert.ToInt16` and the coercions' `Double.TryParse` —
+/// refusing a leading or trailing U+0085, U+00A0, U+2003 or U+3000 that
+/// `str::trim` would take, while U+000B, U+000C and U+000D parse. The set is
+/// ASCII, so no UTF-8 continuation byte can match it.
+fn is_dotnet_white(character: char) -> bool {
+    matches!(character, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
+}
+
+/// [`is_dotnet_white`] on a byte. The set is ASCII, so the parser's byte
+/// loop can use it directly: a multi-byte character's bytes are all
+/// ≥ 0x80 and never match.
+fn is_dotnet_white_byte(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ')
+}
+
+/// `String.Trim` under the .NET number parser's white set, where
+/// [`str::trim`] takes every Unicode `White_Space` character.
+fn dotnet_trim(text: &str) -> &str {
+    text.trim_matches(is_dotnet_white)
+}
+
 /// `Convert.ToDecimal(s, Culture.NumberFormatInfo)` under the en-US format
 /// (Culture.cs 84–88), as `HandleEstateOwnerMessage` runs it on parameters 4
 /// and 5 (LLClientView.cs 11035–11036): the field decodes, trims, takes one
@@ -280,14 +304,31 @@ fn pow10(scale: u32) -> i128 {
 /// record `EX:FormatException` from `Convert.ToDecimal` and both
 /// `Convert.ToInt16` forms on `１２`, `٢٠`, `١٢٣` and `2０` (and 0 from the
 /// OSD coercions), which the ASCII test here makes equivalent.
+///
+/// The trim is the .NET number parser's, not `str::trim`'s: U+0009 through
+/// U+000D and U+0020 only. The fixture's `unicode` rows measure all three
+/// parsers — `Convert.ToDecimal`, both `Convert.ToInt16` forms and the
+/// coercions' `Double.TryParse` — refusing a leading or trailing U+0085,
+/// U+00A0, U+2003 or U+3000 while U+000B, U+000C and U+000D parse.
+///
+/// `NumberStyles.Number` carries `AllowTrailingSign`: a sign may follow the
+/// mantissa — with the style's white between them — and negates the value
+/// when no leading sign was read. `"5-"`, `" 5- "`, `"5 -"`, `"5- "`,
+/// `"1.5-"`, `"5+"`, `"1,000-"` and `"5.-"` parse; `"-5-"`, `"+5+"`, `"5-5"`,
+/// `"- 5-"`, `"5--"` and `"-5 -"` throw. Parameter 6's single-argument
+/// `Convert.ToInt16` runs `NumberStyles.Integer`, which carries no trailing
+/// sign, and the coercions' `Float | AllowThousands` refuses it too; the
+/// fixture's `convert260 int16` and `coerce` rows pin both refusals.
 fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
     let text = bytes_to_string(field);
-    let trimmed = text.trim();
+    let trimmed = dotnet_trim(&text);
     let bytes = trimmed.as_bytes();
     let mut index = 0;
     let mut negative = false;
+    let mut leading_sign = false;
     if matches!(bytes.first(), Some(b'+') | Some(b'-')) {
         negative = bytes[0] == b'-';
+        leading_sign = true;
         index = 1;
     }
     let mut units: i128 = 0;
@@ -358,6 +399,33 @@ fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
                 fraction = true;
                 index += 1;
             }
+            // The trailing sign: `AllowTrailingSign` lets a sign follow the
+            // mantissa — directly, or with the style's white between — and
+            // negate the whole value when no leading sign was read. Nothing
+            // but white may follow that sign (the fixture's `5 - 5` row
+            // throws), a leading sign rules it out (`-5-`, `-5 -`), and a
+            // sign-less white or a second sign is a format error (`5 5`,
+            // `5--`).
+            _ if !leading_sign && (is_dotnet_white_byte(byte) || matches!(byte, b'+' | b'-')) => {
+                while index < bytes.len() && is_dotnet_white_byte(bytes[index]) {
+                    index += 1;
+                }
+                if index == bytes.len() {
+                    break;
+                }
+                if !matches!(bytes[index], b'+' | b'-') {
+                    return Err(ConversionError::Format);
+                }
+                negative = bytes[index] == b'-';
+                index += 1;
+                while index < bytes.len() && is_dotnet_white_byte(bytes[index]) {
+                    index += 1;
+                }
+                if index != bytes.len() {
+                    return Err(ConversionError::Format);
+                }
+                break;
+            }
             _ => return Err(ConversionError::Format),
         }
     }
@@ -391,15 +459,18 @@ fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
 /// `Convert.ToInt16(string)` — the culture conversion parameter 6 runs
 /// (LLClientView.cs 11037): trim, one optional sign, ASCII digits only, no
 /// comma, point or exponent, and the value must fit `i16`. `"007"` is 7;
-/// `"5.9"`, `"5.0"`, `"1,000"`, `"0x10"`, `"1e2"` and `"twenty"` throw
-/// `FormatException`; `"32768"`, `"-32769"`, `"9223372036854775808"` and a
-/// 40-digit run throw `OverflowException`. The trim takes the ASCII
-/// whitespace the probe run measures (`" 20 "`, `"\t5"`, `"5\n"`); the
-/// Unicode whitespace equivalence with .NET's `Trim` is assumed, and a
-/// viewer's mature level is ASCII.
+/// `"5.9"`, `"5.0"`, `"1,000"`, `"0x10"`, `"1e2"`, `"twenty"` and the
+/// trailing sign `"5-"` throw `FormatException` — `NumberStyles.Integer`
+/// carries `AllowLeadingSign` but no `AllowTrailingSign`; `"32768"`,
+/// `"-32769"`, `"9223372036854775808"` and a 40-digit run throw
+/// `OverflowException`. The trim is the .NET parser's white set
+/// ([`is_dotnet_white`]): the fixture's `unicode` rows measure this form
+/// refusing a leading or trailing U+0085, U+00A0, U+2003 or U+3000
+/// (`"\u{3000}20"` throws where `str::trim` would take 20) while U+000B and
+/// U+000C parse.
 fn to_int16_plain(field: &[u8]) -> Result<i16, ConversionError> {
     let text = bytes_to_string(field);
-    let trimmed = text.trim();
+    let trimmed = dotnet_trim(&text);
     let (negative, digits) = match trimmed.as_bytes().first() {
         Some(b'-') => (true, &trimmed[1..]),
         Some(b'+') => (false, &trimmed[1..]),
@@ -528,6 +599,13 @@ mod tests {
         let format = [
             ",100", "+,100", "-,100", ",5", ",,5", "1.000,5", "1,000.5,", ".,", "1.5.5", "1.2.3",
             ".", "", " ", "--1", "+-1", "+", "-", "1e2", "abc",
+            // The white outside the .NET parser's set: the fixture's
+            // `convert260 int16(decimal …)` rows record `EX:FormatException`
+            // on a leading or trailing U+00A0 and U+3000, which `str::trim`
+            // would have taken.
+            "\u{A0}5",
+            "5\u{A0}",
+            "\u{3000}5",
         ];
         for text in format {
             assert_eq!(
@@ -563,6 +641,80 @@ mod tests {
                 Err(error) => assert_eq!(error, ConversionError::Overflow, "{text}"),
             }
         }
+    }
+
+    /// The trailing sign, row for row against the fixture's
+    /// `convert260 int16(decimal …)` and `convert260 float-decimal` rows
+    /// added for it: `NumberStyles.Number` carries `AllowTrailingSign`, so a
+    /// sign may follow the mantissa — directly or with the style's white
+    /// between — and negate the value when no leading sign was read. The
+    /// i16 column is the nested parameter-4 conversion (`1.5-` is −1.5, which
+    /// the round takes to −2, the tie to even); `Err` is the throw both
+    /// channels record — one sign only, and never beside a leading one.
+    #[test]
+    fn the_trailing_sign_table_matches_the_fixture() {
+        let cases: &[(&str, Result<Decimal, ConversionError>, Result<i16, ConversionError>)] = &[
+            ("5-", ok_decimal(true, 5, 0), Ok(-5)),
+            ("20-", ok_decimal(true, 20, 0), Ok(-20)),
+            ("5+", ok_decimal(false, 5, 0), Ok(5)),
+            (" 5- ", ok_decimal(true, 5, 0), Ok(-5)),
+            ("5 -", ok_decimal(true, 5, 0), Ok(-5)),
+            ("5- ", ok_decimal(true, 5, 0), Ok(-5)),
+            ("5 - ", ok_decimal(true, 5, 0), Ok(-5)),
+            (" 5 -", ok_decimal(true, 5, 0), Ok(-5)),
+            ("1.5-", ok_decimal(true, 15, 1), Ok(-2)),
+            ("1,000-", ok_decimal(true, 1000, 0), Ok(-1000)),
+            ("5.-", ok_decimal(true, 5, 0), Ok(-5)),
+            ("-5-", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("+5+", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("5-5", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("- 5-", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("5--", Err(ConversionError::Format), Err(ConversionError::Format)),
+            // The white-then-sign forms: after the mantissa only the style's
+            // white may run, then at most one sign, then only white.
+            ("5 - -", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("-5 -", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("5 - 5", Err(ConversionError::Format), Err(ConversionError::Format)),
+            ("5 5", Err(ConversionError::Format), Err(ConversionError::Format)),
+        ];
+        for (text, parsed, converted) in cases {
+            let value = decimal_en_us(text.as_bytes());
+            assert_eq!(&value, parsed, "{text} parse");
+            let i16 = match value {
+                Ok(decimal) => decimal.to_int16(),
+                Err(error) => Err(error),
+            };
+            assert_eq!(&i16, converted, "{text} i16");
+        }
+        // The parameter-5 float channel on the same rows: the cast keeps the
+        // fraction the i16 column rounds.
+        let floats: &[(&str, f32)] = &[
+            ("5-", -5.0),
+            ("1.5-", -1.5),
+            ("5+", 5.0),
+            (" 5- ", -5.0),
+            ("1,000-", -1000.0),
+        ];
+        for (text, expected) in floats {
+            let value = decimal_en_us(text.as_bytes());
+            assert_eq!(value.unwrap().to_f32(), *expected, "{text} f32");
+        }
+        // The float channel's throw is the parse's: the fixture's
+        // `convert260 float-decimal [-5-]` row records `EX:FormatException`.
+        assert_eq!(
+            decimal_en_us(b"-5-").err(),
+            Some(ConversionError::Format),
+            "-5- f32"
+        );
+    }
+
+    /// The parse result a row's coefficient, scale and sign spell out.
+    fn ok_decimal(negative: bool, units: i128, scale: u32) -> Result<Decimal, ConversionError> {
+        Ok(Decimal {
+            negative,
+            units,
+            scale,
+        })
     }
 
     /// The `i16` boundary set, carried by the fixture's
@@ -737,6 +889,11 @@ mod tests {
             ("5\n", 5),
             ("5 ", 5),
             (" 5", 5),
+            // The two white characters of the .NET parser's set the table
+            // above does not carry: U+000B and U+000C parse (the fixture's
+            // `convert260 int16 [\u000B5]` and `[\u000C5]` rows).
+            ("\u{b}5", 5),
+            ("\u{c}5", 5),
         ];
         for (text, expected) in parses {
             let value =
@@ -746,6 +903,11 @@ mod tests {
         let format = [
             "1,000", "0x10", "twenty", "", "   ", "5.0", ".", "-", "+", "5.9", "1e2", "１２", "٢٠",
             "2０",
+            // The trailing sign: `NumberStyles.Integer` carries no
+            // `AllowTrailingSign`, and the white outside the parser's set is
+            // not white at all to it — the fixture's `convert260 int16` rows
+            // record `EX:FormatException` on all six.
+            "5-", " 5- ", "5 -", "\u{3000}20", "\u{A0}20", "\u{2003}20",
         ];
         for text in format {
             assert_eq!(
