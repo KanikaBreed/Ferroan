@@ -231,19 +231,39 @@ pub(crate) fn osd_from_llsd(value: &Llsd) -> Osd {
 /// [`Osd`] because `Osd` carries a JSON integer past `i32` as [`Osd::Long`] and
 /// `Llsd` has no such variant.
 ///
-/// The conversion loses only what [`osd_from_llsd`] already lost, and nothing
+/// The conversion loses only what `osd_from_llsd` already lost, and nothing
 /// the two frame ports read: a parsed uuid comes back as its hyphenated text,
 /// which `sky::osd_uuid` reads through `UUID.TryParse` to the same uuid, and a
 /// date or a binary comes back undefined, which is what the cell answered
-/// before. A [`Osd::Long`] inside a frame body becomes the wrapped [`Llsd::Integer`],
-/// the only integer `Llsd` holds; no cell the fixtures name carries one, and
-/// the cell's own scalars never pass through here.
+/// before.
+///
+/// An `Osd::Long` inside a frame body becomes [`Llsd::Real`], not the wrapped
+/// [`Llsd::Integer`]. `Llsd` holds no integer wider than `i32`, so wrapping was
+/// the only way to keep the variant, and it answered `1` for a cell carrying
+/// `4294967297`. Measured against OpenMetaverse 1.2.9 rather than read:
+/// `OSDParser.DeserializeJson` makes `2147483648`, `4294967296`, `4294967297`,
+/// `-2147483649` and `9223372036854775807` all `OSDType.Long`, and both
+/// `AsReal()` and the implicit `(float)` cast answer the exact value —
+/// `4.2949673E+09` for `4294967297` — while `2147483647` stays `Integer`. The
+/// two frame ports read every numeric slot through `Llsd::as_f32` — 35 calls in
+/// `sky.rs` and 7 in `water.rs`, measured — and call no `as_i32`, `as_u32` or
+/// `as_u64`; neither `ViewerSky.cs` nor `ViewerWater.cs` contains a single
+/// `AsInteger` or `AsLong`. So no slot is read as an integer and carrying the
+/// value as a `Real` loses nothing. This is also what `as_real` already answers
+/// for the same `Osd::Long` on the cell's own scalar path, so the two paths now
+/// agree.
+///
+/// The LLSD notation path is the opposite case and is left alone, because the
+/// pin wraps there too: `OSDParser.DeserializeLLSDNotation` answers
+/// `OSDType.Integer` with `AsReal()` `-2147483648` for `i2147483648` and `1`
+/// for `i4294967297`. A notation cell therefore reaches a frame body already
+/// wrapped, and widening it here would answer a number the pin never sees.
 pub(crate) fn osd_to_llsd(value: &Osd) -> Llsd {
     match value {
         Osd::Undef => Llsd::Undef,
         Osd::Bool(bit) => Llsd::Boolean(*bit),
         Osd::Int(number) => Llsd::Integer(*number),
-        Osd::Long(number) => Llsd::Integer(*number as i32),
+        Osd::Long(number) => Llsd::Real(*number as f64),
         Osd::Real(number) => Llsd::Real(*number),
         Osd::String(text) => Llsd::String(text.clone()),
         Osd::Array(items) => Llsd::Array(items.iter().map(osd_to_llsd).collect()),
@@ -723,9 +743,9 @@ pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::{
-        ENVIRONMENT_BYTES, EnvironmentError, MAX_ENVIRONMENT_FRAMES, apply_region_environment,
-        load_region_environment, open_region_environment, remove_region_environment,
-        store_on_region, store_region_environment,
+        ENVIRONMENT_BYTES, EnvironmentError, Llsd, MAX_ENVIRONMENT_FRAMES,
+        apply_region_environment, load_region_environment, open_region_environment,
+        remove_region_environment, store_on_region, store_region_environment,
     };
     use ferroan_db::{Backend, Pool};
     use ferroan_diag::{REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
@@ -738,6 +758,74 @@ mod tests {
     use crate::viewer_environment::ViewerEnvironment;
 
     const REGION: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0001);
+
+    /// The fold's two integer paths, each against the answer OpenMetaverse
+    /// 1.2.9 gives it.
+    ///
+    /// JSON reaches the fold with an `Osd::Long`, because `osd_from_json`
+    /// keeps an integer past `i32` whole and `Llsd` has no variant for one.
+    /// The pin types `2147483648`, `4294967296`, `4294967297`, `-2147483649`
+    /// and `9223372036854775807` as `OSDType.Long` and answers each at its
+    /// exact value from `AsReal()` and from the implicit `(float)` cast, while
+    /// `2147483647` stays `OSDType.Integer`, so the fold carries a `Long` as a
+    /// `Llsd::Real` and an `Int` as the `Llsd::Integer` it already is.
+    ///
+    /// Notation never reaches the fold with an `Osd::Long`: `Llsd::Integer` is
+    /// `i32`, so `osd_from_llsd` can only produce `Osd::Int`, and the pin's
+    /// own `DeserializeLLSDNotation` wraps the same values first — measured as
+    /// `Integer` answering `-2147483648` for `i2147483648` and `1` for
+    /// `i4294967297`. Widening in the fold would answer a number the pin never
+    /// sees, so the notation path is asserted unchanged here.
+    #[test]
+    fn the_fold_carries_a_json_long_and_leaves_a_wrapped_notation_integer() {
+        let folded = |text: &str| -> Llsd {
+            let document = super::json_document(text).expect("the document parses");
+            super::osd_to_llsd(&document)
+        };
+        assert_eq!(
+            folded("2147483647"),
+            Llsd::Integer(i32::MAX),
+            "i32::MAX is typed Integer by the pin"
+        );
+        assert_eq!(
+            folded("2147483648"),
+            Llsd::Real(2147483648.0),
+            "i32::MAX + 1 is typed Long and carries its value"
+        );
+        assert_eq!(
+            folded("4294967297"),
+            Llsd::Real(4294967297.0),
+            "2^32 + 1 carries its value, not the wrapped 1"
+        );
+        assert_eq!(
+            folded("-2147483649"),
+            Llsd::Real(-2147483649.0),
+            "i32::MIN - 1 carries its value, not i32::MAX"
+        );
+        assert_eq!(
+            folded("9223372036854775807"),
+            Llsd::Real(9223372036854775808.0),
+            "i64::MAX carries its value, not -1"
+        );
+
+        // The same values on the notation path, which the pin wraps in its own
+        // parser and which therefore arrives here already narrowed.
+        let notation = |text: &str| -> f32 {
+            let value = ferroan_llsd::from_notation(text.as_bytes()).expect("it parses");
+            super::osd_to_llsd(&super::osd_from_llsd(&value)).as_f32()
+        };
+        assert_eq!(notation("i2147483647"), 2147483647.0, "i32::MAX is exact");
+        assert_eq!(
+            notation("i2147483648"),
+            -2147483648.0,
+            "the pin wraps i32::MAX + 1 and so does this path"
+        );
+        assert_eq!(
+            notation("i4294967297"),
+            1.0,
+            "the pin answers 1 for i4294967297 and so does this path"
+        );
+    }
 
     #[test]
     fn stored_environment_matches_the_pin9_apply_fixture() {

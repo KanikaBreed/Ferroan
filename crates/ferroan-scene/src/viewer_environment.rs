@@ -705,8 +705,15 @@ pub(crate) const MAX_TRACK_ALTITUDES: usize = 3;
 
 /// Admit one more keyframe into a track list or one more entry into a frame
 /// dictionary, before the cell allocates it. `false` is the refusal, reported.
+///
+/// The bound is admitted, not refused: a list of exactly [`MAX_CELL_ENTRIES`]
+/// is let through and the one above it is not, which is the convention
+/// `environment.rs` uses for `MAX_ENVIRONMENT_FRAMES` and the reading both
+/// `docs/LIMITS.md` rows and the `maximum` this reports take. Refusing the
+/// bound itself would leave a list one entry shorter than every document and
+/// readout calls the limit.
 fn admit_entries(held: usize, id: &'static str) -> bool {
-    if held < MAX_CELL_ENTRIES {
+    if held <= MAX_CELL_ENTRIES {
         return true;
     }
     refuse(
@@ -1371,6 +1378,70 @@ mod tests {
         assert_eq!(environment.cycle.sky_tracks, [None, None, None]);
         assert!(environment.cycle.water_track.is_empty());
         assert!(environment.cycle.sky_track0.is_empty());
+    }
+
+    /// A JSON integer past `i32` inside a frame body reaches the sky field at
+    /// the value the pin answers, not a wrapped one.
+    ///
+    /// Measured against OpenMetaverse 1.2.9 rather than read: the pin's
+    /// `OSDParser.DeserializeJson` types `2147483648`, `4294967296`,
+    /// `4294967297`, `-2147483649` and `9223372036854775807` all as
+    /// `OSDType.Long`, and answers each from `AsReal()` and from the implicit
+    /// `(float)` cast at its exact value — `4.2949673E+09` for `4294967297` —
+    /// while `2147483647` stays `OSDType.Integer` and answers itself.
+    /// `ViewerSky.cs` 348-349 assigns `cloud_scale` from that cast
+    /// (`if (map.TryGetValue("cloud_scale", out otmp)) cloud_scale = otmp;`), so
+    /// the cell holds `4294967296.0` after the `f32` rounding. The fold that carries the
+    /// body into the frame reader used to wrap it into `Llsd::Integer`, the
+    /// only integer `Llsd` holds, and the cell held `1.0`.
+    #[test]
+    fn a_json_integer_past_i32_reaches_the_sky_field_at_its_own_value() {
+        let cloud_scale = |body: &str| {
+            let environment = ViewerEnvironment::from_osd_string(body).expect("the cell parses");
+            environment
+                .cycle
+                .sky_frames
+                .iter()
+                .find(|(key, _)| key == "f")
+                .map(|(_, frame)| frame.cloud_scale)
+                .expect("the sky frame is stored")
+        };
+        // The frames live under `day_cycle`, which is the key
+        // `ViewerEnvironment::apply_osd` 566 reads; a frame at the top level is
+        // never reached and stores nothing.
+        let frame = |value: &str| {
+            r#"{"day_cycle": {"frames": {"f": {"type": "sky", "cloud_scale": VALUE}}}}"#
+                .replace("VALUE", value)
+        };
+        // `i32::MAX` is typed `Integer` by the pin and answers itself, so this
+        // end holds before and after the fold changed.
+        assert_eq!(
+            cloud_scale(&frame("2147483647")),
+            2147483647.0,
+            "i32::MAX is exact"
+        );
+        // One above it is where the two paths part. The pin answers the exact
+        // value; the fold answered `1`, because `4294967297i64 as i32` is `1`.
+        assert_eq!(
+            cloud_scale(&frame("2147483648")),
+            2147483648.0,
+            "i32::MAX + 1 is exact, not wrapped"
+        );
+        assert_eq!(
+            cloud_scale(&frame("4294967297")),
+            4294967296.0,
+            "2^32 + 1 rounds to 2^32 as the pin's float cast does"
+        );
+        assert_eq!(
+            cloud_scale(&frame("-2147483649")),
+            -2147483648.0,
+            "i32::MIN - 1 rounds down, not up to i32::MAX"
+        );
+        assert_eq!(
+            cloud_scale(&frame("9223372036854775807")),
+            9223372036854775808.0,
+            "i64::MAX reaches 2^63, not -1"
+        );
     }
 
     #[test]
@@ -2445,35 +2516,34 @@ mod tests {
         vec![("tracks".to_owned(), Osd::Array(slots))]
     }
 
+    /// The bound this file admits and the bound `docs/LIMITS.md` and the
+    /// readout state have to be the same number, so both ends are pinned here:
+    /// the largest count admitted and the smallest refused, with the refusal
+    /// reporting `MAX_CELL_ENTRIES` as its maximum. A comparison nudged either
+    /// way — `<` or `<=` against `MAX_CELL_ENTRIES - 1` — moves one end off the
+    /// number the row states, and one of the two assertions below fails.
     #[test]
-    fn the_count_bound_admits_one_below_and_refuses_at_it() {
+    fn the_count_bound_admits_at_it_and_refuses_above() {
         let _limits = crate::parcels::limits_lock();
-        let hits = |id: &str| crate::parcels::limit_hits(id, "refuse");
-        let before = hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES);
+        let hits =
+            || crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse");
+        let before = hits();
         assert!(
             admit_entries(
-                MAX_CELL_ENTRIES - 1,
-                ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES
-            ),
-            "one below the bound is admitted"
-        );
-        assert_eq!(
-            hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES),
-            before,
-            "one below the bound must not report"
-        );
-        assert!(
-            !admit_entries(
                 MAX_CELL_ENTRIES,
                 ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES
             ),
-            "the bound itself is refused"
+            "the bound itself is admitted"
         );
-        assert_eq!(
-            hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES) - before,
-            1,
-            "the refusal reports the id"
+        assert_eq!(hits(), before, "the bound itself must not report");
+        assert!(
+            !admit_entries(
+                past_the_bound(),
+                ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES
+            ),
+            "one above the bound is refused"
         );
+        assert_eq!(hits() - before, 1, "the refusal reports the id once");
     }
 
     #[test]
