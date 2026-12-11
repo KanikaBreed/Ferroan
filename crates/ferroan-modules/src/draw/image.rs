@@ -614,11 +614,46 @@ mod tests {
             v[BMP_WIDTH_OFFSET + 4..BMP_WIDTH_OFFSET + 8].copy_from_slice(&edge.to_le_bytes());
             v
         }
+        /// webp.bin: a VP8L chunk - the fourcc at 12, the `0x2F` signature at
+        /// 20 - whose packed dimensions are the little-endian word at 21:
+        /// 14-bit width-1 in bits 0..14 and height-1 in bits 14..28, with the
+        /// alpha and version bits above them kept. 12000 fits the 14-bit field.
+        fn patch_webp(edge: u16) -> Vec<u8> {
+            let mut v = FORMATS[2].1.to_vec();
+            assert_eq!(&v[12..16], b"VP8L", "the fixture carries a VP8L chunk");
+            assert_eq!(v[20], 0x2F, "the VP8L signature byte");
+            let dim = u32::from_le_bytes(v[21..25].try_into().expect("a 32-bit word"));
+            let span = u32::from(edge - 1);
+            let patched = (dim & 0xF000_0000) | span | (span << 14);
+            v[21..25].copy_from_slice(&patched.to_le_bytes());
+            v
+        }
+        /// ico.bin: one directory entry over a PNG-compressed inner image, and
+        /// `IcoDecoder::dimensions` delegates to that inner decoder, so the
+        /// bound is answered from the inner IHDR: the entry's offset at 18, the
+        /// PNG signature at that offset, and width, height and the CRC exactly
+        /// where `patch_png` finds them over the committed PNG.
+        fn patch_ico(edge: u32) -> Vec<u8> {
+            let mut v = FORMATS[5].1.to_vec();
+            let base = u32::from_le_bytes(v[18..22].try_into().expect("a 32-bit word")) as usize;
+            assert_eq!(
+                &v[base..base + 8],
+                b"\x89PNG\r\n\x1a\n",
+                "the entry carries a PNG-compressed image"
+            );
+            v[base + 16..base + 20].copy_from_slice(&edge.to_be_bytes());
+            v[base + 20..base + 24].copy_from_slice(&edge.to_be_bytes());
+            let crc = crc32(&v[base + 12..base + 29]);
+            v[base + 29..base + 33].copy_from_slice(&crc.to_be_bytes());
+            v
+        }
         for (name, body) in [
             ("png", patch_png(12000, 12000)),
             ("gif", patch_gif(12000, 12000)),
             ("jpeg", patch_jpeg(12000, 12000)),
             ("bmp", patch_bmp(12000)),
+            ("webp", patch_webp(12000)),
+            ("ico", patch_ico(12000)),
         ] {
             assert_eq!(
                 decode(&body),

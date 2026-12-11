@@ -379,8 +379,9 @@ fn every_recorded_bitmap_is_the_one_the_pin_drew() {
             compared += 1;
         }
     }
-    // Eleven of the eighty-seven recorded bitmaps fall under the oracle's
+    // Eleven of the eighty-six recorded bitmaps fall under the oracle's
     // 4096-pixel limit and carry their rows; the rest are compared by digest.
+    // Eighty-six, not eighty-seven: `altdatadelim_empty` records no bitmap.
     assert!(
         compared >= 11,
         "only {compared} recorded bitmaps carried their pixels, so the comparison is \
