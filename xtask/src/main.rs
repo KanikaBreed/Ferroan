@@ -165,6 +165,11 @@
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
 //! PostgreSQL. None of these starts a server or the live harness.
 //!
+//! `groups service-generate` and `groups service-verify` run the pinned
+//! `GroupsServicePostHandler` behind a loopback listener and record or check
+//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
+//! `fixtures/group-memberships` holds. Neither starts the live harness.
+//!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
 //! `DefaultPermissionsModule`. The Linux live workflow runs `verify`. It does
@@ -341,6 +346,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
        cargo xtask groups cross postgres
+       cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
@@ -733,6 +739,8 @@ fn main() -> ExitCode {
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
+        ["groups", "service-generate"] => asset_oracle::groups_service(true),
+        ["groups", "service-verify"] => asset_oracle::groups_service(false),
         ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
         ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
