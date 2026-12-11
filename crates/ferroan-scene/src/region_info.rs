@@ -518,6 +518,140 @@ impl RegionInfoModel {
     }
 }
 
+/// One viewer write to the region's `RegionSettings` (Q616): the fields the
+/// two write paths touch, each already at its final value, and `None` for a
+/// field the write does not touch.
+///
+/// The cap path is `EstateManagementModule.SetRegionInfobyCap`
+/// (`EstateManagementModule.cs` 571-631): one optional key per field, the
+/// `agent_limit` clamp at 598-601 and the `sim_access` bucket at 610-617
+/// applied before the value lands here. The (260) path is
+/// `EstateSetRegionInfoHandler` (540-568), reached from the
+/// `setregioninfo` case of `HandleEstateOwnerMessage`
+/// (`LLClientView.cs` 11030-11039): every field it names is `Some`, the clamp
+/// at 551-554 and the bucket at 558-563 applied, `blockLandResell` negated
+/// twice (11034 and 546) so `allow_land_resell` is the parameter's own value,
+/// and `block_show_in_search` untouched.
+///
+/// Both paths end in `Save()`, `TriggerRegionInfoChange()` and
+/// `SendRegionInfoPacketToAll()` (565-568 and 629-631). The frame applies the
+/// write to the installed model and the region's worker persists the stored
+/// row and runs the fan-out; the trigger is the covenant-change check of
+/// `EstateModule.OnRegionInfoChange` (`EstateModule.cs` 164-185), which a
+/// write that never touches `Covenant` leaves inert.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegionInfoWrite {
+    /// `RegionSettings.BlockTerraform` (`RegionSettings.cs` 135), from the
+    /// cap's `block_terraform` key or parameter 0.
+    pub block_terraform: Option<bool>,
+    /// `RegionSettings.BlockFly` (142), from `block_fly` or `noFly`.
+    pub block_fly: Option<bool>,
+    /// `RegionSettings.AllowDamage` (149), from `allow_damage` or
+    /// parameter 2.
+    pub allow_damage: Option<bool>,
+    /// `RegionSettings.AllowLandResell` (163), from `allow_land_resell` or
+    /// parameter 3. The (260) path negates the parameter twice
+    /// (`LLClientView.cs` 11034 passes `!convertParamStringToBool(param[3])`
+    /// as `blockLandResell`, and 546 stores `!blockLandResell`), so the value
+    /// here is the parameter's own conversion. The cap path stores the key
+    /// directly (592-593).
+    pub allow_land_resell: Option<bool>,
+    /// `RegionSettings.RestrictPushing` (156), from `restrict_pushobject` or
+    /// parameter 7.
+    pub restrict_pushing: Option<bool>,
+    /// `RegionSettings.AllowLandJoinDivide` (170), from
+    /// `allow_parcel_changes` or `allowParcelChanges` (parameter 8).
+    pub allow_land_join_divide: Option<bool>,
+    /// `RegionSettings.BlockShowInSearch` (177), from the cap's
+    /// `block_parcel_search` key only (620-621). The (260) path has no
+    /// parameter for it and leaves it `None`.
+    pub block_show_in_search: Option<bool>,
+    /// `RegionSettings.AgentLimit` (184), already clamped: kept only when
+    /// above 1 and at most `Scene.RegionInfo.AgentCapacity`, otherwise the
+    /// capacity itself (551-554 and 598-601).
+    pub agent_limit: Option<i32>,
+    /// `RegionSettings.ObjectBonus` (191). The cap path stores `AsReal`'s
+    /// double unchanged (604-605); the (260) path narrows the decimal to
+    /// `(float)` at `LLClientView.cs` 11036 before the store widens it back.
+    pub object_bonus: Option<f64>,
+    /// `RegionSettings.Maturity` (198), already bucketed: 13 and below is 0,
+    /// 21 and below is 1, above that 2 (558-563 and 610-617).
+    pub maturity: Option<i32>,
+}
+
+impl RegionInfoWrite {
+    /// The write's fields onto the frame's live model settings. Every field
+    /// here is one the model carries, so a `None` leaves the model as it is.
+    pub fn apply(&self, settings: &mut RegionInfoSettings) {
+        if let Some(value) = self.block_terraform {
+            settings.block_terraform = value;
+        }
+        if let Some(value) = self.block_fly {
+            settings.block_fly = value;
+        }
+        if let Some(value) = self.allow_damage {
+            settings.allow_damage = value;
+        }
+        if let Some(value) = self.allow_land_resell {
+            settings.allow_land_resell = value;
+        }
+        if let Some(value) = self.restrict_pushing {
+            settings.restrict_pushing = value;
+        }
+        if let Some(value) = self.allow_land_join_divide {
+            settings.allow_land_join_divide = value;
+        }
+        if let Some(value) = self.block_show_in_search {
+            settings.block_show_in_search = value;
+        }
+        if let Some(value) = self.agent_limit {
+            settings.agent_limit = value;
+        }
+        if let Some(value) = self.object_bonus {
+            settings.object_bonus = value;
+        }
+        if let Some(value) = self.maturity {
+            settings.maturity = value;
+        }
+    }
+
+    /// The write's fields onto the stored row, the `Save()` of both paths
+    /// (565 and 629). The row carries the same fields under the same names,
+    /// with the C# initializer defaults this module documents.
+    pub fn apply_row(&self, row: &mut RegionSettings) {
+        if let Some(value) = self.block_terraform {
+            row.block_terraform = value;
+        }
+        if let Some(value) = self.block_fly {
+            row.block_fly = value;
+        }
+        if let Some(value) = self.allow_damage {
+            row.allow_damage = value;
+        }
+        if let Some(value) = self.allow_land_resell {
+            row.allow_land_resell = value;
+        }
+        if let Some(value) = self.restrict_pushing {
+            row.restrict_pushing = value;
+        }
+        if let Some(value) = self.allow_land_join_divide {
+            row.allow_land_join_divide = value;
+        }
+        if let Some(value) = self.block_show_in_search {
+            row.block_show_in_search = value;
+        }
+        if let Some(value) = self.agent_limit {
+            row.agent_limit = value;
+        }
+        if let Some(value) = self.object_bonus {
+            row.object_bonus = value;
+        }
+        if let Some(value) = self.maturity {
+            row.maturity = value;
+        }
+    }
+}
+
 /// `Utils.StringToBytes` with the template's one-byte length: the UTF-8 text
 /// cut on a character boundary at 254 bytes, a U+0000 ending the text before
 /// it is encoded, one NUL appended, and nothing written for an empty field.
@@ -1426,5 +1560,57 @@ mod tests {
             Some(0),
             "the empty variable block writes its zero count last"
         );
+    }
+
+    /// A [`RegionInfoWrite`] lands field by field on the live model: every
+    /// `Some` moves its field, fields the write does not name keep their
+    /// values, and a default write moves nothing. Each field assignment in
+    /// `apply` is load-bearing: dropping one line fails one assertion here.
+    /// The row half, `apply_row`, is covered end to end where ferroan-region
+    /// stores the write and reads the row back — a row cannot be built in
+    /// memory; every one comes from a store read.
+    #[test]
+    fn a_write_moves_every_some_field_and_leaves_none_alone() {
+        let full = RegionInfoWrite {
+            block_terraform: Some(true),
+            block_fly: Some(true),
+            allow_damage: Some(true),
+            allow_land_resell: Some(true),
+            restrict_pushing: Some(true),
+            allow_land_join_divide: Some(true),
+            block_show_in_search: Some(true),
+            agent_limit: Some(12),
+            object_bonus: Some(2.5),
+            maturity: Some(1),
+        };
+        let mut settings = RegionInfoSettings::default();
+        full.apply(&mut settings);
+        assert!(settings.block_terraform);
+        assert!(settings.block_fly);
+        assert!(settings.allow_damage);
+        assert!(settings.allow_land_resell);
+        assert!(settings.restrict_pushing);
+        assert!(settings.allow_land_join_divide);
+        assert!(settings.block_show_in_search);
+        assert_eq!(settings.agent_limit, 12);
+        assert_eq!(settings.object_bonus, 2.5);
+        assert_eq!(settings.maturity, 1);
+        // Fields the write does not name keep their defaults.
+        assert!(!settings.disable_collisions);
+        assert!(!settings.disable_scripts);
+        assert!(!settings.disable_physics);
+
+        // A default write moves nothing.
+        let none = RegionInfoWrite::default();
+        let mut settings = RegionInfoSettings {
+            block_terraform: true,
+            agent_limit: 7,
+            object_bonus: 1.5,
+            maturity: 2,
+            ..Default::default()
+        };
+        let before = settings.clone();
+        none.apply(&mut settings);
+        assert_eq!(settings, before);
     }
 }

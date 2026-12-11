@@ -1022,6 +1022,16 @@ enum Request {
     SendRegionInfo {
         reply: oneshot::Sender<usize>,
     },
+    /// One viewer write to the live model (Q616): `SetRegionInfobyCap`
+    /// (`EstateManagementModule.cs` 571-631) and `EstateSetRegionInfoHandler`
+    /// (540-568) mutate `Scene.RegionInfo.RegionSettings` before `Save()`,
+    /// the trigger and the fan-out. The frame holds the model, so the write
+    /// lands here; the region's worker persists the stored row and runs the
+    /// fan-out after the store answers.
+    WriteRegionInfo {
+        write: crate::region_info::RegionInfoWrite,
+        reply: oneshot::Sender<()>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -2345,6 +2355,21 @@ impl TerrainFrame {
     pub fn send_region_info_to_all(&self) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::SendRegionInfo { reply })?;
+        Ok(answer)
+    }
+
+    /// One viewer write to the live model (Q616). The C# writes mutate
+    /// `Scene.RegionInfo.RegionSettings` in place
+    /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
+    /// trigger and the fan-out; this is the in-place mutation, and the caller
+    /// runs the store and [`Self::send_region_info_to_all`] after it answers,
+    /// in the pin's order.
+    pub fn write_region_info(
+        &self,
+        write: crate::region_info::RegionInfoWrite,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteRegionInfo { write, reply })?;
         Ok(answer)
     }
 
@@ -4030,6 +4055,10 @@ fn answer(
         }
         Request::SendRegionInfo { reply } => {
             let _ = reply.send(scene.send_region_info_to_all());
+        }
+        Request::WriteRegionInfo { write, reply } => {
+            write.apply(&mut scene.region_info.settings);
+            let _ = reply.send(());
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
