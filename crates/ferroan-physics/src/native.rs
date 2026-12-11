@@ -19249,6 +19249,20 @@ mod tests {
                 .parse()
                 .unwrap_or_else(|e| panic!("{key}: {e}"))
         }
+
+        /// A field the writer emits as eight hex digits of float bits, or
+        /// `default` where the run predates the field. Q574's `speed_modifier`
+        /// is one: the channels recorded before it ran at the harness's own 1f
+        /// default and write no line, and a recording that does carry one is
+        /// read rather than assumed.
+        fn field_f32_or(&self, key: &str, default: f32) -> f32 {
+            match self.fields.get(key) {
+                Some(bits) => f32::from_bits(
+                    u32::from_str_radix(bits, 16).unwrap_or_else(|error| panic!("{key}: {error}")),
+                ),
+                None => default,
+            }
+        }
     }
 
     fn parse_avatar_state(words: &[&str]) -> AvatarState {
@@ -19861,8 +19875,18 @@ mod tests {
             fly: jolt.avatar_fly_speed_factor,
             fly_down: jolt.avatar_fly_down_speed_factor,
         };
+        // Q574 (P3.87): the speed modifier this run asked under, read out of the
+        // recording's own header. The harness scenario multiplies its request by
+        // `r.Options.AvatarSpeedModifier` (`Harness.cs` 1180-1181 and 1203), the
+        // product `ScenePresence.AddNewMovement` forms with its `SpeedModifier`
+        // (`ScenePresence.cs` 4022 at Pin10) and hands the actor as its
+        // `TargetVelocity`; the replay scales the request the same way, so the
+        // intent below is what the pin's character received. The two channels
+        // recorded before this row ran at the harness's 1f default and carry no
+        // line, which reads as 1.0 and leaves their request untouched.
+        let modifier = rec.field_f32_or("speed_modifier", 1.0);
         let desired = crate::desired_velocity(crate::Intent {
-            target: spec.target,
+            target: scaled_request(spec.target, modifier),
             flying: spec.flying,
             always_run: spec.always_run,
             factors,
@@ -19996,6 +20020,20 @@ mod tests {
         )
     }
 
+    /// The request the harness hands the actor at one speed modifier (Q574):
+    /// every lane times the modifier, and a lane the scenario does not move
+    /// stays `+0.0` instead of becoming `-0.0` the way the product would —
+    /// `Harness.cs` 1181 and 1203 write `0f` on the lanes they do not move, and
+    /// the pin's `DesiredVelocity` (`JoltCharacter.cs` 264) scales that `+0.0`
+    /// to `+0.0`. A non-finite lane stays non-finite and the movement call
+    /// refuses it.
+    fn scaled_request(target: [f32; 3], modifier: f32) -> [f32; 3] {
+        target.map(|lane| {
+            let scaled = lane * modifier;
+            if scaled == 0.0 { 0.0 } else { scaled }
+        })
+    }
+
     fn stand_spec() -> AvatarSpec<'static> {
         AvatarSpec {
             name: "avatar-stand",
@@ -20071,6 +20109,376 @@ mod tests {
     #[test]
     fn avatar_run_matches_the_recording() {
         run_avatar_channel(run_spec());
+    }
+
+    /// The walk channel's own spec at another recording (Q574): the same
+    /// scenario, spawn and request, with the recording naming the speed
+    /// modifier the run asked under.
+    fn walk_mod_spec(fixture: &'static str) -> AvatarSpec<'static> {
+        AvatarSpec {
+            fixture,
+            ..walk_spec()
+        }
+    }
+
+    /// The run channel's own spec at another recording (Q574).
+    fn run_mod_spec(fixture: &'static str) -> AvatarSpec<'static> {
+        AvatarSpec {
+            fixture,
+            ..run_spec()
+        }
+    }
+
+    /// Q574 (P3.87): the walk channel at the four non-default speed modifiers
+    /// the row names, each one a full recording of the harness scenario of that
+    /// name. `run_avatar_channel` closes every line of each — the terrain, the
+    /// descriptor, the intent the character received, every state and sample,
+    /// and the pin's own steady-speed measurement against the Rust side's — and
+    /// what this adds is the row's criterion on top: the steady speed is the
+    /// documented walk speed times the modifier, inside the 2 percent band
+    /// `AvatarSpeedTests.cs` 25-53 sets and P3.13b uses. The modifier-1 point
+    /// is `avatar_walk_matches_the_recording` above, which the harness ran at
+    /// its own 1f default.
+    #[test]
+    fn avatar_walk_at_the_other_speed_modifiers_stays_in_the_band() {
+        for (fixture, modifier, expected) in [
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-2.txt"),
+                2.0f32,
+                6.40f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-4.txt"),
+                4.0f32,
+                12.80f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-0.txt"),
+                0.0f32,
+                0.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-neg.txt"),
+                -1.0f32,
+                3.20f32,
+            ),
+        ] {
+            let replay = run_avatar_channel(walk_mod_spec(fixture));
+            let last = replay.positions.len() - 1;
+            let travel = replay.positions[last][0] - replay.positions[0][0];
+            // The direction the modifier gives: a negative one walks the other
+            // way, and the speed the harness measured is a distance over time,
+            // so it is the magnitude either way.
+            assert_eq!(
+                travel > 0.0,
+                modifier > 0.0,
+                "the walk went the wrong way at modifier {modifier}: {travel} m east"
+            );
+            let measured = walk_speed_measure(&replay.positions, &replay.times);
+            if modifier == 0.0 {
+                // A zero modifier asks nothing at all: the avatar stands where
+                // the course put it and the harness measures no speed.
+                assert!(
+                    measured.abs() < 0.05,
+                    "a zero modifier moved the avatar: {measured} m/s"
+                );
+                assert_eq!(
+                    travel, 0.0,
+                    "a zero modifier moved the avatar {travel} m east"
+                );
+            } else {
+                within_band(
+                    expected,
+                    2.0,
+                    measured,
+                    &format!("the walk speed at modifier {modifier}"),
+                );
+            }
+        }
+    }
+
+    /// One indented line of a `write` block: its key and the words after it.
+    struct GuardField {
+        key: String,
+        values: Vec<String>,
+    }
+
+    /// One `write` block of `avatar-guard.txt`: the name the probe gave it and
+    /// its indented `key value…` lines, in the order they were written.
+    struct GuardWrite {
+        name: String,
+        fields: Vec<GuardField>,
+    }
+
+    impl GuardWrite {
+        /// The words one key was written with, by the key's own name.
+        fn value(&self, key: &str) -> &[String] {
+            self.fields
+                .iter()
+                .find(|field| field.key == key)
+                .unwrap_or_else(|| panic!("{} has no {key}", self.name))
+                .values
+                .as_slice()
+        }
+    }
+
+    fn parse_guard_writes(text: &str) -> Vec<GuardWrite> {
+        let mut out: Vec<GuardWrite> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("write ") {
+                out.push(GuardWrite {
+                    name: rest.trim().to_string(),
+                    fields: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("  ") {
+                let words: Vec<String> = rest.split_whitespace().map(String::from).collect();
+                let (key, values) = words.split_first().expect("a key on every indented line");
+                out.last_mut()
+                    .expect("an indented line before the first write block")
+                    .fields
+                    .push(GuardField {
+                        key: (*key).to_string(),
+                        values: values.to_vec(),
+                    });
+            }
+        }
+        out
+    }
+
+    /// A three-lane field of eight hex digits of float bits (`AvatarOracle.F`).
+    fn guard_bits(values: &[String]) -> [f32; 3] {
+        assert_eq!(values.len(), 3, "a three-lane field");
+        let mut lane = [0.0f32; 3];
+        for (slot, word) in lane.iter_mut().zip(values) {
+            *slot = f32::from_bits(u32::from_str_radix(word, 16).expect("eight hex digits"));
+        }
+        lane
+    }
+
+    /// A one-word flag, and one word of decimal text.
+    fn guard_flag(values: &[String]) -> bool {
+        assert_eq!(values.len(), 1, "a one-word flag");
+        match values[0].as_str() {
+            "0" => false,
+            "1" => true,
+            other => panic!("not a flag: {other}"),
+        }
+    }
+
+    fn guard_word(text: &str, key: &str) -> Vec<String> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key).map(str::trim))
+            .map(|rest| rest.split_whitespace().map(String::from).collect())
+            .unwrap_or_else(|| panic!("{key} is missing"))
+    }
+
+    fn guard_bit(text: &str, key: &str) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(&guard_word(text, key)[0], 16).expect("eight hex digits"),
+        )
+    }
+
+    /// The descriptor `CreateCharacter` received, read out of the guard
+    /// recording so the test builds the character the pin built rather than one
+    /// of its own choosing.
+    fn parse_guard_desc(text: &str) -> crate::MarkerDesc {
+        let orientation = guard_word(text, "desc_orientation");
+        assert_eq!(orientation.len(), 4, "the descriptor's orientation");
+        crate::MarkerDesc {
+            position: guard_bits(&guard_word(text, "desc_position")),
+            orientation: [
+                f32::from_bits(u32::from_str_radix(&orientation[0], 16).expect("hex")),
+                f32::from_bits(u32::from_str_radix(&orientation[1], 16).expect("hex")),
+                f32::from_bits(u32::from_str_radix(&orientation[2], 16).expect("hex")),
+                f32::from_bits(u32::from_str_radix(&orientation[3], 16).expect("hex")),
+            ],
+            half_height: guard_bit(text, "desc_half_height"),
+            radius: guard_bit(text, "desc_radius"),
+            mass: guard_bit(text, "desc_mass"),
+            friction: guard_bit(text, "desc_friction"),
+            max_slope_angle: guard_bit(text, "desc_max_slope"),
+            step_height: guard_bit(text, "desc_step_height"),
+            push_strength: guard_bit(text, "desc_push_strength"),
+            jump_speed: guard_bit(text, "desc_jump_speed"),
+            wants_contact_events: guard_flag(&guard_word(text, "desc_wants_contact_events")),
+            user_data: guard_word(text, "desc_user_data")[0]
+                .parse()
+                .expect("the user data"),
+        }
+    }
+
+    /// Q574 (P3.87): the movement guard. `SetCharacterMovement` (3954-3966)
+    /// checks the desired velocity before it takes the character gate, so a
+    /// non-finite one is refused and the last finite one stands; the pin asserts
+    /// the same in `NonFiniteGuardTests.Mutator_drops_and_counts_non_finite`
+    /// for this call and in `Actor_setters_call_the_guard_first` for
+    /// `JoltCharacter.cs`'s `TargetVelocity` (352-362 at Pin10), which is the
+    /// setter ScenePresence routes `AddNewMovement`'s product to. This port
+    /// keeps no actor object: the actor's guard law is `store_target`
+    /// (`character.rs`, P3.13a1) and the refusal below it is
+    /// `set_scene_character_movement`.
+    ///
+    /// `avatar-guard.txt` is the pin's own record of it, taken with the backend
+    /// driven directly: each write's name, the value it asked for, and the
+    /// record's three intent fields and the character state read back after it.
+    /// Every refusal asks for the jump and flying flags flipped, which is what
+    /// tells "the guard returned first" from "the guard ran after the store".
+    /// The test drives the same five writes through the thread API and compares
+    /// all nine fields of each, then steps the character to show the consequence
+    /// on the body: the last finite intent is what moves it.
+    #[test]
+    fn a_non_finite_movement_is_refused_and_the_last_finite_one_stands() {
+        let text = include_str!("../../../fixtures/jolt-record/avatar-guard.txt");
+        let writes = parse_guard_writes(text);
+        assert_eq!(writes.len(), 5, "the guard's writes");
+        let desc = parse_guard_desc(text);
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let handle = physics.add_scene_character(desc).expect("character");
+
+        for (at, write) in writes.iter().enumerate() {
+            let name = &write.name;
+            let asked = guard_bits(write.value("asked"));
+            let asked_jump = guard_flag(write.value("asked_jump"));
+            let asked_flying = guard_flag(write.value("asked_flying"));
+            let result =
+                physics.set_scene_character_movement(handle, asked, asked_jump, asked_flying);
+            if at == 0 {
+                assert!(result.is_ok(), "the finite write was refused");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(crate::NativeError::Bounds),
+                    "{name} was accepted"
+                );
+            }
+            // What this port stored, against what the pin's record held.
+            let (stored, stored_jump, stored_flying) = physics
+                .scene_character_desired(handle)
+                .expect("read-out")
+                .expect("the character left the scene");
+            assert_eq!(
+                stored.map(f32::to_bits),
+                guard_bits(write.value("stored")).map(f32::to_bits),
+                "{name}: the stored intent moved"
+            );
+            assert_eq!(
+                stored_jump,
+                guard_flag(write.value("stored_jump")),
+                "{name}: the stored jump flag moved"
+            );
+            assert_eq!(
+                stored_flying,
+                guard_flag(write.value("stored_flying")),
+                "{name}: the stored flying flag moved"
+            );
+            // The character state, which the probe read after every write too.
+            let state = &physics.scene_character_states().expect("states")[0];
+            assert_eq!(
+                state.position.map(f32::to_bits),
+                guard_bits(write.value("state_position")).map(f32::to_bits),
+                "{name}: the position moved"
+            );
+            assert_eq!(
+                state.linear_velocity.map(f32::to_bits),
+                guard_bits(write.value("state_velocity")).map(f32::to_bits),
+                "{name}: the reported velocity moved"
+            );
+            assert_eq!(
+                state.supported,
+                guard_flag(write.value("state_supported")),
+                "{name}: the support changed"
+            );
+        }
+
+        // The consequence, which the probe does not step for: the intent it kept
+        // is the one that moves the body. Two seconds at 3.20 m/s east is some
+        // six metres, and the character starts five metres above the field, so
+        // the bound leaves the fall and the settling out of the claim.
+        let before = physics.scene_character_states().expect("states")[0].position;
+        for _ in 0..22 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let after = physics.scene_character_states().expect("states")[0].position;
+        assert!(
+            after[0] - before[0] > 1.0,
+            "the refused writes stopped the avatar: {} m east",
+            after[0] - before[0]
+        );
+    }
+
+    /// Q574: the run channel at the three modifiers whose run stays on the
+    /// course. The run's intent is the run factor's speed against the request,
+    /// so the band is 5.13 times the modifier, and `avatar-run` above is its
+    /// modifier-1 point.
+    ///
+    /// The run channel's modifier-4 point has no recording and no test here,
+    /// and that is a measured departure rather than an omission: 20.52 m/s east
+    /// from x 170 for the scenario's 5 s asks for 102.60000228881836 m of travel
+    /// on a 256 m course, so the pin holds the avatar at its own region clamp
+    /// (`JoltCharacter.KeepInRegion` 221-234, called from the drain at 187, at
+    /// `RegionSizeX - EdgeMargin`) from sample 46 through 54 and measures
+    /// 16.36751937866211 m/s over the clamped span, which is the recording's own
+    /// `steady_horizontal` and 3.74 m/s below the band's floor. Ferroan ports no
+    /// actor object, so that drain has no caller here and the replay parts from
+    /// the recording on that same sample 46, at x 257.6760559082031 against the
+    /// pin's 255.99000549316406. docs/found/Q574.md carries the numbers, D188
+    /// records the departure in the registry, and P3.14c (Q149) is the row that
+    /// owns the clamp; `AvatarOracle.cs`'s
+    /// list says the same beside it.
+    #[test]
+    fn avatar_run_at_the_other_speed_modifiers_stays_in_the_band() {
+        for (fixture, modifier, expected) in [
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-2.txt"),
+                2.0f32,
+                10.26f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-0.txt"),
+                0.0f32,
+                0.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-neg.txt"),
+                -1.0f32,
+                5.13f32,
+            ),
+        ] {
+            let replay = run_avatar_channel(run_mod_spec(fixture));
+            let last = replay.positions.len() - 1;
+            let travel = replay.positions[last][0] - replay.positions[0][0];
+            assert_eq!(
+                travel > 0.0,
+                modifier > 0.0,
+                "the run went the wrong way at modifier {modifier}: {travel} m east"
+            );
+            let measured = walk_speed_measure(&replay.positions, &replay.times);
+            if modifier == 0.0 {
+                assert!(
+                    measured.abs() < 0.05,
+                    "a zero modifier moved the avatar: {measured} m/s"
+                );
+                assert_eq!(
+                    travel, 0.0,
+                    "a zero modifier moved the avatar {travel} m east"
+                );
+            } else {
+                within_band(
+                    expected,
+                    2.0,
+                    measured,
+                    &format!("the run speed at modifier {modifier}"),
+                );
+            }
+        }
     }
 
     /// Q147 (P3.14a): the jump. The harness's `avatar-jump` (Harness.cs
