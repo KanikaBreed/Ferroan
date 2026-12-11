@@ -65,8 +65,8 @@
 //! masked. `charframe` keeps a step window. P3.62 records the three terrain
 //! probes — `terraintest`, `probe` and `heights` — against a recording ray
 //! surface and heightmap; a coordinate token past 64 bytes is refused as
-//! `physics.probe-token-bytes`. The sit and vehicle queries are later
-//! rows; the avatar query is P3.81 below. No command is added to the Ferroan console.
+//! `physics.probe-token-bytes`. The sit and vehicle queries are later rows.
+//! No command is added to the Ferroan console.
 //! P3.80 closes `jolt sensortest`, the avatar query marker diagnostic
 //! (`JoltScene.cs` 963–994): the missing backend and the missing subject,
 //! the two `Avatar`-filter overlap queries at the avatar and 100 m away,
