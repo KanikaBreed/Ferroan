@@ -27207,8 +27207,8 @@ mod tests {
         }
     }
 
-    /// The Q711 buy fixture: 29 buy cases replayed against the rebuilt
-    /// world. The 30th entry carries the crc probes, which
+    /// The Q711 buy fixture: 30 buy cases replayed against the rebuilt
+    /// world. The 31st entry carries the crc probes, which
     /// [`crate::descendents`]'s tests own.
     #[test]
     fn the_buy_fixture_matches_pin10() {
@@ -27221,7 +27221,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the buy fixture parses");
         let cases = cases.as_array().expect("the buy fixture is an array");
-        assert_eq!(cases.len(), 30, "the buy fixture case count");
+        assert_eq!(cases.len(), 31, "the buy fixture case count");
         let mut buys = 0;
         for case in cases {
             if case.get("probes").is_some() {
@@ -27236,7 +27236,7 @@ mod tests {
             buys += 1;
             replay_buy_case(case);
         }
-        assert_eq!(buys, 29, "the buy case count");
+        assert_eq!(buys, 30, "the buy case count");
     }
 
     /// One case: the world rebuild under the case's money state and

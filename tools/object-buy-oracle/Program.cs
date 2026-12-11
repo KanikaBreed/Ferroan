@@ -402,6 +402,22 @@ public static class Program
             Op("original-buy-stranger-transfers", "buy", ("agent", S("stranger")),
                 ("blocks", Arr(Block("a-root", 1, 0))))));
 
+        // The original branch's propagate loop runs per part, while the sale
+        // reset and both full-update schedules stay on the root: a child
+        // carrying task items records the split. SetOwner's per-part stamp
+        // moves the child's owner and last owner with the root's,
+        // ChangeInventoryOwner takes the child's seller-owned item's
+        // last-owner stamp and move while its stranger-owned item moves
+        // without one, and both parts' masks fold; the child's sale fields
+        // stay as they were while the root's reset, and the root alone
+        // carries a scheduling word.
+        cases.Add(Case(W(G("a", P("a-root", 120, sale: 1),
+                               P("a-child", 126, items: new[]
+                                 { T("card-c", MoveTransferCopy),
+                                   T("card-d", MoveTransferCopy, owner: "stranger") }))),
+            Op("original-buy-child-follows", "buy", ("agent", S("stranger")),
+                ("blocks", Arr(Block("a-root", 1, 0))))));
+
         // The deeded object: GroupID equals OwnerID, so SetOwner keeps the
         // last owner, and the personal owner takes the object.
         cases.Add(Case(W(G("a", P("a-root", 120, owner: "deed", sale: 1))),
