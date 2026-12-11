@@ -260,7 +260,7 @@ static partial class RecordOracle
         manifest.Append("avatar-buoyancy-half").Append('\n');
         manifest.Append("avatar-fly-buoyancy").Append('\n');
         manifest.Append("avatar-fly-buoyancy-0").Append('\n');
-        // Q574 (P3.87): the eight speed-modifier channels and the guard probe.
+        // Q574 (P3.87): the seven speed-modifier channels and the guard probe.
         foreach ((string file, _, _) in SpeedModifierChannels)
             manifest.Append(file).Append('\n');
         manifest.Append("avatar-guard").Append('\n');
