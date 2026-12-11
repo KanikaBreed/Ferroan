@@ -1265,26 +1265,10 @@ mod tests {
             // sign: U+000B and U+000C parse to 5.0, the other four and the
             // sign fail and answer 0 (the fixture's `coerce real String`
             // rows for all nine).
-            (
-                "String:<nbsp>5",
-                Llsd::String("\u{A0}5".to_owned()),
-                0.0,
-            ),
-            (
-                "String:<ideo>5",
-                Llsd::String("\u{3000}5".to_owned()),
-                0.0,
-            ),
-            (
-                "String:<nel>5",
-                Llsd::String("\u{85}5".to_owned()),
-                0.0,
-            ),
-            (
-                "String:<emsp>5",
-                Llsd::String("\u{2003}5".to_owned()),
-                0.0,
-            ),
+            ("String:<nbsp>5", Llsd::String("\u{A0}5".to_owned()), 0.0),
+            ("String:<ideo>5", Llsd::String("\u{3000}5".to_owned()), 0.0),
+            ("String:<nel>5", Llsd::String("\u{85}5".to_owned()), 0.0),
+            ("String:<emsp>5", Llsd::String("\u{2003}5".to_owned()), 0.0),
             ("String:<vtab>5", Llsd::String("\u{b}5".to_owned()), 5.0),
             ("String:<ff>5", Llsd::String("\u{c}5".to_owned()), 5.0),
             ("String:5-", Llsd::String("5-".to_owned()), 0.0),

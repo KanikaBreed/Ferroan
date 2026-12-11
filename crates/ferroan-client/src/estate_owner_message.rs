@@ -597,8 +597,25 @@ mod tests {
     #[test]
     fn decimal_rejects() {
         let format = [
-            ",100", "+,100", "-,100", ",5", ",,5", "1.000,5", "1,000.5,", ".,", "1.5.5", "1.2.3",
-            ".", "", " ", "--1", "+-1", "+", "-", "1e2", "abc",
+            ",100",
+            "+,100",
+            "-,100",
+            ",5",
+            ",,5",
+            "1.000,5",
+            "1,000.5,",
+            ".,",
+            "1.5.5",
+            "1.2.3",
+            ".",
+            "",
+            " ",
+            "--1",
+            "+-1",
+            "+",
+            "-",
+            "1e2",
+            "abc",
             // The white outside the .NET parser's set: the fixture's
             // `convert260 int16(decimal …)` rows record `EX:FormatException`
             // on a leading or trailing U+00A0 and U+3000, which `str::trim`
@@ -653,7 +670,11 @@ mod tests {
     /// channels record — one sign only, and never beside a leading one.
     #[test]
     fn the_trailing_sign_table_matches_the_fixture() {
-        let cases: &[(&str, Result<Decimal, ConversionError>, Result<i16, ConversionError>)] = &[
+        let cases: &[(
+            &str,
+            Result<Decimal, ConversionError>,
+            Result<i16, ConversionError>,
+        )] = &[
             ("5-", ok_decimal(true, 5, 0), Ok(-5)),
             ("20-", ok_decimal(true, 20, 0), Ok(-20)),
             ("5+", ok_decimal(false, 5, 0), Ok(5)),
@@ -665,17 +686,53 @@ mod tests {
             ("1.5-", ok_decimal(true, 15, 1), Ok(-2)),
             ("1,000-", ok_decimal(true, 1000, 0), Ok(-1000)),
             ("5.-", ok_decimal(true, 5, 0), Ok(-5)),
-            ("-5-", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("+5+", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("5-5", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("- 5-", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("5--", Err(ConversionError::Format), Err(ConversionError::Format)),
+            (
+                "-5-",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "+5+",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "5-5",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "- 5-",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "5--",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
             // The white-then-sign forms: after the mantissa only the style's
             // white may run, then at most one sign, then only white.
-            ("5 - -", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("-5 -", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("5 - 5", Err(ConversionError::Format), Err(ConversionError::Format)),
-            ("5 5", Err(ConversionError::Format), Err(ConversionError::Format)),
+            (
+                "5 - -",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "-5 -",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "5 - 5",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
+            (
+                "5 5",
+                Err(ConversionError::Format),
+                Err(ConversionError::Format),
+            ),
         ];
         for (text, parsed, converted) in cases {
             let value = decimal_en_us(text.as_bytes());
@@ -901,13 +958,30 @@ mod tests {
             assert_eq!(value, *expected, "{text}");
         }
         let format = [
-            "1,000", "0x10", "twenty", "", "   ", "5.0", ".", "-", "+", "5.9", "1e2", "１２", "٢٠",
+            "1,000",
+            "0x10",
+            "twenty",
+            "",
+            "   ",
+            "5.0",
+            ".",
+            "-",
+            "+",
+            "5.9",
+            "1e2",
+            "１２",
+            "٢٠",
             "2０",
             // The trailing sign: `NumberStyles.Integer` carries no
             // `AllowTrailingSign`, and the white outside the parser's set is
             // not white at all to it — the fixture's `convert260 int16` rows
             // record `EX:FormatException` on all six.
-            "5-", " 5- ", "5 -", "\u{3000}20", "\u{A0}20", "\u{2003}20",
+            "5-",
+            " 5- ",
+            "5 -",
+            "\u{3000}20",
+            "\u{A0}20",
+            "\u{2003}20",
         ];
         for text in format {
             assert_eq!(
