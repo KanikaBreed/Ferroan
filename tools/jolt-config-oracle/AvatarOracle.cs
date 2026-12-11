@@ -206,8 +206,8 @@ static partial class RecordOracle
     ///
     /// The run scenario's modifier-4 point is not in the list and its fixture
     /// is not committed, and that is a measured departure rather than an
-    /// oversight: 20.520095825195312 m/s east from x 170 for the scenario's 5 s
-    /// asks for 102.60047912597656 m of travel on a `Course.Size` 256 m course,
+    /// oversight: 20.520000457763672 m/s east from x 170 for the scenario's 5 s
+    /// asks for 102.60000228881836 m of travel on a `Course.Size` 256 m course,
     /// so the pin's own region clamp (`JoltCharacter.KeepInRegion` 221-234,
     /// called from the drain at 187, `_module.RegionSizeX - EdgeMargin`) holds
     /// the avatar at x 255.99000549316406 from sample 46 through 54 and the

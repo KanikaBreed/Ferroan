@@ -20360,7 +20360,7 @@ mod tests {
     ///
     /// The run channel's modifier-4 point has no recording and no test here,
     /// and that is a measured departure rather than an omission: 20.52 m/s east
-    /// from x 170 for the scenario's 5 s asks for 102.60047912597656 m of travel
+    /// from x 170 for the scenario's 5 s asks for 102.60000228881836 m of travel
     /// on a 256 m course, so the pin holds the avatar at its own region clamp
     /// (`JoltCharacter.KeepInRegion` 221-234, called from the drain at 187, at
     /// `RegionSizeX - EdgeMargin`) from sample 46 through 54 and measures
