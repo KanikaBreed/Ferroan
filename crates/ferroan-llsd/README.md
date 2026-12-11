@@ -26,6 +26,7 @@ LLSD in XML, binary and notation, matching OpenMetaverse. Maps keep insertion or
 | Call | OpenMetaverse |
 | --- | --- |
 | `to_xml` / `to_xml_string` | `SerializeLLSDXmlToBytes(value, false)`: `<llsd>` and the value, no XML declaration |
+| `to_xml_spaced` | `SerializeLLSDXmlString(value)`: as `to_xml`, except an empty element is `<undef />`. The pin's modules split between the two entry points, and `MoapModule` writes its media reply through this one |
 | `to_xml_formal` | `SerializeLLSDXmlToBytes(value, true)`: `<?xml version="1.0" encoding="utf-8"?><llsd>` and `encoding="base64"` on binary |
 | `to_serialized_xml` | Viewer envelope `<? LLSD/XML ?>\n<llsd>…</llsd>\n`. Inventory buckets use this. HTTP uses `to_xml` |
 | `to_pretty_xml_string` | Indented viewer form, one element per line |
