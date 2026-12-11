@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(material_entries(&rewritten).len(), 255);
     }
 
-    /// The 256th entry — TB324's wrap, pinned. The pin's `SetRenderMaterialFace`
+    /// The 256th entry — TB332's wrap, pinned. The pin's `SetRenderMaterialFace`
     /// appends without bound (`new RenderMaterialEntry[len + 1]`,
     /// GltfMaterialOverride.cs 522) and its writer casts the count to the
     /// wire's single byte (`(byte)RenderMaterials.entries.Length`,
@@ -926,7 +926,7 @@ mod tests {
     /// `extra_materials` pushes the length `as u8` over every entry — and a
     /// bound added on either side alone, with its own limit id, would
     /// diverge from the pin's observable behavior and turn this red instead
-    /// (the fix shape is not the pin's to guess; TB324's row).
+    /// (the fix shape is not the pin's to guess; TB332's row).
     #[test]
     fn the_full_block_plus_one_wraps_the_count_as_the_pins_writer_does() {
         // The reader's maximum, in the shape only stored data carries: 255
