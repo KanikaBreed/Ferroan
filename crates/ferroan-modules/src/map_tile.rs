@@ -166,8 +166,8 @@ impl MapColours {
     /// `TextureOnMapTile` or any of the five keys — and narrowing the parse to
     /// the water key for a shaded tile would change a contract with no caller
     /// to contract with. Resolving the six ini keys is P5.58 (Q674)'s, and this
-    /// paragraph is what that row inherits; the disposition is recorded in
-    /// `docs/found/Q672.md`.
+    /// paragraph is what that row inherits. D205 records the divergence and
+    /// `docs/found/Q672.md` its measurement.
     pub fn from_keys(water: &str, land: [&str; 4]) -> Result<MapColours, TileFailure> {
         let parse = |key: &str| {
             html_to_rgba(key).map_err(|error: ColourError| TileFailure::Colour { key: error.value })
