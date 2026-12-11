@@ -82,6 +82,9 @@
 // and writes for vectors chosen so the quadratic's root, the cap, the flying
 // branch, the slow-only clamp and the allowance refill are each observable,
 // under three caps (5, 0 and NaN).
+// It also writes inertia.txt: a stored PhysicsActor inertia override beside a
+// control body, with the mass, free flight, one rotational impulse and the
+// actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -255,6 +258,7 @@ static partial class RecordOracle
         manifest.Append("avatar-fly-buoyancy").Append('\n');
         manifest.Append("avatar-fly-buoyancy-0").Append('\n');
         manifest.Append("sit-ray").Append('\n');
+        manifest.Append("inertia").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -404,6 +408,9 @@ static partial class RecordOracle
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
+        string inertia = InertiaText();
+        RejectMachinePaths(inertia, reference);
+        File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
     }
 
 
