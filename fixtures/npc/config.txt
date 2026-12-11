@@ -1,0 +1,176 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+nini 0.9.2.16
+openmetaverse 1.2.9
+source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs
+source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs
+sender NPCModule.Initialise NPCModule.NPCOptionFlags NPCModule.Enabled
+shipped-section RegionServerDefaults.ini [NPC], every key commented (2829-2850)
+variant missing
+section [Terrain]\n    InitialTerrain = "pinhead-island"
+enabled false
+flags 0
+allow_not_owned false
+allow_sense_as_avatar false
+allow_clone_other_avatars false
+no_npc_group false
+max 40
+variant bare
+section [NPC]\n\n[Terrain]\n    InitialTerrain = "pinhead-island"
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant enabled-false
+section [NPC]\n    Enabled = false\n
+enabled false
+flags 0
+allow_not_owned false
+allow_sense_as_avatar false
+allow_clone_other_avatars false
+no_npc_group false
+max 40
+variant enabled-true
+section [NPC]\n    Enabled = true\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant enabled-garbage
+section [NPC]\n    Enabled = maybe\n
+threw ArgumentException
+message Alias value not found: maybe. Add it to the Alias property.
+variant enabled-empty
+section [NPC]\n    Enabled =\n
+threw ArgumentException
+message Alias value not found: . Add it to the Alias property.
+variant enabled-padded-case
+section [NPC]\n    Enabled =  TRUE \n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant lower-key-miss
+section [NPC]\n    enabled = false\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant cap-default
+section [NPC]\n    Enabled = true\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant cap-zero
+section [NPC]\n    MaxNumberNPCsPerScene = 0\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 0
+variant cap-negative
+section [NPC]\n    MaxNumberNPCsPerScene = -1\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max -1
+variant cap-seven
+section [NPC]\n    MaxNumberNPCsPerScene = 7\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 7
+variant cap-plus-sign
+section [NPC]\n    MaxNumberNPCsPerScene = +12\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 12
+variant cap-leading-zero
+section [NPC]\n    MaxNumberNPCsPerScene = 007\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 7
+variant cap-garbage
+section [NPC]\n    MaxNumberNPCsPerScene = seven\n
+threw FormatException
+message The input string 'seven' was not in a correct format.
+variant cap-overflow
+section [NPC]\n    MaxNumberNPCsPerScene = 2147483648\n
+threw OverflowException
+message Value was either too large or too small for an Int32.
+variant flags-false
+section [NPC]\n    AllowNotOwned = false\n    AllowSenseAsAvatar = false\n    AllowCloneOtherAvatars = false\n    NoNPCGroup = false
+enabled true
+flags 0
+allow_not_owned false
+allow_sense_as_avatar false
+allow_clone_other_avatars false
+no_npc_group false
+max 40
+variant disabled-keeps-initial-cap
+section [NPC]\n    Enabled = false\n    MaxNumberNPCsPerScene = 7\n    AllowNotOwned = false\n    AllowSenseAsAvatar = false\n    AllowCloneOtherAvatars = false\n    NoNPCGroup = false
+enabled false
+flags 0
+allow_not_owned false
+allow_sense_as_avatar false
+allow_clone_other_avatars false
+no_npc_group false
+max 40
+variant lower-flag-miss
+section [NPC]\n    allownotowned = false\n    allowsenseasavatar = false\n    allowcloneotheravatars = false\n    nonpcgroup = false
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant shipped-section
+section [NPC]\n    ;; Enable Non Player Character (NPC) facilities default true\n    ;;Enabled = true\n\n    ;; max number of NPCs per scene default: 40\n    ;; set to a negative value to allow any number\n    ;; note that a NPC is almost as heavy as a normal avatar, so you should limit them\n    ;; MaxNumberNPCsPerScene = 40\n\n    ;; several options to control NPCs creation\n\n    ;; allow NPCs to be created not Owned {true false} default: true\n    ; AllowNotOwned = true\n\n    ;; allow NPCs to set to be sensed as Avatars {true false} default: true\n    ; AllowSenseAsAvatar = true\n\n    ;; allow NPCs to created cloning any avatar in region {true false} default: true\n    ; AllowCloneOtherAvatars = true\n\n    ;; if true NPCs will have no group title, if false display "- NPC -" for easy identification {true false} default: true\n    ; NoNPCGroup = true\n\n
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant shipped-master
+section <the pin's RegionServerDefaults.ini, embedded>
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
