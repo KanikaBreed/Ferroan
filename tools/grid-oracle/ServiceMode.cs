@@ -342,12 +342,12 @@ static class ServiceMode
         // The constructor's refusals answer the communication failure; the
         // endpoint's null answers the bare document past it.
         var braced = Id(140);
-        post("register a braced uuid", Register(braced, "Braced", 28672, 8192).Replace("uuid=" + braced, "uuid={" + braced + "}"));
-        post("register a comma locX", Register(Id(141), "Comma", 28672, 8192).Replace("locX=28672", "locX=1,024"));
-        post("register an overflowing locX", Register(Id(142), "Overflow", 28672, 8192).Replace("locX=28672", "locX=9999999999"));
-        post("register an out-of-range access", Register(Id(143), "Access", 28672, 8192).Replace("access=13", "access=256"));
-        post("register without a uuid key", Register(Id(144), "No Id", 28672, 8192).Replace("uuid=" + Id(144) + "&", ""));
-        post("register without a server port", Register(Id(244), "No Port", 45056, 8448).Replace("&serverPort=8002", ""));
+        post("register a braced uuid", Splice(Register(braced, "Braced", 28672, 8192), "uuid=" + braced, "uuid={" + braced + "}"));
+        post("register a comma locX", Splice(Register(Id(141), "Comma", 28672, 8192), "locX=28672", "locX=1,024"));
+        post("register an overflowing locX", Splice(Register(Id(142), "Overflow", 28672, 8192), "locX=28672", "locX=9999999999"));
+        post("register an out-of-range access", Splice(Register(Id(143), "Access", 28672, 8192), "access=13", "access=256"));
+        post("register without a uuid key", Splice(Register(Id(144), "No Id", 28672, 8192), "uuid=" + Id(144) + "&", ""));
+        post("register without a server port", Splice(Register(Id(244), "No Port", 45056, 8448), "&serverPort=8002", ""));
 
         // The constructor's tail, the other half of the rule above. `new UUID`
         // (IGridService.cs 329, 397) reads nothing past the 36- or 32-character
@@ -370,7 +370,7 @@ static class ServiceMode
 
         // The `sizeY` else-branch (TB303): the request's sizeX is dropped and
         // sizeY stays zero.
-        post("register without a sizeY", Register(Id(49), "No Size Y", 40960, 8192).Replace("&sizeY=256", "").Replace("sizeX=256", "sizeX=512"));
+        post("register without a sizeY", Splice(Splice(Register(Id(49), "No Size Y", 40960, 8192), "&sizeY=256", ""), "sizeX=256", "sizeX=512"));
         post("read back the TB303 region", "METHOD=get_region_by_uuid&REGIONID=" + Id(49));
 
         // A Token with no value reads as the empty string, as the pin's
@@ -443,7 +443,9 @@ static class ServiceMode
     /// the text is not there. A `Replace` that matches nothing records a step
     /// that proves nothing — the pin answers the plain registration and the
     /// replay posts the same plain body — so the run fails here instead of
-    /// writing a fixture whose new case is a duplicate of an old one.
+    /// writing a fixture whose new case is a duplicate of an old one. Every
+    /// step in `Steps` that alters a body comes through here, the `sizeY` step
+    /// through two nested calls, so no step can quietly post the body above it.
     static string Splice(string body, string from, string to)
     {
         if (!body.Contains(from))
