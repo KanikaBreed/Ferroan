@@ -693,7 +693,8 @@ mod tests {
     /// Q711: `SellEnabled = false` takes the sell blue box (805), and its
     /// gate runs before the price gate — a priced block in a sell-disabled
     /// module still answers "not implemented" (the fixture's
-    /// sell-disabled-refused and price-nonzero-refused cases).
+    /// sell-disabled-and-priced case, beside sell-disabled-refused and
+    /// price-nonzero-refused).
     #[test]
     fn the_sell_gate_runs_before_the_price_gate() {
         let module = MoneyModule::new(MoneyModuleConfig {

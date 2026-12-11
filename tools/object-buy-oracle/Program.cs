@@ -301,11 +301,18 @@ public static class Program
             Op("price-negative-refused", "buy", ("agent", S("owner")),
                 ("blocks", Arr(Block("a-root", 1, -3))))));
 
-        // SellEnabled false refuses before the price, and the blue box itself
-        // is dropped for a child agent (SendBlueBoxMessage 3408).
+        // SellEnabled false refuses, and the blue box itself is dropped for a
+        // child agent (SendBlueBoxMessage 3408).
         cases.Add(Case(WSellDisabled(G("a", P("a-root", 120, sale: 1))),
             Op("sell-disabled-refused", "buy", ("agent", S("owner")),
                 ("blocks", Arr(Block("a-root", 1, 0))))));
+
+        // The sell gate (803-808) runs before the price gate (809-813): a
+        // priced block in a sell-disabled module still records the sell
+        // refusal, never the price one.
+        cases.Add(Case(WSellDisabled(G("a", P("a-root", 120, sale: 1))),
+            Op("sell-disabled-and-priced", "buy", ("agent", S("owner")),
+                ("blocks", Arr(Block("a-root", 1, 7))))));
 
         cases.Add(Case(WSellDisabled(G("a", P("a-root", 120, sale: 1))),
             Op("child-agent-bluebox-dropped", "buy", ("agent", S("owner")),
