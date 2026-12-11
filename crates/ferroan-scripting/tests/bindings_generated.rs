@@ -1,31 +1,38 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The generated host-binding tables of Q432b against the sources they are
-//! generated from.
+//! The generated host-binding tables of Q432b and the scene-call tables of
+//! Q432c against the sources they are generated from.
 //!
-//! `build.rs` scans `src/bindings/` and writes three files under `OUT_DIR`:
-//! the C++ include the shim compiles (the ids, the binding fragments and
-//! `register_pure`), the Rust `PURE_*` constants and the Rust dispatch
-//! `ferroan_pure_call` includes. This test re-runs the one scan and the one
-//! generator — the same `bindings_gen.rs` the build script includes — over
-//! the same directory and holds every artifact byte for byte against what is
-//! on disk, so a binding file edited without a regeneration, a stale
-//! `OUT_DIR` and a nondeterministic generator all fail here. The parsers'
-//! refusals are checked on synthetic markers: a repeated id, a repeated
-//! name, a trampoline defined twice, a name registered twice on one table,
-//! an argument list past `FerroanPureArgs`, and the malformed fields.
+//! `build.rs` scans `src/bindings/` and writes five files under `OUT_DIR`:
+//! the C++ include the shim compiles (the pure and scene id enums, the
+//! binding fragments, `register_pure` and `register_scene`), the Rust
+//! `PURE_*` constants, the Rust dispatch `ferroan_pure_call` includes, the
+//! scene `SCENE_*` constants the frame's handler reads from `scene_ids`, and
+//! the scene dispatch `ferroan_scene_call` includes. This test re-runs the
+//! one scan and the one generator — the same `bindings_gen.rs` the build
+//! script includes — over the same directory and holds every artifact byte
+//! for byte against what is on disk, so a binding file edited without a
+//! regeneration, a stale `OUT_DIR` and a nondeterministic generator all fail
+//! here. The parsers' refusals are checked on synthetic markers: a repeated
+//! id, a repeated name, a trampoline defined twice, a name registered twice
+//! on one table, an argument list past `FerroanPureArgs` or
+//! `FerroanSceneArgs`, a scene marker carrying `rust`, a scene value that is
+//! neither read nor write, and the malformed fields.
 //!
 //! What this test does not prove is that the generated code is correct C++
 //! or Rust: the conformance suite and the script-oracle recordings run every
 //! binding through a real script, and those are the pass rule for the
 //! behaviour. This test holds the artifacts to the sources.
 //!
-//! Two of its tests tie the generated registration to the shim that calls it,
-//! because a table mismatch registers nothing and fails nowhere: the
-//! `register_pure` call sites against the markers' `tables`, per call site and
-//! against the three environments the shim makes, and the hand-written
-//! `register_iw` against the markers that belong on the `iw` table.
+//! Three of its tests tie the generated registration to the shim that calls
+//! it, because a table mismatch registers nothing and fails nowhere: the
+//! `register_pure` call sites against the pure markers' `tables`, per call
+//! site and against the three environments the shim makes; the
+//! `register_scene` call sites against the scene markers' `tables` the same
+//! way, and against the environments installing the pure bindings; and the
+//! hand-written `register_iw` against the markers that belong on the `iw`
+//! table.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -33,11 +40,13 @@ mod bindings_gen {
     include!("../bindings_gen.rs");
 }
 
-use bindings_gen::{Arg, BindingFile, Marker, ResultKind};
+use bindings_gen::{
+    Arg, BindingFile, Marker, MarkerKind, ResultKind, SceneArg, SceneMark, SceneResult,
+};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-// A valid marker with the fields a test varies.
+// A valid pure marker with the fields a test varies.
 fn marker(
     id: i64,
     name: &str,
@@ -51,15 +60,38 @@ fn marker(
         line: 1,
         id,
         name: name.to_string(),
-        rust: rust.to_string(),
-        args: args
-            .chars()
-            .map(|c| match c {
-                's' => Arg::Str,
-                _ => Arg::Int,
-            })
-            .collect(),
-        result,
+        kind: MarkerKind::Pure {
+            rust: rust.to_string(),
+            args: args
+                .chars()
+                .map(|c| match c {
+                    's' => Arg::Str,
+                    _ => Arg::Int,
+                })
+                .collect(),
+            result,
+        },
+        lsl: lsl.to_string(),
+        cfn: cfn.to_string(),
+        tables: vec!["ll".to_string()],
+    }
+}
+
+// A valid scene marker with the fields a test varies.
+fn scene_marker(
+    id: i64,
+    name: &str,
+    mark: SceneMark,
+    args: Vec<SceneArg>,
+    result: SceneResult,
+    lsl: &str,
+    cfn: &str,
+) -> Marker {
+    Marker {
+        line: 1,
+        id,
+        name: name.to_string(),
+        kind: MarkerKind::Scene { mark, args, result },
         lsl: lsl.to_string(),
         cfn: cfn.to_string(),
         tables: vec!["ll".to_string()],
@@ -92,6 +124,14 @@ fn the_generated_artifacts_match_the_binding_files() {
             "ferroan_pure_dispatch.rs",
             bindings_gen::generate_dispatch(&files),
         ),
+        (
+            "ferroan_scene_ids.rs",
+            bindings_gen::generate_scene_ids(&files),
+        ),
+        (
+            "ferroan_scene_dispatch.rs",
+            bindings_gen::generate_scene_dispatch(&files),
+        ),
     ];
     for (name, text) in generated {
         let path = out.join(name);
@@ -112,12 +152,72 @@ fn the_parser_reads_a_shipped_marker() {
     assert_eq!(parsed.line, 21);
     assert_eq!(parsed.id, 5);
     assert_eq!(parsed.name, "INSERT_STRING");
-    assert_eq!(parsed.rust, "insert_string");
-    assert_eq!(parsed.args, vec![Arg::Str, Arg::Int, Arg::Str]);
-    assert_eq!(parsed.result, ResultKind::Str);
+    assert_eq!(
+        parsed.kind,
+        MarkerKind::Pure {
+            rust: "insert_string".to_string(),
+            args: vec![Arg::Str, Arg::Int, Arg::Str],
+            result: ResultKind::Str,
+        }
+    );
     assert_eq!(parsed.lsl, "InsertString");
     assert_eq!(parsed.cfn, "ll_insert_string");
     assert_eq!(parsed.tables, vec!["ll".to_string()]);
+}
+
+#[test]
+fn the_parser_reads_a_shipped_scene_marker() {
+    // The two shipped scene markers, as they stand in src/bindings.
+    let get = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=43200 name=GET_SCALE args= result=vector lsl=GetScale cfn=ll_get_scale tables=ll scene=read",
+        1,
+    )
+    .expect("the shipped scene form parses");
+    assert_eq!(
+        get.kind,
+        MarkerKind::Scene {
+            mark: SceneMark::Read,
+            args: Vec::new(),
+            result: SceneResult::Vector,
+        }
+    );
+    let set = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=43201 name=SET_SCALE args=v result=void lsl=SetScale cfn=ll_set_scale tables=ll scene=write",
+        1,
+    )
+    .expect("the shipped scene form parses");
+    assert_eq!(
+        set.kind,
+        MarkerKind::Scene {
+            mark: SceneMark::Write,
+            args: vec![SceneArg::Vector],
+            result: SceneResult::Void,
+        }
+    );
+    // The argument alphabet, one of each letter, in the order the grammar
+    // names it: the counts tuple the generated arm checks reads them in the
+    // text, integer, float, vector, rotation, list order, not the signature's.
+    let all = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=43210 name=ALL args=sikfvrl result=list lsl=All cfn=ll_all tables=ll scene=read",
+        1,
+    )
+    .expect("one of each argument letter parses");
+    assert_eq!(
+        all.kind,
+        MarkerKind::Scene {
+            mark: SceneMark::Read,
+            args: vec![
+                SceneArg::Text,
+                SceneArg::Int,
+                SceneArg::Key,
+                SceneArg::Float,
+                SceneArg::Vector,
+                SceneArg::Rotation,
+                SceneArg::List,
+            ],
+            result: SceneResult::List,
+        }
+    );
 }
 
 #[test]
@@ -145,6 +245,72 @@ fn the_parser_refuses_a_malformed_marker() {
         assert!(
             bindings_gen::parse_marker_line(line, 1).is_err(),
             "the parser accepted a malformed marker: {line}"
+        );
+    }
+}
+
+#[test]
+fn the_parser_refuses_a_malformed_scene_marker() {
+    // Every line below is a scene marker the build must not accept: the
+    // scene grammar's own refusals, on top of the malformed-marker refusals
+    // above, which the scene branch shares.
+    let bad = [
+        // A scene marker carrying `rust`: a scene call has no Rust body.
+        "// ferroan-binding id=43200 name=X rust=f args= result=void lsl=L cfn=c tables=ll scene=read",
+        // A scene value that is neither read nor write.
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ll scene=sideways",
+        // A scene marker lacking `scene`'s companions.
+        "// ferroan-binding id=43200 name=X lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args= lsl=L cfn=c tables=ll scene=read",
+        // A pure result word on a scene marker.
+        "// ferroan-binding id=43200 name=X args= result=str lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args= result=outcome lsl=L cfn=c tables=ll scene=read",
+        // An argument letter outside the scene alphabet.
+        "// ferroan-binding id=43200 name=X args=q result=void lsl=L cfn=c tables=ll scene=read",
+        // Argument counts past FerroanSceneArgs: five vectors, five
+        // integers, three floats, five texts (`s` and `k` between them),
+        // three rotations, three lists.
+        "// ferroan-binding id=43200 name=X args=vvvvv result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=iiiii result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=fff result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=skksk result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=rrr result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=lll result=void lsl=L cfn=c tables=ll scene=read",
+    ];
+    for line in bad {
+        assert!(
+            bindings_gen::parse_marker_line(line, 1).is_err(),
+            "the parser accepted a malformed scene marker: {line}"
+        );
+    }
+}
+
+#[test]
+fn the_parser_reads_a_scene_marker_at_its_bounds() {
+    // The bounds the grammar allows, each at its limit: the parser accepts
+    // them, and the generated arm's counts tuple is what refuses a call that
+    // arrives with a different shape. One over each limit is refused above.
+    let at_bounds = [
+        "",         // no arguments
+        "s",        // one text
+        "k",        // one key
+        "sk",       // text and key share the text budget
+        "ssss",     // four texts
+        "skks",     // four text and key between them
+        "iiii",     // four integers
+        "ff",       // two floats
+        "vv",       // two vectors
+        "rr",       // two rotations
+        "ll",       // two lists
+        "ffvvrrll", // two of each of the rest
+    ];
+    for args in at_bounds {
+        let line = format!(
+            "// ferroan-binding id=43200 name=X args={args} result=void lsl=L cfn=c tables=ll scene=read"
+        );
+        assert!(
+            bindings_gen::parse_marker_line(&line, 1).is_ok(),
+            "the parser refused a scene marker at its bound: {line}"
         );
     }
 }
@@ -344,6 +510,104 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
     );
 }
 
+#[test]
+fn the_scene_generators_emit_the_ids_arms_and_registration() {
+    // The two shipped scene markers' shape, on synthetic files: the scene
+    // enum and the `register_scene` entries in the include, the `SCENE_*`
+    // constants, and the dispatch arms with the counts tuple and the
+    // expected answer kind the markers' `args` and `result` name. A scene
+    // marker never appears in the pure artifacts, and a pure marker never
+    // appears in the scene ones.
+    let files = vec![file(
+        "scale.cpp",
+        vec![
+            scene_marker(
+                43200,
+                "GET_SCALE",
+                SceneMark::Read,
+                Vec::new(),
+                SceneResult::Vector,
+                "GetScale",
+                "ll_get_scale",
+            ),
+            scene_marker(
+                43201,
+                "SET_SCALE",
+                SceneMark::Write,
+                vec![
+                    SceneArg::Text,
+                    SceneArg::Int,
+                    SceneArg::Key,
+                    SceneArg::Float,
+                    SceneArg::Vector,
+                    SceneArg::Rotation,
+                    SceneArg::List,
+                ],
+                SceneResult::Void,
+                "SetScale",
+                "ll_set_scale",
+            ),
+        ],
+    )];
+    let inc = bindings_gen::generate_inc(&files);
+    assert!(
+        inc.contains("FERROAN_SCENE_GET_SCALE = 43200,")
+            && inc.contains("FERROAN_SCENE_SET_SCALE = 43201,"),
+        "the scene enum is missing:\n{inc}"
+    );
+    assert!(
+        !inc.contains("FERROAN_PURE_GET_SCALE") && !inc.contains("FERROAN_PURE_SET_SCALE"),
+        "a scene marker leaked into the pure enum:\n{inc}"
+    );
+    assert!(
+        inc.contains("void register_scene(lua_State *L, const char *table) {"),
+        "no register_scene in the include:\n{inc}"
+    );
+    assert!(
+        inc.contains("scene_set(L, \"GetScale\", ll_get_scale);")
+            && inc.contains("scene_set(L, \"SetScale\", ll_set_scale);"),
+        "the scene registration entries are missing:\n{inc}"
+    );
+    assert!(
+        !inc.contains("pure_set(L, \"GetScale\"") && !inc.contains("pure_set(L, \"SetScale\""),
+        "a scene marker leaked into the pure registration:\n{inc}"
+    );
+    let ids = bindings_gen::generate_scene_ids(&files);
+    assert!(
+        ids.contains("pub const SCENE_GET_SCALE: std::ffi::c_int = 43200;")
+            && ids.contains("pub const SCENE_SET_SCALE: std::ffi::c_int = 43201;"),
+        "{ids}"
+    );
+    assert!(
+        !bindings_gen::generate_ids(&files).contains("GET_SCALE"),
+        "a scene marker leaked into the pure ids"
+    );
+    let dispatch = bindings_gen::generate_scene_dispatch(&files);
+    // The counts tuple reads text (s and k between them), integer, float,
+    // vector, rotation, list — the order `scene_arm` checks the block in.
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
+        ),
+        "{dispatch}"
+    );
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_SET_SCALE => scene_arm(args, owner, &bridge, func, (2, 1, 1, 1, 1, 1), crate::scene::SceneExpect::Void, err, err_cap),"
+        ),
+        "{dispatch}"
+    );
+    assert!(
+        dispatch.contains("scene call without a function id")
+            && dispatch.contains("Err(SCENE_INTERNAL)"),
+        "{dispatch}"
+    );
+    assert!(
+        !bindings_gen::generate_dispatch(&files).contains("GET_SCALE"),
+        "a scene marker leaked into the pure dispatch"
+    );
+}
+
 // The three script environments the shim makes, and the tables each fills
 // with the pure bindings: the default-script run (`populate_say`), the region
 // start (`populate_start`) and the quanta sessions (`populate_print`). Each
@@ -526,6 +790,11 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
     let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
     for file in &files {
         for marker in &file.markers {
+            // Only the pure markers ride `register_pure`: the scene markers'
+            // tables are tied by the scene test below.
+            if !matches!(marker.kind, MarkerKind::Pure { .. }) {
+                continue;
+            }
             for table in &marker.tables {
                 marker_tables.insert(table.as_str());
             }
@@ -538,6 +807,92 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
     assert_eq!(
         marker_tables, site_tables,
         "a call site whose table no marker names fills nothing, and a marker naming a table no call site passes is never filled"
+    );
+}
+
+#[test]
+fn the_scene_tables_are_the_tables_the_call_sites_fill() {
+    // The same tie for the scene markers (Q432c): the generated
+    // `register_scene` fills an entry only for the tables its marker lists,
+    // through the strcmp filter, and the shim calls it beside
+    // `register_pure` in the same three environments. A setup that stops
+    // calling `register_scene` leaves its scripts without the scene call in
+    // that environment, with no build error and nothing else to catch it —
+    // the omission the past reviews keep re-finding on the pure side.
+    let cpp = executor_cpp();
+    let lines: Vec<&str> = cpp.lines().collect();
+    let sites = call_sites(&lines, "register_scene(L, \"");
+    assert!(
+        !sites.is_empty(),
+        "no register_scene call site parsed from executor.cpp; the needle is stale"
+    );
+    let mut expected: Vec<(&str, &str)> = REGISTRATION_SITES.to_vec();
+    expected.sort();
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    let mut parsed: Vec<String> = Vec::new();
+    for site in &sites {
+        found.push((
+            site.function.as_str(),
+            site.table.as_deref().unwrap_or_default(),
+        ));
+        parsed.push(format!(
+            "{} at line {} passes {:?}",
+            site.function, site.line, site.table
+        ));
+    }
+    found.sort();
+    assert_eq!(
+        found, expected,
+        "the register_scene call sites are not the environments the shim makes: \
+         parsed {parsed:?}, expected {expected:?}"
+    );
+
+    let files = shipped_bindings();
+    let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
+    let mut scene_markers = 0;
+    for file in &files {
+        for marker in &file.markers {
+            if !matches!(marker.kind, MarkerKind::Scene { .. }) {
+                continue;
+            }
+            scene_markers += 1;
+            for table in &marker.tables {
+                marker_tables.insert(table.as_str());
+            }
+        }
+    }
+    assert!(
+        scene_markers > 0,
+        "no shipped scene marker, so the tie proves nothing; Q432c ships llGetScale and llSetScale"
+    );
+    let site_tables: BTreeSet<&str> = sites
+        .iter()
+        .filter_map(|site| site.table.as_deref())
+        .collect();
+    assert_eq!(
+        marker_tables, site_tables,
+        "a register_scene call site whose table no scene marker names fills nothing, and a scene marker naming a table no call site passes is never filled"
+    );
+
+    // The scene bindings install where the pure bindings do: a region-start
+    // script's `state_entry` can make a scene call, and the quanta and
+    // eval sessions register the names too — the call itself is refused
+    // there without a host context, which is the Rust entry's answer, not a
+    // missing registration.
+    let scene_functions: Vec<&str> = {
+        let mut names: Vec<&str> = sites.iter().map(|site| site.function.as_str()).collect();
+        names.sort();
+        names
+    };
+    let pure_sites = call_sites(&lines, "register_pure(L, \"");
+    let mut pure_functions: Vec<&str> = pure_sites
+        .iter()
+        .map(|site| site.function.as_str())
+        .collect();
+    pure_functions.sort();
+    assert_eq!(
+        scene_functions, pure_functions,
+        "the environments installing the scene bindings are {scene_functions:?} and the environments installing the pure bindings are {pure_functions:?}"
     );
 }
 
