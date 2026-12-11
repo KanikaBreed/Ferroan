@@ -457,7 +457,11 @@ mod tests {
                 "format 1\nsource JoltScene.cs 811-845\ndispatch JoltScene.cs 665-687\ndispatch JoltScene.cs 727-730\n"
             ),
             "{}",
-            &payload[..200.min(payload.len())]
+            // Cut on a character boundary: the recorded names are the oracle's
+            // verbatim, so a regenerated fixture carrying a multi-byte one
+            // must still fail this assertion with its head printed, not panic
+            // mid-character.
+            &payload[..payload.floor_char_boundary(200.min(payload.len()))]
         );
         let step: i64 = line_value(&payload, "step ")
             .expect("step")
@@ -657,7 +661,10 @@ mod tests {
                 "[JOLT SCENE] --- region 'North' ---\n[JOLT SCENE] avatar status (256 in scene, step 1):"
             ),
             "{}",
-            &spoken[..200.min(spoken.len())]
+            // A character boundary, as above: this head is built in the test,
+            // but the same slice shape should not become a mid-character panic
+            // if a future name in it is multi-byte.
+            &spoken[..spoken.floor_char_boundary(200.min(spoken.len()))]
         );
         assert_eq!(ground.casts, MAX_REPORTED_AVATARS);
     }
