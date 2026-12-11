@@ -1,12 +1,15 @@
 # Linkset data oracle
 
 Runs the pinned `LinksetData` store and writes the evidence under
-`fixtures/linkset-data` for Q600: the four return codes of
+`fixtures/linkset-data` for Q600 and Q601: the four return codes of
 `AddOrUpdateLinksetDataKey`, the byte account after every step, the key list,
 the reads, the cost table of `LinksetDataEntry.GetCost`, the verdicts of
 `LinksetDataEntry.CheckPassword`, the JSON document `SerializeLinksetData`
-writes, what `DeserializeLinksetData` makes of it, and the escapes the
-serializer applies. It does not run Ferroan.
+writes, what `DeserializeLinksetData` makes of it, the escapes the serializer
+applies, and — since Q601 — `Clear`, `DeleteLinksetDataKey`,
+`FindLinksetDataKeys`, `GetLinksetDataSubList`, `LinksetDataCountMatches` and
+`LinksetDataMultiDelete`, including the exception each pattern method raises for
+a pattern the runtime refuses. It does not run Ferroan.
 
 `LinksetData.cs` is byte-identical at Pin9 `41f18f983b` and Pin10
 `7dbaf74dd6` (git blob `bedc85c3254ec682bd6e33be4df4ac9dd3a53da3`), and the
@@ -47,7 +50,7 @@ identical bytes.
 
 ## What the recording holds
 
-Fifteen cases, each a fresh store and a list of steps, with the pin's answer
+Twenty-two cases, each a fresh store and a list of steps, with the pin's answer
 to every step recorded beside it. `crates/ferroan-scene/src/linkset_store/tests.rs`
 replays the steps and compares the whole log, so a wrong order of the pin's
 four tests is a difference in the comparison rather than a number copied out
@@ -67,6 +70,12 @@ of the C#. The cases that carry the row's evidence:
 | `escaping`, `escaping-key` | the serializer's escapes, character for character, in a single-key document that is byte-identical to what Ferroan writes |
 | `one-byte-free`, `full-store` | TB224 and section 5 item 6: one write carries `BytesUsed` past 131072 and answers 0, every later write answers 1, and `json-reload` records what the pin's own `DeserializeLinksetData` makes of the over-cap document — the account and the entry count, not the 131 KiB text |
 | `key-order` | the pin's cultural key order, recorded beside the culture it came from |
+| `delete-key` | Q601: `DeleteLinksetDataKey`'s three codes and the order of its tests — a blank key before the empty store, an absent key, then a password that does not match answering 1 and leaving the key, then 0 with the cost given back; an unprotected key goes by any pass and an empty value gives nothing back |
+| `find-and-list` | Q601: `GetLinksetDataSubList`, `FindLinksetDataKeys` and `LinksetDataCountMatches` over the eight mixed-case keys whose cultural and ordinal orders differ, whole-list only, plus the two patterns the runtime refuses |
+| `find-window` | Q601: the same three calls over five lowercase keys whose two orders the recording shows to be one order, so a window compares exactly — `start` past the end, `count` below 1, `int.MinValue` and `int.MaxValue` starts, and the negative starts the row claims throw |
+| `pattern-on-empty-store` | Q601: the four early returns. `LinksetDataCountMatches` answers 0 at 254 and `LinksetDataMultiDelete` answers at 277 before they build a `Regex`, while `FindLinksetDataKeys` builds one at 208 whatever its key list holds, so a refused pattern throws from an empty store there alone |
+| `multi-delete` | Q601: a matching key whose stored password does not match stays and is counted in `not_deleted`, one with an empty stored password goes by any pass, the account gives each deleted key's cost back, a refused pattern deletes nothing, and a pattern that matches nothing counts nothing |
+| `clear`, `clear-a-full-store` | Q601: `Clear` puts the account back to 0 and 131072, including from the store TB224's write leaves past the maximum, and a cleared store serialises to `null` again |
 
 The oracle pins `CultureInfo.CurrentCulture`, `CurrentUICulture` and both
 `DefaultThreadCurrent…` properties to the invariant culture before it runs
@@ -96,6 +105,19 @@ does not depend on the key order — and `json-reload` records the pin's own
 `DeserializeLinksetData` verdict on each, the account and the entry count
 rather than the text.
 
-`Clear`, `Count`, `DeleteLinksetDataKey`, `FindLinksetDataKeys`,
-`GetLinksetDataSubList`, `LinksetDataCountMatches`, `LinksetDataMultiDelete`
-and `MergeLinksetData` are not driven: they are P5.49 (Q601) and P5.50 (Q667).
+Q601's six methods are driven, and a step whose call threw records the
+exception's type name and message instead of an answer, because which of the two
+a negative `start` raises is one of the row's claims and the recording holds
+whichever the pin does. `Count` and `MergeLinksetData` are not driven: they are
+P5.50 (Q667).
+
+The pin's `LinksetData.cs` 208, 257 and 280 build `new Regex(pattern,
+RegexOptions.CultureInvariant)` with no match timeout, and the recording keeps
+that unbounded match: section 5 item 15 of
+[the Phase 5 plan](../../docs/plans/PHASE5-REGION-FEATURES.md), decided by the
+maintainer on 10 December 2026, has Ferroan bound it under
+[`linkset.pattern-match-timeout`](../../docs/LIMITS.md) and no case here can
+show the bound firing, because a case that fired it would be a case the pin never
+answers. `crates/ferroan-scene/src/linkset_store/tests.rs` carries that bound's
+own test. The oracle runs under the invariant culture it pins, so a pattern whose
+meaning is culture-sensitive is not one this recording can decide either way.

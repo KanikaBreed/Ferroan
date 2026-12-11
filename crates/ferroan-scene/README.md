@@ -134,10 +134,12 @@ The scene aggregates the root's permission masks with every linked part's invent
 
 ## Linkset data
 
-`linkset_store.rs` is the root prim's live key-value store (Q600):
+`linkset_store.rs` is the root prim's live key-value store (Q600, Q601):
 `add_or_update_key`, `read_key`, `over_limit`, the byte account and the entry
-cost, ported from `LinksetData.cs` at Pin10, where that file is byte-identical
-to Pin9. The order of the four tests in a write is the pin's — the full-store
+cost, and — since Q601 — `clear`, `delete_key`, `sub_list`, `find_keys`,
+`count_matches` and `multi_delete`, ported from `LinksetData.cs` at Pin10,
+where that file is byte-identical to Pin9. The order of the four tests in a write
+is the pin's — the full-store
 test first, then the blank key, then the stored password, then the unchanged
 value — and only then does the old cost leave and the new one arrive. So a
 write that still sees a positive `BytesFree` is stored and can carry
@@ -152,11 +154,43 @@ already serialises and the region-store reader already parses, so the JSON a
 later read sees is the blob that parser accepts; the pin orders its keys
 culturally and this one ordinally, which changes the key sequence inside the
 document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
-`Clear`, `Count`, the delete, find, list and count-matches methods and the
-merge are P5.49 and P5.50, and the `llLinksetData*` functions and the
-`linkset_data` event are P4.G4.1 and P4.G4.2. The
+Q601's six methods keep the pin's order of tests. `delete_key` tests a blank key
+before the lock and before the empty store, so it answers −1 either way; then an
+empty store; then an absent key; then a stored password that does not match,
+which answers 1 and leaves the key; and only then removes it and gives its cost
+back, which answers 0. An unprotected key goes by any supplied pass. `clear`
+assigns the account rather than running the delta, so a store carrying `BytesUsed`
+past the maximum comes back to exactly 131072 free and 0 used.
+`LinksetDataMultiDelete` deletes a matching key whose stored password accepts the
+supplied pass, counts a matching key whose password does not in `not_deleted` and
+leaves it in the store, and counts a key the pattern never matched by neither.
+
+The three pattern methods run the pattern through `ferroan-regex`, the port of
+.NET's engine D131 authorises: P4.34 (Q322) for a pattern the runtime refuses,
+which raises `RegexParseException` with the parser's own offset and text exactly
+as the pin's `Regex` constructor does, and P4.34d (Q325) for the match. Where
+each one builds that `Regex` is observable and is kept: `FindLinksetDataKeys`
+builds it at 208 whatever its key list holds, so a refused pattern throws from an
+empty store there, while `LinksetDataCountMatches` answers 0 at 254 and
+`LinksetDataMultiDelete` answers at 277 before they build one at 257 and 280.
+The pin builds it with no match timeout and sets no
+`REGEX_DEFAULT_MATCH_TIMEOUT`, so section 5 item 15 of the plan — decided by the
+maintainer on 10 December 2026 — has Ferroan bound that match under
+[`linkset.pattern-match-timeout`](../../docs/LIMITS.md), one deadline per call
+rather than per key, and keeps the pin's unbounded match in the fixture. A
+timeout abandons `multi_delete` where the pin cannot, leaving the entries deleted
+before it.
+
+A negative `start` throws nothing. The row's claim that it throws from `Skip` is
+measured false at the pin: .NET 10's `Enumerable.Skip` returns the whole sequence
+for a count at or below zero, so `sub_list(-1, 2)` answers the first two keys and
+`sub_list(int.MinValue, 2)` the same ([docs/found/Q601.md](../../docs/found/Q601.md)).
+A `count` below 1 means every key, as 210–211 and 236–237 do.
+
+`Count` and the merge are P5.50, and the `llLinksetData*` functions and the
+`linkset_data` event are P4.G4.1, P4.G4.2 and P4.G4.3. The
 [linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-fifteen cases under `fixtures/linkset-data`, and
+twenty-two cases under `fixtures/linkset-data`, and
 `cargo xtask linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC
