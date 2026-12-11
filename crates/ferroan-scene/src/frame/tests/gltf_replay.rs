@@ -15,7 +15,7 @@
 //! NULL_KEY, the state lines are the root section's), the linkset's two prims
 //! through the link numbers, and the phlox script — the three functions
 //! builtins.txt does not declare, the int answer Phlox's
-//! llSetLinkGLTFOverrides gives where the engine declares void, the two error
+//! llSetLinkGLTFOverrides gives where the engine declares void, the four error
 //! paths whose ShoutError texts the recording carries as `error` lines and
 //! nothing in Ferroan reproduces (docs/found/Q505.md).
 //!
@@ -157,7 +157,7 @@ impl GltfSection {
 /// the recording, the pin, the engine, each section's script hash against
 /// the script file it is of, the shape — four sections in the order the
 /// oracle runs them, one said line per case per section, an empty queue, a
-/// positive sides line, the phlox section's two seeds, two error lines and
+/// positive sides line, the phlox section's two seeds, four error lines and
 /// no error line in a replayed section.
 struct GltfRecording {
     root_script: &'static str,
@@ -513,7 +513,7 @@ fn gltf_recording() -> GltfRecording {
             section.name,
             section.states.len()
         );
-        let want_errors = if index == 3 { 2 } else { 0 };
+        let want_errors = if index == 3 { 4 } else { 0 };
         assert_eq!(
             section.errors.len(),
             want_errors,
@@ -898,10 +898,10 @@ fn the_linkset_section_matches_the_phlox_recording() {
 /// The phlox section, case by case: the script the pinned engine cannot
 /// compile, driven here as the frame's own scene calls in the script's order,
 /// each answer assembled the way the script would say it. The recording's
-/// seed lines build the starting state; its `error` lines are the pin's two
+/// seed lines build the starting state; its `error` lines are the pin's four
 /// ShoutError texts, which nothing in Ferroan reproduces (the bridge has no
 /// shout channel, docs/found/Q505.md) — the test asserts the recording
-/// carries exactly those two and matches every channel-0 answer.
+/// carries exactly those four and matches every channel-0 answer.
 #[test]
 fn the_phlox_section_matches_the_pin_through_scene_calls() {
     let recording = gltf_recording();
@@ -919,8 +919,9 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
     let owner = SceneOwner::Part(root_uuid);
 
     // The seeds build the starting state: the root's parseable face-one
-    // override and the child's unparseable face-zero one, exactly as the
-    // recording's seed lines carry them.
+    // override, the child's unparseable face-zero one and its parsed-but-
+    // not-a-map face-one one, exactly as the recording's seed lines carry
+    // them.
     let root_seed = section.seed("root");
     let child_seed = section.seed("child");
     let root_materials = crate::payloads::RenderMaterials {
@@ -992,50 +993,63 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &read_materials(&frame, child_uuid),
     );
 
-    // The sixteen cases, in the script's order. Each answer is assembled the
+    // The nineteen cases, in the script's order. Each answer is assembled the
     // way the script says it: the dumped list, the cast integer, the verbatim
     // string, the read-back text.
-    let mut answers: Vec<String> = Vec::new();
-
-    // glgoseed: the child's unparseable seed override, face five.
-    answers.push(joined(&call(
-        &frame,
-        SceneCall {
-            func: SCENE_GET_LINK_GLTF_OVERRIDES,
-            owner,
-            args: SceneArgs {
-                ints: vec![2, 0],
-                ..SceneArgs::default()
+    let mut answers: Vec<String> = vec![
+        // glgoseed: the child's unparseable seed override, face five.
+        joined(&call(
+            &frame,
+            SceneCall {
+                func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                owner,
+                args: SceneArgs {
+                    ints: vec![2, 0],
+                    ..SceneArgs::default()
+                },
             },
-        },
-    )));
-
-    // glgobreak: LINK_SET over ALL_SIDES reads the root's seeded face one and
-    // breaks — the child's seed is never reached.
-    answers.push(joined(&call(
-        &frame,
-        SceneCall {
-            func: SCENE_GET_LINK_GLTF_OVERRIDES,
-            owner,
-            args: SceneArgs {
-                ints: vec![-1, -1],
-                ..SceneArgs::default()
+        )),
+        // glgobreak: LINK_SET over ALL_SIDES reads the root's seeded face one
+        // and breaks — the child's seed is never reached.
+        joined(&call(
+            &frame,
+            SceneCall {
+                func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                owner,
+                args: SceneArgs {
+                    ints: vec![-1, -1],
+                    ..SceneArgs::default()
+                },
             },
-        },
-    )));
-
-    // glgone: the child's face five carries no override.
-    answers.push(joined(&call(
-        &frame,
-        SceneCall {
-            func: SCENE_GET_LINK_GLTF_OVERRIDES,
-            owner,
-            args: SceneArgs {
-                ints: vec![2, 5],
-                ..SceneArgs::default()
+        )),
+        // glgone: the child's face five carries no override.
+        joined(&call(
+            &frame,
+            SceneCall {
+                func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                owner,
+                args: SceneArgs {
+                    ints: vec![2, 5],
+                    ..SceneArgs::default()
+                },
             },
-        },
-    )));
+        )),
+        // glgononmap: the child's face-one seed parses to a list, not a map —
+        // the pin's `is OSDMap` test fails without a catch (LSLSystemAPI.cs
+        // 22376), so the entry adds nothing and the answer is the empty dump.
+        // A port answering `raw` for a parsed non-map would say the text here.
+        joined(&call(
+            &frame,
+            SceneCall {
+                func: SCENE_GET_LINK_GLTF_OVERRIDES,
+                owner,
+                args: SceneArgs {
+                    ints: vec![2, 1],
+                    ..SceneArgs::default()
+                },
+            },
+        )),
+    ];
 
     // renderall: llRenderMaterial over every face, proved by the root's own
     // reads — the six names, the READALL text.
@@ -1172,6 +1186,85 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         empty,
         SceneAnswer::Value(SceneValue::Int(0)),
         "the empty override write did not answer 0"
+    );
+    answers.push("0".to_owned());
+
+    // ovrclamp: the value readers clamp — metallic 4.0 and roughness -1.0
+    // land at r1 and r0, the base colour's 5.0 and -2.0 at r1 and r0
+    // (GltfUnit and GltfColor's Math.Clamp, LSLSystemAPI.cs 20082 and
+    // 20098), where a dropped clamp stores the raw numbers. Answers 1.
+    let clamp = call(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 2],
+                lists: vec![vec![
+                    ListValue::Int(6),
+                    ListValue::Float(4.0),
+                    ListValue::Int(7),
+                    ListValue::Float(-1.0),
+                    ListValue::Int(1),
+                    ListValue::Vector([5.0, -2.0, 0.5]),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        clamp,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the clamped override write did not answer 1"
+    );
+    answers.push("1".to_owned());
+
+    // ovrbadtype: a wrong-typed value — the pin's `when` guard fails, it
+    // shouts and answers 0 before any write, so the valid pair ahead of it
+    // stores nothing either and the face keeps ovrclamp's data.
+    let badtype = call(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 2],
+                lists: vec![vec![
+                    ListValue::Int(6),
+                    ListValue::Float(0.5),
+                    ListValue::Int(6),
+                    ListValue::Text(b"x".to_vec()),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        badtype,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the wrong-typed override write did not answer 0"
+    );
+    answers.push("0".to_owned());
+
+    // ovrbadmode: an alpha mode past MASK — GltfAlphaMode's range test
+    // (LSLSystemAPI.cs 20114) fails the guard, the pin shouts and answers
+    // 0, and face three — which carries no override — stays without one.
+    let badmode = call(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 3],
+                lists: vec![vec![ListValue::Int(3), ListValue::Int(7)]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        badmode,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the out-of-range alpha mode write did not answer 0"
     );
     answers.push("0".to_owned());
 

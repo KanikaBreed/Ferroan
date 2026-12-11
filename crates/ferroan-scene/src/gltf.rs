@@ -867,6 +867,12 @@ mod tests {
             GltfOverride::default()
         );
         assert_eq!(GltfOverride::from_data("[1,2,3]"), GltfOverride::default());
+        // Parses to a list, not a map — the codec's own non-map guard, the
+        // pin's `map is null` on the same path.
+        assert_eq!(
+            GltfOverride::from_data("[i1,i2,i3]"),
+            GltfOverride::default()
+        );
     }
 
     // The refusal branch in `set_render_material_face` is defensive: the

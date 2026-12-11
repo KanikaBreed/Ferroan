@@ -65,7 +65,14 @@
 //   faults. The part carries seeded overrides the script
 //   reads before its writes clear them: the root's face one holds
 //   "{'mf':r0.5}", parseable; the child's face zero holds "not llsd at all",
-//   which does not parse. The cases pin llGetLinkGLTFOverrides' face filter,
+//   which does not parse; and the child's face one holds "[i1,i2,i3]", an
+//   array of integers — bare integers are not notation values ('1' and '0'
+//   are the booleans, an integer takes the `i` prefix, NotationLLSD.cs
+//   43/55), so this is the seed that parses: the pin's `is OSDMap` test
+//   (22376) fails without a catch, the entry adds nothing, `glgononmap`
+//   answers the empty dump and `glgonull`'s text is unchanged by it. The
+//   cases pin
+//   llGetLinkGLTFOverrides' face filter,
 //   its skip of a part whose overrides list is null — `renderall`'s material
 //   write takes the root's only seeded override with it and the pin's `Put`
 //   nulls the list when its last entry leaves (GltfMaterialOverride.cs 375),
@@ -81,10 +88,16 @@
 //   full-parameter override write —
 //   whose data string pins the whole ToData order and the round-to-even
 //   midpoint (metallic 0.0625 answers 0.062, where half-up would answer
-//   0.063) — and the two error paths, whose ShoutError texts are recorded as
-//   `error` lines: Ferroan has no shout channel, so those two lines are
-//   evidence of the pin's behavior and nothing in Ferroan reproduces them
-//   (docs/found/Q505.md).
+//   0.063) — the value readers' clamps, `ovrclamp` writing metallic 4.0,
+//   roughness -1.0 and a base colour of <5.0, -2.0, 0.5> whose stored data
+//   carries r1, r0 and r1/r0/r0.5 where a dropped clamp stores the raw
+//   numbers (LSLSystemAPI.cs 20082, 20098) — the wrong-type and
+//   out-of-range rejections, `ovrbadtype` and `ovrbadmode` (the alpha mode's
+//   bound is GltfAlphaMode's range, 20114; the first also pins that a valid
+//   pair ahead of a refused one stores nothing) — and the four error paths,
+//   whose ShoutError texts are recorded as `error` lines: Ferroan has no
+//   shout channel, so those four lines are evidence of the pin's behavior
+//   and nothing in Ferroan reproduces them (docs/found/Q505.md).
 //
 // What no recording can carry, the Ferroan tests beside the replay carry:
 // the pin's ScriptSleep(200) inside llSetRenderMaterial and
@@ -147,9 +160,12 @@ internal static partial class Program
     // The null key the clear case sets and the reads answer.
     private const string GltfNullKey = "00000000-0000-0000-0000-000000000000";
 
-    // The phlox section's seeded overrides: parseable and unparseable data.
+    // The phlox section's seeded overrides: parseable, unparseable and
+    // parsed-but-not-a-map data — the last adds nothing to the list read,
+    // the pin's `is OSDMap` test failing without a catch (22376).
     private const string GltfSeedRoot = "{'mf':r0.5}";
     private const string GltfSeedChild = "not llsd at all";
+    private const string GltfSeedNonMap = "[i1,i2,i3]";
 
     // The owner masks the sections set: the default full permissions, and the
     // privacy section's Move|Transfer, which is not full.
@@ -258,11 +274,15 @@ internal static partial class Program
         ("glgoseed", "GLGO(2, 0)"),
         ("glgobreak", "GLGO(LINK_SET, ALL_SIDES)"),
         ("glgone", "GLGO(2, 5)"),
+        ("glgononmap", "GLGO(2, 1)"),
         ("renderall", "RM(\"" + GltfMatName + "\")"),
         ("glgonull", "GLGO(LINK_SET, ALL_SIDES)"),
         ("ovrset", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, " + GltfFullOverride + ")"),
         ("ovrface", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 99, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, <0.5, 0.25, 0.75>])"),
         ("ovrempty", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, [])"),
+        ("ovrclamp", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 2, [OVERRIDE_GLTF_METALLIC_FACTOR, 4.0, OVERRIDE_GLTF_ROUGHNESS_FACTOR, -1.0, OVERRIDE_GLTF_BASE_COLOR_FACTOR, <5.0, -2.0, 0.5>])"),
+        ("ovrbadtype", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 2, [OVERRIDE_GLTF_METALLIC_FACTOR, 0.5, OVERRIDE_GLTF_METALLIC_FACTOR, \"x\"])"),
+        ("ovrbadmode", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 3, [OVERRIDE_GLTF_BASE_ALPHA_MODE, 7])"),
         ("gmostored", "GMO(0)"),
         ("gmonone", "GMO(1)"),
         ("gmoalias", "GMO(256)"),
@@ -360,8 +380,8 @@ internal static partial class Program
     /// the script in the root, the material item in the root. The phlox run
     /// seeds the two overrides the script reads before its writes clear them,
     /// and records the seeds as `seed` lines so the Ferroan tests build the
-    /// same starting state; its two error paths shout, and the run requires
-    /// exactly those two shouts.
+    /// same starting state; its four error paths shout, and the run requires
+    /// exactly those four shouts.
     /// </summary>
     private static void RunGltfLinkset(StringBuilder sb, string section, bool yengine, bool seed)
     {
@@ -401,12 +421,13 @@ internal static partial class Program
             {
                 overrides = new[] {
                     new Primitive.RenderMaterials.RenderMaterialOverrideEntry { te_index = 0, data = GltfSeedChild },
+                    new Primitive.RenderMaterials.RenderMaterialOverrideEntry { te_index = 1, data = GltfSeedNonMap },
                 },
             };
         }
         var script = seed ? GltfPhloxScript : GltfLinksetScript;
         var cases = seed ? GltfPhloxCases : GltfLinksetCases;
-        var run = RunGltfScript(h, root, section, script, cases.Length, shout: seed ? 2 : 0);
+        var run = RunGltfScript(h, root, section, script, cases.Length, shout: seed ? 4 : 0);
         Line(sb, "section " + section);
         Line(sb, "engine " + h.Engine.Name);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
@@ -419,6 +440,7 @@ internal static partial class Program
             Line(sb, "seed root-override 1 " + Hex(Encoding.UTF8.GetBytes(GltfSeedRoot)));
             Line(sb, "seed child-materials present");
             Line(sb, "seed child-override 0 " + Hex(Encoding.UTF8.GetBytes(GltfSeedChild)));
+            Line(sb, "seed child-override 1 " + Hex(Encoding.UTF8.GetBytes(GltfSeedNonMap)));
         }
         WriteGltfSaid(sb, run.Said);
         WriteGltfPartState(sb, "root", root);
@@ -450,7 +472,7 @@ internal static partial class Program
     /// until it said every case and waits, and record the lines and the queue.
     /// <paramref name="shout"/> is how many DEBUG_CHANNEL shouts the section
     /// must have made — zero for the replayed sections, whose cases all
-    /// resolve, and two for the phlox section's error paths. The run fails
+    /// resolve, and four for the phlox section's error paths. The run fails
     /// loudly unless the script settled on every case.
     /// </summary>
     private static (List<(int Channel, string Message)> Said, int Queue) RunGltfScript(
