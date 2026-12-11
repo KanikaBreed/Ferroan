@@ -142,6 +142,13 @@ pub enum AvatarPacket {
     /// category; Ferroan's circuit carries it with the other avatar packets
     /// on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendEconomyData` (Q614): the money module's answer to an
+    /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
+    /// flag and writes it on the task category (3062–3088).
+    EconomyData(ferroan_protocol::msgs::EconomyData),
+    /// `SendMoneyBalance` (Q614): the money module's balance reply, written
+    /// on the task category (`LLClientView.cs` 2320–2338).
+    MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
     /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
     /// region-settings state for one client, built by
     /// [`crate::region_info::RegionInfoModel::packet`]. C# writes it with

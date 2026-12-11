@@ -101,6 +101,7 @@ use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::link;
+use crate::money::MoneyAction;
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -959,6 +960,11 @@ enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// The resolved `[Economy]` section, installed before logins (Q614).
+    MoneyConfig {
+        config: crate::money::MoneyModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
     RegionInfoModel {
         model: crate::region_info::RegionInfoModel,
@@ -1192,6 +1198,26 @@ enum Inbound {
         flags: u32,
         local_ids: Vec<u32>,
     },
+    /// `EconomyDataRequest`. `HandleEconomyDataRequest`
+    /// (`LLClientView.cs` 11432–11435) reads no field of the packet and fires
+    /// the event with the client alone. The frame answers with `EconomyData`
+    /// only while the region registered the money module (Q614).
+    EconomyDataRequest {
+        agent: Uuid,
+    },
+    /// `MoneyBalanceRequest` with the circuit's client session and the ids the
+    /// packet claims. `HandleMoneyBalanceRequest` (11426–11430) passes the
+    /// packet's `AgentData` and `TransactionID` on; `LLUDPServer` has already
+    /// dropped a packet whose ids disagree with the circuit's
+    /// (1327–1330, `NeedValidateIDs`), and the module still compares and
+    /// alerts on a mismatch (`SampleMoneyModule.cs` 329–347) (Q614).
+    MoneyBalanceRequest {
+        agent: Uuid,
+        client_session: Uuid,
+        request_agent: Uuid,
+        request_session: Uuid,
+        transaction_id: Uuid,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1259,6 +1285,10 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
+    /// The region's money module (`SampleMoneyModule`), installed from the
+    /// resolved `[Economy]` section before logins. The default is the shipped
+    /// region: the module registered with the Nini-default prices.
+    money: crate::money::MoneyModule,
     /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
@@ -1691,6 +1721,7 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -2016,6 +2047,47 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::ParcelRegion { region, reply })?;
         Ok(answer)
+    }
+
+    /// Install the region's money module from the resolved `[Economy]`
+    /// section. The region calls this once at startup, before logins (Q614).
+    /// The default until then is the shipped region: the module registered
+    /// with the Nini-default prices.
+    pub fn set_money_config(
+        &self,
+        config: crate::money::MoneyModuleConfig,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::MoneyConfig { config, reply })?;
+        Ok(answer)
+    }
+
+    /// `EconomyDataRequest`: the frame queues the money module's
+    /// `EconomyData` when the region registered it, and nothing when it did
+    /// not (`SampleMoneyModule.OnNewClient` subscribes only the registered
+    /// module).
+    pub fn economy_data_request(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::EconomyDataRequest { agent })
+    }
+
+    /// `MoneyBalanceRequest`: the frame queues the module's reply or its
+    /// mismatch alert. `agent` is the seated client's agent; `client_session`
+    /// is the circuit's session; the rest are the packet's ids.
+    pub fn money_balance_request(
+        &self,
+        agent: Uuid,
+        client_session: Uuid,
+        request_agent: Uuid,
+        request_session: Uuid,
+        transaction_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::MoneyBalanceRequest {
+            agent,
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        })
     }
 
     /// Install the region's live estate and region-settings state (Q616a).
@@ -3182,6 +3254,39 @@ fn apply(post: Inbound, scene: &mut Scene) {
             flags,
             local_ids,
         } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
+        Inbound::EconomyDataRequest { agent } => {
+            // `EconomyDataRequestHandler` (698–706) reads the module's fields
+            // and `RegionInfo.ObjectCapacity`. An unregistered module left no
+            // subscriber (`OnNewClient` 295–305 runs only inside `AddRegion`'s
+            // guard), so nothing goes out.
+            if let Some(data) = scene
+                .money
+                .economy_data(scene.parcel_region.object_capacity)
+            {
+                scene.send(&agent, AvatarPacket::EconomyData(data));
+            }
+        }
+        Inbound::MoneyBalanceRequest {
+            agent,
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        } => match scene.money.send_money_balance(
+            agent,
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        ) {
+            MoneyAction::Reply(reply) => {
+                scene.send(&agent, AvatarPacket::MoneyBalanceReply(reply));
+            }
+            MoneyAction::Alert(text) => {
+                scene.send(&agent, AvatarPacket::Alert(text.to_owned()));
+            }
+            MoneyAction::None => {}
+        },
     }
 }
 
@@ -3606,6 +3711,10 @@ fn answer(
         }
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
+            let _ = reply.send(());
+        }
+        Request::MoneyConfig { config, reply } => {
+            scene.money = crate::money::MoneyModule::new(config);
             let _ = reply.send(());
         }
         Request::RegionInfoModel { model, reply } => {
@@ -8091,6 +8200,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -11000,6 +11110,160 @@ mod tests {
         assert_eq!(local_ids(&feed.take_terse(0)), [local_id]);
     }
 
+    /// Q614: the money answers ride the frame queue. Both requests reach the
+    /// requesting agent's own viewer feed: `EconomyData` carries the module's
+    /// fields and the parcel region's `ObjectCapacity`, a matching balance
+    /// request answers with `MoneyBalanceReply`, and a mismatched one alerts
+    /// instead (`SampleMoneyModule` 344–347). A module named elsewhere,
+    /// installed through `set_money_config`, lets both requests pass without
+    /// a packet — its arrival never subscribed a handler.
+    #[test]
+    fn money_requests_answer_on_the_viewer_s_feed() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(6140);
+        let client_session = Uuid::from_u128(11);
+        let transaction_id = Uuid::from_u128(12);
+        let (feed, _circuit_open) = open_viewer(&mut scene, agent, true);
+        // Whatever the attach queued is not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // A distinctive capacity proves the packet reads the parcel region,
+        // not a constant: the region's own default is 15,000.
+        scene.parcel_region.object_capacity = 777;
+        apply(Inbound::EconomyDataRequest { agent }, &mut scene);
+        apply(
+            Inbound::MoneyBalanceRequest {
+                agent,
+                client_session,
+                request_agent: agent,
+                request_session: client_session,
+                transaction_id,
+            },
+            &mut scene,
+        );
+        let mut economy = None;
+        let mut reply = None;
+        let mut alerts = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::EconomyData(data) => economy = Some(data),
+                AvatarPacket::MoneyBalanceReply(r) => reply = Some(r),
+                AvatarPacket::Alert(text) => alerts.push(text),
+                other => panic!("unexpected packet: {other:?}"),
+            }
+        }
+        let data = economy.expect("EconomyDataRequest answers EconomyData");
+        assert_eq!(data.info.object_capacity, 777);
+        assert_eq!(data.info.object_count, 0);
+        // The three values the row names, with the shipped defaults around.
+        assert_eq!(data.info.price_upload, 0);
+        assert_eq!(data.info.price_group_create, -1);
+        assert_eq!(data.info.price_public_object_decay, 4);
+        assert_eq!(data.info.price_parcel_claim_factor, 1.0);
+        assert_eq!(data.info.price_object_scale_factor, 10.0);
+        assert_eq!(data.info.teleport_price_exponent, 2.0);
+        assert_eq!(data.info.energy_efficiency, 1.0);
+        let reply = reply.expect("a matching balance request answers a reply");
+        assert_eq!(reply.money_data.agent_id, agent);
+        assert_eq!(reply.money_data.transaction_id, transaction_id);
+        assert!(reply.money_data.transaction_success);
+        assert_eq!(reply.money_data.money_balance, 0);
+        assert_eq!(reply.money_data.square_meters_credit, 0);
+        assert_eq!(reply.money_data.square_meters_committed, 0);
+        assert!(reply.money_data.description.is_empty());
+        assert!(reply.transaction_info.item_description.is_empty());
+        assert!(alerts.is_empty());
+
+        // A mismatch alerts and does not answer.
+        apply(
+            Inbound::MoneyBalanceRequest {
+                agent,
+                client_session,
+                request_agent: Uuid::from_u128(99),
+                request_session: client_session,
+                transaction_id,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        assert!(matches!(
+            &packets[0],
+            AvatarPacket::Alert(text) if text == crate::money::BALANCE_MISMATCH_ALERT
+        ));
+
+        // A module named elsewhere registers nothing: both requests pass.
+        let (config_tx, _config_answer) = oneshot::channel();
+        answer(
+            Request::MoneyConfig {
+                config: crate::money::MoneyModuleConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                reply: config_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        );
+        apply(Inbound::EconomyDataRequest { agent }, &mut scene);
+        apply(
+            Inbound::MoneyBalanceRequest {
+                agent,
+                client_session,
+                request_agent: agent,
+                request_session: client_session,
+                transaction_id,
+            },
+            &mut scene,
+        );
+        assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q614: the circuit's entry points — `economy_data_request` and
+    /// `money_balance_request` — deliver the answers through the real frame
+    /// thread onto the attached viewer's feed. The frame default is the
+    /// shipped region, so the capacity is the parcel region's 15,000.
+    #[test]
+    fn money_requests_reach_the_feed_through_the_frame_thread() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(6141);
+        let (_local_id, feed, _seeds) = attach(&frame, agent);
+        let client_session = Uuid::from_u128(21);
+        let transaction_id = Uuid::from_u128(22);
+        frame.economy_data_request(agent).unwrap();
+        frame
+            .money_balance_request(agent, client_session, agent, client_session, transaction_id)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut economy = None;
+        let mut reply = None;
+        while economy.is_none() || reply.is_none() {
+            for packet in feed.take_avatar_packets(64) {
+                match packet {
+                    AvatarPacket::EconomyData(data) => economy = Some(data),
+                    AvatarPacket::MoneyBalanceReply(r) => reply = Some(r),
+                    _ => {}
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no money answer arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let data = economy.expect("EconomyDataRequest answers EconomyData");
+        assert_eq!(data.info.object_capacity, 15_000);
+        assert_eq!(data.info.price_group_create, -1);
+        let reply = reply.expect("a matching balance request answers a reply");
+        assert_eq!(reply.money_data.agent_id, agent);
+        assert_eq!(reply.money_data.transaction_id, transaction_id);
+        assert!(reply.money_data.transaction_success);
+        assert_eq!(reply.money_data.money_balance, 0);
+    }
+
     /// The agent ids of the full updates, appearances, animations, kills,
     /// create-update and region-info replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
@@ -11017,12 +11281,15 @@ mod tests {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
                 // The frame thread's clock decides when a minimap list or a
-                // stats report falls.
+                // stats report falls. The money answers (Q614) fall on a
+                // viewer's own request, never on an arrival.
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
-                | AvatarPacket::SimStats(_) => None,
+                | AvatarPacket::SimStats(_)
+                | AvatarPacket::EconomyData(_)
+                | AvatarPacket::MoneyBalanceReply(_) => None,
             })
             .collect()
     }
@@ -11433,6 +11700,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
@@ -21576,6 +21844,148 @@ mod tests {
             refuse_count(&ferroan_diag::metrics(), REGION_CROSS_JOBS),
             before,
             "a closed queue must not report the bound"
+        );
+    }
+
+    /// Wait until `feed` holds one of the money answers (the economy packet,
+    /// the balance reply or an alert), then return every packet taken.
+    fn next_money_packet(feed: &ViewerFeed) -> Vec<AvatarPacket> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let seen = feed.take_avatar_packets(usize::MAX);
+            let money: Vec<&AvatarPacket> = seen
+                .iter()
+                .filter(|packet| {
+                    matches!(
+                        packet,
+                        AvatarPacket::EconomyData(_)
+                            | AvatarPacket::MoneyBalanceReply(_)
+                            | AvatarPacket::Alert(_)
+                    )
+                })
+                .collect();
+            if !money.is_empty() {
+                return seen;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no money answer arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `EconomyDataRequest` reaches the frame and the registered module's
+    /// economy packet goes to the asking viewer with the shipped prices.
+    #[test]
+    fn an_economy_data_request_answers_the_registered_module() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(614_001);
+        let (_, feed, _) = attach(&frame, agent);
+        frame.economy_data_request(agent).unwrap();
+        let seen = next_money_packet(&feed);
+        let data = seen
+            .into_iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::EconomyData(data) => Some(data),
+                _ => None,
+            })
+            .expect("the economy packet");
+        assert_eq!(data.info.price_upload, 0);
+        assert_eq!(data.info.price_group_create, -1);
+        assert_eq!(data.info.price_public_object_decay, 4);
+        assert_eq!(data.info.object_capacity, 15_000);
+        assert_eq!(data.info.object_count, 0);
+    }
+
+    /// A matching balance request answers the frame's viewer with the zero
+    /// balance reply.
+    #[test]
+    fn a_matching_money_balance_request_replies_at_the_frame() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(614_002);
+        let session = Uuid::from_u128(614_102);
+        let transaction = Uuid::from_u128(614_202);
+        let (_, feed, _) = attach(&frame, agent);
+        frame
+            .money_balance_request(agent, session, agent, session, transaction)
+            .unwrap();
+        let seen = next_money_packet(&feed);
+        let reply = seen
+            .into_iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::MoneyBalanceReply(reply) => Some(reply),
+                _ => None,
+            })
+            .expect("the balance reply");
+        assert_eq!(reply.money_data.agent_id, agent);
+        assert_eq!(reply.money_data.transaction_id, transaction);
+        assert!(reply.money_data.transaction_success);
+        assert_eq!(reply.money_data.money_balance, 0);
+    }
+
+    /// A mismatched balance request alerts at the frame instead of replying —
+    /// the branch the wire never reaches, driven directly as the oracle drives
+    /// the C# module.
+    #[test]
+    fn a_mismatched_money_balance_request_alerts_at_the_frame() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(614_003);
+        let session = Uuid::from_u128(614_103);
+        let other = Uuid::from_u128(614_303);
+        let (_, feed, _) = attach(&frame, agent);
+        frame
+            .money_balance_request(agent, session, other, session, Uuid::from_u128(614_203))
+            .unwrap();
+        let seen = next_money_packet(&feed);
+        assert!(
+            !seen
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::MoneyBalanceReply(_))),
+            "the mismatch branch replies nothing"
+        );
+        let text = seen
+            .into_iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .expect("the alert");
+        assert_eq!(text, crate::money::BALANCE_MISMATCH_ALERT);
+    }
+
+    /// A disabled module registers nothing: neither request sends a packet at
+    /// the frame (`AddRegion`'s guard skips every subscription).
+    #[test]
+    fn a_disabled_money_module_answers_nothing_at_the_frame() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(614_004);
+        let session = Uuid::from_u128(614_104);
+        let (_, feed, _) = attach(&frame, agent);
+        let config = crate::money::MoneyModuleConfig {
+            enabled: false,
+            ..crate::money::MoneyModuleConfig::default()
+        };
+        frame
+            .set_money_config(config)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.economy_data_request(agent).unwrap();
+        frame
+            .money_balance_request(agent, session, agent, session, Uuid::from_u128(614_204))
+            .unwrap();
+        wait_frames(&frame, 4);
+        let seen = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            !seen.iter().any(|packet| matches!(
+                packet,
+                AvatarPacket::EconomyData(_)
+                    | AvatarPacket::MoneyBalanceReply(_)
+                    | AvatarPacket::Alert(_)
+                    | AvatarPacket::AgentAlert(_)
+            )),
+            "a disabled module sends no economy packet and no balance reply: {seen:?}"
         );
     }
 }
