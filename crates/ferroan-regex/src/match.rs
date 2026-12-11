@@ -1631,7 +1631,7 @@ mod retained {
 mod deadline_tests {
     use std::time::{Duration, Instant};
 
-    use super::{MatchError, SharedDeadline, next_span, prepare};
+    use super::{MatchBound, MatchError, SharedDeadline, is_match_bounded, next_span, prepare};
 
     /// Pattern `a` finishes in a handful of steps, under the 1,024-step clock
     /// read. An already expired replace deadline has to stop every one of
@@ -1658,5 +1658,61 @@ mod deadline_tests {
                 "search {index}: {error}"
             );
         }
+    }
+
+    /// `is_match_bounded` runs the caller's own bound, not D131's: a bound
+    /// whose id and deadline are neither `MatchBound::DEFAULT`'s nor
+    /// `MATCH_TIMEOUT`'s must stop the search at its own deadline and report
+    /// its own id. A body that hardcoded `MATCH_TIMEOUT` or `MatchBound::DEFAULT`
+    /// in place of `bound.duration()` and `bound` would answer D131's 250 ms and
+    /// report `regex.match-timeout`, and every other test in the crate would
+    /// still pass, because `DEFAULT`'s milliseconds are `MATCH_TIMEOUT_MS` and
+    /// its id is the one the default-bound tests already expect.
+    ///
+    /// The id is a test-only string no production code reports, so it has no
+    /// `docs/LIMITS.md` row; `ferroan-diag`'s own `a_hit_is_counted_from_its_id`
+    /// uses a non-catalog id the same way.
+    #[test]
+    fn a_callers_own_bound_stops_the_search_and_names_its_own_id() {
+        fn hits(id: &str) -> u64 {
+            ferroan_diag::metrics()
+                .lines()
+                .find(|line| {
+                    line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+                })
+                .and_then(|line| line.rsplit_once(' '))
+                .and_then(|(_, count)| count.parse().ok())
+                .unwrap_or(0)
+        }
+
+        // A private id and a 120 ms deadline: neither is `regex.match-timeout`
+        // nor 250 ms, so the readout and the elapsed time both name this bound
+        // and not the default one.
+        const BOUND: MatchBound = MatchBound {
+            id: "test.match-bound",
+            millis: 120,
+            route: "test.match-bound",
+        };
+        // 40 `a`s and no `b`: `(a+)+b` backtracks over every split of the run
+        // and never answers, so the search runs until the deadline.
+        let subject = "a".repeat(40);
+        let before = hits(BOUND.id);
+        let started = Instant::now();
+        let error = is_match_bounded("(a+)+b", &subject, 0, BOUND)
+            .expect_err("the caller's deadline must stop this");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(&error, MatchError::Timeout { message } if message.starts_with("The Regex engine has timed out")),
+            "{error:?} is not a timeout"
+        );
+        assert!(
+            elapsed.as_millis() >= 120,
+            "the call returned in {elapsed:?}, inside the caller's 120 ms bound"
+        );
+        assert!(
+            hits(BOUND.id) > before,
+            "the timeout did not report {}",
+            BOUND.id
+        );
     }
 }
