@@ -735,17 +735,13 @@ fn set_region_info_by_cap(map: &Map, capacity: i32) -> CapOutcome {
             Err(_) => threw = true,
         }
     }
-    if !threw {
-        if let Some(value) = map.get("prim_bonus") {
-            write.object_bonus = Some(osd_f64(value));
-        }
+    if !threw && let Some(value) = map.get("prim_bonus") {
+        write.object_bonus = Some(osd_f64(value));
     }
-    if !threw {
-        if let Some(value) = map.get("sim_access") {
-            match osd_i32(value) {
-                Ok(level) => write.maturity = Some(bucket_maturity(level)),
-                Err(_) => threw = true,
-            }
+    if !threw && let Some(value) = map.get("sim_access") {
+        match osd_i32(value) {
+            Ok(level) => write.maturity = Some(bucket_maturity(level)),
+            Err(_) => threw = true,
         }
     }
     if !threw {

@@ -534,7 +534,11 @@ mod tests {
     /// `(float)Convert.ToDecimal(s, enUS)` (numprobe-out.txt 62–73). The
     /// 2^96 − 1 case lands on 2^96, the largest `f32` power of two below
     /// the overflow; the bits are the assertion, not a re-derived decimal.
+    /// The last row carries its decimal's digits at full precision: the
+    /// `f32` tuple type rounds them once, the way the conversion under test
+    /// rounds them, and a truncated literal would not be the measured row.
     #[test]
+    #[allow(clippy::excessive_precision)]
     fn decimal_to_f32_table() {
         let cases: &[(&str, f32)] = &[
             ("1.5", 1.5),
