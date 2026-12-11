@@ -147,7 +147,7 @@ fn the_recording_is_this_modules_at_the_pinned_revision() {
     // case keeps this green; losing one turns it red, and raising it is part
     // of the commit that adds the case.
     assert!(
-        cases.len() >= 82,
+        cases.len() >= 84,
         "the recording holds {} cases, and the port's clamps are only interesting \
          because there are this many of them",
         cases.len()
@@ -308,11 +308,11 @@ fn every_recorded_parameter_string_walks_what_the_pin_walked() {
         );
         walked += 1;
     }
-    // Eighty-one of the eighty-two cases walk: `altdatadelim_empty` throws inside
+    // Eighty-three of the eighty-four cases walk: `altdatadelim_empty` throws inside
     // the pin's own delimiter read and records no bitmap, which the assertion
     // below counts as the one refusal.
     assert!(
-        walked >= 81,
+        walked >= 83,
         "only {walked} cases walked, the recording is short"
     );
     assert_eq!(
@@ -379,7 +379,7 @@ fn every_recorded_bitmap_is_the_one_the_pin_drew() {
             compared += 1;
         }
     }
-    // Eleven of the eighty-one recorded bitmaps fall under the oracle's
+    // Eleven of the eighty-three recorded bitmaps fall under the oracle's
     // 4096-pixel limit and carry their rows; the rest are compared by digest.
     assert!(
         compared >= 11,

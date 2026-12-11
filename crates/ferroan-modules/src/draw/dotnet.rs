@@ -35,13 +35,15 @@
 //! * `Int32.TryParse` with `NumberStyles.HexNumber` reads hex digits only.
 //! * `string.ToLower` is the current culture's, and the recording names the
 //!   culture it ran under: the empty name, which is `CultureInfo.InvariantCulture`,
-//!   because the build host has no culture configured. For the ASCII names and
-//!   values a draw list carries and for the Latin-1 letters that is the simple
-//!   lowercase this uses, and the recording holds the pin's answer for all of
-//!   them. [D184](../../../../docs/DECISIONS.md) records the one code point where
-//!   the two rules part company: U+0130, which .NET leaves alone under the
-//!   invariant culture and folds to `i` under en-US, and which Rust expands to
-//!   two code points under every culture.
+//!   because the oracle forces it at the top of `Main`. The invariant culture's
+//!   `TextInfo.ToLower` is a per-code-unit simple mapping — it applies no
+//!   context, so a final-position `Σ` stays a `σ` and not a final sigma, and it
+//!   leaves U+0130 alone — which is what [`to_lower`] reproduces, one `char` at
+//!   a time. The recording holds the pin's answer for the ASCII names and values
+//!   a draw list carries, the Latin-1 letters, a final-position `Σ` and U+0130 as
+//!   a delimiter. [D184](../../../../docs/DECISIONS.md) records the culture under
+//!   which U+0130 folds: en-US folds it to `i` and would honour `WİDTH:16`, which
+//!   this side does not under any culture.
 
 /// `Char.IsWhiteSpace`: Unicode's White_Space property, and nothing added to it.
 ///
@@ -73,21 +75,50 @@ pub fn trim(raw: &str) -> &str {
     raw.trim_matches(is_dotnet_whitespace)
 }
 
-/// `string.ToLower()` under the culture the recording names.
+/// `string.ToLower()` under the culture the recording names: the invariant
+/// culture's `TextInfo.ToLower`, a per-code-unit simple mapping and **not** the
+/// full special casing `str::to_lowercase` applies.
 ///
-/// **Rust's lowercase is not the simple Unicode mapping, and this is not a
-/// culture-independent restatement of .NET's.** `str::to_lowercase` applies the
-/// full special casing, so U+0130 becomes U+0069 U+0307 — nine code points where
-/// .NET's `TextInfo.ToLower` gives eight under every culture it was measured
-/// under — and `char::to_lowercase` does the same per character. What the two
-/// agree on is the observable. The recording runs under the invariant culture,
-/// whose `ToLower` leaves U+0130 alone, and a name carrying it goes unmatched on
-/// this side either way, so `WİDTH:16` answers the 256 default on each and
-/// `every_recorded_parameter_string_walks_what_the_pin_walked` compares them.
-/// Under en-US .NET folds it to `i` and would honour the name; that divergence
-/// is [D184](../../../../docs/DECISIONS.md) and is not reproduced here.
+/// Two rules part company on it, measured on .NET 10.0.114 on 11 December 2026
+/// and recorded through the walk:
+///
+/// * The Greek final sigma. `str::to_lowercase` answers `ς` for a `Σ` preceded
+///   by a cased letter and followed by none, so the rule this replaces
+///   lowercased `altdatadelim:Σ` to a final sigma; .NET's `TextInfo.ToLower`
+///   answers `σ` under every culture it was measured under, final sigma
+///   included, because it applies no context. `char::to_lowercase` applies no
+///   context either, so lowering one `char` at a time is the simple mapping the
+///   pin uses.
+/// * U+0130, the only code point in the whole range whose `char::to_lowercase`
+///   is not exactly one code point — it gives U+0069 U+0307. The invariant
+///   culture's `ToLower` leaves it alone, which is what [D184](../../../../docs/
+///   DECISIONS.md) measures, so a character whose lowercase is not exactly one
+///   `char` is kept unchanged here. Under en-US .NET folds it to `i` and would
+///   honour the name; that culture divergence is D184's and is not reproduced.
+///
+/// The recorded cases `altdatadelim_dotted_i` and `altdatadelim_sigma` pin both
+/// rules through the walk. What this does **not** reproduce is a skew of
+/// Unicode versions: rustc 1.100's case tables map U+A7DD, U+A7E2, U+AB6C and
+/// U+AB6D, which are unassigned in the database the runtime the pin ships
+/// carries and `TextInfo.ToLower` leaves alone. The rule this replaced mapped
+/// those four the same way, so nothing here changed for them; the complete BMP
+/// sweep that found them is in [docs/found/Q602.md](../../../../docs/found/Q602.md).
 pub fn to_lower(raw: &str) -> String {
-    raw.to_lowercase()
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        // The simple mapping, one code point at a time: .NET's `TextInfo.ToLower`
+        // is per code unit and applies no context, and `char::to_lowercase` is
+        // the same mapping per code point. A character whose lowercase is not
+        // exactly one code point — U+0130 is the only one in the range — is kept
+        // unchanged, which is what the invariant culture answers for it.
+        let mut lowered = c.to_lowercase();
+        let first = lowered.next();
+        match (first, lowered.next()) {
+            (Some(one), None) => out.push(one),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// `Convert.ToInt32(string)`. `Err(Format)` is .NET's `FormatException` and
@@ -280,5 +311,24 @@ mod tests {
         assert_eq!(try_parse_hex_i32("0x10"), None);
         assert_eq!(try_parse_hex_i32(""), None);
         assert_eq!(try_parse_hex_i32("g"), None);
+    }
+
+    /// The invariant culture's `TextInfo.ToLower`, measured on .NET 10.0.114 on
+    /// 11 December 2026: a per-code-unit simple mapping that applies no context.
+    /// A final-position Sigma stays a sigma — the full special casing
+    /// `str::to_lowercase` applies answers the final sigma `ς` there, after
+    /// skipping the Case_Ignorable colon to the cased `m` — and U+0130, the only
+    /// code point in the range whose lowercase is not one code point, is left
+    /// alone. The two `assert_ne`s are the contrast that makes the rule
+    /// load-bearing: each goes red if `to_lower` goes back to `str::to_lowercase`.
+    #[test]
+    fn the_lowercase_is_the_simple_mapping_and_not_the_full_special_casing() {
+        assert_eq!(to_lower("altdatadelim:Σ"), "altdatadelim:σ");
+        assert_eq!(to_lower("ΑΒΓΣ"), "αβγσ");
+        assert_eq!(to_lower("altdatadelim:İ"), "altdatadelim:İ");
+        assert_eq!(to_lower("WİDTH:16"), "wİdth:16");
+        assert_eq!(to_lower("ALTDATADELIM:É"), "altdatadelim:é");
+        assert_ne!(to_lower("altdatadelim:Σ"), "altdatadelim:Σ".to_lowercase());
+        assert_ne!(to_lower("altdatadelim:İ"), "altdatadelim:İ".to_lowercase());
     }
 }

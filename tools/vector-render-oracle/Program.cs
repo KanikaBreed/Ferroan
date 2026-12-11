@@ -725,6 +725,17 @@ static class Program
             // inside the BMP. A delimiter outside it is not recorded, because
             // the port would have to refuse a lone surrogate the pin stores.
             new("altdatadelim_accented", "", "altdatadelim:é"),
+            // The delimiter through the walk's own ToLower, which under the
+            // forced invariant culture is TextInfo.ToLower: a per-code-unit
+            // simple mapping with no context. U+0130 is the only code point
+            // whose simple lowercase is not one code point and the invariant
+            // culture leaves it alone (D184 measures it), and a Sigma in a final
+            // position stays σ, where Rust's full special casing would answer the
+            // final sigma ς. Both are delimiters the pin stores at 398 and the
+            // port must store unchanged; the second review fix of 11 December
+            // 2026 is what made the two rules agree here.
+            new("altdatadelim_dotted_i", "", "altdatadelim:İ"),
+            new("altdatadelim_sigma", "", "altdatadelim:Σ"),
             // A draw list that reaches GDIDraw but draws nothing, so the bitmap
             // is the clear alone and the delimiter is still exercised.
             new("draw_move_to", "MoveTo 4,4", ""),

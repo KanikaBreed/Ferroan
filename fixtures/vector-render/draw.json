@@ -3135,6 +3135,64 @@
       }
     },
     {
+      "name": "altdatadelim_dotted_i",
+      "data": "",
+      "extra": "altdatadelim:\u0130",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 269
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 255,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": "\u0130",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "3b874d3ba46c638fc3094f8e92fb744ca974893873f8885f54e23760f9b6311b",
+        "pixels": null
+      }
+    },
+    {
+      "name": "altdatadelim_sigma",
+      "data": "",
+      "extra": "altdatadelim:\u03A3",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 269
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 255,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": "\u03C3",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "3b874d3ba46c638fc3094f8e92fb744ca974893873f8885f54e23760f9b6311b",
+        "pixels": null
+      }
+    },
+    {
       "name": "draw_move_to",
       "data": "MoveTo 4,4",
       "extra": "",
