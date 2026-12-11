@@ -426,8 +426,31 @@ pub fn create_control_file(
         write_region_info(root, &mut out, 2)?;
         close(&mut out, 1, "region_info")?;
     }
-    out.push_str("</archive>");
+    close_archive(&mut out)?;
     Ok(out)
+}
+
+/// `</archive>`, the document's last element, counted like every other append.
+///
+/// The four writers below bound each element before it is built, and this is the
+/// append after them, so an unchecked one here is the whole of the gap left in
+/// `oar.save-control-bytes`: a document whose last element lands inside the cap
+/// grows past it by the closing tag's length, `save_oar` writes that length as
+/// the `archive.xml` member's declared size, and this crate's own loader refuses
+/// it before it reads the body (`oar/mod.rs` 349–351, `kept_limit`). The cap is
+/// Ferroan's and not the pin's — `CreateControlFile` ends with `WriteEndElement`
+/// (`ArchiveWriteRequest.cs` 514), flushes (516) and returns the whole
+/// `StringWriter` whatever the manifest spans (519–522) — so counting it changes
+/// nothing the pin writes inside the cap and only refuses a document the pin
+/// would write over it.
+///
+/// No indent and no trailing line feed, as `XmlTextWriter` writes it at the
+/// document's own level, so the depth is 0.
+fn close_archive(out: &mut String) -> Result<(), SaveError> {
+    // `<`, `/`, the name and `>`.
+    check_room(out, 0, "</archive>".len() as u64)?;
+    out.push_str("</archive>");
+    Ok(())
 }
 
 /// `WriteRegionsManifest`: the rows from south to north, each an empty `<row />`
@@ -496,7 +519,8 @@ fn write_region_info(region: &SaveRegion, out: &mut String, depth: u32) -> Resul
 /// control file stops at the cap: the element that would carry it past is
 /// refused before it is built. `observed` is the length that element would have
 /// reached, which is what the readout reports. The `room_appends` test keeps
-/// those counted lengths equal to the bytes the four writers below push.
+/// those counted lengths equal to the bytes the four writers below and
+/// `close_archive` push, so no append in a control file is left uncounted.
 fn check_room(out: &str, depth: u32, added: u64) -> Result<(), SaveError> {
     let observed = out.len() as u64 + u64::from(depth) * 2 + added;
     if observed > MAX_SAVE_CONTROL_BYTES {
@@ -1332,6 +1356,106 @@ mod tests {
         assert!(text.contains("</regions>\n</archive>"), "{text}");
     }
 
+    /// One manifest row: a region at column 0, `holes` placeholders east of it
+    /// and a far region whose name is the document's 1-byte knob.
+    ///
+    /// The placeholders are what a real grid's layout reaches, since
+    /// `WriteRegionsManifest` gives every row the whole column span, and each
+    /// character of the far region's name adds one byte to its `<dir>` element
+    /// and to no other. The pair walks the control file's length one byte at a
+    /// time up to the cap.
+    fn capped_row(holes: u32, name: &str) -> Result<String, SaveError> {
+        let west = region("11111111-1111-1111-1111-111111111111", "West", 0, 0, 256);
+        let far = region(
+            "22222222-2222-2222-2222-222222222222",
+            name,
+            holes + 1,
+            0,
+            256,
+        );
+        let mut group = ScenesGroup::new();
+        group.add_scene(&west);
+        group.add_scene(&far);
+        group.calc_scene_locations();
+        create_control_file(&group, &west, true, true, 0)
+    }
+
+    #[test]
+    fn the_closing_tag_is_counted_against_the_control_cap() {
+        // `create_control_file`'s last append is `</archive>`, and an unchecked
+        // append there was the whole of the gap left in `oar.save-control-bytes`:
+        // a document whose last element lands inside the cap grows past it by the
+        // closing tag's length, `save_oar` writes that length as the member's
+        // declared size, and this crate's own loader refuses it before it reads
+        // the body (`oar/mod.rs` 349–351, `kept_limit`). So the largest control
+        // file the cap admits is exactly the cap, and the document one byte
+        // longer is refused rather than written.
+        //
+        // The row's length is measured, not taken from the writers' own
+        // formulas: two cheap documents give the per-placeholder cost, and the
+        // name length is then corrected against the document the hole count
+        // produced. Every assertion is absolute — the whole control file against
+        // the cap constant — so a writer that stops costing what it says it
+        // costs fails here instead of passing.
+        let closing = "</archive>";
+        let cap = MAX_SAVE_CONTROL_BYTES;
+        let base = capped_row(0, "F").unwrap();
+        let measured = capped_row(1_000, "F").unwrap();
+        let base_len = base.len() as u64;
+        let per_hole = (measured.len() as u64 - base_len) / 1_000;
+        assert!(per_hole > 0, "{per_hole} bytes per placeholder");
+        // Held 64 placeholders short of the estimate, which is a kilobyte of
+        // slack: the far region's column gains digits as the hole count grows,
+        // and those digits are in the document the estimate was taken from.
+        let holes = (((cap - base_len) / per_hole).saturating_sub(64)) as u32;
+
+        // The name length is corrected against the document the hole count
+        // produced rather than against a model, so what is asserted stays
+        // absolute. Both documents carry the closing tag, which cancels in the
+        // difference: a character of the far region's name is one byte of the
+        // control file and of nothing else.
+        let short = capped_row(holes, "F").unwrap();
+        let name_len = (cap - short.len() as u64 + 1) as usize;
+        let text = capped_row(holes, &"F".repeat(name_len)).unwrap();
+        assert_eq!(
+            text.len() as u64,
+            cap,
+            "the whole control file, closing tag included"
+        );
+        assert!(
+            text.ends_with(closing),
+            "the document ends {:?}",
+            &text[text.len().saturating_sub(40)..]
+        );
+
+        let before = limit_hits(OAR_SAVE_CONTROL_BYTES);
+        let longer = capped_row(holes, &"F".repeat(name_len + 1));
+        let reports = limit_hits(OAR_SAVE_CONTROL_BYTES) - before;
+        let error = match longer {
+            // Not `unwrap_err`, which would print the whole control file.
+            Ok(text) => panic!(
+                "a control file one byte past the cap was written: {} bytes",
+                text.len()
+            ),
+            Err(error) => error,
+        };
+        // Refused at the closing tag, which is the only append left: the
+        // overshoot is the tag's own length, and a document one byte shorter of
+        // the cap is the one above. The ceiling is not 1 because a sibling test
+        // raises the same id in another thread and libtest runs the two together.
+        assert!(
+            matches!(error, SaveError::ControlBytes { observed }
+                if observed > MAX_SAVE_CONTROL_BYTES
+                    && observed <= MAX_SAVE_CONTROL_BYTES + closing.len() as u64),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains(OAR_SAVE_CONTROL_BYTES),
+            "{error}"
+        );
+        assert!((1..1000).contains(&reports), "{reports} reports");
+    }
+
     #[test]
     fn room_appends() {
         // `check_room` counts each writer's bytes from lengths, and a count that
@@ -1339,6 +1463,9 @@ mod tests {
         // one byte short and a control file is carried past the cap, one byte over
         // and a file inside it is refused. Every writer is measured against its
         // own formula, then driven to exactly the cap and to one byte past it.
+        // The closing tag is driven the same way at the end: it is the document's
+        // last append, and so the only one a control file could grow past the cap
+        // with.
         type Writer = fn(&mut String, u32, &str) -> Result<(), SaveError>;
         let writers: [(&str, Writer, u64); 3] =
             [("open", open, 3), ("close", close, 4), ("empty", empty, 5)];
@@ -1388,6 +1515,30 @@ mod tests {
         assert_eq!(
             out, "  <row>\n    <id>abc</id>\n    <region />\n  </row>\n",
             "{out:?}"
+        );
+        // The document's last append, which is not a writer: `</archive>` at no
+        // indent and no line feed, so depth 0 and the tag's own length. Driven to
+        // the cap minus that length it ends the whole control file exactly on the
+        // cap, and driven to the cap it is refused and appends nothing — a check
+        // that ran after the push, or that was dropped, fails one of the two.
+        // `the_closing_tag_is_counted_against_the_control_cap` reaches the same
+        // pair of documents through `create_control_file`.
+        let closing = "</archive>";
+        let room = (MAX_SAVE_CONTROL_BYTES - closing.len() as u64) as usize;
+        let mut to_cap = "x".repeat(room);
+        close_archive(&mut to_cap).unwrap();
+        assert_eq!(to_cap.len() as u64, MAX_SAVE_CONTROL_BYTES, "to the cap");
+        assert!(
+            to_cap.ends_with(closing),
+            "the document ends {:?}",
+            &to_cap[to_cap.len().saturating_sub(40)..]
+        );
+        let mut at_cap = "x".repeat(MAX_SAVE_CONTROL_BYTES as usize);
+        assert!(close_archive(&mut at_cap).is_err(), "at the cap");
+        assert_eq!(
+            at_cap.len() as u64,
+            MAX_SAVE_CONTROL_BYTES,
+            "a refused closing tag appends nothing"
         );
     }
 
