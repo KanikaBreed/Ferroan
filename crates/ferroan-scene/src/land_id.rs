@@ -84,9 +84,14 @@ pub fn build_fake_parcel_id(region_handle: u64, x: u32, y: u32) -> Uuid {
     Uuid::from_bytes(bytes)
 }
 
-/// `Util.BytesToUInt64Big`, `Util.cs` 2476-2481: big-endian, zero when fewer
-/// than eight bytes arrive. The cap reads the request's `region_handle`
-/// OSDBinary with this.
+/// `Util.BytesToUInt64Big`, `Util.cs` 2476-2481: big-endian over the first
+/// eight bytes, and zero when fewer than eight arrive.
+/// `LandManagementModule.cs` 2227 reads the request's `region_handle`
+/// OSDBinary with it, behind the `tmp is OSDBinary` type test at 2223, so a
+/// wrong-typed element never reaches the cast. The short-input rule and the
+/// first-eight-bytes rule are recorded by `tools/parcel-id-oracle` in
+/// `fixtures/parcel-id/cases.txt` ("b2u" lines), and are not this port's
+/// reading of them alone.
 pub fn bytes_to_u64_big(bytes: &[u8]) -> u64 {
     if bytes.len() < 8 {
         return 0;
@@ -227,18 +232,54 @@ mod tests {
         assert_eq!(clipped_cell(128.0, 128.0, 256, 256), (32, 32));
     }
 
+    /// `Util.BytesToUInt64Big`, `Util.cs` 2476-2481, as
+    /// `tools/parcel-id-oracle` records it. Every case below is one of the
+    /// oracle's `b2u` lines in `fixtures/parcel-id/cases.txt`, printed by the
+    /// transcription of the pin in that tool and not computed here, so the
+    /// short-input rule and the first-eight-bytes rule are the recorded ones.
+    /// The three handles read back from their own big-endian eight bytes and
+    /// none is byte-palindromic, so a little-endian reader differs on all
+    /// three; a 0- and a 7-byte OSDBinary answer 0, so a reader that
+    /// zero-pads on either side differs on both; and the two 11-byte inputs
+    /// answer from their first eight bytes, so a reader that takes the last
+    /// eight or the whole array differs on both.
     #[test]
     fn bytes_to_u64_big_matches_the_pin() {
-        assert_eq!(bytes_to_u64_big(&[]), 0);
-        assert_eq!(bytes_to_u64_big(&[1, 2, 3, 4, 5, 6, 7]), 0);
+        // b2u handle=281474976776192 len=8 bytes=0001000000010000
+        // value=281474976776192. The oracle records this input twice, once as
+        // the round trip of the first handle and once in the length sweep
+        // below (`b2u len=8 bytes=0001000000010000 value=281474976776192`);
+        // the two lines agree, so one assertion stands for both.
         assert_eq!(
             bytes_to_u64_big(&[0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]),
-            0x0001000000010000
+            281_474_976_776_192
         );
-        // More than eight bytes: the first eight, big-endian.
+        // b2u handle=1099511628032256 len=8 bytes=0003e8000003e900
+        // value=1099511628032256
+        assert_eq!(
+            bytes_to_u64_big(&[0x00, 0x03, 0xE8, 0x00, 0x00, 0x03, 0xE9, 0x00]),
+            1_099_511_628_032_256
+        );
+        // b2u handle=1125899907104768 len=8 bytes=0004000000040000
+        // value=1125899907104768
+        assert_eq!(
+            bytes_to_u64_big(&[0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00]),
+            1_125_899_907_104_768
+        );
+        // b2u len=0 bytes= value=0
+        assert_eq!(bytes_to_u64_big(&[]), 0);
+        // b2u len=7 bytes=01020304050607 value=0
+        assert_eq!(bytes_to_u64_big(&[1, 2, 3, 4, 5, 6, 7]), 0);
+        // b2u len=11 bytes=ffffffffffffffffaabbcc value=18446744073709551615
         let mut eleven = [0u8; 11];
         eleven[..8].fill(0xFF);
+        eleven[8..].copy_from_slice(&[0xAA, 0xBB, 0xCC]);
         assert_eq!(bytes_to_u64_big(&eleven), u64::MAX);
+        // b2u len=11 bytes=0102030405060708090a0b value=72623859790382856
+        assert_eq!(
+            bytes_to_u64_big(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 0x0A, 0x0B]),
+            72_623_859_790_382_856
+        );
     }
 
     #[test]
