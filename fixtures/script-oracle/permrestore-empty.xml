@@ -1,0 +1,9 @@
+<State Engine="XEngine" UUID="00000000-0000-0000-0000-000000001515" Asset="00000000-0000-0000-0000-000000001616">
+<ScriptState>
+<State>default</State>
+<Running>true</Running>
+<Variables>
+</Variables>
+<Permissions granter="00000000-0000-0000-0000-000000001919" mask="0"/>
+</ScriptState>
+</State>
