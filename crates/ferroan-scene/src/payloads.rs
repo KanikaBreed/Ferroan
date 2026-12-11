@@ -128,7 +128,7 @@ static OBJECT_ANIMATION_SEQUENCE: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const KFM_MAX_FRAMES: i32 = 1 << 20;
 const KFM_MAX_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const LINKSET_MAX: i32 = 131_072;
+pub(crate) const LINKSET_MAX: i32 = crate::linkset_store::LINKSETDATA_MAX;
 const SEEN_ALL: u8 = 63;
 
 /// Namespaces, then stores, then each store's own entries.
@@ -854,7 +854,7 @@ fn json_string(value: Option<&Value>) -> Option<Option<String>> {
     }
 }
 
-fn utf8_len(text: &str) -> i32 {
+pub(crate) fn utf8_len(text: &str) -> i32 {
     i32::try_from(text.len()).unwrap_or(i32::MAX)
 }
 
