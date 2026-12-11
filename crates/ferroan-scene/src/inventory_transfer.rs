@@ -1270,14 +1270,42 @@ mod replay {
             let input = &case.input;
             let expected = &case.expected;
             let offer = plan_offer(&bucket(input));
-            // A case with a recipient resolves the presence first (167), before
-            // any refusal or any service call. `recipient-absent` has no
-            // presence to resolve, so its first service call is the read.
-            assert_eq!(
-                expected.calls.first().map(String::as_str),
-                Some(if input.present { "presence" } else { "getItem" }),
-                "{name}: the first call"
-            );
+            // The rig records nothing of its own: it installs the presence
+            // before it builds the module (`tools/give-oracle/Program.cs` 361
+            // against 364), so `calls` is the module's own sequence and its
+            // order is what the recording can show. A case that reaches a
+            // service reads the sender's item at 1217 before anything is stored,
+            // deleted, queued or sent; the five the module refuses at 163-164,
+            // 174, 183 and 221 reach no service at all.
+            let calls = expected.calls.as_slice();
+            if let Some(read) = calls.iter().position(|call| call == "getItem") {
+                assert_eq!(read, 0, "{name}: the read comes first");
+            }
+            if calls.is_empty() {
+                assert!(
+                    input.bucket_length < BUCKET_MIN,
+                    "{name}: an empty recording is a short bucket"
+                );
+            } else if !calls.iter().any(|call| call == "getItem") {
+                assert!(
+                    calls.len() == 1 && calls[0] == "agentAlert",
+                    "{name}: a module refusal records the alert alone"
+                );
+            }
+            let store = calls.iter().position(|call| call == "addItem");
+            for late in [
+                "deleteItems",
+                "bulkUpdate",
+                "recipientMessage",
+                "transferSend",
+            ] {
+                if let Some(at) = calls.iter().position(|call| call == late) {
+                    assert!(
+                        store.is_none_or(|stored| stored < at),
+                        "{name}: {late} follows the store"
+                    );
+                }
+            }
             assert!(
                 expected.alerts.is_empty(),
                 "{name}: the modal alert is the off-region failure, not here"

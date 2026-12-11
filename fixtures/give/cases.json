@@ -173,7 +173,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -295,7 +294,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -420,7 +418,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -542,7 +539,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -664,7 +660,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "agentAlert"
         ],
@@ -710,7 +705,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "agentAlert"
         ],
@@ -756,7 +750,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "agentAlert"
         ],
@@ -802,7 +795,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "agentAlert"
         ],
@@ -848,7 +840,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "agentAlert"
         ],
         "agentAlerts": [
@@ -893,7 +884,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "rootFolder",
@@ -940,9 +930,7 @@
         "saleType": 0
       },
       "expected": {
-        "calls": [
-          "presence"
-        ],
+        "calls": [],
         "agentAlerts": [],
         "alerts": [],
         "added": [],
@@ -982,9 +970,7 @@
         "saleType": 0
       },
       "expected": {
-        "calls": [
-          "presence"
-        ],
+        "calls": [],
         "agentAlerts": [],
         "alerts": [],
         "added": [],
@@ -1025,7 +1011,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "agentAlert"
         ],
         "agentAlerts": [
@@ -1070,7 +1055,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "agentAlert"
         ],
         "agentAlerts": [
@@ -1115,7 +1099,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -1237,7 +1220,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -1359,7 +1341,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -1481,7 +1462,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -1603,7 +1583,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -1725,7 +1704,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:7",
           "addItem",
@@ -1847,7 +1825,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -1969,7 +1946,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -2091,7 +2067,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "rootFolder",
@@ -2214,7 +2189,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -2363,7 +2337,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -2577,7 +2550,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -2699,7 +2671,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -2821,7 +2792,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -2943,7 +2913,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",
@@ -3065,7 +3034,6 @@
       },
       "expected": {
         "calls": [
-          "presence",
           "getItem",
           "folderForType:6",
           "addItem",

@@ -5641,8 +5641,18 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
         "the packet class's zero coding does not apply"
     );
     assert_ne!(raw[0] & ferroan_protocol::PacketFlags::RELIABLE, 0);
-    // The datagram is the LLUDP header over the typed encoding, whose shape
-    // the capture's redaction makes comparable only in length: 191 bytes there.
+    // The datagram is the LLUDP header over the typed encoding. The capture's
+    // own 191 bytes are a different message — its name, its text and its bucket
+    // are longer than this one's — so what is compared against it is the flag
+    // byte and the extra-header byte over message 254. The body is not pinned
+    // here: `im_payload` is `encode_payload` with the coding overridden, so
+    // `payload.bytes == templated.bytes` above compares one encoder's output
+    // against itself, and the length below only pins that the framing adds the
+    // header and nothing else. The message's own field layout is pinned in the
+    // other direction by `ferroan-protocol`'s `oracle_fill_values_decode_field_by_field`,
+    // which decodes `fixtures/oracle/packet/ImprovedInstantMessage.bin` (127
+    // bytes, flag byte `0x40`) field by field; no test re-encodes it and
+    // compares the bytes, and this one does not pretend to.
     assert_eq!(
         raw.len(),
         ferroan_protocol::packet::HEADER_SIZE + payload_len,

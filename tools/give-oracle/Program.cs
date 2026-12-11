@@ -358,7 +358,7 @@ static class Program
         if (c.Present)
         {
             recipientClient = c.SelfRecipient ? sender : Client(rig, recipientId, "Fixture Recipient", "Fixture");
-            AddPresence(scene, recipientClient, rig);
+            AddPresence(scene, recipientClient);
         }
 
         var module = new InventoryTransferModule();
@@ -526,7 +526,7 @@ static class Program
     /// A real presence for the recipient, through the scene graph's own
     /// creation method, so <c>scene.GetScenePresence</c> answers it.
     /// </summary>
-    static void AddPresence(Scene scene, IClientAPI client, Rig rig)
+    static void AddPresence(Scene scene, IClientAPI client)
     {
         var graphField = typeof(Scene).GetField("m_sceneGraph", BindingFlags.Instance | BindingFlags.NonPublic);
         var graph = graphField.GetValue(scene);
@@ -536,7 +536,12 @@ static class Program
         if (method is null) throw new InvalidOperationException("the scene graph has no presence creation");
         var presence = method.Invoke(graph, [client, new AvatarAppearance(), PresenceType.User]);
         if (presence is null) throw new InvalidOperationException("the scene graph made no presence");
-        rig.Calls.Add("presence");
+        // Nothing is added to `rig.Calls` here. This runs during the case's
+        // setup, before `new InventoryTransferModule()` at 364, so an entry
+        // would be the rig's own scaffolding and would sit ahead of every call
+        // the module makes: a reader could not tell the module's order from the
+        // rig's. The case records `present` instead, and the module's own
+        // `scene.GetScenePresence` (167) is what the installed presence answers.
     }
 
     static void Invoke(object target, string method, params object[] args)

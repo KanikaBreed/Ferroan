@@ -228,9 +228,10 @@ async fn give_service(
         );
     }
 
-    // The pin ignores `AddInventoryItem`'s answer and returns the copy alike
-    // (1431), so a refused store still gives the recipient the bulk update and
-    // the message (`fixtures/give/cases.json`, `folder-add-fails`).
+    // The pin ignores `AddInventoryItem`'s answer at 1431 and returns the copy
+    // alike, so a refused store still gives the recipient the bulk update and
+    // the message (`fixtures/give/cases.json`, `folder-add-fails`), and the
+    // removal above runs whatever the store answered (1433-1440).
     GiveOutcome::Given(copy)
 }
 
@@ -636,5 +637,43 @@ mod tests {
             "the fallback resolves the folder again and stores again"
         );
         assert!(matches!(outcome, GiveOutcome::Given(_)), "{outcome:?}");
+    }
+
+    /// A store the service refuses twice still removes a no-copy source. The
+    /// pin discards `AddInventoryItem`'s boolean at 1431 and then runs the
+    /// removal at 1433-1440 whatever the store answered, so gating the removal
+    /// on a successful store would diverge from it and would keep an item the
+    /// pin destroys. `fixtures/give/cases.json` has no case for the
+    /// combination — its `folder-add-fails` stores a copyable source, so
+    /// `removes_source` is false there and no removal is recorded — which
+    /// leaves this test as the only thing pinning it.
+    #[tokio::test]
+    async fn a_refused_store_still_removes_a_no_copy_source() {
+        let give = MockGive::new();
+        *lock(&give.item) = Some(item_reply(NO_COPY));
+        *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
+        *lock(&give.adds) = vec![false, false];
+        let (_base, client) = mock_service(give.clone()).await;
+        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM",
+                "METHOD=DELETEITEMS"
+            ],
+            "the removal runs after both refused stores"
+        );
+        assert!(matches!(outcome, GiveOutcome::Given(_)), "{outcome:?}");
+        let delete = lock(&give.recorded)
+            .iter()
+            .find(|body| body.contains("METHOD=DELETEITEMS"))
+            .cloned()
+            .expect("the removal");
+        assert!(delete.contains(&format!("PRINCIPAL={SENDER}")), "{delete}");
+        assert!(delete.contains(&format!("ITEMS[]={ITEM}")), "{delete}");
     }
 }
