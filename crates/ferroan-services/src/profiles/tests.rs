@@ -316,6 +316,42 @@ async fn profiles_sqlite_cross_read() {
         "the app-data row both sides read",
     );
 
+    // The declared-type rows, read by both sides from **one** file. Before this
+    // phase the three tests below checked the `int` columns, the BLOBs and the
+    // two NULL `userdata` values against numbers quoted in the tree, and none of
+    // them called `probe(…, "get", …)`. Here the pinned plugin answers from the
+    // same database this store reads, so a store that stopped decoding a BLOB,
+    // or that read an `int` column without the pin's own conversion, fails the
+    // cross-read and not only its own test.
+    let declared = copy_fixture(dir.path(), "x-declared");
+    seed_declared_type_rows(&declared).await;
+    let ado_declared = ado(&declared);
+    let plugin_declared = probe(&oracle, &ado_declared, "get", &declared_read_body());
+    let store = open(&declared).await;
+    let rust_declared = read_all(&store, &declared_read_body()).await;
+    store.close().await;
+    assert_same_view(
+        &plugin_declared,
+        &rust_declared,
+        "the pin and this store read the declared-type rows",
+    );
+
+    // The two NULL `userdata` rows are two reads of two tags. One read answers
+    // one row — the pin's `CommandBehavior.SingleRow` and this store's
+    // `fetch_optional` both take the first — so two NULLs under one tag would
+    // compare only one of them and the second would never be read by either.
+    for (tag, what) in [
+        (X_TAG_KEY_NULL, "the row whose DataKey is NULL"),
+        (X_TAG_VAL_NULL, "the row whose DataVal is NULL"),
+    ] {
+        let body = json!({ "user": BLOB_CREATOR, "tag": tag });
+        let plugin_null = probe(&oracle, &ado_declared, "get", &body);
+        let store = open(&declared).await;
+        let rust_null = app_data_view(&store, BLOB_CREATOR, tag).await;
+        store.close().await;
+        assert_same_view(&plugin_null["app_data"], &rust_null["app_data"], what);
+    }
+
     dir.assert_removed();
 }
 
@@ -1754,13 +1790,18 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
 ///
 /// **Measured at Pin10 `7dbaf74dd6` through the compiled
 /// `SQLiteUserProfilesData` by the independent review of this row's commits of
-/// 10 December 2026,** not read out of either source, and not re-derivable in
-/// this worktree: the oracle builds a task-owned clone the lane cleaner removes
-/// between turns, and the read-only Pin10 checkout on this host is a shallow
-/// clone. [docs/found/Q34a.md](../../../docs/found/Q34a.md) carries the SQLite
-/// half of the measurement, checked against SQLite itself, and the driver half
-/// is the claim the Groups and Inventory stores already carry from earlier
-/// cross-reads. The driver
+/// 10 December 2026,** not read out of either source. They are re-derivable on
+/// this host, and [`profiles_sqlite_cross_read`] now does it: its
+/// declared-type phase seeds these same five rows into one file and compares
+/// the pinned plugin's answers with this store's. The review's reason for
+/// putting them outside the cross-read was that the read-only Pin10 checkout is
+/// a shallow clone the oracle cannot build from; the checkout is a depth-1
+/// clone (`.git/shallow` present, `git rev-list --count HEAD` answers 1,
+/// measured 11 December 2026), but `cargo xtask profiles cross sqlite` checks
+/// the pin out in a task-owned clone under `.scratch/oracle-sources` and builds
+/// the oracle from that, so the shallowness of the shared checkout is not what
+/// stops it. [docs/found/Q34a.md](../../../docs/found/Q34a.md) carries the
+/// SQLite half of the measurement, checked against SQLite itself. The driver
 /// materialises an `int` column as `System.Int32` through `sqlite3_column_int`,
 /// whatever class the column stores, so `'True'` and `'abc'` read as 0, a value
 /// past 32 bits keeps its low 32 bits, and nothing but a SQL NULL can make the
@@ -1977,4 +2018,130 @@ async fn a_null_in_either_app_data_column_answers_false_with_the_pins_message() 
     store.close().await;
 
     dir.assert_removed();
+}
+
+// ------------------------------------------------------- declared-type rows
+
+/// The three `userdata` tags of the declared-type phase. One read answers one
+/// row, so the ordinary row and the two NULLs take a tag each.
+const X_TAG: &str = "tag-declared";
+const X_TAG_KEY_NULL: &str = "tag-null-key";
+const X_TAG_VAL_NULL: &str = "tag-null-val";
+
+/// The `get` body of the declared-type phase: one identity whose rows carry the
+/// five `int` values, the three BLOBs and the three `userdata` rows, and a
+/// second target with no note row, so the miss path is read as well.
+fn declared_read_body() -> Value {
+    json!({
+        "creator": BLOB_CREATOR,
+        "user": BLOB_CREATOR,
+        "target": BLOB_NOTE_TARGET,
+        "target_two": BLOB_ASSET_CREATOR,
+        "pick": BLOB_PICK_ONE,
+        "tag": X_TAG,
+        "classified_info": BLOB_AD,
+        "classified_info_two": BLOB_ASSET_AD,
+    })
+}
+
+/// One `userdata` row written as SQL, so either column can hold a NULL.
+fn app_data_sql(tag: &str, key: &str, value: &str) -> String {
+    format!(
+        "INSERT INTO userdata (UserId, TagId, DataKey, DataVal) VALUES ('{BLOB_CREATOR}', \
+         '{tag}', {key}, {value})"
+    )
+}
+
+/// Every declared-type row of the cross-read phase, seeded into one database
+/// file that the pinned plugin and this store both read.
+///
+/// Each value is one the pin's driver materialises by the column's *declared*
+/// type rather than by the class SQLite stores: three `int` columns holding
+/// text or a 33-bit integer, three text columns holding BLOBs, and the two
+/// nullable `userdata` columns holding SQL NULL. Nothing the pin writes can put
+/// any of them there — every value goes in through
+/// `AddWithValue(name, value.ToString())` or an `int`, and SQLite's text
+/// affinity converts numeric data to text but never a blob — so they are
+/// outside input like any other row, from a database written by something else.
+///
+/// The values are the ones the three tests above assert. What is new here is
+/// who answers them: the plugin reads this same file, so the comparison is
+/// against the pin's own answers and not against the numbers this file quotes,
+/// and a later pin move that changed any of them turns this phase red.
+async fn seed_declared_type_rows(path: &Path) {
+    // GetPickInfo 358-365: `toppick` and `enabled` are `int` columns holding
+    // text and `sortorder` holds 4294967301, which is 5 in 32 bits. The driver
+    // reads all three as an `Int32`, so `bool.TryParse` refuses "0" twice and
+    // `SortOrder` is 5.
+    seed_sql(
+        path,
+        &format!(
+            "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, parceluuid, name, \
+             description, snapshotuuid, user, originalname, simname, posglobal, sortorder, \
+             enabled) VALUES ('{BLOB_PICK_ONE}', '{BLOB_CREATOR}', 'True', '{BLOB_PARCEL}', \
+             'pick-before', '', '', '', '', '', '<0,0,0>', 4294967301, 'true')"
+        ),
+    )
+    .await;
+    // GetAvatarPicks 289-324: two rows whose `name` is a BLOB in a `varchar`,
+    // "abc" and "é", behind a row whose name is text, so a read that stopped at
+    // the first BLOB is told apart from one that decoded it.
+    seed_sql(path, &pick_sql(BLOB_PICK_TWO, BLOB_CREATOR, "x'616263'")).await;
+    seed_sql(path, &pick_sql(BLOB_PICK_THREE, BLOB_CREATOR, "x'c3a9'")).await;
+    // GetAvatarNotes 472-505: a BLOB that is not valid UTF-8, which the pin's
+    // own decode replaces with U+FFFD and still answers true over.
+    seed_sql(
+        path,
+        &format!(
+            "INSERT INTO usernotes (useruuid, targetuuid, notes) VALUES ('{BLOB_CREATOR}', \
+             '{BLOB_NOTE_TARGET}', x'ff')"
+        ),
+    )
+    .await;
+    // GetClassifiedInfo 263-276: `creationdate` is an `int` column holding the
+    // text 'abc' on one ad and 4294967301 on the other. The first one's
+    // `snapshotuuid` is also a BLOB, which is the column GetUserImageAssets
+    // 907-969 reads, so one row covers two of the three reads.
+    seed_sql(
+        path,
+        &format!(
+            "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
+             expirationdate, category, name, description, parceluuid, parentestate, \
+             snapshotuuid, simname, posglobal, parcelname, classifiedflags, \
+             priceforlisting) VALUES ('{BLOB_AD}', '{BLOB_CREATOR}', 'abc', 0, '0', \
+             'name3', '', '{BLOB_PARCEL}', 0, x'ff', '', '<0,0,0>', '', 0, 5)"
+        ),
+    )
+    .await;
+    seed_sql(
+        path,
+        &format!(
+            "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
+             expirationdate, category, name, description, parceluuid, parentestate, \
+             snapshotuuid, simname, posglobal, parcelname, classifiedflags, \
+             priceforlisting) VALUES ('{BLOB_ASSET_AD}', '{BLOB_CREATOR}', 4294967301, 0, \
+             '0', 'name4', '', '{BLOB_PARCEL}', 0, '{BLOB_SNAPSHOT}', '', '<0,0,0>', '', \
+             0, 5)"
+        ),
+    )
+    .await;
+    // GetAvatarProperties 584-588: `profileWantToMask` is an `int` column
+    // holding 'zz', and the eleven fields after it are read all the same.
+    seed_sql(
+        path,
+        &format!(
+            "INSERT INTO userprofile (useruuid, profilePartner, profileAllowPublish, \
+             profileMaturePublish, profileURL, profileWantToMask, profileWantToText, \
+             profileSkillsMask, profileSkillsText, profileLanguages, profileImage, \
+             profileAboutText, profileFirstImage, profileFirstText) VALUES \
+             ('{BLOB_CREATOR}', '{BLOB_PARCEL}', 0, 0, 'http://example.invalid/p', 'zz', \
+             'want-text', 7, 'skills-text', 'en', '{BLOB_SNAPSHOT}', 'about-text', \
+             '{BLOB_ASSET_AD}', 'first-text')"
+        ),
+    )
+    .await;
+    // GetUserAppData 830-871: an ordinary row and the two NULLs, one tag each.
+    seed_sql(path, &app_data_sql(X_TAG, "'seed-key'", "'seed-val'")).await;
+    seed_sql(path, &app_data_sql(X_TAG_KEY_NULL, "NULL", "'seed-val'")).await;
+    seed_sql(path, &app_data_sql(X_TAG_VAL_NULL, "'seed-key'", "NULL")).await;
 }
