@@ -5983,16 +5983,25 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
     assert_ne!(raw[0] & ferroan_protocol::PacketFlags::RELIABLE, 0);
     // The datagram is the LLUDP header over the typed encoding. The capture's
     // own 191 bytes are a different message — its name, its text and its bucket
-    // are longer than this one's — so what is compared against it is the flag
-    // byte and the extra-header byte over message 254. The body is not pinned
-    // here: `im_payload` is `encode_payload` with the coding overridden, so
-    // `payload.bytes == templated.bytes` above compares one encoder's output
+    // are longer than this one's — so what is compared against it here is the
+    // flag byte and the extra-header byte over message 254. The body is not
+    // pinned here: `im_payload` is `encode_payload` with the coding overridden,
+    // so `payload.bytes == templated.bytes` above compares one encoder's output
     // against itself, and the length below only pins that the framing adds the
-    // header and nothing else. The message's own field layout is pinned in the
-    // other direction by `ferroan-protocol`'s `oracle_fill_values_decode_field_by_field`,
-    // which decodes `fixtures/oracle/packet/ImprovedInstantMessage.bin` (127
-    // bytes, flag byte `0x40`) field by field; no test re-encodes it and
-    // compares the bytes, and this one does not pretend to.
+    // header and nothing else. The body is pinned elsewhere, and re-encoded
+    // rather than only decoded. `ferroan-protocol`'s
+    // `estate_block::a_default_message_writes_the_four_bytes_csharp_writes`
+    // copies the captured C# message's fields into a default one — which is how
+    // `instant_message` leaves `estate_block` and `omitted_trailing_blocks` —
+    // and asserts the re-encoding is the captured bytes, so those two fields are
+    // held to what the pin writes at 1246-1251 and nothing after them. Its
+    // `the_captured_csharp_im_reads_estate_id_zero` and
+    // `trailing_capture::captured_csharp_im_keeps_its_estate_block_and_nothing_after_it`
+    // re-encode the same capture whole,
+    // `estate_block::a_library_body_without_the_block_keeps_it_absent` re-encodes
+    // `fixtures/oracle/packet/ImprovedInstantMessage.bin` (127 bytes, flag byte
+    // `0x40`) and `oracle_fixtures::every_packet_matches_openmetaverse` re-encodes
+    // all 478 packet fixtures beside it.
     assert_eq!(
         raw.len(),
         ferroan_protocol::packet::HEADER_SIZE + payload_len,
