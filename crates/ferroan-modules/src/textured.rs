@@ -54,9 +54,9 @@
 //!   180: `textured-branches-16` puts cells in all three branches and so carries
 //!   the shifted hue, and `textured-keys-16` tops out near 40.5 and reaches no
 //!   third-branch cell, so dropping the shift leaves its recorded bitmap alone
-//!   and changes only `textured-branches-16`'s. With the section 1 default
-//!   colours the three differences are 65.7, 52.9 and 37.1 and it never fires at
-//!   all.
+//!   and the run's first failure is `textured-branches-16`'s, the twelfth
+//!   matching and the six after it unmeasured. With the section 1 defaults the
+//!   three differences are 65.7, 52.9 and 37.1 and it never fires at all.
 //! * **Carrying the four hues across cells is observable. This module doc said it
 //!   was not, until the thirty-first self-review's mutation refuted it.** Each of
 //!   `hsv1` to `hsv3` is the first argument at exactly one of the three call
