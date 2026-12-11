@@ -59,7 +59,7 @@ pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use grid::GridHttp;
 pub use griduser::GridUserHttp;
-pub use groups::{GroupData, GroupsStore};
+pub use groups::{GroupData, GroupsHttp, GroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};
 pub use mutelist::MuteListHttp;
 pub use presence::PresenceHttp;
