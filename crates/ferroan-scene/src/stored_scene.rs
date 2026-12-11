@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
+use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
 
 #[cfg(test)]
 use crate::PhysicsInertia;
@@ -86,6 +86,22 @@ const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
+
+/// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
+/// (`crates/ferroan-region/src/object_media.rs` `MAX_LLSD`). The read bounds
+/// the stored media list against it before `live_part` copies the part, so a
+/// get on a column too long to answer never spends the copy. The two numbers
+/// this and `object_media.rs` each hold are the same; the cap and the smallest
+/// face are measured there from the recording, and
+/// `the_read_pre_filter_matches_the_reply_cap` ties them so neither can move
+/// alone.
+pub const MEDIA_REPLY_CAP: usize = 2 * 1024 * 1024;
+/// The smallest face the reply's face list can write: a nulled one, `<undef />`
+/// in the spaced form the pin uses (`MoapModule.cs` 335), which is what
+/// `object_media.rs` measures as `UNDEF_FACE_BYTES`. Every entry of a stored
+/// list writes at least this many bytes into the reply, so a list whose count
+/// times it cannot fit [`MEDIA_REPLY_CAP`] cannot answer inside the cap.
+pub const MEDIA_MIN_FACE_BYTES: usize = b"<undef />".len();
 
 /// `region.objects`. A derived default stays at the production cap.
 struct ObjectCap(AtomicU64);
@@ -793,6 +809,35 @@ pub(crate) struct PartFacts {
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
     pub attachment: bool,
+}
+
+/// One part's stored media, as the `ObjectMedia` capability get reads it
+/// (`MoapModule.cs` 295–333 at Pin10). The capability does the face filter,
+/// the version choice and the LLSD; this is the scene's half of the read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaFacts {
+    /// `part.GetNumberOfSides()` (`MoapModule.cs` 295). Not a count read from
+    /// stored data: `prim_appearance::number_of_sides` computes it from the
+    /// prim type and the cut, hollow and path fields, and the only wide inputs
+    /// those are — the two `u16` profile cuts — are divided by 12 500 or
+    /// compared with two fixed thresholds, so the result cannot leave −4..=9
+    /// whatever a stored row or an archive holds. Nine is a box or an opened
+    /// tube with both profile cuts plus the hollow face; eight is the pin's
+    /// fixed mesh-sculpt answer; −4 is a closed tube whose two cuts each divide
+    /// to five, which this read answers as no faces and the pin answers with an
+    /// exception from `new MediaEntry[nsides]` (323) that its handler turns into
+    /// the bad request. The test `the_side_count_is_bounded` in
+    /// `prim_appearance` enumerates every equivalence class of those inputs
+    /// and reaches both ends, so the bound is measured rather than argued and
+    /// `region.object-media-llsd` needs no separate id for it.
+    pub sides: i32,
+    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null list.
+    pub entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// `TextureEntry.GetFace(face).MediaFlags` for every face below `sides`
+    /// (`MoapModule.cs` 307–314), in face order.
+    pub flags: Vec<bool>,
+    /// `part.MediaUrl` (`MoapModule.cs` 330). Empty when the stored cell is null.
+    pub media_url: String,
 }
 
 /// A live linkset's root and the rest of it, children in link order. Owned
@@ -1852,6 +1897,195 @@ impl StoredScene {
             .values()
             .find(|prim| prim.part.uuid == uuid)
             .map(|prim| prim.part.local_id)
+    }
+
+    /// The local id a live part answers to by UUID, `None` when no live part
+    /// carries it. A removed part is hidden, as [`Self::speaker`] reads it,
+    /// and answers `None`: the scene call's part owner resolves through this
+    /// and the null host answers for it (Q432c). A region-start session's
+    /// part is an admitted part, which this index covers; a runtime-only
+    /// part answers through its local id instead.
+    pub(crate) fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        let local_id = *self.by_uuid.get(&uuid)?;
+        (!self.hidden(local_id)).then_some(local_id)
+    }
+
+    /// The scale the addressed part reports to its own script (Q432c's
+    /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
+    /// `m_host` is the part itself, so a child answers the child's scale).
+    /// A runtime part reports its live scale; a stored part the state the
+    /// edit authority reads and writes (`gather_edit`: the posed overlay
+    /// over the admitted snapshot), so a scale the part's own script wrote
+    /// reads back. A hidden part is absent, as every live-state read is.
+    pub(crate) fn part_scale(&self, local_id: u32) -> Option<[f32; 3]> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.shape.scale);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some(part.shape.scale)
+    }
+
+    /// The root's `PrimFlags.Physics` bit for the addressed part, as
+    /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
+    /// 510-514, cited by `llSetScale`'s physical-prim no-op,
+    /// `LSLSystemAPI.cs` 2043). A runtime member reports its live root and
+    /// a stored child its group's root, resolving exactly as
+    /// [`Self::describe`] does. A hidden part is absent.
+    pub(crate) fn root_uses_physics(&self, local_id: u32) -> Option<bool> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&local_id) {
+                // A member reports the linkset's root; a solo runtime prim
+                // is its own root (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                return Some(root.part.flags & PHYSICS != 0);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        // The group index is admitted and immutable, so this `.get` cannot
+        // miss today; on a corrupt one it answers the missing part as `None`
+        // — the pin's null host — instead of panicking the frame thread, as
+        // `local_id_of_uuid` and `part_scale` beside it do.
+        let group = self.groups.get(entry.group)?;
+        let root = group.parts.first()?;
+        // The admitted root's bit goes stale once a viewer toggles physics on
+        // a stored group: the edit lands in the posed overlay
+        // (`apply_flag_edit`), not the admitted group, while the pin's
+        // `UsesPhysics` reads the live `RootPart.Flags`
+        // (`SceneObjectGroup.cs` 510-514). Resolve the root's local id as
+        // `describe` does and read the view the edit authority writes —
+        // runtime, then posed, then snapshot — as `part_scale` and
+        // `group_parts` beside it do.
+        let view = self.view(root.local_id)?;
+        Some(view.part.flags & PHYSICS != 0)
+    }
+
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10): the side count, the stored media
+    /// list, the `MediaFlags` bit of every face below that count, and the
+    /// stored `MediaUrl`. `None` is the pin's missing part (286–292), which the
+    /// capability answers with its bad request.
+    ///
+    /// The read does not apply the pin's own clearing at 315–319. That writes
+    /// `part.Shape.Media = null`, and the admitted groups are one `Arc` shared
+    /// with the simulation service, so a write would copy every group in the
+    /// region per request. [docs/found/Q608.md](../../../docs/found/Q608.md)
+    /// records the difference and the one stored shape where it shows.
+    pub(crate) fn media_facts(&self, uuid: Uuid) -> Option<MediaFacts> {
+        let local_id = match self.by_uuid.get(&uuid) {
+            Some(local_id) => {
+                let local_id = *local_id;
+                if self.hidden(local_id) {
+                    return None;
+                }
+                local_id
+            }
+            None => {
+                let runtime = self.runtime();
+                runtime
+                    .parts
+                    .values()
+                    .find(|prim| prim.part.uuid == uuid)?
+                    .part
+                    .local_id
+            }
+        };
+        // The reply cap bounds the reply, not this read: a stored list whose
+        // entry count alone cannot fit it — every entry writes at least one
+        // nulled face, [`MEDIA_MIN_FACE_BYTES`], into the face list — is
+        // refused here, before `live_part` copies the part, so a repeatable
+        // get never spends a deep copy of a column too long to answer. The
+        // count times the smallest face is a lower bound on the body, so this
+        // refuses nothing `ObjectMedia::handle`'s floor would have accepted,
+        // and both report `region.object-media-llsd` (docs/LIMITS.md).
+        if let Some(count) = self.live_media_count(local_id) {
+            let floor = count.saturating_mul(MEDIA_MIN_FACE_BYTES);
+            if floor > MEDIA_REPLY_CAP {
+                refuse(
+                    OBJECT_MEDIA_LLSD,
+                    Kind::Hard,
+                    MEDIA_REPLY_CAP as u64,
+                    floor as u64,
+                    "ObjectMedia",
+                );
+                return None;
+            }
+        }
+        let part = self.live_part(local_id)?;
+        let sides = crate::prim_appearance::number_of_sides(&part.shape);
+        let textures = crate::prim_appearance::parsed_entry(&part.shape.texture);
+        // The side count is computed from the shape rather than read as one, so
+        // it cannot leave −4..=9 whatever a stored row or an archive holds and
+        // neither this loop nor the `Vec<bool>` needs a bound of its own: the
+        // widest is a box or tube with both profile cuts plus the hollow face.
+        // `MediaFacts::sides` says where that is proved, and a negative count —
+        // a box or a closed tube whose two cuts each reach 62 500 — answers no
+        // faces here, where the pin throws on `new MediaEntry[nsides]` and its
+        // handler answers the bad request.
+        let limit = if sides < 0 { 0 } else { sides as usize };
+        let flags = (0..limit)
+            .map(|face| crate::prim_appearance::face_media_flags(&textures, face))
+            .collect();
+        Some(MediaFacts {
+            sides,
+            // `part` is owned here, so the list moves out of it instead of
+            // being deep-copied a second time: `live_part` already gave this
+            // read its own copy of the part, and the facts hand that copy to
+            // the capability.
+            entries: part.shape.media_entries,
+            flags,
+            media_url: part.media_url.clone(),
+        })
+    }
+
+    /// One live part by local id, from the runtime layer first and then from
+    /// the admitted groups.
+    fn live_part(&self, local_id: u32) -> Option<ObjectPart> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.clone());
+            }
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.groups.get(entry.group)?.parts.get(entry.part).cloned()
+    }
+
+    /// The stored media list length of one live part, read by reference so a
+    /// get can bound the list before [`Self::live_part`] copies it. The
+    /// runtime layer is checked first, as `live_part` checks it; `None` is a
+    /// part neither layer holds and `Some(0)` a part with no stored list.
+    fn live_media_count(&self, local_id: u32) -> Option<usize> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.shape.media_entries.as_ref().map_or(0, Vec::len));
+            }
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.groups
+            .get(entry.group)?
+            .parts
+            .get(entry.part)
+            .map(|part| part.shape.media_entries.as_ref().map_or(0, Vec::len))
     }
 
     pub(crate) fn insert_runtime(
@@ -3977,6 +4211,112 @@ fn cut_description(text: &str) -> String {
 }
 
 #[cfg(test)]
+mod media_read_tests {
+    use std::sync::Arc;
+
+    use ferroan_diag::OBJECT_MEDIA_LLSD;
+    use uuid::Uuid;
+
+    use super::{MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, StoredScene};
+    use crate::PhysicsScaleLimits;
+    use crate::payloads::MediaFace;
+
+    /// One stored face, the shape `parse_media` gives a default entry.
+    fn face() -> MediaFace {
+        MediaFace {
+            alt_image_enable: false,
+            auto_loop: false,
+            auto_play: false,
+            auto_scale: false,
+            auto_zoom: false,
+            controls: 0,
+            current_url: Some("https://one.example/a".to_owned()),
+            first_click_interact: false,
+            height_pixels: 0,
+            home_url: None,
+            perms_control: 0,
+            perms_interact: 0,
+            whitelist: None,
+            whitelist_enable: false,
+            width_pixels: 0,
+        }
+    }
+
+    /// The `refuse` counter `ferroan_diag` keeps for one limit id, read from
+    /// the same metrics text the region's status serves. No other test in this
+    /// crate raises `region.object-media-llsd` — the capability's own tests are
+    /// in another crate's binary — so a delta over it is sound here.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The read refuses a stored list too long to answer before it copies the
+    /// part, and reads one that just fits. The two parts straddle the cap at
+    /// the smallest face the reply writes: one entry more is refused with
+    /// `region.object-media-llsd` reported, one entry fewer is read with its
+    /// list intact. This is the observable that separates the pre-filter from
+    /// the capability's floor — through `ObjectMedia::handle` both answer the
+    /// same bad request, and only the read returning `None` here says the copy
+    /// was spared. Without the pre-filter the long part would be copied and
+    /// answered and this test would be red.
+    #[test]
+    fn a_stored_list_too_long_to_answer_is_refused_before_the_read_copies_it() {
+        let under = MEDIA_REPLY_CAP / MEDIA_MIN_FACE_BYTES;
+        let over = under + 1;
+        assert!(under.saturating_mul(MEDIA_MIN_FACE_BYTES) <= MEDIA_REPLY_CAP);
+        assert!(over.saturating_mul(MEDIA_MIN_FACE_BYTES) > MEDIA_REPLY_CAP);
+
+        let mut long = crate::xml::blank_part();
+        long.uuid = Uuid::from_u128(0x6081);
+        long.owner_id = Uuid::from_u128(0x210);
+        long.shape.media_entries = Some(vec![face(); over]);
+        let mut short = crate::xml::blank_part();
+        short.uuid = Uuid::from_u128(0x6082);
+        short.owner_id = Uuid::from_u128(0x210);
+        short.shape.media_entries = Some(vec![face(); under]);
+
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![long, short],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+
+        let before = ferroan_diag::metrics();
+        assert!(
+            scene.media_facts(Uuid::from_u128(0x6081)).is_none(),
+            "a list whose count cannot fit the cap must be refused before the copy"
+        );
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_LLSD),
+            refuse_count(&before, OBJECT_MEDIA_LLSD) + 1,
+            "the refusal must report region.object-media-llsd"
+        );
+
+        let facts = scene
+            .media_facts(Uuid::from_u128(0x6082))
+            .expect("a list that just fits the cap is read");
+        assert_eq!(facts.entries.as_ref().map(Vec::len), Some(under));
+    }
+}
+
+#[cfg(test)]
 mod appearance_tests {
     use std::sync::Arc;
 
@@ -4393,6 +4733,49 @@ mod flag_tests {
             phantom,
             extra: None,
         }
+    }
+
+    /// `root_uses_physics` reads the posed overlay, as `llSetScale`'s physical
+    /// no-op needs. The pin gates on `ParentGroup.UsesPhysics`, the live
+    /// `RootPart.Flags` bit (`SceneObjectGroup.cs` 510-514,
+    /// `LSLSystemAPI.cs` 2042). A viewer's physics toggle on a restored group
+    /// lands in the posed overlay (`apply_flag_edit`), not the admitted group,
+    /// so the admitted root's bit is stale: it must not decide the answer.
+    /// Both directions, on a linkset and a single restored part.
+    #[test]
+    fn root_uses_physics_follows_the_posed_overlay() {
+        // A restored linkset admitted non-physical: toggling physics on the
+        // root must read back as physical through the overlay, and a child
+        // resolves to that same posed root.
+        let (scene, root_id, child_id) = owned_linkset();
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+        assert!(
+            !scene
+                .root_uses_physics(child_id)
+                .expect("child resolves to root")
+        );
+        scene.apply_flag_edit(&flags_edit(root_id, true, false));
+        assert!(
+            scene.root_uses_physics(root_id).expect("root"),
+            "physical after the toggle, not the admitted bit"
+        );
+        assert!(
+            scene.root_uses_physics(child_id).expect("child"),
+            "the child follows the posed root"
+        );
+        // ... and back off again.
+        scene.apply_flag_edit(&flags_edit(root_id, false, false));
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+
+        // A restored single part admitted physical: toggling physics off must
+        // read back as non-physical, the other stale direction.
+        let (scene, id) = restored_box(super::PHYSICS);
+        assert!(scene.root_uses_physics(id).expect("root"));
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert!(
+            !scene.root_uses_physics(id).expect("root"),
+            "non-physical after the toggle, not the admitted bit"
+        );
     }
 
     /// `physical_prim = false`, a restored physical phantom box. Clearing

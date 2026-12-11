@@ -100,6 +100,7 @@ mod estate_store;
 mod frame;
 pub mod health;
 mod height;
+pub mod iar;
 mod initial;
 pub mod inventory_rez;
 pub mod land_id;
@@ -137,7 +138,10 @@ mod store;
 mod stored_scene;
 mod viewer_cache;
 mod viewer_environment;
-pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub use stored_scene::{
+    MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, MediaFacts, PhysicsScaleLimits, PrimScaleLimits,
+};
+pub use xml::media_face_osd;
 pub mod take;
 pub mod terse;
 #[cfg(test)]

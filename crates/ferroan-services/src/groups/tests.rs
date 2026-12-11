@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::model::{
     BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
-    RoleData, RoleMembershipData, TABLES, escape_like, omv_uuid, search_pattern,
+    RoleData, RoleMembershipData, TABLES, escape_like, omv_uuid, omv_uuid_ctor, search_pattern,
 };
 use super::postgres::PgGroupsStore;
 use super::store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
@@ -899,6 +899,151 @@ fn omv_uuid_matches_the_probed_tryparse_spellings() {
     ];
     for (input, expected) in cases {
         assert_eq!(omv_uuid(input).to_string(), expected, "omv_uuid({input:?})");
+    }
+}
+
+/// OpenMetaverse's `UUID(string)` constructor, probed apart from
+/// `UUID.TryParse` on the pin's `UtopiaSkye.OpenMetaverse.Types` 1.2.9
+/// (`lib/net10.0`) under .NET 10.0.114. Every case below is one the probe
+/// answers, and the two entry points are compared on each: where the probe has
+/// the constructor accept and `TryParse` answer nil, this test holds both
+/// halves, so unifying the two mirrors turns it red.
+#[test]
+fn omv_uuid_ctor_matches_the_probed_constructor_spellings() {
+    const D: &str = "00000000-0000-4000-8000-00000000000a";
+    const C: &str = "0000000000004000800000000000000a";
+    const DASHED: &str = "00000000-0000-4000-8000-00000000000a";
+    const NIL: &str = "00000000-0000-0000-0000-000000000000";
+    const UPPER: &str = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+
+    // The tails the probe constructs from and `UUID.TryParse` answers nil for.
+    // Each one is a text the pin's handlers accept and a strict parse refuses,
+    // which is the whole of the divergence.
+    let tails = [
+        "x",
+        "\n",
+        "\r\n",
+        "\t",
+        "\0",
+        "\0\0",
+        "zzzz",
+        ";http://grid/;Name",
+        ";extra;more",
+        ";http://grid/;Name and more",
+        " ",
+        "  ",
+        " x",
+        "-",
+        "0000",
+        "00000000",
+    ];
+
+    // (text, the constructor's answer). A refusal is the FormatException the
+    // pin throws and `Dispatch` catches into the failure document.
+    let mut accepted: Vec<(String, &str)> = vec![(D.to_string(), DASHED)];
+    for tail in tails {
+        accepted.push((format!("{D}{tail}"), DASHED));
+        accepted.push((format!("{C}{tail}"), DASHED));
+    }
+    accepted.extend([
+        // ASCII space padding on either side, any number of leading ones.
+        (format!(" {D}"), DASHED),
+        (format!("  {D}"), DASHED),
+        (format!("   {D}"), DASHED),
+        (format!(" {C}"), DASHED),
+        (format!("  {C}"), DASHED),
+        (format!(" {C}x"), DASHED),
+        // A 40-character text whose first 36 are a dashed id, and 33 hex
+        // digits whose first 32 are the id. Both answer the `4000-8000` id, not
+        // the zero one: the tail is dropped, not read.
+        (
+            "00000000-0000-4000-8000-0000000000000000".to_string(),
+            "00000000-0000-4000-8000-000000000000",
+        ),
+        (
+            "00000000000040008000000000000000a".to_string(),
+            "00000000-0000-4000-8000-000000000000",
+        ),
+        // Either case, dashed and compact.
+        ("FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFFFF".to_string(), UPPER),
+        ("FFFFFFFFFFFF4FFFBFFFFFFFFFFFFFFF".to_string(), UPPER),
+        ("FfffFfff-FFFF-4fff-BFFF-FfffffffFfff".to_string(), UPPER),
+        // The zero id, which `IsZero` compares by bytes.
+        (NIL.to_string(), NIL),
+        ("00000000000000000000000000000000".to_string(), NIL),
+        ("00000000000000000000000000000000x".to_string(), NIL),
+        (C.to_string(), DASHED),
+        // A tail of any length at all.
+        (format!("{D}{}", "z".repeat(1000)), DASHED),
+        (format!("{C}{}", "z".repeat(1000)), DASHED),
+    ]);
+    for (input, expected) in &accepted {
+        assert_eq!(
+            omv_uuid_ctor(input).map(|id| id.to_string()),
+            Ok(expected.to_string()),
+            "omv_uuid_ctor({input:?})"
+        );
+    }
+
+    // Only U+0020 is skipped. Every other space character throws, and so does
+    // a whitespace character Rust's `trim_start` would take.
+    for lead in [
+        "\t", "\n", "\r", "\u{b}", "\u{c}", "\u{a0}", "\u{2003}", "\u{3000}",
+    ] {
+        let text = format!("{lead}{D}");
+        assert!(omv_uuid_ctor(&text).is_err(), "omv_uuid_ctor({text:?})");
+    }
+    // The forms and the near misses both entry points refuse.
+    let other: Vec<String> = [
+        format!("{{{D}}}"),
+        format!("({D})"),
+        format!("urn:uuid:{D}"),
+        "not-a-uuid".to_string(),
+        String::new(),
+        "   ".to_string(),
+        " - ".to_string(),
+        format!("+{D}"),
+        format!("+{C}"),
+        // 31 to 35 characters: too short for either branch.
+        D[..35].to_string(),
+        D[..34].to_string(),
+        D[..33].to_string(),
+        D[..32].to_string(),
+        D[..31].to_string(),
+        C[..31].to_string(),
+        // A non-hex digit inside the first 36, and a dash at the wrong place.
+        "00000000-0000-4000-8000-00000000000z".to_string(),
+        "z0000000-0000-4000-8000-00000000000a".to_string(),
+        "000000000-000-4000-8000-00000000000a".to_string(),
+        "000000000000-4000800000000000000a".to_string(),
+        "00000000-000\t-4000-8000-00000000000a".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    for input in &other {
+        assert!(
+            omv_uuid_ctor(input).is_err(),
+            "omv_uuid_ctor({input:?}) must refuse"
+        );
+    }
+
+    // The two mirrors are not the same rule, and the difference is the whole of
+    // this fix: every text below constructs in the pin and answers nil from
+    // `TryParse`, so a sent or stored id with a tail reaches the record here and
+    // the failure document there. Unifying the two mirrors turns this red.
+    for tail in ["x", "\n", "\r\n", "\t", "zzzz", ";http://grid/;Name"] {
+        for base in [D, C] {
+            let input = format!("{base}{tail}");
+            assert!(
+                omv_uuid_ctor(&input).is_ok(),
+                "omv_uuid_ctor({input:?}) must construct"
+            );
+            assert_eq!(
+                omv_uuid(&input),
+                uuid::Uuid::nil(),
+                "omv_uuid({input:?}) must stay nil, or the two mirrors were unified"
+            );
+        }
     }
 }
 

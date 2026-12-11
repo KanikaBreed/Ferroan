@@ -101,7 +101,9 @@ jobs:
           cargo xtask raw32 verify
           cargo xtask load-oar-options verify
           cargo xtask oar-save verify
+          cargo xtask iar verify
           cargo xtask terrain-member verify
+          cargo xtask object-media verify
           cargo xtask friends service-verify
           cargo xtask mutelist service-verify
           cargo xtask friends parse-verify
