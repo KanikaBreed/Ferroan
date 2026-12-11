@@ -11,8 +11,11 @@
 //! [`Pending`] reply, a tokio oneshot the async caller awaits.
 //! [`TerrainFrame::object_say`] is the exception: the caller blocks on a
 //! standard-library channel, one call is in flight, and that wait is not the
-//! test-only `blocking_wait`. Each circuit has at most one
-//! [`Pending`] outstanding, so that channel is bounded by the circuits.
+//! test-only `blocking_wait`. A script's scene call (Q432c) waits the same
+//! way, on the script thread's own wait: one call is in flight per script
+//! thread, and the frame answers it from this loop, because the frame owns
+//! the scene state the call reads or writes (D39). Each circuit has at most
+//! one [`Pending`] outstanding, so that channel is bounded by the circuits.
 //! `AgentUpdate`, `SetAlwaysRun` and the
 //! child flag are posted with no answer on the bounded inbound queue, behind
 //! one coalesced wake. Every request first applies the posts already queued,
@@ -82,9 +85,10 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
 use ferroan_scripting::{
     EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
-    ScriptThread,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -108,13 +112,13 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide_async, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, StoredScene};
+use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -406,6 +410,17 @@ const CHILD_DEFAULT_HEIGHT: f32 = 1.9;
 /// region installs its own limits.
 const CHILD_VIEW_MIN: f32 = 96.0;
 const CHILD_VIEW_MAX: f32 = 255.0;
+/// The look-at a fresh NPC's arrival turns to (`ScenePresence.cs`
+/// 2357–2367): the zero `CameraAtAxis` normalizes to zero — OpenMetaverse's
+/// `Vector3.Normalize` leaves a zero vector alone — so the look falls through
+/// the zero-velocity test to the pin's fallback `(0.99, 0.042, 0)`, and
+/// `RotateToLookAt` (2298–2315) turns it to a small yaw. A ported constant:
+/// DECISIONS.md D193 records the citation and why no oracle runs the chain.
+const NPC_LOOK_AT: [f32; 3] = [0.99, 0.042, 0.0];
+/// `RegionInfo.DefaultLandingPoint`'s field initial (`RegionInfo.cs` 117),
+/// the landing point `CompleteMovement` substitutes for the (128, 128, 22.5)
+/// sentinel (`ScenePresence.cs` 2371–2373) on an NPC create's position (Q628).
+const DEFAULT_NPC_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
 
 /// Which neighbour pass the region task should run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -891,6 +906,11 @@ enum Request {
         source: Uuid,
         reply: Sender<Option<([f32; 3], String, Uuid)>>,
     },
+    /// The stored media of one part, for the `ObjectMedia` capability get.
+    ObjectMedia {
+        prim: Uuid,
+        reply: oneshot::Sender<Option<MediaFacts>>,
+    },
     Teleport {
         agent: Uuid,
         request: LocalTeleport,
@@ -1007,6 +1027,16 @@ enum Request {
         config: crate::money::MoneyModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
+    RegionInfoModel {
+        model: crate::region_info::RegionInfoModel,
+        reply: oneshot::Sender<()>,
+    },
+    /// `SendRegionInfoPacketToAll` (Q616a): the `RegionInfo` packet to every
+    /// open client. The reply carries how many clients were queued.
+    SendRegionInfo {
+        reply: oneshot::Sender<usize>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -1022,6 +1052,38 @@ enum Request {
         agent: Uuid,
         pose: Presence,
         reply: oneshot::Sender<Option<Presence>>,
+    },
+    /// `NPCModule.CreateNPC` (`NPCModule.cs` 151–244), the whole create (Q628):
+    /// the cap gate, the agent-id collision refusal, the seat `AddNewAgent`
+    /// makes, the arrival `CompleteMovement` gives it, the attachments door the
+    /// arrival rez's through, and the module's in-memory record. The answer is
+    /// the agent id, or `None` on a refusal — the pin's `return UUID.Zero`
+    /// (165, 175, 193).
+    CreateNpc {
+        input: crate::npc::NpcCreate,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
+    /// (Q628): the attachments door, the replaced look, the door's rez and
+    /// `SendAppearance`. The answer is whether the appearance changed.
+    SetNpcAppearance {
+        agent: Uuid,
+        appearance: crate::npc::NpcAppearance,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628):
+    /// `CloseAgent`, then the record's removal. The answer is whether the NPC
+    /// was there to close.
+    DeleteNpc {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Install the attachments door the NPC paths reach through (Q628). `None`
+    /// removes it: the pin's null-module case, `NPCModule.cs` 132–133 and
+    /// 142–143 and `ScenePresence.cs` 2531–2546.
+    SetNpcAttachments {
+        attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+        reply: oneshot::Sender<()>,
     },
     /// `ParcelPropertiesRequest`. The answer follows the queued elements.
     ParcelProperties {
@@ -1088,6 +1150,23 @@ enum Request {
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
+    },
+    /// A scene call a script makes inline (Q432c): the frame reads or writes
+    /// the part the script belongs to and answers on the script thread's own
+    /// wait, the `ObjectSay` shape — a plain channel, because the script
+    /// thread blocks for the answer while the frame keeps answering its own
+    /// request loop (D39: the frame owns the scene state, and the writes the
+    /// calls make run here, in frame order).
+    ScriptScene {
+        call: SceneCall,
+        reply: Sender<SceneAnswer>,
+    },
+    /// The stored scale of one part, for the scene-call replay test
+    /// (Q432c). Test-only.
+    #[cfg(test)]
+    PartScale {
+        local_id: u32,
+        reply: oneshot::Sender<Option<[f32; 3]>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -1312,9 +1391,17 @@ struct Avatar {
     /// `ScenePresence.PresenceType` (`ScenePresence.cs` 130–137), whose setter
     /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
     /// every presence the admission, hop and view-child paths seat, and `AddNpc`
-    /// is the only writer of [`PresenceType::Npc`] (Q627). An NPC has no viewer
-    /// circuit, so no hop or child of it can carry the kind.
+    /// and the create are the only writers of [`PresenceType::Npc`] (Q627,
+    /// Q628). An NPC has no viewer circuit, so no hop or child of it can carry
+    /// the kind.
     presence: crate::npc::PresenceType,
+    /// The NPC seat state (Q628): the look and the local id a created NPC
+    /// carries on its presence, as `ScenePresence.Appearance` (set by
+    /// `AddNewAgent` from the circuit data, `Scene.cs` 3436) and
+    /// `ScenePresence.LocalId` (`ScenePresence.cs` 1204) do for every
+    /// presence. `None` for every presence the admission, hop and view-child
+    /// paths seat; [`Scene::create_npc`] is the only writer.
+    npc: Option<NpcSeat>,
     /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
     /// from the parcel under the avatar, and again when a land update or a
     /// move of more than half a metre names a different parcel. Absent when
@@ -1330,6 +1417,22 @@ struct Avatar {
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
     owner: Uuid,
+}
+
+/// The NPC seat state (Q628): what a created NPC carries on its presence
+/// beside the record the module keeps. `ScenePresence.Appearance` — set by
+/// `AddNewAgent` from the circuit data `CreateNPC` registered
+/// (`NPCModule.cs` 211, `Scene.cs` 3436's
+/// `CreateAndAddChildScenePresence(client, aCircuit.Appearance, type)`) — and
+/// `ScenePresence.LocalId` (`ScenePresence.cs` 1204, `Scene.AllocateLocalId`),
+/// the id `RemoveClient` kills the presence with (`Scene.cs` 4083–4091) and
+/// the avatar block carries (`LLClientView.cs` 7517). The look's title is
+/// empty until the create stores the group title after the arrival announces
+/// (`NPCModule.cs` 234–235), exactly as the pin's arrival block reads an
+/// unset `Grouptitle` (`ScenePresence.cs` 704–709, null at 234).
+struct NpcSeat {
+    look: Arc<AvatarLook>,
+    local_id: u32,
 }
 
 /// An attached viewer, the terse state of its avatar, and its minimap state.
@@ -1367,11 +1470,42 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
+    /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
+    /// and replaced when a write lands.
+    region_info: crate::region_info::RegionInfoModel,
     /// The region's NPC module (`NPCModule`), installed from the resolved
     /// `[NPC]` section before logins (Q627). The default is the shipped
     /// region: the section exists with every key commented, so the module is
     /// enabled with the Nini-default flags and the cap at its field initial.
     npc: crate::npc::NpcModule,
+    /// The module's in-memory NPC records (`NPCModule.m_avatars`,
+    /// `NPCModule.cs` 45, 236), by agent id (Q628). The seat each record
+    /// describes — the look and the local id — rides the presence's
+    /// [`Avatar::npc`], as `ScenePresence.Appearance` and
+    /// `ScenePresence.LocalId` do beside the pin's dictionary. Nothing here
+    /// is persisted: the pin's `CreateNPC`, `DeleteNPC`, `CloseAgent` and
+    /// `RemoveClient` contain no persistence call.
+    npcs: HashMap<Uuid, crate::npc::NpcRecord>,
+    /// The attachments door the NPC paths reach through
+    /// ([`crate::npc::NpcAttachments`]). `None` until the attachments rows
+    /// (P2.13a–g, Q571) install one: the create and the appearance change
+    /// then run the pin's null-module case (`NPCModule.cs` 132–133,
+    /// 142–143; `ScenePresence.cs` 2531–2546).
+    npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), the landing
+    /// point `CompleteMovement` substitutes for the (128, 128, 22.5) sentinel
+    /// (`ScenePresence.cs` 2371–2373) — on an NPC create's position too, as
+    /// the check carries no `IsNPC` gate. The seed is the pin's field initial;
+    /// at the pin the value is per-region — `RegionInfo`'s config constructor
+    /// reads a `DefaultLanding` key with the parse default `<128, 128, 30>`
+    /// and sanity-clamps it (`RegionInfo.cs` 637–648, 711–758) — while the
+    /// shipped ini carries no such key, so the stock region lands on the seed.
+    /// Ferroan has no writer: the region's local-teleport construction
+    /// hardcodes the same initial (`crates/ferroan-region/src/main.rs`), and
+    /// the row that owns region configuration installs a configured value
+    /// here for both paths (docs/found/Q628.md).
+    default_landing: [f32; 3],
     /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
@@ -1611,6 +1745,58 @@ impl FrameScriptClock {
     }
 }
 
+/// The scene-call bridge the region frame installs on the script thread at
+/// startup (Q432c): every call a script makes inline goes on the frame's own
+/// request channel and the answer comes back on the script thread's wait —
+/// the `object_say` shape, run from the other side. One call is in flight:
+/// the script thread is one, so a second concurrent caller is a misuse the
+/// bridge refuses rather than queues, the one-in-flight rule
+/// (`TerrainError::SayInFlight`) states for the object say. The refusal
+/// answers `Failed`, which stops the script with the text the way the pin's
+/// kill stops it; a frame that stopped answers the same.
+struct FrameBridge {
+    tx: Sender<Request>,
+    in_flight: AtomicBool,
+}
+
+impl SceneBridge for FrameBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        if self.in_flight.swap(true, Ordering::AcqRel) {
+            return SceneAnswer::Failed("a scene call is already in flight".into());
+        }
+        let answer = self.deliver(call);
+        self.in_flight.store(false, Ordering::Release);
+        answer
+    }
+}
+
+impl FrameBridge {
+    /// One call on the frame's request channel, blocked for the answer. The
+    /// frame answers every request on its own loop and never waits on the
+    /// script thread while a scene call is in flight (the fresh-start,
+    /// derez and clock handlers answer by completion, Q432c), so the wait
+    /// ends: an answer, or the frame's drop of the reply when it stopped.
+    fn deliver(&self, call: SceneCall) -> SceneAnswer {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ScriptScene {
+                call,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return SceneAnswer::Failed("the region frame has stopped".into());
+        }
+        match reply_rx.recv() {
+            Ok(answer) => answer,
+            Err(_) => {
+                SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
+            }
+        }
+    }
+}
+
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
     tx: Sender<Request>,
@@ -1822,7 +2008,11 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
+            npcs: HashMap::new(),
+            npc_attachments: None,
+            default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
@@ -1872,6 +2062,10 @@ impl TerrainFrame {
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
+        // The frame's own handle on its request channel, for the scene-call
+        // bridge the script thread installs (Q432c): a script's inline scene
+        // call rides the channel the frame already answers.
+        let bridge_tx = tx.clone();
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
             .spawn(move || {
@@ -1884,6 +2078,7 @@ impl TerrainFrame {
                     ready_tx,
                     frame_physics,
                     ossl,
+                    bridge_tx,
                 )
             })
             .map_err(|_| TerrainError::Thread)?;
@@ -2295,6 +2490,39 @@ impl TerrainFrame {
         self.push(Inbound::RequestPayPrice { agent, object_id })
     }
 
+    /// Install the region's live estate and region-settings state (Q616a).
+    /// The region calls this after the settings and the estate are loaded,
+    /// before logins, and again when a write replaces either row.
+    pub fn set_region_info_model(
+        &self,
+        model: crate::region_info::RegionInfoModel,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionInfoModel { model, reply })?;
+        Ok(answer)
+    }
+
+    /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
+    /// (Q616a): build the `RegionInfo` packet for every open client and queue
+    /// it. `Scene.ForEachClient` (`Scene.cs` 5952–5960, documented "all
+    /// clients connected to the region (root and child)") reaches every
+    /// connected client, so the only gate is the circuit `LLClientView` needs
+    /// before `m_clientManager` holds it; there is no hide check, because the
+    /// pin sends the same word to everyone.
+    ///
+    /// The answer counts the open clients the packet was **offered** to, and
+    /// is zero when no viewer has opened its circuit. It is not a delivery
+    /// count: `send_avatar_packet` drops a packet when the viewer's feed is
+    /// full, and that refusal reports `region.avatar-packets` itself, as it
+    /// does for every other queued packet. The pin's own fan-out counts
+    /// nothing, so this number exists for the test and the log, not for a
+    /// comparison.
+    pub fn send_region_info_to_all(&self) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SendRegionInfo { reply })?;
+        Ok(answer)
+    }
+
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
     pub fn parcel_request(
         &self,
@@ -2318,6 +2546,17 @@ impl TerrainFrame {
     /// The admitted groups retained by the simulation service.
     pub fn stored_groups(&self) -> Arc<Vec<ObjectGroup>> {
         Arc::clone(&self.objects.groups)
+    }
+
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10). `None` is the pin's missing part
+    /// (286–292), which the capability answers with its bad request. The read
+    /// runs on the frame thread, so it sees a runtime prim and every edit the
+    /// frame has applied (D6).
+    pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
     }
 
     /// A feed for one viewer, reading this frame's board.
@@ -2649,6 +2888,98 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<Presence>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AddNpc { agent, pose, reply })?;
+        Ok(answer)
+    }
+
+    /// `NPCModule.CreateNPC` (`NPCModule.cs` 151–244): the whole create (Q628).
+    ///
+    /// The answer is the agent id — the caller's when one was given and not
+    /// held by a presence, otherwise a drawn one — or `None` on a refusal: the
+    /// module off, the cap reached (the count is every root presence, viewers
+    /// and created NPCs included, `Scene.cs` 5708–5711 at this pin, TB308), a
+    /// caller-chosen id a presence already holds (171–176), or an input past
+    /// one of the two bounds the door charges (`region.npc-appearance-bytes`,
+    /// `region.npc-name-bytes`).
+    ///
+    /// An admitted create seats the presence with no viewer circuit, makes it
+    /// root through the arrival `CompleteMovement` runs (234), announces it to
+    /// every other open viewer — the full update, its appearance and its
+    /// animations, `SendInitialAvatarDataToAllAgents` and the appearance loop
+    /// (`ScenePresence.cs` 2497–2527) — rez's its attachments through the
+    /// [`crate::npc::NpcAttachments`] door when one is installed (2531–2546;
+    /// `None` until the attachments rows, so nothing rezzes and the create
+    /// still completes), and keeps the module's in-memory record (232–236).
+    /// The group title is stored on the look after the announcement, as the
+    /// pin stores `sp.Grouptitle` after `CompleteMovement` (234–235), so the
+    /// arrival's block reads an empty title and later full updates read the
+    /// stored one. Nothing is written to the region store.
+    pub fn create_npc(
+        &self,
+        input: crate::npc::NpcCreate,
+    ) -> Result<Pending<Option<Uuid>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::CreateNpc { input, reply })?;
+        Ok(answer)
+    }
+
+    /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
+    /// (Q628). The answer is `true` when the look was replaced and the
+    /// appearance sent, `false` for a missing presence, a child presence, an
+    /// id the module does not know, or an appearance past the bound the door
+    /// charges (`region.npc-appearance-bytes`).
+    ///
+    /// The installed [`crate::npc::NpcAttachments`] door loses the NPC's
+    /// attachments from the scene first (`DeleteAttachmentsFromScene(npc,
+    /// false)`, 132–133) and rezzes the new ones after (142–143); with no door
+    /// installed both are skipped and the change still completes, as the pin's
+    /// null-module case does. `SendAppearance` (145–146) then reaches
+    /// `AvatarFactoryModule.SendAppearance` (274–292), which sends the
+    /// appearance and then the animator's pack: every other open viewer gets
+    /// the appearance (`SendAppearanceToAllOtherAgents`,
+    /// `ScenePresence.cs` 4539–4560 — a recipient a hidden parcel hides is
+    /// counted but not sent to) and every open viewer that can see it gets the
+    /// pack (`ScenePresence.SendAnimPack` 4652–4665). Ferroan's other
+    /// presences with a circuit are its open viewers.
+    pub fn set_npc_appearance(
+        &self,
+        agent: Uuid,
+        appearance: crate::npc::NpcAppearance,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetNpcAppearance {
+            agent,
+            appearance,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628). The
+    /// answer is `true` when the module knew the id: `CloseAgent(agentID,
+    /// false)` (435) runs first — `Scene.CloseAgent` (5286–5355) closes the
+    /// controlling client, and for an NPC that is `RemoveClient`
+    /// (`Scene.cs` 4009–4129): the root is killed on every viewer
+    /// (`SendKillObject`, 4083–4091) and the presence, the circuit and the
+    /// client record go (4104–4117, an NPC keeping its caps untouched at
+    /// 4113–4117) — and the record is removed after (436–439). An unknown id
+    /// answers `false` and closes nothing. Nothing is written to the region
+    /// store.
+    pub fn delete_npc(&self, agent: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DeleteNpc { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the attachments door the NPC create and appearance paths reach
+    /// through ([`crate::npc::NpcAttachments`], Q628). `None` removes it: the
+    /// pin's null-module case. Nothing installs one until the attachments rows
+    /// (P2.13a–g, Q571) exist, and the paths then run with the door closed.
+    pub fn set_npc_attachments(
+        &self,
+        attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetNpcAttachments { attachments, reply })?;
         Ok(answer)
     }
 
@@ -3214,6 +3545,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The scale one part reports, read the way a scene call reads it
+    /// (Q432c's `llGetScale`, `m_host.Scale`). Tests only: the scene-call
+    /// replay drives the script through the real path and reads the part's
+    /// state back through the frame, on the frame thread, after the write
+    /// the script made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_scale(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartScale { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -3543,6 +3889,10 @@ fn answer(
         Request::ObjectSay { source, .. } => Some(scene.objects.speaker(*source)),
         _ => None,
     };
+    let media = match &request {
+        Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
@@ -3858,6 +4208,9 @@ fn answer(
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
         }
+        Request::ObjectMedia { reply, .. } => {
+            let _ = reply.send(media);
+        }
         Request::Teleport {
             agent,
             request,
@@ -3953,6 +4306,13 @@ fn answer(
             scene.money = crate::money::MoneyModule::new(config);
             let _ = reply.send(());
         }
+        Request::RegionInfoModel { model, reply } => {
+            scene.region_info = model;
+            let _ = reply.send(());
+        }
+        Request::SendRegionInfo { reply } => {
+            let _ = reply.send(scene.send_region_info_to_all());
+        }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
@@ -3989,6 +4349,32 @@ fn answer(
             } else {
                 let _ = reply.send(None);
             }
+        }
+        Request::CreateNpc { input, reply } => {
+            // `NPCModule.CreateNPC` (`NPCModule.cs` 151–244), the whole create
+            // (Q628). The refusals answer `None`, the pin's `return
+            // UUID.Zero` (165, 175, 193); the admitted create answers the
+            // agent id (243).
+            let answer = scene.create_npc(&input);
+            let _ = reply.send(answer);
+        }
+        Request::SetNpcAppearance {
+            agent,
+            appearance,
+            reply,
+        } => {
+            // `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) (Q628).
+            let answer = scene.set_npc_appearance(agent, &appearance);
+            let _ = reply.send(answer);
+        }
+        Request::DeleteNpc { agent, reply } => {
+            // `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) (Q628).
+            let answer = scene.delete_npc(agent);
+            let _ = reply.send(answer);
+        }
+        Request::SetNpcAttachments { attachments, reply } => {
+            scene.npc_attachments = attachments;
+            let _ = reply.send(());
         }
         Request::FlySlow { fly_slow, reply } => {
             scene.fly_slow = fly_slow;
@@ -4092,17 +4478,54 @@ fn answer(
             let _ = reply.send(());
         }
         Request::ScriptClock { reply } => {
-            let clock = match scene.script_clock.thread.as_ref() {
-                Some(thread) => RegionClock {
-                    sim_fps: thread.region_fps().unwrap_or(0.0),
-                    time_dilation: thread.region_time_dilation().unwrap_or(0.0),
-                },
-                None => RegionClock {
-                    sim_fps: 0.0,
-                    time_dilation: 0.0,
-                },
-            };
-            let _ = reply.send(clock);
+            // The read runs as a completion on the script thread, not a wait
+            // here (Q432c): the command waits for a drive to end, and a
+            // drive that makes a scene call must be answerable while it
+            // does — the answer to that call is this frame. A refused
+            // admission answers the zeros the absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.region_clock_async(Box::new(move |clock| {
+                        if let Some(reply) = take_reply(&done) {
+                            let _ = reply.send(clock);
+                        }
+                    }));
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: script clock: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(RegionClock {
+                                sim_fps: 0.0,
+                                time_dilation: 0.0,
+                            });
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionClock {
+                            sim_fps: 0.0,
+                            time_dilation: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+        Request::ScriptScene { call, reply } => {
+            // The frame's own scene-call handler (Q432c): the read or the
+            // write the marker names, answered per the pin's bodies, and the
+            // write applied to the stored scene here — the frame owns scene
+            // state (D39), and the viewers see the change with the frame's
+            // next offer, in frame order. The script thread blocks for the
+            // answer on its own wait; this loop is what answers it.
+            let answer = scene.scene_call(&call);
+            let _ = reply.send(answer);
+        }
+        #[cfg(test)]
+        Request::PartScale { local_id, reply } => {
+            let scale = scene.objects.part_scale(local_id);
+            let _ = reply.send(scale);
         }
         Request::RezScript {
             id,
@@ -4147,12 +4570,36 @@ fn answer(
             let _ = reply.send(consumed);
         }
         Request::DerezScript { id, reply } => {
-            let removed = scene
-                .script_clock
-                .thread
-                .as_ref()
-                .is_some_and(|thread| thread.derez(id).unwrap_or(false));
-            let _ = reply.send(removed);
+            // The derez runs as a completion on the script thread, as the
+            // script clock's does (Q432c): the command waits for a drive to
+            // end, and a drive that makes a scene call must be answerable
+            // while it does. A refused admission answers the false the
+            // absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.derez_async(
+                        id,
+                        Box::new(move |removed| {
+                            if let Some(reply) = take_reply(&done) {
+                                let _ = reply.send(removed);
+                            }
+                        }),
+                    );
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: derez script {id}: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(false);
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(false);
+                    }
+                }
+            }
         }
         Request::StartRegionScript {
             item,
@@ -4166,30 +4613,70 @@ fn answer(
             // groups before the fetch, and the part or item may have moved
             // on since. A stopped or gone item is not started, and an empty
             // source is the pin's missing asset.
-            let outcome = match scene.script_clock.thread.as_ref() {
+            //
+            // The start itself runs as a completion on the script thread
+            // (Q432c): `state_entry` runs there and can make a scene call,
+            // and the answer to that call is this frame — a wait here would
+            // deadlock it. The re-read and the immediate outcomes stay on
+            // this thread.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
                 Some(thread) => {
                     match stored_item(&scene.objects.groups, item.part_id, item.item_id) {
-                        None => RegionScriptOutcome::Stopped,
-                        Some(stored) if !stored.running => RegionScriptOutcome::Stopped,
-                        Some(_) if source.is_empty() => RegionScriptOutcome::MissingAsset,
+                        None => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::Stopped);
+                            }
+                        }
+                        Some(stored) if !stored.running => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::Stopped);
+                            }
+                        }
+                        Some(_) if source.is_empty() => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::MissingAsset);
+                            }
+                        }
                         // The stored item's flags carry its saved engine
-                        // choice, read with the source and the layout.
-                        Some(stored) => decide(
-                            thread,
-                            item,
-                            &source,
-                            parcel_allows,
-                            sink,
-                            stored.flags,
-                            layout,
-                        ),
+                        // choice, read with the source and the layout. A
+                        // refused admission never reaches the script thread,
+                        // so the frame answers the hold with the refusal.
+                        Some(stored) => {
+                            let item_id = item.item_id;
+                            let done = Arc::clone(&held);
+                            let sent = decide_async(
+                                thread,
+                                item,
+                                &source,
+                                parcel_allows,
+                                sink,
+                                stored.flags,
+                                layout,
+                                Box::new(move |outcome| {
+                                    if let Some(reply) = take_reply(&done) {
+                                        let _ = reply.send(outcome);
+                                    }
+                                }),
+                            );
+                            if let Err(error) = sent {
+                                log::warn!("ferroan-scene: region start {item_id}: {error}");
+                                if let Some(reply) = take_reply(&held) {
+                                    let _ =
+                                        reply.send(RegionScriptOutcome::Refused(error.to_string()));
+                                }
+                            }
+                        }
                     }
                 }
-                None => RegionScriptOutcome::Refused(
-                    "the region's script thread is not open".to_owned(),
-                ),
-            };
-            let _ = reply.send(outcome);
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionScriptOutcome::Refused(
+                            "the region's script thread is not open".to_owned(),
+                        ));
+                    }
+                }
+            }
         }
         #[cfg(test)]
         Request::Stall { duration, reply } => {
@@ -4232,6 +4719,7 @@ impl Avatar {
             health: AvatarHealth::new(FRAME_TIME),
             gate: ChildGate::default(),
             presence: crate::npc::PresenceType::default(),
+            npc: None,
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,
@@ -5167,6 +5655,7 @@ fn run(
     ready: Sender<()>,
     frame_physics: FramePhysics,
     ossl: OsslGate,
+    bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
@@ -5208,6 +5697,20 @@ fn run(
     match ScriptThread::start() {
         Ok(thread) => {
             install_ossl_gate(&thread, &ossl);
+            // The scene-call bridge (Q432c): the script thread answers every
+            // inline scene call of a session with an owner through this, on
+            // the frame's own request channel. Installed before the first
+            // request, as the gate is: a thread without one refuses every
+            // scene call with the entry's own text.
+            let bridge = FrameBridge {
+                tx: bridge_tx,
+                in_flight: AtomicBool::new(false),
+            };
+            if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
+                log::error!(
+                    "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
             let thread = Arc::new(thread);
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
@@ -5709,11 +6212,350 @@ impl Scene {
             .is_some_and(|avatar| !avatar.body.is_child())
     }
 
+    /// `NPCModule.CreateNPC` (`NPCModule.cs` 151–244): the whole create
+    /// (Q628). The answer is the agent id (243), or `None` on a refusal — the
+    /// pin's `return UUID.Zero` (165, 175, 193).
+    ///
+    /// The order is the pin's: the cap gate (162–166) reads the root-presence
+    /// count before the create seats anything, the collision refusal (171–176)
+    /// reads the presences, the seat and its look go in where `AddNewCircuit`
+    /// and `AddNewAgent` (227–228) put them, `CompleteMovement` (234) makes the
+    /// presence root and announces it, the attachments door rez's through the
+    /// arrival's gate (2531–2546), and the group title (235) and the record
+    /// (232–236) are stored last — so the announcement's block reads an empty
+    /// title, exactly as the pin's does.
+    fn create_npc(&mut self, input: &crate::npc::NpcCreate) -> Option<Uuid> {
+        // `AddRegion` registers `INPCModule` only while `Enabled`
+        // (`NPCModule.cs` 78–82): a region whose `[NPC]` section is missing or
+        // false has no create path. The refusal is not a bound, so it reports
+        // no limit id, as the seat does (Q627).
+        if !self.npc.enabled() {
+            return None;
+        }
+        // The cap gate is CreateNPC's first statement (162–166). The count it
+        // compares is `scene.GetRootNPCCount`, which at this pin delegates to
+        // the root-agent count (`Scene.cs` 5708–5711, TB308): every root
+        // presence, viewers and created NPCs included. The new NPC is not yet
+        // seated when the gate reads it. A refusal reports `region.npc-cap`.
+        let roots = self
+            .presences
+            .values()
+            .filter(|avatar| !avatar.body.is_child())
+            .count();
+        if !self.npc.cap_allows(roots) {
+            return None;
+        }
+        // The two input bounds, charged before any byte is kept (Q628). The
+        // pin's module reads no cap; Ferroan's doors refuse past them with a
+        // reported limit id (`docs/LIMITS.md`).
+        if !crate::npc::appearance_within_bound(&input.appearance, crate::npc::CREATE_ROUTE) {
+            return None;
+        }
+        if !crate::npc::names_within_bound(
+            &input.first_name,
+            &input.last_name,
+            &input.group_title,
+            crate::npc::CREATE_ROUTE,
+        ) {
+            return None;
+        }
+        // The agent id (171–198). A caller-chosen id must not collide with a
+        // presence already in the scene — the check reads the presences, not
+        // the records, so a viewer's presence refuses the create too (171). A
+        // zero or absent id draws a random one (`UUID.Random()`,
+        // `NPCAvatar.cs` 80), and the pin's comment at 168–170 says a drawn id
+        // never collides, so it is not checked.
+        let agent_id = match input.agent_id {
+            Some(chosen) if !chosen.is_nil() => {
+                if let Some(existing) = self.presences.get(&chosen) {
+                    tracing::error!(
+                        "[NPC MODULE]: refusing to create NPC {} {} with agent id {}: \
+                         a presence with that id already exists ({})",
+                        input.first_name,
+                        input.last_name,
+                        chosen,
+                        self.presence_name(chosen, existing),
+                    );
+                    return None;
+                }
+                chosen
+            }
+            _ => Uuid::new_v4(),
+        };
+        // `born` (179) is the wall clock the pin stamps before the try; the
+        // circuit code (197–198) is `(uint)Random.Shared.Next(0, int.MaxValue)`,
+        // whose upper bound is exclusive: the draw is below `int.MaxValue`
+        // (0x7fff_ffff), never at it. Ferroan draws the low 31 bits of a
+        // random v4 UUID and redraws the one value the mask can still return —
+        // `int.MaxValue` itself — so the range is the pin's, exactly as
+        // `Random.Next` rejection-samples its own non-power-of-two range. The
+        // redraw is bounded at eight attempts: a source that kept returning
+        // the forbidden value would otherwise spin the frame thread forever,
+        // and after the attempts the draw is moved one below it rather than
+        // left at a value the pin never returns. Nothing on the wire reads the
+        // value, so the last attempt's bias is unobservable.
+        let born_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(i64::MAX);
+        let mut circuit_code = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
+        for _ in 0..8 {
+            if circuit_code < 0x7fff_ffff {
+                break;
+            }
+            circuit_code = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
+        }
+        circuit_code = circuit_code.min(0x7fff_ffff - 1);
+        // `CompleteMovement`'s landing-point rule (`ScenePresence.cs`
+        // 2371–2373): the (128, 128, 22.5) sentinel becomes the region's
+        // default landing point, and the check carries no `IsNPC` gate. The
+        // deeper `MakeRootAgent` placement — the illegal-position clamp
+        // (1518–1534) and the ground lift (1536–1550) — is the arrival
+        // layer's, which the viewer path also leaves to its callers; an NPC
+        // create rides it as they do.
+        let mut position = input.position;
+        if position[0] == 128.0 && position[1] == 128.0 && position[2] == 22.5 {
+            position = self.default_landing;
+        }
+        // `AddNewCircuit` (227) and `AddNewAgent(npcAvatar, PresenceType.Npc)`
+        // (228): the seat Q627's `AddNpc` makes — a presence with no viewer
+        // circuit, the actor held as a login pose is — plus the NPC seat state
+        // the pin's presence constructor gives every presence: the appearance
+        // `CreateAndAddChildScenePresence` takes from the circuit data
+        // (`Scene.cs` 3436, `NPCModule.cs` 211's copy) and the local id
+        // `AllocateLocalId` allocates (`ScenePresence.cs` 1204). The look's
+        // title is empty until 235 stores the group title after the arrival.
+        let mut avatar = Avatar::new(
+            agent_id,
+            fresh(position, self.interest.enabled),
+            self.fly_slow,
+        );
+        avatar.presence = crate::npc::PresenceType::Npc;
+        avatar.body.set_actor(false);
+        let local_id = self.local_ids.allocate();
+        avatar.npc = Some(NpcSeat {
+            look: Arc::new(AvatarLook {
+                first_name: input.first_name.clone(),
+                last_name: input.last_name.clone(),
+                title: String::new(),
+                visual_params: input.appearance.visual_params.clone(),
+                texture: input.appearance.texture.clone(),
+                height: input.appearance.height,
+                hover: input.appearance.hover,
+            }),
+            local_id,
+        });
+        self.presences.insert(agent_id, avatar);
+        // `CompleteMovement(npcAvatar, false)` (234): root promotion, the
+        // arrival's turn to the look a fresh presence gets, the parcel stamp
+        // and the announcement — `SendInitialAvatarDataToAllAgents` and the
+        // appearance loop (`ScenePresence.cs` 2497–2527). A fresh NPC's look-at
+        // is the zero `CameraAtAxis` normalized (`ScenePresence.cs` 648–655),
+        // which OpenMetaverse leaves zero, so the look falls through the
+        // velocity test to the pin's fallback `(0.99, 0.042, 0)` (2360–2367)
+        // and `RotateToLookAt` (2298–2315) turns it to a small yaw.
+        if let Some(avatar) = self.presences.get_mut(&agent_id) {
+            arrive_at_rest(avatar);
+            avatar
+                .body
+                .turn_to(look_rotation(NPC_LOOK_AT), &mut avatar.pose);
+        }
+        self.stamp_arrival_parcel(agent_id);
+        self.announce(agent_id);
+        // The attachments rez the arrival runs (`ScenePresence.cs`
+        // 2531–2546), gated on the module's presence: with no door installed —
+        // the case until P2.13a–g (Q571) — nothing rezzes and the create
+        // completes. The pin rez's on a thread-pool thread
+        // (`Util.FireAndForget`, 2536–2541); the frame thread calls the door
+        // inline, a difference recorded in [`crate::npc::NpcAttachments`].
+        if let Some(attachments) = &self.npc_attachments {
+            attachments.rez_attachments(agent_id);
+        }
+        // `sp.Grouptitle = groupTitle` (235): after the announcement, so the
+        // queued block keeps the empty title it was built with and only later
+        // full updates read the stored one.
+        if let Some(avatar) = self.presences.get_mut(&agent_id)
+            && let Some(seat) = avatar.npc.as_mut()
+        {
+            let mut look = (*seat.look).clone();
+            look.title = input.group_title.clone();
+            seat.look = Arc::new(look);
+        }
+        // The module's record (232–236): born, active group and the fields
+        // `NPCAvatar` carries. The pin adds it inside the `TryGetScenePresence`
+        // branch (230); the seat inserted above is always findable here, so the
+        // branch cannot fail.
+        self.npcs.insert(
+            agent_id,
+            crate::npc::NpcRecord {
+                first_name: input.first_name.clone(),
+                last_name: input.last_name.clone(),
+                owner: input.owner,
+                sense_as_agent: input.sense_as_agent,
+                born_ms,
+                circuit_code,
+                active_group_id: input.group_id,
+            },
+        );
+        Some(agent_id)
+    }
+
+    /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
+    /// (Q628). The answer is `true` when the look was replaced and the
+    /// appearance sent.
+    fn set_npc_appearance(&mut self, agent: Uuid, appearance: &crate::npc::NpcAppearance) -> bool {
+        // `scene.GetScenePresence(agentId)` (123–125): a missing presence, and
+        // a child presence, refuse.
+        let Some(avatar) = self.presences.get(&agent) else {
+            return false;
+        };
+        if avatar.body.is_child() {
+            return false;
+        }
+        // The module's dictionary (127–129): an id it does not know refuses,
+        // so an appearance change never touches a presence the module did not
+        // create.
+        if !self.npcs.contains_key(&agent) {
+            return false;
+        }
+        // The bound, charged before any byte is kept (Q628).
+        if !crate::npc::appearance_within_bound(appearance, crate::npc::SET_APPEARANCE_ROUTE) {
+            return false;
+        }
+        // `DeleteAttachmentsFromScene(npc, false)` (132–133), gated on the
+        // module's presence: the pin's `silent` argument is `false` here.
+        if let Some(attachments) = &self.npc_attachments {
+            attachments.delete_attachments_from_scene(agent, false);
+        }
+        // `npc.Appearance = new AvatarAppearance(appearance, true)`
+        // (137–139): the look's appearance fields are replaced as a whole — a
+        // viewer already holding the old `Arc` keeps the old bytes — while the
+        // name and the title the presence carries beside them stay.
+        if let Some(avatar) = self.presences.get_mut(&agent)
+            && let Some(seat) = avatar.npc.as_mut()
+        {
+            let mut look = (*seat.look).clone();
+            look.visual_params = appearance.visual_params.clone();
+            look.texture = appearance.texture.clone();
+            look.height = appearance.height;
+            look.hover = appearance.hover;
+            seat.look = Arc::new(look);
+        }
+        // `RezAttachments(npc)` (142–143), gated as above.
+        if let Some(attachments) = &self.npc_attachments {
+            attachments.rez_attachments(agent);
+        }
+        // `module.SendAppearance(npc.UUID)` (145–146) reaches
+        // `AvatarFactoryModule.SendAppearance(UUID)` (284–292), which runs
+        // `SendAppearance(sp)` (274–282): `sp.SendAppearanceToAllOtherAgents()`
+        // and then `sp.Animator.SendAnimPack()`. `broadcast_appearance` ports
+        // that pair — the appearance to every other open viewer that can see it,
+        // a hidden recipient counted but not sent to (`ScenePresence.cs`
+        // 4539–4560), then the pack (`ScenePresenceAnimator.cs` 854–868 →
+        // `ScenePresence.SendAnimPack` 4652–4665), which has no self-skip.
+        // `full_of` reads the NPC's seat, so the look replaced above is what
+        // goes out. Ferroan's other presences with a circuit are its open
+        // viewers, and the NPC has none of its own to skip.
+        self.broadcast_appearance(agent);
+        true
+    }
+
+    /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628). The
+    /// answer is `true` when the module knew the id.
+    fn delete_npc(&mut self, agent: Uuid) -> bool {
+        // The module's dictionary (421–431): an id it does not know refuses,
+        // and nothing closes — the presence, if any, is not the module's to
+        // close.
+        if !self.npcs.contains_key(&agent) {
+            return false;
+        }
+        // `scene.CloseAgent(agentID, false)` (435) → `Scene.CloseAgent`
+        // (5286–5355): the presence runs, an NPC's lifecycle state passes, and
+        // `sp.ControllingClient.Close(force, force)` is `NPCAvatar.Close` →
+        // `Scene.RemoveClient(AgentId, false)` (`Scene.cs` 4009–4129). The
+        // circuit lookup comes first (4011–4020) and the record is this
+        // circuit in Ferroan; it is still here, the removal at 438 running
+        // after this call, so the lookup succeeds. A presence that is somehow
+        // already gone aborts the removal with the pin's error (4030–4043) and
+        // only the record goes.
+        //
+        // The root branch (4080–4091) runs while the presence is still in the
+        // graph — the pin removes it only in the cleanup (4111), after the
+        // derez (4083) and the kill (4085–4089) — so the seat is read, not
+        // taken: `DeRezAttachments`, gated on the door as every attachments
+        // call is, then `SendKillObject([LocalId])` to every client. The
+        // NPC's own client answers with a no-op (`NPCAvatar.cs` 690–692), so
+        // the recipients are the viewers.
+        if let Some(avatar) = self.presences.get(&agent)
+            && !avatar.body.is_child()
+        {
+            if let Some(attachments) = &self.npc_attachments {
+                attachments.derez_attachments(agent);
+            }
+            if let Some(seat) = &avatar.npc {
+                self.kill_everywhere(seat.local_id);
+            }
+        }
+        // The cleanup (4104–4117), in the pin's order: `RemoveCircuit` (4110)
+        // is the record removed first and `RemoveScenePresence` (4111) the
+        // presence after, both after the derez and the kill above. The client
+        // record (`clientManager.Remove`, 4112) — an NPC has none. An NPC keeps
+        // its caps untouched (4113–4117); Ferroan's NPC never had any.
+        // `RemoveUser` (5348–5349) is the user management module's in-memory
+        // table, which Ferroan does not hold, and `FlushAppearanceSaveOnClose`
+        // (AvatarFactoryModule.cs 132) finds no queued row: an NPC's
+        // appearance change queues no save.
+        //
+        // `m_avatars.Remove(agentID)` (436–439), after the close: the
+        // in-memory circuit is dropped. Nothing is written to the region store
+        // — the pin's `CreateNPC`, `DeleteNPC`, `CloseAgent` and `RemoveClient`
+        // contain no persistence call.
+        self.npcs.remove(&agent);
+        self.presences.remove(&agent);
+        true
+    }
+
+    /// The name the collision refusal logs (`NPCModule.cs` 173–174's
+    /// `existing.Name`): the seat's look or the viewer's look, as the pin's
+    /// `ScenePresence.Name` is the client's first and last
+    /// (`ScenePresence.cs` 1200–1203). A presence with neither look — a view
+    /// child seated before any attach — logs empty, as the pin's `Name` would
+    /// log its own empty parts.
+    fn presence_name(&self, agent: Uuid, avatar: &Avatar) -> String {
+        if let Some(seat) = &avatar.npc {
+            return format!("{} {}", seat.look.first_name, seat.look.last_name);
+        }
+        if let Some(viewer) = self.viewers.get(&agent) {
+            return format!(
+                "{} {}",
+                viewer.link.look.first_name, viewer.link.look.last_name
+            );
+        }
+        String::new()
+    }
+
     /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no
-    /// collision plane and never sits on an object.
+    /// collision plane and never sits on an object. An NPC (Q628) reads its
+    /// seat: the look and the local id ride the presence, as
+    /// `ScenePresence.Appearance` and `ScenePresence.LocalId` do for every
+    /// presence.
     fn full_of(&self, agent: Uuid) -> Option<AvatarFull> {
-        let viewer = self.viewers.get(&agent)?;
         let avatar = self.presences.get(&agent)?;
+        if let Some(seat) = &avatar.npc {
+            return Some(AvatarFull {
+                agent,
+                local_id: seat.local_id,
+                look: Arc::clone(&seat.look),
+                collision_plane: UNIT_W,
+                position: avatar.pose.position,
+                velocity: avatar.pose.velocity,
+                rotation: block_rotation(avatar.pose.rotation, avatar.body.flying()),
+            });
+        }
+        let viewer = self.viewers.get(&agent)?;
         Some(AvatarFull {
             agent,
             local_id: viewer.local_id,
@@ -5940,6 +6782,40 @@ impl Scene {
                 );
             }
         }
+    }
+
+    /// `SendRegionInfoPacketToAll`'s body (Q616a): the `RegionInfo` packet to
+    /// every open client, the sender included.
+    ///
+    /// `Scene.ForEachClient` (`Scene.cs` 5957–5960) reaches every client the
+    /// `ClientManager` holds, so the only gate is the circuit `LLClientView`
+    /// needs before it is one — `is_open`, which reads the same
+    /// `circuit_open` the terse fan-out reads. There is no hide check and no
+    /// child check: the pin sends the same word to everyone, and
+    /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
+    /// comments out the `ForEachRootClient` variant that would have dropped
+    /// children. The answer is the number of open clients the packet was
+    /// offered to; a viewer whose feed is full can refuse one, and that
+    /// refusal reports `region.avatar-packets` itself.
+    ///
+    /// `AgentData.SessionID` is left nil here. `LLClientView.SessionId` is the
+    /// circuit's own session, which the scene never holds; the circuit stamps
+    /// it from the `UseCircuitCode` expectation when it encodes
+    /// (`ferroan-client`'s `take_avatar_packets`). `AgentData.AgentID` is the
+    /// viewer key, the same agent that circuit serves.
+    fn send_region_info_to_all(&self) -> usize {
+        let mut sent = 0_usize;
+        for (agent, _) in self.viewer_order() {
+            if !self.is_open(&agent) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::RegionInfo(Box::new(self.region_info.packet(agent, Uuid::nil()))),
+            );
+            sent = sent.saturating_add(1);
+        }
+        sent
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
@@ -6206,8 +7082,18 @@ impl Scene {
 
     /// `SendKillTo`: attachment root local ids, then the avatar. No worn
     /// attachment is on the avatar, so the list is the avatar's local id.
+    /// The subject may be an NPC, which has no viewer entry, so its local id
+    /// is resolved from the seat the way `full_of` does — the pin kills an
+    /// NPC subject for a viewer it hides from all the same
+    /// (`ScenePresence.cs` 4490–4498, 4513–4515, 7632–7640).
     fn kill_hidden(&self, subject: Uuid, viewer: Uuid) {
-        let Some(local_id) = self.viewers.get(&subject).map(|viewer| viewer.local_id) else {
+        let local_id = self
+            .presences
+            .get(&subject)
+            .and_then(|avatar| avatar.npc.as_ref())
+            .map(|seat| seat.local_id)
+            .or_else(|| self.viewers.get(&subject).map(|viewer| viewer.local_id));
+        let Some(local_id) = local_id else {
             return;
         };
         self.send(&viewer, AvatarPacket::Kill(vec![local_id]));
@@ -6412,8 +7298,19 @@ impl Scene {
         }
         // `SendInitialAvatarDataToAllAgents` counts every presence it sends
         // the full update to, a hidden one and this avatar's own included
-        // (`ScenePresence.cs` 4465–4491). The circuit sends the own one.
-        self.count_agent_updates(others.len().saturating_add(1));
+        // (`ScenePresence.cs` 4465–4491). The circuit sends the own one. An
+        // NPC subject is not among them: the loop's `p.IsNPC` skip (4486)
+        // passes the subject itself over, so the pin counts the others alone.
+        let own = if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.npc.is_some())
+        {
+            0
+        } else {
+            1
+        };
+        self.count_agent_updates(others.len().saturating_add(own));
         for other in &others {
             if self.hides_from(agent, *other) {
                 continue;
@@ -6501,7 +7398,22 @@ impl Scene {
             viewer.link.feed.request_land_pass();
         }
         let mut shown = 0_usize;
-        for (other, _) in self.viewer_order() {
+        // `SendOtherAgentsAvatarFullToMe` walks `ForEachRootScenePresence`
+        // (`ScenePresence.cs` 4430): every root presence, an NPC root
+        // included (Q628). An NPC has no circuit, so the viewer order never
+        // holds one; the NPC roots join it here in local-id order, the same
+        // allocator having supplied both ids.
+        let mut order = self.viewer_order();
+        for (npc, avatar) in &self.presences {
+            if let Some(seat) = &avatar.npc
+                && !avatar.body.is_child()
+                && !self.viewers.contains_key(npc)
+            {
+                order.push((*npc, seat.local_id));
+            }
+        }
+        order.sort_by_key(|(_, local_id)| *local_id);
+        for (other, _) in order {
             if other == agent || !self.is_root(&other) {
                 continue;
             }
@@ -7119,6 +8031,111 @@ impl Scene {
             // A crossing group's updates are dropped by each viewer pass while
             // it is in transit (`LLClientView.cs` 5070).
             self.offer_edit(&applied.offers);
+        }
+    }
+
+    /// One scene call a script made inline (Q432c): the frame's handler for
+    /// the id the binding names. The pin's body is the contract, cited per
+    /// handler; the write runs through the stored scene's own change path —
+    /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
+    /// the change reaches the viewers with this frame's offer, in frame
+    /// order (D39: the frame owns the scene state).
+    fn scene_call(&self, call: &SceneCall) -> SceneAnswer {
+        match call.func {
+            SCENE_GET_SCALE => self.scene_get_scale(call),
+            SCENE_SET_SCALE => self.scene_set_scale(call),
+            other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
+        }
+    }
+
+    /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
+    /// (`LSLSystemAPI.cs` 2033 at Pin10). The part the script belongs to
+    /// answers its own scale — a child part answers the child's, as the
+    /// pin's `m_host` is the part itself — and the gone part answers the
+    /// null host's <1, 1, 1>. The read is the stored scene's own, runtime
+    /// first as every live-state read is (Q71), and a hidden part reads as
+    /// gone.
+    fn scene_get_scale(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0]));
+        };
+        match self.objects.part_scale(local_id) {
+            Some(scale) => SceneAnswer::Value(SceneValue::Vector(scale)),
+            None => SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0])),
+        }
+    }
+
+    /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
+    /// 2039-2049. The null host returns; the physical prim does nothing
+    /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
+    /// `SceneObjectGroup.cs` 510-514 — the pin's `PhySleep` after it and
+    /// after the resize is a no-op at the harness's physics settings and
+    /// has no Ferroan counterpart); each axis is clamped into [0.01, 64]
+    /// and the part resizes. `Resize` (`SceneObjectPart.cs` 3304) clamps
+    /// again to the scene's nonphysical limits, which `apply_change` runs
+    /// with the same defaults (`Scene.cs` 206/211), and schedules the full
+    /// update, which `offer_edit` hands the viewers. The pin checks no
+    /// permission here, and the decision says so; the move and entry bits
+    /// do not apply to a scale-only change.
+    fn scene_set_scale(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and for the physical prim:
+        // nothing runs, and the call answers as it answers everywhere.
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            // The part is gone or hidden: as the null host, nothing runs.
+            return gone;
+        };
+        if physical {
+            // A physical prim is not scaled (2043-2044).
+            return gone;
+        }
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its vector is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("llSetScale arrived without its vector".into());
+        };
+        // The pin's clamp (2045-2047): each axis into [0.01, 64]. A NaN
+        // axis rides through it — .NET's `Math.Min` and `Math.Max` answer
+        // NaN when either argument is one — and the shared resize clamp
+        // below normalizes it to the limit exactly as the pin's
+        // `Utils.Clamp` (`Util.cs` 644-653, whose comparisons pass NaN
+        // through to `max`) does.
+        let scale = [
+            x.clamp(0.01, 64.0),
+            y.clamp(0.01, 64.0),
+            z.clamp(0.01, 64.0),
+        ];
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind: object_change::SCALE,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale,
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The local id a scene call's owner names: a region-start session's
+    /// part by UUID, a rezzed script's part by the local id the pin's
+    /// `TriggerRezScript` posts (`SceneObjectPartInventory.cs` 557-558).
+    /// `None` when no live part carries it; the handlers answer the pin's
+    /// null host for that (Q432c).
+    fn scene_owner_local(&self, owner: &SceneOwner) -> Option<u32> {
+        match owner {
+            SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
+            SceneOwner::Local(id) => u32::try_from(*id).ok(),
         }
     }
 
@@ -8593,6 +9610,7 @@ mod tests {
     mod cache_states;
     mod health_damage;
     mod probes;
+    mod scale_replay;
     mod stored_arrival;
     mod viewer_cache_fixture;
     use std::time::Duration;
@@ -8649,7 +9667,11 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
+            npcs: HashMap::new(),
+            npc_attachments: None,
+            default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects,
@@ -11265,6 +12287,222 @@ mod tests {
         );
     }
 
+    /// Q138 (P3.51): a viewer's PRIM_PHYSICS_SHAPE_TYPE flag edit travels the
+    /// production path — `apply_flag_edit`, the stamp and `sync_prim_bodies`
+    /// — and the row's three closes on a real group: `NONE` on a child removes
+    /// its actor and rebuilds the weld without it; switching the child back to
+    /// prim re-creates the actor and re-welds it; `NONE` on the root stores the
+    /// default (prim — this part is not a mesh) and re-cooks the root's body
+    /// from the hull to the cells. The value rules are pinned by the
+    /// prim-flags fixtures (Pin10, C# compiled); this test pins the scene to
+    /// worker delivery those values drive, on the recording's own group — a
+    /// CONVEX cut-box root and a density-500 box child three metres east
+    /// (`fixtures/jolt-record/shape-type.txt`). The replay proves the numbers
+    /// bit for bit; this proves the frame delivers them. The parts fall — a
+    /// frame actor starts at buoyancy 0 and no config key zeroes the gravity —
+    /// so every assertion is pose-independent and the group starts high enough
+    /// that five heartbeats leave it airborne.
+    #[test]
+    fn shape_type_edits_deliver_the_rows_closes_to_the_worker() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+
+        // The recording's group: a CONVEX cut-box root and a prim box child
+        // three metres east of it, physical, densities 1000 and 500. The
+        // height is the frame's own — the recording's parts hold their place
+        // weightless, these do not.
+        let owner = Uuid::from_u128(0x5162);
+        let mut group = named_group(0x5163, "Q138 root", owner, [64.5, 96.5, 60.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        group.parts[0].physics_shape_type = 2; // PhysShapeType.convex
+        group.parts[0].density = 1000.0;
+        let shape = &mut group.parts[0].shape;
+        shape.scale = [2.0, 3.0, 4.0];
+        shape.profile_curve = 1;
+        shape.path_curve = 16;
+        shape.path_scale_x = 100;
+        shape.path_scale_y = 100;
+        shape.profile_begin = 9375; // The recording's cut
+        let mut child = group.parts[0].clone();
+        child.uuid = Uuid::from_u128(0x5164);
+        child.name = "Q138 child".to_owned();
+        child.physics_shape_type = 0; // PhysShapeType.prim
+        child.density = 500.0;
+        child.offset = [3.0, 0.0, 0.0];
+        let shape = &mut child.shape;
+        shape.scale = [1.0, 1.0, 1.0];
+        shape.profile_begin = 0;
+        group.parts.push(child);
+
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        let child = scene.objects.groups[0].parts[1].local_id;
+        let state = |local: u32| physics.scene_prim_state(local).expect("state");
+        // The first heartbeat drains the weld: the group is one compound body
+        // and the child has none of its own.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let welded = state(child).expect("the child has an actor");
+        assert!(
+            welded.welded && !welded.body,
+            "the child is welded into the root's compound"
+        );
+        assert!(
+            state(root).expect("the root").body,
+            "the root is its own body"
+        );
+        let before = physics.scene_counts().expect("counts");
+
+        // The child's NONE edit: the child stores none — a child stored as
+        // none stays none — and leaves the worker, and the weld rebuilds the
+        // root without it.
+        let child_part = scene.objects.view(child).expect("child").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the child's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(child)
+                .expect("child")
+                .part
+                .physics_shape_type,
+            1,
+            "a child stored as none stays none"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        assert!(state(child).is_none(), "the none child left the worker");
+        assert!(
+            state(root).expect("the root").body,
+            "the root's body survives the child's removal"
+        );
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            after.bodies, before.bodies,
+            "the weld was one body either way"
+        );
+        assert!(
+            after.shapes < before.shapes,
+            "the weld's shapes left with the child"
+        );
+
+        // The switch back: a new actor, re-welded to the group's shape count.
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 0, // PhysShapeType.prim
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the switch back is stored and takes the physics branch"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let re = state(child).expect("the switched-back child");
+        assert!(re.welded && !re.body, "the child is welded again");
+        assert_eq!(
+            physics.scene_counts().expect("counts"),
+            before,
+            "the group is back to its shape count"
+        );
+
+        // The root's NONE edit: the stored value becomes the default — prim,
+        // this part is not a mesh — and the root's body re-cooks from the hull
+        // to the cells, whose weight is not the hull's. The child stays
+        // welded through the root's re-cook.
+        let hull_root = state(root).expect("the root");
+        let root_part = scene.objects.view(root).expect("root").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: root_part.density,
+                friction: root_part.friction,
+                restitution: root_part.restitution,
+                gravity_multiplier: root_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the root's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(root)
+                .expect("root")
+                .part
+                .physics_shape_type,
+            0,
+            "none on the root stores the default, and this part is not a mesh"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let cells_root = state(root).expect("the root stays");
+        assert!(cells_root.body, "the root's body survives its re-cook");
+        assert_ne!(
+            cells_root.mass.to_bits(),
+            hull_root.mass.to_bits(),
+            "the hull root's mass is not the cells root's"
+        );
+        // The direction, not only the difference: the hull fills the wedge
+        // the cells leave open (the recording's hull volume 41C00008 against
+        // the mesher's 40338000C60002A6), so restoring the default lightens
+        // the root. An inverted convex mapping or an inverted cook selection
+        // keeps the masses different and fails only here.
+        assert!(
+            cells_root.mass < hull_root.mass,
+            "the hull root is the heavier of the two cooks"
+        );
+        let child_final = state(child).expect("the child");
+        assert!(
+            child_final.welded && !child_final.body,
+            "the child is still welded through the root's re-cook"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
@@ -12213,8 +13451,1962 @@ mod tests {
         );
     }
 
-    /// The agent ids of the full updates, appearances, animations, kills and
-    /// create-update replies, in the order a feed holds them.
+    /// Q628 test helpers: one input per `CreateNPC` shape, and the three doors
+    /// through `answer` on the frame's own scene.
+    fn npc_input(
+        agent_id: Option<Uuid>,
+        first: &str,
+        last: &str,
+        position: [f32; 3],
+    ) -> crate::npc::NpcCreate {
+        crate::npc::NpcCreate {
+            agent_id,
+            first_name: first.to_owned(),
+            last_name: last.to_owned(),
+            position,
+            owner: Uuid::from_u128(62800),
+            sense_as_agent: true,
+            group_title: "- NPC -".to_owned(),
+            group_id: Uuid::from_u128(62801),
+            appearance: crate::npc::NpcAppearance {
+                visual_params: vec![9, 8, 7],
+                texture: vec![6, 5],
+                height: 1.85,
+                hover: 0.25,
+            },
+        }
+    }
+
+    fn small_appearance() -> crate::npc::NpcAppearance {
+        crate::npc::NpcAppearance {
+            visual_params: vec![7, 7],
+            texture: vec![8],
+            height: 1.9,
+            hover: 0.0,
+        }
+    }
+
+    fn create_npc(scene: &mut Scene, input: crate::npc::NpcCreate) -> Option<Uuid> {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::CreateNpc { input, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    fn set_npc_appearance(
+        scene: &mut Scene,
+        agent: Uuid,
+        appearance: &crate::npc::NpcAppearance,
+    ) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::SetNpcAppearance {
+                agent,
+                appearance: appearance.clone(),
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    fn delete_npc(scene: &mut Scene, agent: Uuid) -> bool {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::DeleteNpc { agent, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap()
+    }
+
+    /// Seat a viewer root presence: the pose seats it and the arrival makes it
+    /// root, as a login's `CompleteMovement` does.
+    fn seat_viewer_root(scene: &mut Scene, agent: Uuid, position: [f32; 3]) {
+        let (login_tx, login) = pending();
+        assert!(answer(
+            Request::Pose {
+                agent,
+                pose: pose_at(position),
+                owner: Uuid::nil(),
+                reply: login_tx,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        login.blocking_wait().unwrap();
+        let (arrive_tx, arrive) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at(position),
+                look_at: [0.0; 3],
+                reply: arrive_tx,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        arrive.blocking_wait().unwrap();
+    }
+
+    /// Q628: `CreateNPC` with a caller-chosen agent id (`NPCModule.cs`
+    /// 158–244). The answer is the id (243). The seat is root — `CompleteMovement`
+    /// (234) ran the arrival — turned to the look a fresh presence gets, and
+    /// carrying the NPC seat state the pin's presence constructor gives it: the
+    /// appearance `AddNewAgent` takes from the circuit data and the local id
+    /// `AllocateLocalId` allocates (`ScenePresence.cs` 1204). The record holds
+    /// the owner, the sense flag, the born instant, the circuit code below
+    /// `int.MaxValue` and the active group (197–198, 232–236).
+    #[test]
+    fn create_npc_seats_a_root_npc_with_its_record() {
+        let mut scene = bare_scene();
+        let npc = Uuid::from_u128(6282);
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Probe", "Npc", [130.0, 130.0, 25.0])
+            ),
+            Some(npc)
+        );
+        let avatar = scene.presences.get(&npc).expect("the NPC is seated");
+        assert_eq!(avatar.presence, crate::npc::PresenceType::Npc);
+        // The arrival made it root: `arrive_at_rest` cleared the child flag.
+        assert!(!avatar.body.is_child());
+        assert_eq!(avatar.pose.position, [130.0, 130.0, 25.0]);
+        // The arrival's turn to the pin's fallback look: the pin's look chain
+        // (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`'s formula
+        // (2298–2315) give (0, 0, 0.021197397, 0.9997753) in f32. Ported
+        // constants, not fixture keys: no oracle compiles the pinned
+        // `ScenePresence.cs`, and DECISIONS.md D193 records the citation,
+        // the tolerance and the removal of the oracle's transcription from
+        // the fixture. The tolerance is the f32 chain's: `acos` near 1
+        // amplifies a few ulps of the cosine into a few 1e-7 of the angle,
+        // and a wrong look or a missing turn moves the z by 0.01 or more.
+        assert_eq!(NPC_LOOK_AT, [0.99, 0.042, 0.0], "the pin's fallback, 2366");
+        assert!((avatar.pose.rotation[2] - 0.021197397).abs() < 1e-5);
+        assert!((avatar.pose.rotation[3] - 0.9997753).abs() < 1e-5);
+        let seat = avatar.npc.as_ref().expect("the NPC seat state");
+        assert_ne!(seat.local_id, 0);
+        assert_eq!(seat.look.first_name, "Probe");
+        assert_eq!(seat.look.last_name, "Npc");
+        // `sp.Grouptitle = groupTitle` (235) ran after the announcement.
+        assert_eq!(seat.look.title, "- NPC -");
+        assert_eq!(seat.look.visual_params, vec![9, 8, 7]);
+        assert_eq!(seat.look.texture, vec![6, 5]);
+        assert_eq!(seat.look.height, 1.85);
+        assert_eq!(seat.look.hover, 0.25);
+        let record = scene.npcs.get(&npc).expect("the record");
+        assert_eq!(record.owner, Uuid::from_u128(62800));
+        assert!(record.sense_as_agent);
+        assert_eq!(record.active_group_id, Uuid::from_u128(62801));
+        assert!(
+            record.circuit_code < 0x7fff_ffff,
+            "below int.MaxValue, its bound exclusive"
+        );
+        // The born instant is the wall clock the pin stamps (179); the epoch
+        // milliseconds are past any test's own clock skew.
+        assert!(record.born_ms > 1_600_000_000_000);
+        // No viewer entry: the presence has no circuit (Q627).
+        assert!(!scene.viewers.contains_key(&npc));
+    }
+
+    /// Q628: two creates that draw their ids (`NPCAvatar.cs` 80) answer
+    /// distinct non-zero ids, and both seat.
+    #[test]
+    fn two_random_id_creates_draw_distinct_ids() {
+        let mut scene = bare_scene();
+        let first = create_npc(
+            &mut scene,
+            npc_input(None, "Random", "One", [130.0, 132.0, 25.0]),
+        )
+        .expect("the create is admitted");
+        let second = create_npc(
+            &mut scene,
+            npc_input(None, "Random", "Two", [132.0, 132.0, 25.0]),
+        )
+        .expect("the create is admitted");
+        assert!(!first.is_nil() && !second.is_nil());
+        assert_ne!(first, second);
+        assert!(scene.presences.contains_key(&first));
+        assert!(scene.presences.contains_key(&second));
+        assert_eq!(scene.npcs.len(), 2);
+    }
+
+    /// Q628: `CreateNPC`'s collision refusal (171–176). A presence holds the
+    /// chosen id, so a second create with it answers the pin's `UUID.Zero`, the
+    /// seated NPC is untouched, and no second record or circuit appears. The
+    /// check reads the presences, not the records, so a viewer's presence
+    /// refuses the create too.
+    #[test]
+    fn a_second_create_with_the_same_agent_id_is_refused() {
+        let mut scene = bare_scene();
+        let npc = Uuid::from_u128(6283);
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "First", "Npc", [130.0, 134.0, 25.0])
+            ),
+            Some(npc)
+        );
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Second", "Npc", [130.0, 136.0, 25.0])
+            ),
+            None
+        );
+        assert_eq!(scene.npcs.len(), 1, "no second record");
+        let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
+        assert_eq!(seat.look.first_name, "First", "the seated NPC is untouched");
+    }
+
+    /// Q628: the collision check reads every presence (171), so a viewer's
+    /// root presence refuses the create with its id — the pin refuses a second
+    /// circuit for the same id the same way.
+    #[test]
+    fn a_create_with_an_agent_id_a_viewer_holds_is_refused() {
+        let mut scene = bare_scene();
+        let user = Uuid::from_u128(6284);
+        seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
+        assert!(scene.is_root(&user));
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(user), "Cloner", "Npc", [130.0, 136.0, 25.0])
+            ),
+            None
+        );
+        assert!(!scene.npcs.contains_key(&user));
+        assert!(scene.presences.contains_key(&user));
+    }
+
+    /// Q628: the cap gate with the count Q627 left to this row's create
+    /// (`NPCModule.cs` 162–166, `Scene.cs` 5708–5711, TB308): every root
+    /// presence, viewers and created NPCs included. At cap 2 one viewer root
+    /// and one NPC fill the scene, and the third create is refused.
+    #[test]
+    fn the_cap_counts_viewer_roots_and_npc_roots_together() {
+        let _lock = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (config_tx, installed) = pending();
+        assert!(answer(
+            Request::NpcConfig {
+                config: crate::npc::NpcModuleConfig {
+                    max_npcs_per_scene: 2,
+                    ..crate::npc::NpcModuleConfig::default()
+                },
+                reply: config_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        installed.blocking_wait().unwrap();
+        let user = Uuid::from_u128(6285);
+        seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(None, "First", "Npc", [130.0, 138.0, 25.0])
+            )
+            .is_some()
+        );
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(None, "Second", "Npc", [132.0, 138.0, 25.0])
+            ),
+            None,
+            "the viewer root and the first NPC fill the cap of 2"
+        );
+        assert_eq!(scene.npcs.len(), 1);
+    }
+
+    /// Q628: `CompleteMovement`'s landing-point rule (`ScenePresence.cs`
+    /// 2371–2373): the (128, 128, 22.5) sentinel becomes
+    /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), with no
+    /// `IsNPC` gate. Any other position stays as given.
+    #[test]
+    fn create_at_the_sentinel_lands_at_the_default_landing_point() {
+        let mut scene = bare_scene();
+        let sentinel = Uuid::from_u128(6286);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(sentinel), "Sentinel", "Npc", [128.0, 128.0, 22.5])
+            )
+            .is_some()
+        );
+        assert_eq!(
+            scene.presences.get(&sentinel).unwrap().pose.position,
+            [128.0, 128.0, 30.0]
+        );
+        let plain = Uuid::from_u128(6287);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(plain), "Plain", "Npc", [100.0, 100.0, 25.0])
+            )
+            .is_some()
+        );
+        assert_eq!(
+            scene.presences.get(&plain).unwrap().pose.position,
+            [100.0, 100.0, 25.0]
+        );
+    }
+
+    /// Q628: the create's announcement (`ScenePresence.cs` 2497–2527) reaches
+    /// the viewer already there — the full update, then the appearance and the
+    /// animations — and the queued full update was built before
+    /// `sp.Grouptitle = groupTitle` (234–235), so it reads the empty title
+    /// while the seat reads the stored one from now on.
+    #[test]
+    fn create_announces_the_npc_to_open_viewers() {
+        let mut scene = bare_scene();
+        let viewer = Uuid::from_u128(6288);
+        let (feed, _open) = open_viewer(&mut scene, viewer, true);
+        let npc = Uuid::from_u128(6289);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Announced", "Npc", [130.0, 140.0, 25.0])
+            )
+            .is_some()
+        );
+        // The arrival counts the pin's recipients and no more: an NPC subject
+        // is not among them, because `SendInitialAvatarDataToAllAgents`'
+        // `p.IsNPC` skip (4486) passes the subject itself over, so the one
+        // other open viewer is the whole count. A viewer subject would read 2.
+        assert_eq!(agent_updates(&scene), 1, "the other viewer alone");
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let full = match &packets[0] {
+            AvatarPacket::Full(full) => full,
+            other => panic!("the first packet is the full update: {other:?}"),
+        };
+        assert_eq!(full.agent, npc);
+        assert_eq!(
+            full.look.title, "",
+            "the arrival's block predates the title"
+        );
+        assert_eq!(full.look.first_name, "Announced");
+        let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
+        assert_eq!(seat.look.title, "- NPC -");
+        assert_eq!(
+            seat.local_id, full.local_id,
+            "the delete's kill carries this id"
+        );
+        // The appearance loop's own packets follow: the appearance and the
+        // animations, `SendAppearanceToAgentNF` and `SendAnimPackToAgentNF`.
+        let kinds: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Appearance { agent, .. } => Some(('A', agent.as_u128())),
+                AvatarPacket::Animations { agent, .. } => Some(('M', agent.as_u128())),
+                AvatarPacket::Full(_) => Some(('F', 0)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![('F', 0), ('A', npc.as_u128()), ('M', npc.as_u128())]
+        );
+    }
+
+    /// Q628: `SetNPCAppearance` (121–149) replaces the look's appearance fields
+    /// as a whole, keeps the name and the title beside them, leaves the record
+    /// untouched, and `SendAppearance` (145–146) reaches the pair
+    /// `AvatarFactoryModule.SendAppearance` runs — the appearance to the other
+    /// open viewer, then the animator's pack to every open viewer that can see
+    /// it (`AvatarFactoryModule.cs` 274–282, `ScenePresence.SendAnimPack`
+    /// 4652–4665).
+    #[test]
+    fn set_npc_appearance_replaces_the_look_and_tells_the_viewers() {
+        let mut scene = bare_scene();
+        let viewer = Uuid::from_u128(6290);
+        let (feed, _open) = open_viewer(&mut scene, viewer, true);
+        let npc = Uuid::from_u128(6291);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Looks", "Npc", [130.0, 142.0, 25.0])
+            )
+            .is_some()
+        );
+        // A distinctive animation on the NPC, so the payload comparison below
+        // reads a set with content and an implementation that sent an empty or
+        // stale pack fails here rather than passing on the animator's default.
+        let dance = Uuid::from_u128(0xd629);
+        scene
+            .presences
+            .get_mut(&npc)
+            .unwrap()
+            .body
+            .viewer_animations(&[(dance, true)]);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
+        let mut kinds = Vec::new();
+        let mut packs: Vec<Vec<Anim>> = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match &packet {
+                AvatarPacket::Appearance { agent, .. } => kinds.push(('A', agent.as_u128())),
+                AvatarPacket::Animations { agent, animations } => {
+                    kinds.push(('M', agent.as_u128()));
+                    packs.push(animations.clone());
+                }
+                AvatarPacket::Full(full) => kinds.push(('F', full.agent.as_u128())),
+                AvatarPacket::Kill(ids) => kinds.push(('K', u128::from(ids[0]))),
+                AvatarPacket::CreateUpdate(packet) => {
+                    kinds.push(('C', packet.agent_data.agent_id.as_u128()))
+                }
+                _ => kinds.push(('_', 0)),
+            }
+        }
+        assert_eq!(
+            kinds,
+            vec![('A', npc.as_u128()), ('M', npc.as_u128())],
+            "the appearance, then the pack AvatarFactoryModule.SendAppearance \
+             (274-282) sends after it"
+        );
+        let current = scene
+            .presences
+            .get(&npc)
+            .unwrap()
+            .body
+            .animator()
+            .animations()
+            .arrays();
+        // The expectation is the test's own input, not a read-back of the code
+        // under test: the seeded animation must be in the set, so a set that
+        // never took the seed fails here instead of the pack-below comparison
+        // passing against whatever the animator happens to hold.
+        assert!(
+            current.iter().any(|anim| anim.animation == dance),
+            "the seeded animation is in the NPC's set"
+        );
+        assert_eq!(
+            packs,
+            vec![current],
+            "the pack carries the NPC's current animation set"
+        );
+        assert!(
+            packs
+                .first()
+                .is_some_and(|set| set.iter().any(|anim| anim.animation == dance)),
+            "the pack carries the seeded animation"
+        );
+        let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
+        assert_eq!(seat.look.first_name, "Looks");
+        assert_eq!(seat.look.title, "- NPC -");
+        assert_eq!(seat.look.visual_params, vec![7, 7]);
+        assert_eq!(seat.look.texture, vec![8]);
+        assert_eq!(seat.look.height, 1.9);
+        assert_eq!(seat.look.hover, 0.0);
+        let record = scene.npcs.get(&npc).unwrap();
+        assert_eq!(record.owner, Uuid::from_u128(62800));
+        assert_eq!(record.active_group_id, Uuid::from_u128(62801));
+    }
+
+    /// Q628: `SetNPCAppearance`'s three refusals (123–129) — a missing
+    /// presence, a child presence, and a presence the module does not know —
+    /// answer false and change nothing; the NPC it knows accepts.
+    #[test]
+    fn set_npc_appearance_refuses_a_missing_child_or_non_npc_presence() {
+        let mut scene = bare_scene();
+        assert!(!set_npc_appearance(
+            &mut scene,
+            Uuid::from_u128(6292),
+            &small_appearance()
+        ));
+        // A child presence refuses before the record is read (124).
+        let child = Uuid::from_u128(6293);
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([130.0, 144.0, 25.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        stored.blocking_wait().unwrap();
+        assert!(!set_npc_appearance(&mut scene, child, &small_appearance()));
+        // A presence the module does not know (127–129): a viewer's root.
+        let user = Uuid::from_u128(6294);
+        seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
+        assert!(!set_npc_appearance(&mut scene, user, &small_appearance()));
+        assert!(scene.presences.contains_key(&user));
+        // The NPC it knows accepts.
+        let npc = Uuid::from_u128(6295);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Known", "Npc", [130.0, 146.0, 25.0])
+            )
+            .is_some()
+        );
+        assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
+    }
+
+    /// Q628: `DeleteNPC` (417–449). The close runs first — `CloseAgent` →
+    /// `RemoveClient`: the root is killed on every viewer with the local id
+    /// the arrival allocated (`Scene.cs` 4083–4091) — and the record is removed
+    /// after (436–439). A second delete answers false and closes nothing again.
+    #[test]
+    fn delete_npc_closes_the_agent_and_drops_the_record() {
+        let mut scene = bare_scene();
+        let viewer = Uuid::from_u128(6296);
+        let (feed, _open) = open_viewer(&mut scene, viewer, true);
+        let npc = Uuid::from_u128(6297);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Gone", "Npc", [130.0, 148.0, 25.0])
+            )
+            .is_some()
+        );
+        let local_id = scene
+            .presences
+            .get(&npc)
+            .unwrap()
+            .npc
+            .as_ref()
+            .unwrap()
+            .local_id;
+        let _ = feed.take_avatar_packets(usize::MAX);
+        assert!(delete_npc(&mut scene, npc));
+        let kinds = packet_kinds(&feed);
+        assert_eq!(kinds, vec![('K', u128::from(local_id))]);
+        assert!(!scene.presences.contains_key(&npc));
+        assert!(!scene.npcs.contains_key(&npc));
+        assert!(!delete_npc(&mut scene, npc));
+        assert!(
+            packet_kinds(&feed).is_empty(),
+            "the second delete closes nothing"
+        );
+    }
+
+    /// Q628: an unknown id answers false (421–431), and a presence the module
+    /// does not know is not the module's to close: the record check comes
+    /// first, so the viewer's presence survives.
+    #[test]
+    fn delete_of_an_unknown_id_or_a_non_npc_closes_nothing() {
+        let mut scene = bare_scene();
+        assert!(!delete_npc(&mut scene, Uuid::from_u128(6298)));
+        let user = Uuid::from_u128(6299);
+        seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
+        assert!(!delete_npc(&mut scene, user));
+        assert!(scene.presences.contains_key(&user));
+        assert!(scene.npcs.is_empty());
+    }
+
+    /// Q628: the collision check reads the presences, so after a delete freed
+    /// the id the same agent id creates again.
+    #[test]
+    fn a_deleted_agent_id_can_be_created_again() {
+        let mut scene = bare_scene();
+        let npc = Uuid::from_u128(6280);
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Again", "Npc", [130.0, 150.0, 25.0])
+            ),
+            Some(npc)
+        );
+        assert!(delete_npc(&mut scene, npc));
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Again", "Npc", [130.0, 152.0, 25.0])
+            ),
+            Some(npc)
+        );
+        assert!(scene.presences.contains_key(&npc));
+        assert!(scene.npcs.contains_key(&npc));
+    }
+
+    /// The attachments door recorder (Q628): one call per entry, in order.
+    #[derive(Default)]
+    struct RecordingAttachments {
+        calls: Mutex<Vec<(&'static str, Uuid, bool)>>,
+    }
+
+    impl crate::npc::NpcAttachments for RecordingAttachments {
+        fn rez_attachments(&self, agent: Uuid) {
+            self.calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(("rez", agent, false));
+        }
+        fn derez_attachments(&self, agent: Uuid) {
+            self.calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(("derez", agent, false));
+        }
+        fn delete_attachments_from_scene(&self, agent: Uuid, silent: bool) {
+            self.calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(("delete", agent, silent));
+        }
+    }
+
+    /// Q628: with the door installed, the create's arrival rez's
+    /// (`ScenePresence.cs` 2531–2546), the appearance change deletes with
+    /// `silent: false` (133) and rez's (143), and the close derez's
+    /// (`Scene.cs` 4083) — in the pin's order.
+    #[test]
+    fn the_attachments_door_runs_in_the_pins_order() {
+        let mut scene = bare_scene();
+        let recorder = Arc::new(RecordingAttachments::default());
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::SetNpcAttachments {
+                attachments: Some(Arc::clone(&recorder) as Arc<dyn crate::npc::NpcAttachments>),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap();
+        let npc = Uuid::from_u128(6281);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Worn", "Npc", [130.0, 154.0, 25.0])
+            )
+            .is_some()
+        );
+        assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
+        assert!(delete_npc(&mut scene, npc));
+        let calls: Vec<_> = recorder
+            .calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .map(|(kind, agent, silent)| (*kind, *agent, *silent))
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                ("rez", npc, false),
+                ("delete", npc, false),
+                ("rez", npc, false),
+                ("derez", npc, false),
+            ]
+        );
+    }
+
+    /// Q628: the two input bounds refuse and report — the appearance total
+    /// past 1 MiB, and each of the three name strings past its 255 bytes —
+    /// and the create is admitted at both bounds exactly: the appearance
+    /// total at 1 MiB and each name field at its own 255 bytes.
+    #[test]
+    fn the_input_bounds_refuse_and_report() {
+        let _lock = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let appearance_before = crate::parcels::limit_hits("region.npc-appearance-bytes", "refuse");
+        let name_before = crate::parcels::limit_hits("region.npc-name-bytes", "refuse");
+        let mut big = npc_input(
+            Some(Uuid::from_u128(62820)),
+            "Big",
+            "Npc",
+            [130.0, 156.0, 25.0],
+        );
+        big.appearance.visual_params = vec![0; 1024 * 1024];
+        big.appearance.texture = vec![0; 1];
+        let big_id = Uuid::from_u128(62820);
+        assert_eq!(create_npc(&mut scene, big), None);
+        assert!(!scene.presences.contains_key(&big_id));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-appearance-bytes", "refuse"),
+            appearance_before + 1
+        );
+        let mut long = npc_input(
+            Some(Uuid::from_u128(62821)),
+            "Long",
+            "Npc",
+            [130.0, 158.0, 25.0],
+        );
+        long.first_name = "x".repeat(256);
+        let long_id = Uuid::from_u128(62821);
+        assert_eq!(create_npc(&mut scene, long), None);
+        assert!(!scene.presences.contains_key(&long_id));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-name-bytes", "refuse"),
+            name_before + 1
+        );
+        // The bound charges each of the three strings on its own: a
+        // `last_name` or a `group_title` past 255 bytes refuses and reports
+        // exactly as the first name does, seat and all.
+        let mut long_last = npc_input(
+            Some(Uuid::from_u128(62824)),
+            "Long",
+            "Npc",
+            [130.0, 164.0, 25.0],
+        );
+        long_last.last_name = "x".repeat(256);
+        let long_last_id = Uuid::from_u128(62824);
+        assert_eq!(create_npc(&mut scene, long_last), None);
+        assert!(!scene.presences.contains_key(&long_last_id));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-name-bytes", "refuse"),
+            name_before + 2
+        );
+        let mut long_title = npc_input(
+            Some(Uuid::from_u128(62825)),
+            "Long",
+            "Npc",
+            [130.0, 166.0, 25.0],
+        );
+        long_title.group_title = "x".repeat(256);
+        let long_title_id = Uuid::from_u128(62825);
+        assert_eq!(create_npc(&mut scene, long_title), None);
+        assert!(!scene.presences.contains_key(&long_title_id));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-name-bytes", "refuse"),
+            name_before + 3
+        );
+        // The change door charges the appearance bound too.
+        let npc = Uuid::from_u128(62822);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Small", "Npc", [130.0, 160.0, 25.0])
+            )
+            .is_some()
+        );
+        assert!(!set_npc_appearance(
+            &mut scene,
+            npc,
+            &crate::npc::NpcAppearance {
+                visual_params: vec![0; 1024 * 1024 + 1],
+                texture: Vec::new(),
+                height: 1.9,
+                hover: 0.0,
+            }
+        ));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-appearance-bytes", "refuse"),
+            appearance_before + 2
+        );
+        // At the bound the create is admitted: 1 MiB of visual params and no
+        // texture is exactly the bound, which refuses past it, not at it.
+        let mut at = npc_input(
+            Some(Uuid::from_u128(62823)),
+            "At",
+            "Npc",
+            [130.0, 162.0, 25.0],
+        );
+        at.appearance.visual_params = vec![0; 1024 * 1024];
+        at.appearance.texture = Vec::new();
+        let at_id = Uuid::from_u128(62823);
+        assert_eq!(create_npc(&mut scene, at), Some(at_id));
+        // Each name field is admitted at exactly its 255 bytes, the other
+        // two strings short: the bound refuses past a string's own length,
+        // not at it and not on the three together.
+        let mut at_first = npc_input(
+            Some(Uuid::from_u128(62826)),
+            "At",
+            "Npc",
+            [130.0, 168.0, 25.0],
+        );
+        at_first.first_name = "x".repeat(255);
+        let at_first_id = Uuid::from_u128(62826);
+        assert_eq!(create_npc(&mut scene, at_first), Some(at_first_id));
+        let mut at_last = npc_input(
+            Some(Uuid::from_u128(62827)),
+            "At",
+            "Npc",
+            [130.0, 170.0, 25.0],
+        );
+        at_last.last_name = "x".repeat(255);
+        let at_last_id = Uuid::from_u128(62827);
+        assert_eq!(create_npc(&mut scene, at_last), Some(at_last_id));
+        let mut at_title = npc_input(
+            Some(Uuid::from_u128(62828)),
+            "At",
+            "Npc",
+            [130.0, 172.0, 25.0],
+        );
+        at_title.group_title = "x".repeat(255);
+        let at_title_id = Uuid::from_u128(62828);
+        assert_eq!(create_npc(&mut scene, at_title), Some(at_title_id));
+    }
+
+    /// Q628: a viewer that logs in after the create sees the NPC —
+    /// `SendOtherAgentsAvatarFullToMe` walks `ForEachRootScenePresence`
+    /// (`ScenePresence.cs` 4430), an NPC root included — and its full
+    /// update reads the stored group title the arrival's own block predates.
+    #[test]
+    fn a_viewer_that_logs_in_later_sees_an_existing_npc() {
+        let mut scene = bare_scene();
+        let npc = Uuid::from_u128(62830);
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Early", "Npc", [130.0, 164.0, 25.0])
+            )
+            .is_some()
+        );
+        let viewer = Uuid::from_u128(62831);
+        let (feed, _open) = open_viewer(&mut scene, viewer, true);
+        scene
+            .viewers
+            .get(&viewer)
+            .unwrap()
+            .link
+            .seeds_sent
+            .store(true, Ordering::Release);
+        apply(
+            Inbound::HandshakeReply {
+                agent: viewer,
+                flags: 0x7,
+            },
+            &mut scene,
+        );
+        for _ in 0..4 {
+            update_presences(&mut scene);
+        }
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let full = packets
+            .iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::Full(full) if full.agent == npc => Some(full),
+                _ => None,
+            })
+            .expect("the later viewer gets the NPC's full update");
+        assert_eq!(full.look.title, "- NPC -", "the stored title reads now");
+        assert_eq!(full.look.visual_params, vec![9, 8, 7]);
+        let kinds: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Appearance { agent, .. } if *agent == npc => Some('A'),
+                AvatarPacket::Animations { agent, .. } if *agent == npc => Some('M'),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, vec!['A', 'M']);
+    }
+
+    /// Q628: the whole life through the frame thread's real doors — create,
+    /// appearance change and delete answer back through the thread, as the
+    /// region's callers will drive them.
+    #[test]
+    fn the_frame_thread_runs_a_whole_npc_life() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = Uuid::from_u128(62840);
+        assert_eq!(
+            frame
+                .create_npc(npc_input(
+                    Some(npc),
+                    "Threaded",
+                    "Npc",
+                    [130.0, 166.0, 25.0]
+                ))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(npc)
+        );
+        assert!(
+            frame
+                .set_npc_appearance(npc, small_appearance())
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        assert!(frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
+        assert!(!frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
+    }
+
+    /// Q628: a disabled module has no create path — `AddRegion` registered no
+    /// `INPCModule` (78–82) — and the create answers the refusal without
+    /// seating or recording anything.
+    #[test]
+    fn create_with_the_module_off_seats_nothing() {
+        let mut scene = bare_scene();
+        let (config_tx, installed) = pending();
+        assert!(answer(
+            Request::NpcConfig {
+                config: crate::npc::NpcModuleConfig::disabled(),
+                reply: config_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        installed.blocking_wait().unwrap();
+        assert_eq!(
+            create_npc(
+                &mut scene,
+                npc_input(
+                    Some(Uuid::from_u128(62850)),
+                    "Off",
+                    "Npc",
+                    [130.0, 168.0, 25.0]
+                )
+            ),
+            None
+        );
+        assert!(scene.presences.is_empty());
+        assert!(scene.npcs.is_empty());
+    }
+
+    /// Q628: the row's "Nothing is written to the region store". The pin's
+    /// `CreateNPC`, `DeleteNPC`, `CloseAgent` and `RemoveClient` contain no
+    /// persistence call, and the frame's paths touch no store channel: no
+    /// backup batch, no take job, and the object store unmoved.
+    #[test]
+    fn create_and_delete_write_nothing_to_the_region_store() {
+        let mut scene = bare_scene();
+        let npc = Uuid::from_u128(62860);
+        let prim_count = scene.objects.live_prim_count();
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Store", "Npc", [130.0, 170.0, 25.0])
+            )
+            .is_some()
+        );
+        assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
+        assert!(delete_npc(&mut scene, npc));
+        assert_eq!(scene.objects.live_prim_count(), prim_count);
+        let backup = scene._backup_hold.as_mut().expect("the hold channel");
+        let take = scene._take_hold.as_mut().expect("the hold channel");
+        assert!(backup.try_recv().is_err(), "no backup batch queued");
+        assert!(take.try_recv().is_err(), "no take job queued");
+    }
+
+    /// The create oracle's fixture, parsed into one row map per scenario. The
+    /// oracle runs the pin's `CreateNPC`, `SetNPCAppearance` and `DeleteNPC`
+    /// over the doubled world in `tools/npc-oracle` and records what each
+    /// scenario decided; every scenario the row's claims rest on must be
+    /// here.
+    fn create_fixture() -> HashMap<String, HashMap<String, String>> {
+        let table = include_str!("../../../fixtures/npc/create.txt");
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+        for required in [
+            "create-chosen",
+            "create-random",
+            "create-two-chosen",
+            "create-two-random",
+            "create-collision",
+            "create-collision-viewer",
+            "set-appearance-full",
+            "set-appearance-no-attachments",
+            "set-appearance-not-npc",
+            "set-appearance-child",
+            "set-appearance-missing",
+            "delete-full",
+            "delete-unknown",
+            "delete-twice",
+            "delete-recreate",
+            "delete-non-npc-presence",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+        rows
+    }
+
+    /// The fixture's boolean verdict for one scenario, panicking when the key
+    /// is gone.
+    fn fixture_flag(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        key: &str,
+    ) -> bool {
+        rows.get(scenario)
+            .and_then(|row| row.get(key))
+            .unwrap_or_else(|| panic!("the fixture lost {scenario} {key}"))
+            .parse()
+            .unwrap()
+    }
+
+    /// The fixture's text verdict for one scenario.
+    fn fixture_text(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        key: &str,
+    ) -> String {
+        rows.get(scenario)
+            .and_then(|row| row.get(key))
+            .unwrap_or_else(|| panic!("the fixture lost {scenario} {key}"))
+            .clone()
+    }
+
+    /// The fixture's counted verdict for one scenario.
+    fn fixture_number(
+        rows: &HashMap<String, HashMap<String, String>>,
+        scenario: &str,
+        key: &str,
+    ) -> i64 {
+        fixture_text(rows, scenario, key).parse().unwrap()
+    }
+
+    fn install_attachments(scene: &mut Scene, recorder: &Arc<RecordingAttachments>) {
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::SetNpcAttachments {
+                attachments: Some(Arc::clone(recorder) as Arc<dyn crate::npc::NpcAttachments>),
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        done.blocking_wait().unwrap();
+    }
+
+    fn recorded_calls(recorder: &RecordingAttachments) -> Vec<(&'static str, Uuid, bool)> {
+        recorder
+            .calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .map(|(kind, agent, silent)| (*kind, *agent, *silent))
+            .collect()
+    }
+
+    /// Q628: the create oracle's create scenarios — the pin's `CreateNPC`
+    /// (151–244) over the doubled world — each run through Ferroan's doors,
+    /// comparing every recorded verdict that has a Ferroan counterpart. The
+    /// oracle's drawn ids, circuit codes and born instants are inputs its
+    /// scenarios do not control, so its fixture records relations (nonzero,
+    /// distinct, matching, below the bound), and this test asserts the same
+    /// relations of Ferroan's own draws.
+    ///
+    /// Keys with no Ferroan counterpart are skipped, with the reason recorded:
+    /// `refusal_logged`, `refusal_names_first` and `refusal_names_viewer` are
+    /// the pin's log wording — Ferroan fixtures no log line, and its refusal
+    /// names the ids and the existing presence but not the region name the pin
+    /// interpolates (`NPCModule.cs` 173–174, docs/found/Q628.md);
+    /// `circuit_matches_acd` — Ferroan's record is the circuit;
+    /// `appearance_copy`, `appearance_copy_flag` and
+    /// `appearance_source_is_input` are object-identity verdicts about the
+    /// pin's `AvatarAppearance` copy, and Ferroan's counterpart is the value
+    /// comparison; `movement_calls` is a call count Ferroan's arrival layer
+    /// keeps no tally of (the promotion is `root_after_create`, and the turn
+    /// the call would have produced is asserted against the ported formula's
+    /// pinned result in each block, DECISIONS.md D193);
+    /// `movement_ground_false` is the `ground` flag
+    /// of that same call — the pin's `CompleteMovement(npcAvatar, false)` —
+    /// and Ferroan keeps no tally of it either, the create's position being
+    /// asserted under its own name in each block; `send_appearance_calls` on
+    /// a create — the oracle's create scenarios hold no viewer, and Ferroan's
+    /// create sends its announcement to the viewers it holds (the unit test
+    /// above).
+    #[test]
+    fn create_verdicts_match_the_create_oracle() {
+        let rows = create_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+        let appearance = crate::npc::NpcAppearance {
+            visual_params: vec![9, 8, 7],
+            texture: vec![6, 5],
+            height: 1.85,
+            hover: 0.25,
+        };
+
+        // The chosen-id create (158–244).
+        {
+            let s = "create-chosen";
+            let mut scene = bare_scene();
+            let recorder = Arc::new(RecordingAttachments::default());
+            install_attachments(&mut scene, &recorder);
+            let npc = Uuid::from_u128(72001);
+            let returned = create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Probe", "Npc", [128.0, 128.0, 25.0]),
+            );
+            assert_eq!(
+                flag(s, "returned_matches_chosen"),
+                returned == Some(npc),
+                "{s}: returned_matches_chosen"
+            );
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            assert_eq!(
+                flag(s, "seated"),
+                scene.presences.contains_key(&npc),
+                "{s}: seated"
+            );
+            let avatar = scene.presences.get(&npc).expect("the seat");
+            assert_eq!(
+                flag(s, "presence_type_npc"),
+                avatar.presence == crate::npc::PresenceType::Npc,
+                "{s}: presence_type_npc"
+            );
+            assert_eq!(
+                flag(s, "root_after_create"),
+                !avatar.body.is_child(),
+                "{s}: root_after_create"
+            );
+            let record = &scene.npcs[&npc];
+            assert_eq!(
+                flag(s, "owner_stored"),
+                record.owner == Uuid::from_u128(62800),
+                "{s}: owner_stored"
+            );
+            assert_eq!(
+                flag(s, "sense_as_agent"),
+                record.sense_as_agent,
+                "{s}: sense_as_agent"
+            );
+            assert_eq!(
+                flag(s, "born_nonempty"),
+                record.born_ms > 0,
+                "{s}: born_nonempty"
+            );
+            assert_eq!(
+                flag(s, "active_group_matches"),
+                record.active_group_id == Uuid::from_u128(62801),
+                "{s}: active_group_matches"
+            );
+            let seat = avatar.npc.as_ref().expect("the seat state");
+            assert_eq!(text(s, "grouptitle"), seat.look.title, "{s}: grouptitle");
+            assert_eq!(
+                flag(s, "name_matches"),
+                seat.look.first_name == "Probe" && seat.look.last_name == "Npc",
+                "{s}: name_matches"
+            );
+            // The pin's copy verdicts (211, Scene.cs 3436): Ferroan's
+            // counterpart is the look carrying the input's values.
+            let values = seat.look.visual_params == appearance.visual_params
+                && seat.look.texture == appearance.texture
+                && seat.look.height == appearance.height
+                && seat.look.hover == appearance.hover;
+            assert_eq!(flag(s, "appearance_copy"), values, "{s}: appearance_copy");
+            assert_eq!(
+                flag(s, "appearance_copy_flag"),
+                values,
+                "{s}: appearance_copy_flag"
+            );
+            assert_eq!(
+                flag(s, "appearance_source_is_input"),
+                values,
+                "{s}: appearance_source_is_input"
+            );
+            // The pin's movement call carries the false `ground` flag, and
+            // Ferroan's arrival layer keeps no tally of it (the skip list);
+            // the create's position is kept, under its own name.
+            assert_eq!(
+                avatar.pose.position,
+                [128.0, 128.0, 25.0],
+                "{s}: the create's position is kept"
+            );
+            // The arrival's turn is the ported formula's result, not a
+            // fixture value: no oracle compiles the pinned `ScenePresence.cs`,
+            // and DECISIONS.md D193 records the cited chain
+            // (`ScenePresence.cs` 2357–2367, `RotateToLookAt` 2298–2315),
+            // the constant and the tolerance. The same chain the region
+            // ports at `arrival_look` (QR21).
+            let turn: [f32; 4] = [0.0, 0.0, 0.021197397, 0.9997753];
+            assert!(
+                avatar.pose.rotation.len() == turn.len()
+                    && avatar
+                        .pose
+                        .rotation
+                        .iter()
+                        .zip(turn)
+                        .all(|(a, b)| (a - b).abs() < 1e-5),
+                "{s}: the arrival's turn matches the ported formula's result"
+            );
+            assert_eq!(
+                number(s, "attachments_rez_calls"),
+                recorded_calls(&recorder)
+                    .iter()
+                    .filter(|(kind, _, _)| *kind == "rez")
+                    .count() as i64,
+                "{s}: attachments_rez_calls"
+            );
+            assert_eq!(
+                flag(s, "local_id_nonzero"),
+                seat.local_id != 0,
+                "{s}: local_id_nonzero"
+            );
+            assert_eq!(
+                flag(s, "circuit_below_int_max"),
+                record.circuit_code < 0x7fff_ffff,
+                "{s}: circuit_below_int_max"
+            );
+        }
+
+        // The zero-id overload (151–156): the drawn id, the delegation's empty
+        // title and zero group.
+        {
+            let s = "create-random";
+            let mut scene = bare_scene();
+            let recorder = Arc::new(RecordingAttachments::default());
+            install_attachments(&mut scene, &recorder);
+            let mut input = npc_input(None, "Probe", "Npc", [128.0, 128.0, 25.0]);
+            input.group_id = Uuid::nil();
+            input.group_title = String::new();
+            let returned = create_npc(&mut scene, input);
+            assert_eq!(
+                flag(s, "returned_nonzero"),
+                returned.is_some_and(|id| !id.is_nil()),
+                "{s}: returned_nonzero"
+            );
+            let npc = returned.expect("the drawn id");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            let avatar = scene.presences.get(&npc).expect("the seat");
+            assert!(flag(s, "seated"), "{s}: seated");
+            assert!(scene.presences.contains_key(&npc), "{s}: the seat is there");
+            assert_eq!(
+                flag(s, "presence_type_npc"),
+                avatar.presence == crate::npc::PresenceType::Npc,
+                "{s}: presence_type_npc"
+            );
+            assert_eq!(
+                flag(s, "root_after_create"),
+                !avatar.body.is_child(),
+                "{s}: root_after_create"
+            );
+            let record = &scene.npcs[&npc];
+            assert_eq!(
+                flag(s, "owner_stored"),
+                record.owner == Uuid::from_u128(62800),
+                "{s}: owner_stored"
+            );
+            assert_eq!(
+                flag(s, "sense_as_agent"),
+                record.sense_as_agent,
+                "{s}: sense_as_agent"
+            );
+            assert_eq!(
+                flag(s, "born_nonempty"),
+                record.born_ms > 0,
+                "{s}: born_nonempty"
+            );
+            assert_eq!(
+                flag(s, "active_group_zero"),
+                record.active_group_id == Uuid::nil(),
+                "{s}: active_group_zero"
+            );
+            let seat = avatar.npc.as_ref().expect("the seat state");
+            assert_eq!(
+                flag(s, "grouptitle_empty"),
+                seat.look.title.is_empty(),
+                "{s}: grouptitle_empty"
+            );
+            assert_eq!(
+                flag(s, "name_matches"),
+                seat.look.first_name == "Probe" && seat.look.last_name == "Npc",
+                "{s}: name_matches"
+            );
+            assert_eq!(
+                flag(s, "appearance_copy"),
+                seat.look.visual_params == appearance.visual_params
+                    && seat.look.texture == appearance.texture
+                    && seat.look.height == appearance.height
+                    && seat.look.hover == appearance.hover,
+                "{s}: appearance_copy"
+            );
+            // The pin's movement call carries the false `ground` flag, and
+            // Ferroan's arrival layer keeps no tally of it (the skip list);
+            // the create's position is kept, under its own name.
+            assert_eq!(
+                avatar.pose.position,
+                [128.0, 128.0, 25.0],
+                "{s}: the create's position is kept"
+            );
+            // The arrival's turn is the ported formula's result, not a
+            // fixture value: no oracle compiles the pinned `ScenePresence.cs`,
+            // and DECISIONS.md D193 records the cited chain
+            // (`ScenePresence.cs` 2357–2367, `RotateToLookAt` 2298–2315),
+            // the constant and the tolerance. The same chain the region
+            // ports at `arrival_look` (QR21).
+            let turn: [f32; 4] = [0.0, 0.0, 0.021197397, 0.9997753];
+            assert!(
+                avatar.pose.rotation.len() == turn.len()
+                    && avatar
+                        .pose
+                        .rotation
+                        .iter()
+                        .zip(turn)
+                        .all(|(a, b)| (a - b).abs() < 1e-5),
+                "{s}: the arrival's turn matches the ported formula's result"
+            );
+            assert_eq!(
+                number(s, "attachments_rez_calls"),
+                recorded_calls(&recorder)
+                    .iter()
+                    .filter(|(kind, _, _)| *kind == "rez")
+                    .count() as i64,
+                "{s}: attachments_rez_calls"
+            );
+            assert_eq!(
+                flag(s, "local_id_nonzero"),
+                seat.local_id != 0,
+                "{s}: local_id_nonzero"
+            );
+            assert_eq!(
+                flag(s, "circuit_below_int_max"),
+                record.circuit_code < 0x7fff_ffff,
+                "{s}: circuit_below_int_max"
+            );
+        }
+
+        // Two chosen creates.
+        {
+            let s = "create-two-chosen";
+            let mut scene = bare_scene();
+            let first_id = Uuid::from_u128(72003);
+            let second_id = Uuid::from_u128(72004);
+            let first = create_npc(
+                &mut scene,
+                npc_input(Some(first_id), "First", "Npc", [128.0, 130.0, 25.0]),
+            );
+            let second = create_npc(
+                &mut scene,
+                npc_input(Some(second_id), "Second", "Npc", [130.0, 130.0, 25.0]),
+            );
+            assert_eq!(
+                flag(s, "first_returned"),
+                first == Some(first_id),
+                "{s}: first_returned"
+            );
+            assert_eq!(
+                flag(s, "second_returned"),
+                second == Some(second_id),
+                "{s}: second_returned"
+            );
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            assert_eq!(
+                flag(s, "both_seated"),
+                scene.presences.contains_key(&first_id) && scene.presences.contains_key(&second_id),
+                "{s}: both_seated"
+            );
+            assert_eq!(
+                flag(s, "both_npc_roots"),
+                [first_id, second_id].iter().all(|id| {
+                    let avatar = &scene.presences[id];
+                    avatar.presence == crate::npc::PresenceType::Npc && !avatar.body.is_child()
+                }),
+                "{s}: both_npc_roots"
+            );
+        }
+
+        // Two zero-id creates: the drawn ids differ.
+        {
+            let s = "create-two-random";
+            let mut scene = bare_scene();
+            let first = create_npc(
+                &mut scene,
+                npc_input(None, "First", "Npc", [128.0, 130.0, 25.0]),
+            );
+            let second = create_npc(
+                &mut scene,
+                npc_input(None, "Second", "Npc", [130.0, 130.0, 25.0]),
+            );
+            assert_eq!(
+                flag(s, "ids_differ"),
+                first.is_some_and(|a| second.is_some_and(|b| a != b)),
+                "{s}: ids_differ"
+            );
+            assert_eq!(
+                flag(s, "both_nonzero"),
+                first.is_some_and(|a| !a.is_nil()) && second.is_some_and(|b| !b.is_nil()),
+                "{s}: both_nonzero"
+            );
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            assert_eq!(
+                flag(s, "both_seated"),
+                first.is_some_and(|a| scene.presences.contains_key(&a))
+                    && second.is_some_and(|b| scene.presences.contains_key(&b)),
+                "{s}: both_seated"
+            );
+        }
+
+        // The collision refusal (171–176).
+        {
+            let s = "create-collision";
+            let mut scene = bare_scene();
+            let recorder = Arc::new(RecordingAttachments::default());
+            install_attachments(&mut scene, &recorder);
+            let npc = Uuid::from_u128(72005);
+            let first = create_npc(
+                &mut scene,
+                npc_input(Some(npc), "First", "Npc", [128.0, 128.0, 25.0]),
+            );
+            let second = create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Second", "Npc", [128.0, 130.0, 25.0]),
+            );
+            assert_eq!(
+                flag(s, "first_returned"),
+                first == Some(npc),
+                "{s}: first_returned"
+            );
+            assert_eq!(
+                flag(s, "second_returned_zero"),
+                second.is_none(),
+                "{s}: second_returned_zero"
+            );
+            let circuits = scene.npcs.len();
+            assert_eq!(number(s, "circuits"), circuits as i64, "{s}: circuits");
+            let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
+            assert_eq!(
+                flag(s, "seated_untouched"),
+                seat.look.title == "- NPC -"
+                    && seat.look.first_name == "First"
+                    && scene.npcs[&npc].owner == Uuid::from_u128(62800),
+                "{s}: seated_untouched"
+            );
+            assert_eq!(
+                flag(s, "first_still_deletable"),
+                delete_npc(&mut scene, npc),
+                "{s}: first_still_deletable"
+            );
+        }
+
+        // The collision check reads every presence, so a plain seated presence
+        // refuses too. The fixture's circuit counts are the stand-in's own
+        // circuit — in Ferroan that is the viewer entry, present before and
+        // after, and the refusal registers no record.
+        {
+            let s = "create-collision-viewer";
+            let mut scene = bare_scene();
+            let user = Uuid::from_u128(72006);
+            let (_feed, _open) = open_viewer(&mut scene, user, true);
+            seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
+            let circuits_before = usize::from(scene.viewers.contains_key(&user));
+            let returned = create_npc(
+                &mut scene,
+                npc_input(Some(user), "Cloner", "Npc", [130.0, 130.0, 25.0]),
+            );
+            let circuits_after = usize::from(scene.viewers.contains_key(&user));
+            assert_eq!(
+                flag(s, "returned_zero"),
+                returned.is_none(),
+                "{s}: returned_zero"
+            );
+            assert_eq!(
+                number(s, "circuits_before"),
+                circuits_before as i64,
+                "{s}: circuits_before"
+            );
+            assert_eq!(
+                number(s, "circuits_after"),
+                circuits_after as i64,
+                "{s}: circuits_after"
+            );
+            assert_eq!(
+                flag(s, "viewer_survives"),
+                scene.presences.contains_key(&user),
+                "{s}: viewer_survives"
+            );
+            assert_eq!(
+                flag(s, "viewer_not_npc"),
+                scene.presences.get(&user).unwrap().presence != crate::npc::PresenceType::Npc,
+                "{s}: viewer_not_npc"
+            );
+            assert!(scene.npcs.is_empty(), "the refusal registered no record");
+        }
+    }
+
+    /// Q628: the oracle's `SetNPCAppearance` scenarios (121–149) through the
+    /// door. The pin's `SendAppearance` (145–146) reaches the avatar factory
+    /// module, whose `SendAppearance(ScenePresence)` (274–282) runs the
+    /// appearance send and then the animator's pack; Ferroan's counterpart is
+    /// the appearance packet and the `Animations` packet the other open
+    /// viewer's feed receives, and the call order the fixture records is
+    /// rebuilt from the attachments recorder plus those two packets. The
+    /// object-identity verdicts (`appearance_replaced`, `copy_flag`,
+    /// `copy_source_is_input`) compare on the look's values, Ferroan's
+    /// counterpart. The pin's module-interface call counts have no
+    /// one-to-one Ferroan counterpart and are skipped with the reason:
+    /// `call_count` — the refusals' counterpart is the empty feed, asserted
+    /// under its own name beside the untouched look and record;
+    /// `send_appearance_calls` — the pin counts the factory call once per
+    /// NPC where Ferroan sends one appearance packet per other open viewer,
+    /// and these scenarios hold one; the packet's kind and id carry the
+    /// behavior.
+    #[test]
+    fn set_appearance_verdicts_match_the_create_oracle() {
+        let rows = create_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+
+        // Both modules present: delete (silent false), rez, send.
+        {
+            let s = "set-appearance-full";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72010);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            let recorder = Arc::new(RecordingAttachments::default());
+            install_attachments(&mut scene, &recorder);
+            let npc = Uuid::from_u128(72011);
+            assert!(
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Looks", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
+            );
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let calls_before = recorded_calls(&recorder).len();
+            let next = small_appearance();
+            let changed = set_npc_appearance(&mut scene, npc, &next);
+            assert_eq!(flag(s, "changed"), changed, "{s}: changed");
+            let mut order: Vec<String> = recorded_calls(&recorder)[calls_before..]
+                .iter()
+                .map(|(kind, _, silent)| match *kind {
+                    "delete" => format!("delete-silent-{}", if *silent { "true" } else { "false" }),
+                    other => other.to_string(),
+                })
+                .collect();
+            let kinds = packet_kinds(&feed);
+            assert_eq!(
+                kinds,
+                vec![('A', npc.as_u128()), ('M', npc.as_u128())],
+                "{s}: the appearance and the pack after it reach the viewer alone"
+            );
+            order.push("send-appearance".to_string());
+            order.push("send-anim-pack".to_string());
+            assert_eq!(text(s, "call_order"), order.join(","), "{s}: call_order");
+            let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
+            assert_eq!(
+                flag(s, "appearance_replaced"),
+                seat.look.visual_params == next.visual_params
+                    && seat.look.texture == next.texture
+                    && seat.look.height == next.height
+                    && seat.look.hover == next.hover,
+                "{s}: appearance_replaced"
+            );
+            assert_eq!(
+                flag(s, "copy_flag"),
+                seat.look.visual_params == next.visual_params,
+                "{s}: copy_flag"
+            );
+            assert_eq!(
+                flag(s, "copy_source_is_input"),
+                seat.look.texture == next.texture,
+                "{s}: copy_source_is_input"
+            );
+            assert_eq!(
+                flag(s, "name_kept"),
+                seat.look.first_name == "Looks" && seat.look.last_name == "Npc",
+                "{s}: name_kept"
+            );
+            assert_eq!(
+                flag(s, "grouptitle_kept"),
+                seat.look.title == "- NPC -",
+                "{s}: grouptitle_kept"
+            );
+            assert_eq!(
+                flag(s, "owner_kept"),
+                scene.npcs[&npc].owner == Uuid::from_u128(62800),
+                "{s}: owner_kept"
+            );
+            // `send_appearance_calls` — the pin's factory count, one per NPC
+            // where Ferroan sends one packet per other open viewer (the skip
+            // list); the kind and id asserts above carry the send.
+            assert_eq!(
+                flag(s, "send_appearance_id_matches"),
+                kinds
+                    .iter()
+                    .any(|(kind, agent)| *kind == 'A' && *agent == npc.as_u128()),
+                "{s}: send_appearance_id_matches"
+            );
+        }
+
+        // No attachments module: the two gated calls do not run, the change
+        // still completes, and only the send remains.
+        {
+            let s = "set-appearance-no-attachments";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72012);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            let npc = Uuid::from_u128(72013);
+            assert!(
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Looks", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
+            );
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let next = small_appearance();
+            let changed = set_npc_appearance(&mut scene, npc, &next);
+            assert_eq!(flag(s, "changed"), changed, "{s}: changed");
+            let kinds = packet_kinds(&feed);
+            let order: Vec<String> = if kinds.iter().any(|(kind, _)| *kind == 'A') {
+                vec!["send-appearance".to_string(), "send-anim-pack".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(text(s, "call_order"), order.join(","), "{s}: call_order");
+            assert_eq!(number(s, "delete_calls"), 0, "{s}: delete_calls");
+            assert_eq!(number(s, "rez_calls"), 0, "{s}: rez_calls");
+            // The pin's factory call counted once; Ferroan's counterpart is
+            // the appearance packet and the pack after it to the other open
+            // viewer (the skip list), asserted by kind and id.
+            assert_eq!(
+                kinds,
+                vec![('A', npc.as_u128()), ('M', npc.as_u128())],
+                "{s}: the appearance and the pack after it reach the viewer alone"
+            );
+            let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
+            assert_eq!(
+                flag(s, "appearance_replaced"),
+                seat.look.visual_params == next.visual_params
+                    && seat.look.texture == next.texture
+                    && seat.look.height == next.height
+                    && seat.look.hover == next.hover,
+                "{s}: appearance_replaced"
+            );
+        }
+
+        // The three refusals (123–129): none runs a module-interface call.
+        {
+            let s = "set-appearance-not-npc";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72014);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            let standin = Uuid::from_u128(72015);
+            seat_viewer_root(&mut scene, standin, [128.0, 128.0, 25.0]);
+            // The arrival's announcement belongs to the seating, not to the
+            // refusal: drain the feed so the count below measures only what
+            // the refused call itself queued.
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let changed = set_npc_appearance(&mut scene, standin, &small_appearance());
+            assert_eq!(flag(s, "changed"), changed, "{s}: changed");
+            // The pin's refusal runs no module-interface call; `call_count`
+            // is its count, with no Ferroan counterpart (the skip list).
+            // What the refusal must not queue is asserted under its own name.
+            assert!(
+                packet_kinds(&feed).is_empty(),
+                "{s}: the refusal queued nothing"
+            );
+            let avatar = scene.presences.get(&standin).unwrap();
+            assert_eq!(
+                flag(s, "appearance_untouched"),
+                avatar.npc.is_none() && !avatar.body.is_child(),
+                "{s}: appearance_untouched"
+            );
+        }
+        {
+            let s = "set-appearance-child";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72016);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            let child = Uuid::from_u128(72017);
+            let (reply, stored) = pending();
+            assert!(answer(
+                Request::ViewChild {
+                    agent: child,
+                    pose: pose_at([130.0, 130.0, 25.0]),
+                    owner: Uuid::nil(),
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            stored.blocking_wait().unwrap();
+            // The seat's packets are the seating's, not the refusal's: drain
+            // so the count below measures only the refused call's.
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let changed = set_npc_appearance(&mut scene, child, &small_appearance());
+            assert_eq!(flag(s, "changed"), changed, "{s}: changed");
+            // The pin's refusal runs no module-interface call; `call_count`
+            // is its count, with no Ferroan counterpart (the skip list).
+            // What the refusal must not queue is asserted under its own name.
+            assert!(
+                packet_kinds(&feed).is_empty(),
+                "{s}: the refusal queued nothing"
+            );
+        }
+        {
+            let s = "set-appearance-missing";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72018);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            // Drained like the two seated refusals, so the count below is the
+            // refused call's and nothing else's.
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let changed =
+                set_npc_appearance(&mut scene, Uuid::from_u128(72019), &small_appearance());
+            assert_eq!(flag(s, "changed"), changed, "{s}: changed");
+            // The pin's refusal runs no module-interface call; `call_count`
+            // is its count, with no Ferroan counterpart (the skip list).
+            // What the refusal must not queue is asserted under its own name.
+            assert!(
+                packet_kinds(&feed).is_empty(),
+                "{s}: the refusal queued nothing"
+            );
+        }
+    }
+
+    /// Q628: the oracle's `DeleteNPC` scenarios (417–449) through the door.
+    /// The pin's close is `CloseAgent(agentID, false)` → `RemoveClient`
+    /// (Scene.cs 4009–4129): the root's derez, the kill of the local id on
+    /// every client, and the cleanup — Ferroan's counterparts are the
+    /// attachments recorder, the viewer feeds' kill packets and the dropped
+    /// presence and record. `removed_logged` is the pin's log wording and
+    /// Ferroan fixtures no log line (docs/found/Q628.md).
+    #[test]
+    fn delete_verdicts_match_the_create_oracle() {
+        let rows = create_fixture();
+        let flag = |scenario: &str, key: &str| fixture_flag(&rows, scenario, key);
+        let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
+        let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
+
+        {
+            let s = "delete-full";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72020);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            let recorder = Arc::new(RecordingAttachments::default());
+            install_attachments(&mut scene, &recorder);
+            let npc = Uuid::from_u128(72021);
+            assert!(
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Gone", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
+            );
+            let local_id = scene
+                .presences
+                .get(&npc)
+                .unwrap()
+                .npc
+                .as_ref()
+                .unwrap()
+                .local_id;
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let calls_before = recorded_calls(&recorder).len();
+            let deleted = delete_npc(&mut scene, npc);
+            assert_eq!(flag(s, "deleted"), deleted, "{s}: deleted");
+            assert_eq!(
+                flag(s, "presence_gone"),
+                !scene.presences.contains_key(&npc),
+                "{s}: presence_gone"
+            );
+            assert_eq!(
+                flag(s, "circuit_gone"),
+                !scene.npcs.contains_key(&npc),
+                "{s}: circuit_gone"
+            );
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            assert_eq!(
+                flag(s, "client_gone"),
+                !scene.viewers.contains_key(&npc),
+                "{s}: client_gone"
+            );
+            let kinds = packet_kinds(&feed);
+            let kills: Vec<_> = kinds.iter().filter(|(kind, _)| *kind == 'K').collect();
+            assert_eq!(
+                number(s, "kill_calls"),
+                kills.len() as i64,
+                "{s}: kill_calls"
+            );
+            assert_eq!(
+                flag(s, "kill_id_matches_seat"),
+                kills.len() == 1 && kills[0].1 == u128::from(local_id),
+                "{s}: kill_id_matches_seat"
+            );
+            assert_eq!(
+                flag(s, "kill_id_nonzero"),
+                kills.len() == 1 && kills[0].1 != 0,
+                "{s}: kill_id_nonzero"
+            );
+            let order: Vec<String> = recorded_calls(&recorder)[calls_before..]
+                .iter()
+                .map(|(kind, _, _)| (*kind).to_string())
+                .collect();
+            assert_eq!(text(s, "call_order"), order.join(","), "{s}: call_order");
+        }
+        {
+            let s = "delete-unknown";
+            let mut scene = bare_scene();
+            let deleted = delete_npc(&mut scene, Uuid::from_u128(72022));
+            assert_eq!(flag(s, "deleted"), deleted, "{s}: deleted");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            assert_eq!(
+                number(s, "presence_count"),
+                scene.presences.len() as i64,
+                "{s}: presence_count"
+            );
+        }
+        {
+            let s = "delete-twice";
+            let mut scene = bare_scene();
+            let npc = Uuid::from_u128(72023);
+            assert!(
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Twice", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
+            );
+            let first = delete_npc(&mut scene, npc);
+            let second = delete_npc(&mut scene, npc);
+            assert_eq!(flag(s, "first_deleted"), first, "{s}: first_deleted");
+            assert_eq!(flag(s, "second_deleted"), second, "{s}: second_deleted");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+            assert_eq!(
+                flag(s, "presence_gone"),
+                !scene.presences.contains_key(&npc),
+                "{s}: presence_gone"
+            );
+        }
+        {
+            let s = "delete-recreate";
+            let mut scene = bare_scene();
+            let npc = Uuid::from_u128(72024);
+            assert!(
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Again", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
+            );
+            let deleted = delete_npc(&mut scene, npc);
+            let recreated = create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Again", "Npc", [128.0, 128.0, 25.0]),
+            );
+            assert_eq!(flag(s, "first_deleted"), deleted, "{s}: first_deleted");
+            assert_eq!(
+                flag(s, "recreated_returned"),
+                recreated == Some(npc),
+                "{s}: recreated_returned"
+            );
+            assert_eq!(
+                flag(s, "recreated_seated"),
+                scene.presences.contains_key(&npc),
+                "{s}: recreated_seated"
+            );
+            assert_eq!(
+                flag(s, "recreated_npc_root"),
+                scene.presences.get(&npc).is_some_and(|avatar| {
+                    avatar.presence == crate::npc::PresenceType::Npc && !avatar.body.is_child()
+                }),
+                "{s}: recreated_npc_root"
+            );
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
+        }
+        {
+            let s = "delete-non-npc-presence";
+            let mut scene = bare_scene();
+            let viewer = Uuid::from_u128(72025);
+            let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            let standin = Uuid::from_u128(72026);
+            seat_viewer_root(&mut scene, standin, [128.0, 128.0, 25.0]);
+            let deleted = delete_npc(&mut scene, standin);
+            assert_eq!(flag(s, "deleted"), deleted, "{s}: deleted");
+            assert_eq!(
+                flag(s, "presence_survives"),
+                scene.presences.contains_key(&standin),
+                "{s}: presence_survives"
+            );
+            assert_eq!(
+                flag(s, "circuit_survives"),
+                scene.presences.contains_key(&standin) && scene.npcs.is_empty(),
+                "{s}: circuit_survives"
+            );
+            assert_eq!(
+                number(s, "kill_calls"),
+                packet_kinds(&feed)
+                    .iter()
+                    .filter(|(kind, _)| *kind == 'K')
+                    .count() as i64,
+                "{s}: kill_calls"
+            );
+        }
+    }
+
+    /// The agent ids of the full updates, appearances, animations, kills,
+    /// create-update and region-info replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -12225,6 +15417,9 @@ mod tests {
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
                 AvatarPacket::CreateUpdate(packet) => {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
+                }
+                AvatarPacket::RegionInfo(packet) => {
+                    Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
@@ -12241,6 +15436,146 @@ mod tests {
                 | AvatarPacket::PayPriceReply(_) => None,
             })
             .collect()
+    }
+
+    /// `SendRegionInfoPacketToAll` (Q616a), through the real feed the circuit
+    /// drains: the installed model reaches every open client and only them,
+    /// and each packet carries that client's agent id.
+    ///
+    /// The closed circuit is the gate `Scene.ForEachClient` does not have —
+    /// `m_clientManager` holds no client before `UseCircuitCode` — so a
+    /// fan-out that skipped the check would still send to the two open
+    /// viewers and this test would pass on the count alone. It also reads the
+    /// values back out of the queued packet, so a model that was installed
+    /// but never read, or read before the install landed, fails here.
+    #[test]
+    fn region_info_reaches_every_open_client_with_the_installed_model() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let open_one = Uuid::from_u128(71);
+        let open_two = Uuid::from_u128(72);
+        let closed = Uuid::from_u128(73);
+        let (_, feed_one, _) = attach(&frame, open_one);
+        let (_, feed_two, _) = attach(&frame, open_two);
+        let closed_feed = attach_closed(&frame, closed);
+
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q616a Test".to_owned(),
+            region_type: "Basic".to_owned(),
+            agent_capacity: 250,
+            object_capacity: 12_345,
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 77,
+                maturity: 2,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                allow_voice: false,
+                ..Default::default()
+            },
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let sent = frame
+            .send_region_info_to_all()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(sent, 2, "the two open circuits, not the closed one");
+
+        for (feed, agent) in [(&feed_one, open_one), (&feed_two, open_two)] {
+            let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::RegionInfo(info) => Some(*info),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(queued.len(), 1, "one RegionInfo per open client");
+            let info = &queued[0];
+            assert_eq!(info.agent_data.agent_id, agent, "the recipient's own id");
+            assert_eq!(info.region_info.sim_name, b"Q616a Test\0");
+            assert_eq!(info.region_info2.product_name, b"Basic\0");
+            assert_eq!(info.region_info2.hard_max_agents, 250);
+            assert_eq!(info.region_info2.hard_max_objects, 12_345);
+            assert_eq!(info.region_info.max_agents, 77);
+            assert_eq!(info.region_info.sim_access, 42);
+            assert_eq!(info.region_info.estate_id, 120);
+            assert_eq!(
+                info.region_info.region_flags & (1 << 28),
+                0,
+                "the installed estate row turned AllowVoice off"
+            );
+        }
+        assert!(
+            closed_feed
+                .take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::RegionInfo(_))),
+            "a circuit that has not opened gets nothing"
+        );
+    }
+
+    /// The model is read when the send runs, not when it is installed: a
+    /// second install before the send changes what every client gets. This is
+    /// the shape Q616's write will use.
+    #[test]
+    fn a_reinstalled_model_changes_the_next_send() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(74);
+        let (_, feed, _) = attach(&frame, agent);
+        let first = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let second = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 2,
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 88,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(second)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            1
+        );
+        let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].region_info.estate_id, 2, "the newer install");
+        assert_eq!(queued[0].region_info.max_agents, 88);
     }
 
     /// `CompleteMovement` sends the newcomer's full update, then its
@@ -12510,7 +15845,11 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
+            npcs: HashMap::new(),
+            npc_attachments: None,
+            default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
@@ -14085,6 +17424,78 @@ mod tests {
                 ('F', also.as_u128()),
                 ('A', also.as_u128()),
                 ('M', also.as_u128())
+            ]
+        );
+    }
+
+    /// Q628 first-pass finding: the hidden branch kills an NPC subject too,
+    /// and the kill carries the seat's local id. `SendInitialAvatarDataToAllAgents`
+    /// sends the full update and then `SendKillTo(p)` when the subject hides
+    /// from `p` (`ScenePresence.cs` 4490–4498); `SendInitialAvatarDataToAgent`
+    /// sends the same pair per recipient of a later login (4513–4515); and
+    /// `SendKillTo` is the attachment root local ids, then the subject's
+    /// `LocalId` (7632–7640) — an NPC wears no attachments, so the list is
+    /// its seat's local id, allocated as every presence's is (1204). The NPC
+    /// is not in the viewer map, so `kill_hidden` resolves the seat's local id
+    /// the way `full_of` does. The expectations are the pin's packet pairs:
+    /// full-then-kill to a viewer the subject hides from, and for the visible
+    /// root of the login walk the full, the appearance and the animation pack
+    /// (4437–4444), in local-id order.
+    #[tokio::test]
+    async fn a_hidden_npc_is_killed_for_a_viewer_outside_it() {
+        let parcels = region_parcel_map().await;
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        let parcels = Arc::new(parcels);
+        let mut scene = scene_with(&parcels);
+        let outside = Uuid::from_u128(62870);
+        let (outside_feed, _open) = open_viewer(&mut scene, outside, true);
+        arrive_in(&mut scene, outside, [128.0, 128.0, 25.0]);
+        // The viewer's own arrival, announced to no other circuit.
+        let _ = outside_feed.take_avatar_packets(usize::MAX);
+        // The NPC on the `SeeAVs`-off parcel: its arrival's full update
+        // reaches the viewer outside it, and the kill the pin sends right
+        // after the full update (4490–4498) names the seat's local id. The
+        // create runs through the real door and answers on this task, as the
+        // frame thread's callers get their answer.
+        let npc = Uuid::from_u128(62871);
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::CreateNpc {
+                input: npc_input(Some(npc), "Hidden", "Npc", [10.0, 2.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(done.wait().await.unwrap(), Some(npc));
+        let seat_local = scene.presences[&npc]
+            .npc
+            .as_ref()
+            .expect("the NPC seat")
+            .local_id;
+        assert_eq!(
+            packet_kinds(&outside_feed),
+            [('F', npc.as_u128()), ('K', u128::from(seat_local))]
+        );
+        // A viewer that logs in later gets the same pair from the
+        // `SendOtherAgentsAvatarFullToMe` walk (4430): the visible viewer
+        // first in local-id order with its appearance and animation pack,
+        // then the hidden NPC as full-then-kill. The late viewer has no
+        // parcel yet, which differs, as `UUID.Zero` does at the pin.
+        let late = Uuid::from_u128(62872);
+        let (late_feed, _late_open) = open_viewer(&mut scene, late, true);
+        scene.send_initial_data(late);
+        assert_eq!(
+            packet_kinds(&late_feed),
+            [
+                ('F', outside.as_u128()),
+                ('A', outside.as_u128()),
+                ('M', outside.as_u128()),
+                ('F', npc.as_u128()),
+                ('K', u128::from(seat_local))
             ]
         );
     }
@@ -21657,6 +25068,102 @@ mod tests {
             refused_again
         );
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// A part the frame created is not in `StoredScene`'s uuid index, which is
+    /// built once from the admitted groups, so `media_facts` finds it by
+    /// scanning the runtime layer instead. Every recorded get replays an
+    /// admitted part, so this is the only test of that branch — and the read
+    /// answers the same facts through both, which is what makes the branch a
+    /// lookup and not a second behaviour.
+    ///
+    /// The duplicate also carries the source's stored list and URL onto the
+    /// copy: `link.rs`'s `copy_part` starts from `let mut dupe = part.clone();`
+    /// (919) and never touches `shape` or `media_url`, which is why the pin's
+    /// `OnSceneObjectPartCopy` rewrite has no Ferroan counterpart.
+    #[test]
+    fn a_duplicate_answers_the_media_get_through_the_runtime_layer() {
+        fn stored_face() -> crate::payloads::MediaFace {
+            crate::payloads::MediaFace {
+                alt_image_enable: false,
+                auto_loop: false,
+                auto_play: false,
+                auto_scale: false,
+                auto_zoom: false,
+                controls: 0,
+                current_url: Some("https://one.example/a".to_owned()),
+                first_click_interact: false,
+                height_pixels: 0,
+                home_url: None,
+                perms_control: 0,
+                perms_interact: 0,
+                whitelist: None,
+                whitelist_enable: false,
+                width_pixels: 0,
+            }
+        }
+
+        let owner = Uuid::from_u128(95);
+        let mut source = link_part(41, owner, [120.0, 128.0, 30.0]);
+        source.media_url = "https://stored.example/v".to_owned();
+        source.shape.media_entries = Some(vec![stored_face()]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let source_uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, source_uuid);
+        assert_eq!(copy.media_url, "https://stored.example/v");
+        // `StoredScene`'s uuid index is built once from the groups it was
+        // constructed with and never written again, so the copy is not in it
+        // and the read below can only have found it by scanning the runtime
+        // layer. The admitted set is the observable half of that claim.
+        let admitted: Vec<u32> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|part| part.local_id))
+            .collect();
+        assert_eq!(admitted, vec![source_id]);
+        assert!(!admitted.contains(&copy.local_id));
+
+        // The same facts through the admitted index and through the scan.
+        for uuid in [source_uuid, copy.uuid] {
+            let facts = frame
+                .object_media(uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_eq!(facts.sides, 6, "{uuid}");
+            assert_eq!(facts.media_url, "https://stored.example/v", "{uuid}");
+            assert_eq!(
+                facts.entries,
+                Some(vec![stored_face()]),
+                "{uuid}: the stored list"
+            );
+            assert_eq!(facts.flags, vec![false; 6], "{uuid}");
+        }
     }
 
     /// One packet naming two groups counts each copy against the updated

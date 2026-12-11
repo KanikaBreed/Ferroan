@@ -189,6 +189,17 @@ impl GroupsStore {
         self.pool.backend()
     }
 
+    /// The pool's occupancy, for the Robust status readout (Q33d).
+    pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    /// A handle that closes this pool after the store has moved into a router
+    /// (Q33d).
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub async fn close(self) {
         self.pool.close().await;
     }
