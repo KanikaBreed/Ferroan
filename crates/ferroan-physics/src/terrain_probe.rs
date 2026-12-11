@@ -499,7 +499,9 @@ fn parse_signed_decimal(negative: bool, rest: &[u8]) -> Option<f32> {
 
 /// .NET's custom `"0.N"` format on a single, as the pinned handler prints
 /// it (`JoltScene.cs` 706-712, 720-723 and 792-796 use `0.0`, `0.00` and
-/// `0.000`). Two stages, measured against the pinned runtime: the exact
+/// `0.000`; the avatar diagnostic at 839-842 uses `0.00` and `0.000`, and
+/// [`crate::avatar_status`] prints every one of its numbers through here).
+/// Two stages, measured against the pinned runtime: the exact
 /// value is first rounded to seven significant digits with ties to even, as
 /// `G7` does, and the digits are then placed positionally and rounded to
 /// `decimals` decimal places with ties away from zero, at least one integer
@@ -507,7 +509,7 @@ fn parse_signed_decimal(negative: bool, rest: &[u8]) -> Option<f32> {
 /// `100000000000000000000000000000000000000.0`, not as its exact 39 digits;
 /// 25.0625 at three decimals prints `25.063`; NaN and the infinities print
 /// as .NET spells them; negative zero keeps its sign.
-fn fmt_fixed(value: f32, decimals: usize) -> String {
+pub(crate) fn fmt_fixed(value: f32, decimals: usize) -> String {
     if value.is_nan() {
         return "NaN".to_string();
     }

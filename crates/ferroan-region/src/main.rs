@@ -1661,6 +1661,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         )),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
+        SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
