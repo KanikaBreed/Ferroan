@@ -337,6 +337,59 @@ mod tests {
         ));
     }
 
+    /// A `region_handle` that is not an OSDBinary, or a `region_id` that is not
+    /// an OSDUUID, is not an error. The pin reads each behind a type test —
+    /// `LandManagementModule.cs` 2223 `args.TryGetValue("region_handle", out
+    /// tmp) && tmp is OSDBinary` and 2260 `else if (args.TryGetValue("region_id",
+    /// out tmp) && tmp is OSDUUID)` — so the `(byte[])tmp` cast at 2227 and the
+    /// `AsUUID()` at 2262 never see a wrong-typed element and nothing throws. A
+    /// wrong-typed handle falls through to the `region_id` branch, and a body
+    /// that matches neither leaves `parcelID` at `new()`: HTTP 200 with the zero
+    /// id. Answering 400 here would diverge from the reference.
+    #[test]
+    fn a_wrong_typed_region_element_falls_through_to_the_zero_id() {
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        let point_with = |key: &str, value: Llsd| {
+            let mut body = Llsd::new_map();
+            let mut loc = Llsd::new_array();
+            loc.push(Llsd::Real(4.0));
+            loc.push(Llsd::Real(8.0));
+            body.insert("location", loc);
+            body.insert(key, value);
+            body
+        };
+
+        // A wrong-typed handle and no region id: the zero id, not a 400.
+        assert!(matches!(
+            resolve(
+                Some(&map),
+                HANDLE,
+                REGION,
+                &point_with("region_handle", Llsd::String("not a binary".to_owned()))
+            ),
+            Outcome::Reply(id) if id.is_nil()
+        ));
+        // A wrong-typed region id answers the zero id too.
+        assert!(matches!(
+            resolve(
+                Some(&map),
+                HANDLE,
+                REGION,
+                &point_with("region_id", Llsd::String("not a uuid".to_owned()))
+            ),
+            Outcome::Reply(id) if id.is_nil()
+        ));
+        // The fall-through still reaches `region_id`: a wrong-typed handle
+        // beside this region's id resolves the point, so a port that answered
+        // the zero id on sight of the wrong type fails here.
+        let mut both = point_with("region_handle", Llsd::String("not a binary".to_owned()));
+        both.insert("region_id", Llsd::Uuid(REGION));
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &both),
+            Outcome::Reply(id) if !id.is_nil()
+        ));
+    }
+
     #[test]
     fn clipped_lookup_differs_from_the_truncating_one() {
         // x = 256 is one metre past a 256 m region. at_metres (the truncating
