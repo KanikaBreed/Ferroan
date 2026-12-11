@@ -222,13 +222,13 @@ internal static partial class Program
     /// the lane had posted it would run it before the tap wrapped its Completed,
     /// so every stimulus is followed by this wait.
     /// </summary>
-    private static void LanesDrained(PhloxEngine engine)
+    internal static void LanesDrained(PhloxEngine engine)
     {
         var until = DateTime.UtcNow + Cap;
         while (engine.ObjectPostsInFlight > 0)
         {
             if (DateTime.UtcNow >= until)
-                throw new InvalidOperationException("script oracle min-delay run: an object event is still in flight after the wait");
+                throw new InvalidOperationException("script oracle: an object event is still in flight after the wait");
             Thread.Sleep(1);
         }
     }
