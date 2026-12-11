@@ -215,7 +215,12 @@ pub fn periodic_due(periodic_backup: bool, frame: u64, every_n_frames: u64) -> b
 /// `ProcessBackup`'s decision to call `StoreObject`. A forced save still stores
 /// a selected group and an attachment that is already marked for backup. It
 /// does not store a temporary, deleted, in-transit or zero-uuid group, a group
-/// that is not marked for backup, a clean group, or any group when backup is off.
+/// that is not marked for backup, a clean group, or any group when backup is
+/// off. An attachment is never marked for backup in practice: the seat's
+/// `DetachFromBackup` (`AttachmentsModule.cs` 709) clears the flag before
+/// `ProcessBackup`'s `!Backup` return (`SceneObjectGroup.cs` 3224–3229), so
+/// the builder reads the registry and a forced save never stores a worn group
+/// (Q571a).
 pub fn persists(facts: &BackupFacts) -> bool {
     if !facts.backup || facts.deleted || facts.in_transit || facts.uuid_zero || facts.temporary {
         return false;

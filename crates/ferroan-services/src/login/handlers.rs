@@ -541,7 +541,7 @@ fn failed_osd_response() -> Llsd {
 /// not wire and is not reproduced. Rust's `IpAddr` parse is stricter than the
 /// pin's at two exotic edges — it refuses a scope-id IPv6 (`fe80::1%eth0`) and
 /// a leading-zero IPv4 (`010.1.1.1`) the runtime accepts — and keeping that
-/// stricter parse rather than reproducing the runtime's quirks is D188.
+/// stricter parse rather than reproducing the runtime's quirks is D206.
 fn client_ip_from_xff(header: &str) -> Option<IpAddr> {
     if header.is_empty() {
         return None;

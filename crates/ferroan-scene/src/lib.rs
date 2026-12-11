@@ -100,6 +100,7 @@ mod estate_store;
 mod frame;
 pub mod health;
 mod height;
+pub mod iar;
 mod initial;
 pub mod inventory_rez;
 pub mod land_id;
@@ -137,7 +138,10 @@ mod store;
 mod stored_scene;
 mod viewer_cache;
 mod viewer_environment;
-pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub use stored_scene::{
+    MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, MediaFacts, PhysicsScaleLimits, PrimScaleLimits,
+};
+pub use xml::media_face_osd;
 pub mod take;
 pub mod terse;
 #[cfg(test)]
@@ -168,8 +172,8 @@ pub use environment::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on,
-    open_stored_estate_on,
+    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
+    open_estate_on, open_stored_estate_on,
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;

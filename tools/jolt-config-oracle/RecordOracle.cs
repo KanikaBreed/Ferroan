@@ -84,6 +84,10 @@
 // It also writes inertia.txt: a stored PhysicsActor inertia override beside a
 // control body, with the mass, free flight, one rotational impulse and the
 // actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
+// It also writes shape-type.txt: PRIM_PHYSICS_SHAPE_TYPE through the scene
+// setter in a real linkset - a NONE root re-cooked on its own body, a NONE
+// child whose actor leaves and comes back re-welded to the group's mass,
+// and the same root deliveries on a welded root (ShapeTypeOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -256,12 +260,17 @@ static partial class RecordOracle
         manifest.Append("avatar-buoyancy-half").Append('\n');
         manifest.Append("avatar-fly-buoyancy").Append('\n');
         manifest.Append("avatar-fly-buoyancy-0").Append('\n');
+        // Q574 (P3.87): the seven speed-modifier channels and the guard probe.
+        foreach ((string file, _, _) in SpeedModifierChannels)
+            manifest.Append(file).Append('\n');
+        manifest.Append("avatar-guard").Append('\n');
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
         manifest.Append("terrain-lift").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
+        manifest.Append("shape-type").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -408,6 +417,17 @@ static partial class RecordOracle
         string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
         RejectMachinePaths(avatarFlyNoBuoyancy, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
+        // Q574 (P3.87): the same list the manifest above reads, so the two
+        // cannot drift, then the movement guard's probe.
+        foreach ((string file, string scenario, float modifier) in SpeedModifierChannels)
+        {
+            string avatarModifier = AvatarModifierText(scenario, modifier);
+            RejectMachinePaths(avatarModifier, reference);
+            File.WriteAllText(Path.Combine(directory, file + ".txt"), avatarModifier);
+        }
+        string avatarGuard = AvatarGuardText();
+        RejectMachinePaths(avatarGuard, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-guard.txt"), avatarGuard);
         string avatarJump = AvatarJumpText();
         RejectMachinePaths(avatarJump, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-jump.txt"), avatarJump);
@@ -426,6 +446,9 @@ static partial class RecordOracle
         string fastBody = FastBodyText();
         RejectMachinePaths(fastBody, reference);
         File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
+        string shapeType = ShapeTypeText();
+        RejectMachinePaths(shapeType, reference);
+        File.WriteAllText(Path.Combine(directory, "shape-type.txt"), shapeType);
     }
 
 
