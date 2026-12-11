@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pin8 child-view capture: take the viewer receipts on its separate child socket.
 

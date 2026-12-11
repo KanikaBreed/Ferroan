@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::*;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
@@ -393,6 +393,7 @@ async fn priority_follows_the_stored_roots_physics_actor() {
             PhysicsScaleLimits::default(),
             collidable,
             true,
+            String::new(),
             super::super::default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -471,6 +472,7 @@ async fn a_stored_zero_scale_is_sent_as_pin8_bytes() {
             physics,
             rows[0].collidable,
             true,
+            String::new(),
             super::super::default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -488,10 +490,16 @@ async fn a_stored_zero_scale_is_sent_as_pin8_bytes() {
                 slot.copy_from_slice(&axis.to_le_bytes());
             }
             assert_eq!(stored_scale, row.out, "{name} part {}", row.index);
-            let block =
-                StoredPrimUpdate::from_store(part, &linkset, part.local_id, root.local_id, false)
-                    .unwrap()
-                    .block_for(part.owner_id);
+            let block = StoredPrimUpdate::from_store(
+                part,
+                &linkset,
+                part.local_id,
+                root.local_id,
+                false,
+                false,
+            )
+            .unwrap()
+            .block_for(part.owner_id);
             let mut writer = Writer::new();
             block.encode(&mut writer);
             assert_eq!(

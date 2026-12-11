@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls JoltPrim.CrossingFailure (944-955) and LeaveOutOfBounds (902-908) on an
 // uninitialised prim. The parked body is a recording id, so Unpark restores it

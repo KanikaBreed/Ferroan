@@ -25,7 +25,7 @@
 //   (CountContact 113-120)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -233,7 +233,10 @@ enum PrimShape {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShapeCost {
     pub count: u32,
-    pub mass_volume: Option<f32>,
+    /// `_massVolume` (`JoltPrim.cs` 369): the real volume at this size, a
+    /// `double` the actor keeps; every use casts it to `float` where Pin9
+    /// casts (`OwnVolume` 1320, `ShapeMassFactorOf` 1339-1343).
+    pub mass_volume: Option<f64>,
 }
 
 impl ShapeCost {
@@ -270,6 +273,10 @@ impl PrimShape {
 #[derive(Clone, Copy, Debug)]
 struct Live {
     support: Option<SupportMove>,
+    /// `JoltPrim._moveLastClock`: the simulated time of this prim's last set,
+    /// and `NEG_INFINITY` before one. A series of plain sets is judged in whole
+    /// heartbeats against it (`JoltPrim.Kinematic.cs` 230–258).
+    move_clock: f64,
     flags: FlagBody,
     half: [f32; 3],
     /// The prim orientation visible through the actor's getter.
@@ -289,6 +296,15 @@ struct Live {
     position: [f32; 3],
     velocity: [f32; 3],
     angular: [f32; 3],
+    /// `JoltPrim._velocity`: the velocity the actor carries. The drain writes it
+    /// for a body that moves, and `CreateBodyInternal` 573–574 hands it to the
+    /// body it makes next. A support the series moves keeps the value it had
+    /// before the series, because `ApplyStepState` 682–683 returns at once for a
+    /// kinematic body: `velocity` above is the native one, the move that put the
+    /// body there.
+    actor_velocity: [f32; 3],
+    /// `JoltPrim._rotationalVelocity`, for the same reason.
+    actor_angular: [f32; 3],
     awake: bool,
     pending: bool,
     score: f32,
@@ -334,7 +350,20 @@ impl Live {
     fn view(self) -> StepView {
         StepView {
             id: self.id,
-            actor_position: self.support.map_or(self.position, |s| s.target),
+            // `JoltPrim.Position`'s getter is `_position`: the pose the object was
+            // given while the body is kinematic (`NoteKinematicPose` keeps it as
+            // `_kinTarget`, `JoltPrim.Kinematic.cs` 172–189), and the body's own
+            // place for every other body, which `ApplyStepState` (678–727) drains
+            // into `_position` and skips only for a kinematic one. A physical
+            // toggle keeps the series while the body is dynamic (137–139, 558), so
+            // the two come apart there and the body's place is what the actor
+            // reports.
+            actor_position: if self.flags.kinematic {
+                self.support
+                    .map_or(self.position, |move_state| move_state.target)
+            } else {
+                self.position
+            },
             actor_rotation: self.actor_rotation,
             position: self.position,
             velocity: self.velocity,
@@ -383,6 +412,16 @@ pub struct StepOwner {
     gravity: [f32; 3],
     damping: f32,
     heartbeat: f32,
+    /// `JoltScene._kinematicClock`: the simulated seconds this region has stepped.
+    /// A set of a pose is stamped with it, so a series of sets is judged in
+    /// simulated time (`JoltScene.cs` 240–247).
+    kinematic_clock: f64,
+    /// `JoltScene._kinematicHeartbeat`: the time the last heartbeat covered.
+    kinematic_heartbeat: f32,
+    /// `JoltScene._stepCount` counts the heartbeats that took a step, and
+    /// `IsRegionLoading` is `_stepCount == 0` (`JoltScene.cs` 221): a region that
+    /// has not stepped yet takes no set of a pose to be a motion.
+    stepped: bool,
     collision_steps: u32,
     max_bodies: u32,
     /// Overlap with a volume detector sets [`StepView::score`]. Off, the score stays 0.
@@ -397,8 +436,13 @@ pub struct StepOwner {
 
 impl StepOwner {
     /// Gravity is metres per second squared. `heartbeat` is one rate-0 simulate.
-    /// `collision_steps` slices that simulate inside the backend. `max_bodies`
-    /// is the configured table size.
+    /// `collision_steps` slices that simulate inside the backend: the value
+    /// `JoltConfig.CollisionStepsAt` gives the effective rate, which the loader
+    /// clamps to 1..=64 and production builds this owner only from, as one
+    /// backend step gives every body the same count. Jolt's Update
+    /// segfaults on a huge sub-step count (fuzz finding F111), so
+    /// [`StepOwner::simulate`] traps an out-of-range value in debug builds.
+    /// `max_bodies` is the configured table size.
     #[must_use]
     pub fn new(
         gravity: [f32; 3],
@@ -414,6 +458,10 @@ impl StepOwner {
             gravity,
             damping,
             heartbeat,
+            kinematic_clock: 0.0,
+            // JoltScene.cs 245 starts the heartbeat at the default rate's length.
+            kinematic_heartbeat: 1.0 / 11.0,
+            stepped: false,
             collision_steps,
             max_bodies: max_bodies.max(1),
             sensor_detection: true,
@@ -471,6 +519,7 @@ impl StepOwner {
         }
         let body = Live {
             support: None,
+            move_clock: f64::NEG_INFINITY,
             flags: placed.flags,
             half: placed.half,
             shape: PrimShape::Box,
@@ -483,6 +532,8 @@ impl StepOwner {
             position: placed.position,
             velocity: [0.0; 3],
             angular: [0.0; 3],
+            actor_velocity: [0.0; 3],
+            actor_angular: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             actor_rotation: [0.0, 0.0, 0.0, 1.0],
             awake: false,
@@ -585,6 +636,12 @@ impl StepOwner {
         self.simulate(1, self.heartbeat);
     }
 
+    /// One heartbeat that took a step, on the path that steps the scene through
+    /// [`StepOwner::drive_scene`] rather than [`StepOwner::simulate`].
+    pub(crate) fn mark_stepped(&mut self) {
+        self.stepped = true;
+    }
+
     /// Drain pending activation, then call the backend `steps` times.
     ///
     /// Zero steps leave every position where it was. Each step uses
@@ -594,7 +651,17 @@ impl StepOwner {
         if steps <= 0 || !step_seconds.is_finite() || step_seconds <= 0.0 {
             return;
         }
+        self.stepped = true;
         self.step_supports(step_seconds * steps as f32);
+        // The configured collision-step count is clamped to 1..=64 in
+        // jolt_config.rs, and Jolt's Update segfaults on a huge sub-step
+        // count (fuzz finding F111). Trap an out-of-range value here instead
+        // of handing the i32::MAX fallback below to the backend.
+        debug_assert!(
+            self.collision_steps <= 64,
+            "collision_steps {} outside the configured 1..=64 range (F111)",
+            self.collision_steps
+        );
         let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
         let mut pairs = std::collections::BTreeSet::new();
         for _ in 0..steps {
@@ -667,8 +734,14 @@ impl StepOwner {
             Some(world) => world.set_linear_velocity(id, velocity),
             None => false,
         };
-        if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.velocity = velocity;
+        if let Some(body) = self.bodies.get_mut(index) {
+            // `JoltPrim.Velocity` 1571–1592 caches the value on the actor whatever
+            // the body's kind and pushes it to a physical one, and
+            // `CreateBodyInternal` 573 hands that cache to the next body it makes.
+            body.actor_velocity = velocity;
+            if wrote {
+                body.velocity = velocity;
+            }
         }
         wrote
     }
@@ -682,8 +755,13 @@ impl StepOwner {
             Some(world) => world.set_angular_velocity(id, angular),
             None => false,
         };
-        if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.angular = angular;
+        if let Some(body) = self.bodies.get_mut(index) {
+            // `JoltPrim.RotationalVelocity` 1594–1604, cached as `CreateBodyInternal`
+            // 574 hands it on.
+            body.actor_angular = angular;
+            if wrote {
+                body.angular = angular;
+            }
         }
         wrote
     }
@@ -767,19 +845,81 @@ impl StepOwner {
         self.bodies.get(index).map(|body| body.flags)
     }
 
-    /// `IsPhysical`. A change removes the body and creates another at the same
-    /// pose, carrying linear velocity, angular velocity and orientation
-    /// (`JoltPrim.cs` 569–575 and 1209–1218). The same value keeps the id.
-    pub fn set_physical(&mut self, index: usize, physical: bool) -> bool {
+    /// `IsPhysical`. A change removes the body and creates another where the
+    /// object is, carrying linear velocity, angular velocity and orientation
+    /// (`JoltPrim.cs` 569–575, 1196–1221). The same value keeps the id.
+    ///
+    /// A series of plain sets survives the toggle. `RecreateBody` reaches
+    /// `CreateBodyInternal`, which recomputes `_kinematicBody` from
+    /// `KinematicWanted` (`JoltPrim.cs` 558, `JoltPrim.Kinematic.cs` 137–139) and
+    /// resets only the waiting pose, the glide and the moved flag (560–567):
+    /// `_moveKinematic`, its gap and its speed window are left alone, and their
+    /// writers are the hint setter, `NoteMoveSet` and `EndMove`
+    /// (`JoltPrim.Kinematic.cs` 112, 250, 254, 354). A prim toggled physical
+    /// mid-series is therefore a dynamic body with the series kept, and toggled
+    /// back it is a kinematic one again on the strength of that series, which the
+    /// next heartbeat ends through `EndMove` once the quiet time is over. The
+    /// body is never left kinematic with no move to follow.
+    pub fn set_physical(&mut self, index: usize, physical: bool) -> ResizeReply {
         let Some(current) = self.bodies.get(index).copied() else {
-            return false;
+            return self.missing_resize();
         };
         if current.flags.physical == physical {
-            return current.id != crate::native::INVALID_BODY;
+            return self
+                .reply_at(index, current.id != crate::native::INVALID_BODY)
+                .unwrap_or_else(|| self.missing_resize());
         }
+        let series = current.support.is_some_and(|move_state| move_state.series);
         let mut flags = current.flags;
         flags.physical = physical;
-        self.recreate(index, current, flags)
+        flags.kinematic = self.kinematic_wanted(&flags, series);
+        // `CreateBodyInternal` 571–574 puts the new body where the object is, with
+        // the velocity the actor carries, and 604–612 makes a kinematic one at
+        // rest because only `StepKinematic` moves it. The actor's place is what
+        // `Live::view` reports: the pose a series last set while the body is
+        // kinematic, and the body's own place otherwise.
+        let actor = current.view();
+        let at_rest = flags.kinematic;
+        let placed = Live {
+            position: actor.actor_position,
+            velocity: if at_rest {
+                [0.0; 3]
+            } else {
+                current.actor_velocity
+            },
+            angular: if at_rest {
+                [0.0; 3]
+            } else {
+                current.actor_angular
+            },
+            ..current
+        };
+        // 564–565 re-points the waiting pose at the object; the series, its gap
+        // and its speed window survive.
+        let turned =
+            crate::native::unit_body_rotation(actor.actor_rotation).unwrap_or(current.rotation);
+        let kept = current
+            .support
+            .map(|move_state| move_state.recreated(placed.position, turned));
+        let changed = self.recreate(index, placed, flags);
+        if let Some(body) = self.bodies.get_mut(index) {
+            body.support = kept;
+        }
+        self.reply_at(index, changed)
+            .unwrap_or_else(|| self.missing_resize())
+    }
+
+    /// `KinematicWanted` (`JoltPrim.Kinematic.cs` 137–139), which
+    /// `CreateBodyInternal` 558 reads on every create rather than keeping the
+    /// flag it had. Ferroan has no producer of the keyframed hint, so the series
+    /// is the only term that can be true here, and the `_linkRoot == null` term
+    /// has no counterpart: a welded child is not a body of this owner's to make.
+    fn kinematic_wanted(&self, flags: &FlagBody, series: bool) -> bool {
+        series
+            && !flags.physical
+            && !flags.phantom
+            && !flags.volume_detect
+            && self.jolt.moved_prims_carry_riders
     }
 
     fn recreate(&mut self, index: usize, current: Live, flags: FlagBody) -> bool {
@@ -847,7 +987,18 @@ impl StepOwner {
         let Some(current) = self.reply_at(index, false) else {
             return self.missing_resize();
         };
-        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+        // `JoltPrim.Size`'s guard (`JoltPrim.cs` 1146, `NonFiniteGuard.OkSize`
+        // at `NonFiniteGuard.cs` 52-53): a size that is not finite and
+        // strictly positive leaves the body as it was. The reply the caller
+        // gets back is the unchanged one and says nothing about why, so the
+        // refusal is reported (`physics.prim-finite`) as Pin9 logs it.
+        let failed = crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                size.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
@@ -903,10 +1054,20 @@ impl StepOwner {
         let Some(current) = self.reply_at(root, false) else {
             return self.missing_resize();
         };
-        if !position.iter().all(|axis| axis.is_finite())
-            || !rotation.iter().all(|component| component.is_finite())
-            || !size.iter().all(|axis| axis.is_finite() && *axis > 0.0)
-        {
+        // The linked part's pose, rotation and size on the pin's rule: the
+        // position and the orientation by `NonFiniteGuard.Ok` (`JoltPrim.cs`
+        // 1051 and 1071) and the size by `OkSize` (1146). A refusal leaves the
+        // root as it was and is reported, as `NonFiniteGuard.Rejected` reports
+        // it in Pin9, because the unchanged reply says nothing about why.
+        let failed = crate::native::unusable_floats(&position, false)
+            + crate::native::unusable_floats(&rotation, false)
+            + crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                (position.len() + rotation.len() + size.len()) as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let count = self.links[root].len() as u64 + 2;
@@ -943,7 +1104,14 @@ impl StepOwner {
         let Some(current) = self.reply_at(root, false) else {
             return self.missing_resize();
         };
-        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+        // As [`Self::set_size`]: the linked child's size on the same rule.
+        let failed = crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                size.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let Some(child) = self.links[root].get_mut(part) else {
@@ -1036,6 +1204,12 @@ impl StepOwner {
             BodyMotion::Dynamic
         };
         body.velocity = [0.0; 3];
+        // `HoldSelected` 1968–1977 stops the body and zeroes the velocity the actor
+        // carries, which `CreateBodyInternal` 573–574 hands to the next body it
+        // makes. `HoldStill` 1898–1907 saved it first, and `ReleaseHold` 1949–1964
+        // puts the saved pair back.
+        body.actor_velocity = [0.0; 3];
+        body.actor_angular = [0.0; 3];
         body.awake = !held;
         body.pending = false;
         if let Some(mass) = mass {
@@ -1246,10 +1420,23 @@ impl StepOwner {
             body.rotation = pose.rotation;
             // A static body has no motion properties. Pin9 keeps the actor's
             // last drained velocity across that recreate (`JoltPrim.Velocity`
-            // and `JoltPrim.RotationalVelocity`).
-            if body.created.motion == BodyMotion::Dynamic {
+            // and `JoltPrim.RotationalVelocity`). A kinematic body does have
+            // them: Jolt keeps the velocity of the move that put it there, and
+            // `fixtures/jolt-record/keyframed.txt` records that velocity on
+            // every beat of a series of plain sets.
+            if body.created.motion == BodyMotion::Dynamic || body.flags.kinematic {
                 body.velocity = pose.velocity;
                 body.angular = pose.angular;
+            }
+            if after_step && body.created.motion == BodyMotion::Dynamic {
+                // The drain writes the actor's cached velocity for a body that
+                // moves, and `CreateBodyInternal` 573–574 hands it to the next
+                // body it makes. The block above also stores the native velocity
+                // of a kinematic support, which the drain never does: 682–683
+                // returns at once for a kinematic body, so a prim a series has
+                // been moving carries the velocity it had before the series.
+                body.actor_velocity = pose.velocity;
+                body.actor_angular = pose.angular;
             }
             body.awake = pose.active;
         }
@@ -1778,24 +1965,64 @@ mod tests {
         assert!(owner.set_size(0, [257., 1., 1.]).held);
         assert!(!owner.set_size(0, [1.; 3]).held);
         check(&owner, "fitting");
-        assert!(owner.set_physical(0, false));
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, false).applied);
+        assert!(owner.set_physical(0, true).applied);
         check(&owner, "recreated");
         owner.set_held(0, true);
         owner.set_held(0, false);
         check(&owner, "released");
 
         owner.set_held(0, true);
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         owner.set_held(0, false);
         owner.set_held(0, true);
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, true).applied);
         check(&owner, "releasedWhileStatic");
+    }
+
+    /// `JoltPrim.Velocity` (1571–1592) caches the value on the actor whatever the
+    /// body's kind, and `CreateBodyInternal` (573) hands that cache to the next
+    /// body it makes, so a prim carrying a velocity when it is made physical gives
+    /// the dynamic body that velocity. Nothing recorded shows it: every beat of the
+    /// keyframed physical window has `vx`/`vy` `00000000`, and the spin the
+    /// `body-flags.txt` phases carry is what `live_flags.rs` compares.
+    #[test]
+    fn a_toggle_gives_the_next_body_the_velocity_the_actor_carries() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut owner = StepOwner::new([0., 0., -9.8], 0.0, 1. / 11., 6, 32);
+        owner
+            .insert(PlacedBody {
+                position: [128., 128., 25.],
+                half: [1.; 3],
+                flags: FlagBody {
+                    physical: false,
+                    phantom: false,
+                    selected: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        // A static body, so the cache is the only thing the value lands in.
+        owner.set_linear_velocity(0, [1.5, 0., -0.25]);
+        assert!(owner.set_physical(0, true).applied);
+        let view = owner.views()[0];
+        assert_eq!(view.motion, BodyMotion::Dynamic);
+        assert_eq!(
+            view.velocity,
+            [1.5, 0., -0.25],
+            "the body came without the velocity the actor carries"
+        );
     }
 
     #[test]
     fn resized_geometry_survives_recreation_and_children_retire_with_their_root() {
         let _owner = crate::thread::OwnerGuard::enter();
+        // The link cap at the end of this test reports `region.linkset-prims`,
+        // an id the shape store's bound test counts with equality assertions
+        // under the crate-wide lock; every test that counts a shared id runs
+        // under it.
+        let _guard = crate::terrain::test_refusal_lock();
         let mut owner = StepOwner::new([0., 0., -9.8], 0.02, 1. / 11., 6, 32);
         let body = PlacedBody {
             position: [0., 0., 100.],
@@ -1812,7 +2039,7 @@ mod tests {
         owner.insert(body).unwrap();
         owner.set_sphere(0);
         owner.set_size(0, [2., 1., 1.]);
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         let shape = |owner: &StepOwner| {
             owner
                 .world
@@ -1827,7 +2054,7 @@ mod tests {
                 .any(|l| l == format!("shape staticEllipsoid {}", shape(&owner)))
         );
         owner.set_size(0, [2.; 3]);
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, true).applied);
         assert_eq!(
             owner.reply_at(0, true).unwrap().mass.to_bits(),
             u32::from_str_radix(
@@ -1839,7 +2066,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         assert!(
             fixture
                 .lines()
@@ -2085,6 +2312,271 @@ mod tests {
             hex1(parts.next().expect("y")),
             hex1(parts.next().expect("z")),
         ]
+    }
+
+    /// The text of a captured panic. Gated like its only caller, the
+    /// debug-only F111 trap test, so release builds do not carry dead code.
+    #[cfg(debug_assertions)]
+    fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(message) = payload.downcast_ref::<String>() {
+            return message.clone();
+        }
+        if let Some(message) = payload.downcast_ref::<&str>() {
+            return (*message).to_string();
+        }
+        String::new()
+    }
+
+    /// F111: the fuzzer's 44-byte input builds an owner with
+    /// `collision_steps` 2,926,117,517 (`0xAE69028D`, above `i32::MAX`),
+    /// inserts the input's box twice and steps it. The `simulate` fallback
+    /// then fabricates `i32::MAX` sub-steps and Jolt's Update segfaults on
+    /// that count (SIGSEGV in `JPH::PhysicsSystem::Update`, reached from
+    /// `heartbeat`). Production builds the owner only from configuration
+    /// clamped to 1..=64, so the debug trap in `simulate` refuses the
+    /// sequence before it reaches Jolt. The guard is a `debug_assert`, so
+    /// this test only exists in debug builds; the release side is covered by
+    /// `collision_steps_is_clamped_to_one_through_sixty_four` in
+    /// `jolt_config.rs`, which pins the loader clamp the guard relies on in
+    /// every profile. The assertion pins the trap to the guard itself: with
+    /// these fuzzed values any call in the sequence could trap for an
+    /// unrelated reason, and a removed guard crashes the whole test binary
+    /// through Jolt instead of failing one test.
+    ///
+    /// The input's box does not reach Jolt any more. Q108b bounds the
+    /// create descriptor at `FlagWorld::add_box`, and this box carries the
+    /// finding's infinite position and its negative half extent, so the bound
+    /// refuses it. An admissible box seats first instead, filling the owner's
+    /// one slot, and the finding's two inserts are then refused by the table
+    /// bound as they were before Q108b. That keeps the finding's own
+    /// condition — a live body stepped at the fabricated sub-step count — and
+    /// does not weaken what this test pins: Q413's isolation runs already
+    /// showed the sub-step count alone is the trigger, with sane geometry at
+    /// the huge count crashing and the finding's geometry at count 6 running.
+    /// The trap still comes from the `collision_steps` guard at the line the
+    /// assertion names.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn f111_extreme_step_simulate() {
+        let _guard = crate::thread::OwnerGuard::enter();
+        let mut owner = StepOwner::new(
+            [f32::INFINITY, f32::MAX, 1.0],
+            f32::from_bits(0xC493_1FB2),
+            f32::MAX,
+            2_926_117_517,
+            1,
+        );
+        owner.sensor_detection = true;
+        owner.phantom_contact = true;
+        owner.inworldz_sizes = true;
+        let placed = PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: true,
+                selected: false,
+                kinematic: false,
+            },
+            position: [f32::from_bits(0x00DC_0000), f32::INFINITY, 257.0],
+            half: [f32::MAX, f32::from_bits(0xC493_1FB2), 1.0],
+        };
+        // Q108b bounds the create descriptor at `FlagWorld::add_box`, and this
+        // box carries the finding's infinite position and its negative half
+        // extent, so the bound refuses it and the table would stay empty. Seat
+        // an admissible box first. This owner is built with `max_bodies` 1, so
+        // that one body fills the table and the finding's two inserts are then
+        // refused by the table bound — the condition the finding had, a live
+        // body stepped at the fabricated sub-step count, rather than an empty
+        // table. The crash was the step, and the step is still what traps here.
+        let seated = owner.insert(PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [0.0, 0.0, 30.0],
+            half: [0.5, 0.5, 0.5],
+        });
+        assert!(
+            seated.is_ok(),
+            "F111: the admissible box did not seat, so the table stays empty"
+        );
+        let _ = owner.insert(placed);
+        let _ = owner.insert(placed);
+        let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The finding's sequence: a refused simulate, then the heartbeat.
+            owner.simulate(0, f32::INFINITY);
+            owner.heartbeat();
+            owner.integrate_slice(f32::MAX);
+            let _ = owner.views();
+        }));
+        let message = panic_message(
+            stepped.expect_err("F111: the fuzzed sequence ran through to Jolt instead of trapping"),
+        );
+        assert!(
+            message.contains("outside the configured 1..=64 range (F111)"),
+            "F111: the trap did not come from the collision_steps guard: {message}"
+        );
+    }
+
+    /// F114: the recorded input is 10 bytes
+    /// (`00000000010000000001`). The generated harness reads the five flag
+    /// bytes, which set `kinematic` only, and calls `create_body` 20 000
+    /// times. That function is a loop-free field mapping, so the recorded
+    /// timeout is an artifact of the harness, not of this module. This test
+    /// decodes the flags with the finding's reader, checks the mapping
+    /// against the literals the pin's `JoltPrim.cs` fixes — layer 241–245,
+    /// sensor 578, motion and `StartActive` 581–616, activation 2260–2267 —
+    /// and then runs 20 000 calls under a budget.
+    #[test]
+    fn f114_create_body_completes() {
+        fn get_u8(input: &[u8], at: usize) -> u8 {
+            input.get(at).copied().unwrap_or(0)
+        }
+
+        fn flags_from(input: &[u8]) -> FlagBody {
+            FlagBody {
+                physical: get_u8(input, 0) != 0,
+                phantom: get_u8(input, 1) != 0,
+                volume_detect: get_u8(input, 2) != 0,
+                selected: get_u8(input, 3) != 0,
+                kinematic: get_u8(input, 4) != 0,
+            }
+        }
+
+        let input: [u8; 10] = [0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let flags = flags_from(&input);
+        assert!(flags.kinematic);
+        assert!(!flags.physical);
+        assert!(!flags.phantom);
+        assert!(!flags.volume_detect);
+        assert!(!flags.selected);
+
+        let created = create_body(flags);
+        assert_eq!(created.layer, BodyLayer::MovingStatic);
+        assert_eq!(created.motion, BodyMotion::Kinematic);
+        assert!(!created.sensor);
+        assert!(!created.start_active);
+        assert!(!created.activation_pending);
+
+        // The replays prove the budget, not the mapping: comparing each
+        // result against one built by the same call would prove nothing
+        // (AGENTS.md §6). The mapping is pinned by the literals above.
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            let flags = std::hint::black_box(flags);
+            std::hint::black_box(create_body(flags));
+        }
+        let elapsed = started.elapsed();
+        println!("f114: 20 000 create_body calls in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    }
+
+    /// The step owner's four body-edit refusals, on the pin's rule:
+    /// `JoltPrim.Position` (`JoltPrim.cs` 1051), `JoltPrim.Orientation` (1071),
+    /// `JoltPrim.Size` (1146) and the linked part's pose and size, each
+    /// refused by `NonFiniteGuard` (`NonFiniteGuard.cs` 46, 48-50, 52-53).
+    /// Every one leaves the body as it was and returns the unchanged reply,
+    /// which says nothing about why, so each reports `physics.prim-finite`.
+    /// An admissible value on the same path draws no report, and the refusal
+    /// count is read before and after so no other test's edits matter.
+    #[test]
+    fn a_non_finite_body_edit_reports_and_leaves_the_body_as_it_was() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        // `region.linkset-prims` is counted by another test under this lock
+        // (AGENTS.md §6: a shared counter is only sound under one lock), and
+        // this test counts a shared id, so it takes it too.
+        let _guard = crate::terrain::test_refusal_lock();
+        let mut owner = scene([0., 0., -9.8], 0.02, 1. / 11., 6);
+        owner
+            .insert(PlacedBody {
+                position: [1., 2., 3.],
+                half: [0.5; 3],
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    selected: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+        let extent = |owner: &StepOwner| owner.bodies[0].half.map(|half| half * 2.0);
+
+        // `set_size`, the size the pin guards with `OkSize`.
+        let before = hit();
+        let reply = owner.set_size(0, [f32::NAN, 1.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused size drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(reply.size, extent(&owner), "the reply moved off the body");
+        assert_eq!(extent(&owner), [1., 1., 1.], "the body took a NaN extent");
+        let reply = owner.set_size(0, [2.0, 1.0, 1.0]);
+        assert!(reply.applied, "the admissible size did not apply");
+        assert_eq!(extent(&owner), [2., 1., 1.]);
+        assert_eq!(hit(), before + 1, "the admissible size reported");
+
+        // `link_part`, the child's position and size.
+        let before = hit();
+        let reply = owner.link_part(0, [4.0, f32::NAN, 3.0], [0., 0., 0., 1.], [1.; 3]);
+        assert_eq!(hit(), before + 1, "the refused part drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert!(owner.links[0].is_empty(), "the refused part was linked");
+        let reply = owner.link_part(0, [4.0, 2.0, 3.0], [0., 0., 0., 1.], [1.; 3]);
+        assert!(reply.applied, "the admissible part did not link");
+        assert_eq!(owner.links[0].len(), 1);
+        assert_eq!(owner.links[0][0].size, [1.; 3]);
+        assert_eq!(hit(), before + 1, "the admissible part reported");
+
+        // `set_linked_size`, the same rule on a linked child.
+        let before = hit();
+        let reply = owner.set_linked_size(0, 0, [f32::NAN, 1.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused linked size drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.links[0][0].size, [1.; 3],
+            "the child took a NaN extent"
+        );
+        let reply = owner.set_linked_size(0, 0, [3.0, 1.0, 1.0]);
+        assert!(reply.applied, "the admissible linked size did not apply");
+        assert_eq!(owner.links[0][0].size, [3., 1., 1.]);
+        assert_eq!(hit(), before + 1, "the admissible linked size reported");
+
+        // `set_position`, the pose guard.
+        let before = hit();
+        let reply = owner.set_position(0, [1.0, f32::INFINITY, 3.0]);
+        assert_eq!(hit(), before + 1, "the refused pose drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.bodies[0].position,
+            [1., 2., 3.],
+            "the body moved to an infinite pose"
+        );
+        let reply = owner.set_position(0, [1.0, 2.5, 3.0]);
+        assert!(reply.applied, "the admissible pose did not apply");
+        assert_eq!(hit(), before + 1, "the admissible pose reported");
+
+        // `set_rotation`, the orientation guard. Only a component that is not
+        // a number is this id's; a finite quaternion under
+        // `MinQuaternionLengthSq` is a degenerate rotation, not a non-finite
+        // input, and the row says so.
+        let before = hit();
+        let turned = owner.bodies[0].actor_rotation;
+        let reply = owner.set_rotation(0, [f32::NAN, 0.0, 0.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused rotation drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.bodies[0].actor_rotation, turned,
+            "the body took a NaN orientation"
+        );
+        // A half turn about Z, exact in binary, so the literal is not an
+        // approximation of a constant (`clippy::approx_constant`) and the
+        // quaternion needs no renormalising on the way in.
+        let reply = owner.set_rotation(0, [0.0, 0.0, 1.0, 0.0]);
+        assert!(reply.applied, "the admissible rotation did not apply");
+        assert_eq!(hit(), before + 1, "the admissible rotation reported");
     }
 
     fn fixture() -> PathBuf {

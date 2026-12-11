@@ -1,0 +1,29 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script c2509f9ed7ea389cbfa0f6cf39bf19927efb9c4240c4a3cd6d234b9bcde64434
+floor 500
+floor armed 500
+arrival changed 1024
+stimulus 1 touch queued
+stimulus 2 scale queued
+stimulus 3 position queued
+queue 1 TOUCH_START
+queue 2 CHANGED 8
+queue 3 CHANGED 32768
+wake armed 1
+held 499 queued 3
+held 499 ran 0
+step 500 released TOUCH_START CHANGED queue 1
+step 1000 released CHANGED queue 0
+event STATE_ENTRY ran
+event CHANGED ran
+event TOUCH_START ran
+event CHANGED ran
+event CHANGED ran
+said 0 656e747279
+said 0 6368616e6765642031303234
+said 0 746f7563682031
+said 0 6368616e6765642038
+said 0 6368616e676564203332373638
+queue 0
+runstate Waiting

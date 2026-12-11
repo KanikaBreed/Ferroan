@@ -1,0 +1,3270 @@
+{
+  "cases": [
+    {
+      "log": [
+        {
+          "document": null,
+          "op": "json",
+          "ordinal": null,
+          "reload": null
+        },
+        {
+          "length": -1,
+          "op": "json-length"
+        },
+        {
+          "length": -1,
+          "op": "json-reload",
+          "reload": null
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131070,\u0022BytesUsed\u0022:2}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131070,\u0022BytesUsed\u0022:2}",
+          "reload": {
+            "bytes_free": 131070,
+            "bytes_used": 2,
+            "entries": [
+              {
+                "key": "k",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "empty-store",
+      "steps": [
+        {
+          "op": "json"
+        },
+        {
+          "op": "json-length"
+        },
+        {
+          "op": "json-reload"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "keys": [
+            "alpha"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "op": "read",
+          "value": "one"
+        },
+        {
+          "op": "read",
+          "value": "one"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "entries": [
+              {
+                "key": "alpha",
+                "password": "",
+                "value": "one"
+              }
+            ]
+          }
+        },
+        {
+          "keys": [
+            "alpha"
+          ],
+          "op": "order"
+        }
+      ],
+      "name": "new-key",
+      "steps": [
+        {
+          "op": "write",
+          "key": "alpha",
+          "value": "one",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "alpha",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "alpha",
+          "pass": "not-the-password"
+        },
+        {
+          "op": "json"
+        },
+        {
+          "op": "order"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "keys": [],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "keys": [],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "keys": [],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "keys": [],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "keys": [],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "keys": [],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "keys": [
+            "\u001C"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "cost": 2,
+          "op": "cost"
+        },
+        {
+          "cost": 2,
+          "op": "cost"
+        },
+        {
+          "bytes_free": 131067,
+          "bytes_used": 5,
+          "keys": [
+            "\u001C",
+            "k "
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131062,
+          "bytes_used": 10,
+          "keys": [
+            "\u001C",
+            "k\u200B",
+            "k "
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131062,
+          "bytes_used": 10,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022\\u001C\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k\\u200B\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k \u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131062,\u0022BytesUsed\u0022:10}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022\\u001C\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k \u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k\\u200B\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131062,\u0022BytesUsed\u0022:10}",
+          "reload": {
+            "bytes_free": 131062,
+            "bytes_used": 10,
+            "entries": [
+              {
+                "key": "\u001C",
+                "password": "",
+                "value": "v"
+              },
+              {
+                "key": "k ",
+                "password": "",
+                "value": "v"
+              },
+              {
+                "key": "k\u200B",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "blank-key",
+      "steps": [
+        {
+          "op": "write",
+          "key": "",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": " ",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\t\n",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u00A0",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u2003\u3000",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u000B",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u001C",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "cost",
+          "key": "\u001C",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "\u001C",
+          "password": ""
+        },
+        {
+          "op": "write",
+          "key": "k ",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "k\u200B",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131038,
+          "bytes_used": 34,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131038,
+          "bytes_used": 34,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "op": "read",
+          "value": "v"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "bytes_free": 131038,
+          "bytes_used": 34,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": -1
+        },
+        {
+          "bytes_free": 131038,
+          "bytes_used": 34,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "op": "read",
+          "value": "w"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u0022w\u0022}},\u0022BytesFree\u0022:131038,\u0022BytesUsed\u0022:34}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u0022w\u0022}},\u0022BytesFree\u0022:131038,\u0022BytesUsed\u0022:34}",
+          "reload": {
+            "bytes_free": 131038,
+            "bytes_used": 34,
+            "entries": [
+              {
+                "key": "k",
+                "password": "p",
+                "value": "w"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "unchanged-value",
+      "steps": [
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v",
+          "pass": "p"
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v",
+          "pass": "p"
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": "p"
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "w",
+          "pass": "p"
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": "p"
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "secret"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "secret"
+          ],
+          "op": "write",
+          "ret": -1
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "secret"
+          ],
+          "op": "write",
+          "ret": -1
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "value"
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022secret\u0022:{\u0022Password\u0022:\u0022pass\u0022,\u0022Value\u0022:\u0022value\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022secret\u0022:{\u0022Password\u0022:\u0022pass\u0022,\u0022Value\u0022:\u0022value\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
+          "reload": {
+            "bytes_free": 131029,
+            "bytes_used": 43,
+            "entries": [
+              {
+                "key": "secret",
+                "password": "pass",
+                "value": "value"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "bad-password",
+      "steps": [
+        {
+          "op": "write",
+          "key": "secret",
+          "value": "value",
+          "pass": "pass"
+        },
+        {
+          "op": "write",
+          "key": "secret",
+          "value": "value",
+          "pass": "wrong"
+        },
+        {
+          "op": "write",
+          "key": "secret",
+          "value": "other",
+          "pass": "wrong"
+        },
+        {
+          "op": "read",
+          "key": "secret",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "secret",
+          "pass": "wrong"
+        },
+        {
+          "op": "read",
+          "key": "secret",
+          "pass": "pass"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "v2"
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": -1
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "op": "read",
+          "value": "v2"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0022,\u0022Value\u0022:\u0022v2\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0022,\u0022Value\u0022:\u0022v2\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
+          "reload": {
+            "bytes_free": 131029,
+            "bytes_used": 43,
+            "entries": [
+              {
+                "key": "k",
+                "password": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "value": "v2"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "password-change",
+      "steps": [
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v2",
+          "pass": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v3",
+          "pass": "other"
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v2",
+          "pass": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "op": "read",
+          "key": "k",
+          "pass": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131067,
+          "bytes_used": 5,
+          "keys": [
+            "open"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "cost": 5,
+          "op": "cost"
+        },
+        {
+          "cost": 37,
+          "op": "cost"
+        },
+        {
+          "op": "read",
+          "value": "v"
+        },
+        {
+          "op": "read",
+          "value": "v"
+        },
+        {
+          "ok": true,
+          "op": "check-password"
+        },
+        {
+          "ok": true,
+          "op": "check-password"
+        },
+        {
+          "ok": false,
+          "op": "check-password"
+        },
+        {
+          "ok": true,
+          "op": "check-password"
+        },
+        {
+          "ok": false,
+          "op": "check-password"
+        },
+        {
+          "ok": false,
+          "op": "check-password"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022open\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131067,\u0022BytesUsed\u0022:5}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022open\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131067,\u0022BytesUsed\u0022:5}",
+          "reload": {
+            "bytes_free": 131067,
+            "bytes_used": 5,
+            "entries": [
+              {
+                "key": "open",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "empty-stored-password",
+      "steps": [
+        {
+          "op": "write",
+          "key": "open",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "cost",
+          "key": "open",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "open",
+          "value": "v",
+          "password": "p"
+        },
+        {
+          "op": "read",
+          "key": "open",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "open",
+          "pass": "anything"
+        },
+        {
+          "op": "check-password",
+          "pass": "",
+          "password": ""
+        },
+        {
+          "op": "check-password",
+          "pass": "x",
+          "password": ""
+        },
+        {
+          "op": "check-password",
+          "pass": "",
+          "password": "p"
+        },
+        {
+          "op": "check-password",
+          "pass": "p",
+          "password": "p"
+        },
+        {
+          "op": "check-password",
+          "pass": "P",
+          "password": "p"
+        },
+        {
+          "op": "check-password",
+          "pass": "p ",
+          "password": "p"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "cost": 0,
+          "op": "cost"
+        },
+        {
+          "cost": 0,
+          "op": "cost"
+        },
+        {
+          "cost": 0,
+          "op": "cost"
+        },
+        {
+          "cost": 0,
+          "op": "cost"
+        },
+        {
+          "cost": 1,
+          "op": "cost"
+        },
+        {
+          "cost": 1,
+          "op": "cost"
+        },
+        {
+          "cost": 1,
+          "op": "cost"
+        },
+        {
+          "cost": 2,
+          "op": "cost"
+        },
+        {
+          "cost": 34,
+          "op": "cost"
+        },
+        {
+          "cost": 34,
+          "op": "cost"
+        },
+        {
+          "cost": 34,
+          "op": "cost"
+        },
+        {
+          "cost": 35,
+          "op": "cost"
+        },
+        {
+          "cost": 42,
+          "op": "cost"
+        },
+        {
+          "cost": 34,
+          "op": "cost"
+        },
+        {
+          "cost": 34,
+          "op": "cost"
+        },
+        {
+          "cost": 11,
+          "op": "cost"
+        },
+        {
+          "cost": 3,
+          "op": "cost"
+        },
+        {
+          "cost": 34,
+          "op": "cost"
+        },
+        {
+          "cost": 35,
+          "op": "cost"
+        },
+        {
+          "cost": 8,
+          "op": "cost"
+        },
+        {
+          "cost": 36,
+          "op": "cost"
+        }
+      ],
+      "name": "cost",
+      "steps": [
+        {
+          "op": "cost",
+          "key": "",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": " ",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "\t",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "\u00A0",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": " ",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "\u00A0",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "p"
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "ppppppppppppppppppppppppppppppp"
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "pppppppppppppppppppppppppppppppp"
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "ppppppppppppppppppppppppppppppppp"
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "pppppppppppppppppppppppppppppppppppppppp"
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": " "
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "\u00A0"
+        },
+        {
+          "op": "cost",
+          "key": "\u00E9",
+          "value": "\u65E5\u672C\u8A9E",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "\u00E9",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "\u00E9"
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "\u00E9",
+          "password": "\u00E9"
+        },
+        {
+          "op": "cost",
+          "key": "\uD83E\uDD8A",
+          "value": "\uD83E\uDD8A",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "v",
+          "password": "pppppppppppppppppppppppppppppppp\u00E9"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "keys": [
+            "a"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "1"
+        },
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "op": "over-limit",
+          "over": false
+        }
+      ],
+      "name": "read-missing",
+      "steps": [
+        {
+          "op": "read",
+          "key": "nope",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "a",
+          "value": "1",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "nope",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "a",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131071,
+          "bytes_used": 1,
+          "keys": [
+            "a"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131071,
+          "bytes_used": 1,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "bytes_free": 131071,
+          "bytes_used": 1,
+          "keys": [
+            "a"
+          ],
+          "op": "write",
+          "ret": 2
+        },
+        {
+          "bytes_free": 131071,
+          "bytes_used": 1,
+          "keys": [
+            "a"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131071,
+          "bytes_used": 1,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "op": "read",
+          "value": " "
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022 \u0022}},\u0022BytesFree\u0022:131071,\u0022BytesUsed\u0022:1}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022 \u0022}},\u0022BytesFree\u0022:131071,\u0022BytesUsed\u0022:1}",
+          "reload": {
+            "bytes_free": 131071,
+            "bytes_used": 1,
+            "entries": [
+              {
+                "key": "a",
+                "password": "",
+                "value": " "
+              }
+            ]
+          }
+        }
+      ],
+      "name": "empty-value",
+      "steps": [
+        {
+          "op": "write",
+          "key": "a",
+          "value": "",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "a",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "a",
+          "value": "",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "a",
+          "value": " ",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "a",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131021,
+          "bytes_used": 51,
+          "keys": [
+            "esc"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022esc\u0022:{\u0022Password\u0022:\u0022p\\u0022q\\\\r\u0022,\u0022Value\u0022:\u0022a\\u0022b\\\\c\\u003Cd\\u003E\\u0026e\\u0027f\\u0060g\\u002Bh\u0022}},\u0022BytesFree\u0022:131021,\u0022BytesUsed\u0022:51}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022esc\u0022:{\u0022Password\u0022:\u0022p\\u0022q\\\\r\u0022,\u0022Value\u0022:\u0022a\\u0022b\\\\c\\u003Cd\\u003E\\u0026e\\u0027f\\u0060g\\u002Bh\u0022}},\u0022BytesFree\u0022:131021,\u0022BytesUsed\u0022:51}",
+          "reload": {
+            "bytes_free": 131021,
+            "bytes_used": 51,
+            "entries": [
+              {
+                "key": "esc",
+                "password": "p\u0022q\\r",
+                "value": "a\u0022b\\c\u003Cd\u003E\u0026e\u0027f\u0060g\u002Bh"
+              }
+            ]
+          }
+        },
+        {
+          "escaped": "\u0022a\\u0022b\\\\c\\u003Cd\\u003E\\u0026e\\u0027f\\u0060g\\u002Bh\u0022",
+          "op": "escape"
+        },
+        {
+          "escaped": "\u0022\\b\\t\\n\\f\\r\u0022",
+          "op": "escape"
+        },
+        {
+          "escaped": "\u0022\\u0000\\u0001\\u000B\\u001F\\u007F\u0022",
+          "op": "escape"
+        },
+        {
+          "escaped": "\u0022\\u0080\\u00A0\\u00E9\\u65E5\u0022",
+          "op": "escape"
+        },
+        {
+          "escaped": "\u0022\\uD83E\\uDD8A\\u3000\\uFF61\u0022",
+          "op": "escape"
+        },
+        {
+          "escaped": "\u0022\\u200B\\u200D\\uFEFF\u0022",
+          "op": "escape"
+        }
+      ],
+      "name": "escaping",
+      "steps": [
+        {
+          "op": "write",
+          "key": "esc",
+          "value": "a\u0022b\\c\u003Cd\u003E\u0026e\u0027f\u0060g\u002Bh",
+          "pass": "p\u0022q\\r"
+        },
+        {
+          "op": "json"
+        },
+        {
+          "op": "escape",
+          "text": "a\u0022b\\c\u003Cd\u003E\u0026e\u0027f\u0060g\u002Bh"
+        },
+        {
+          "op": "escape",
+          "text": "\b\t\n\f\r"
+        },
+        {
+          "op": "escape",
+          "text": "\u0000\u0001\u000B\u001F\u007F"
+        },
+        {
+          "op": "escape",
+          "text": "\u0080\u00A0\u00E9\u65E5"
+        },
+        {
+          "op": "escape",
+          "text": "\uD83E\uDD8A\u3000\uFF61"
+        },
+        {
+          "op": "escape",
+          "text": "\u200B\u200D\uFEFF"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131032,
+          "bytes_used": 40,
+          "keys": [
+            "esc\u0001\u007F\u00E9"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022esc\\u0001\\u007F\\u00E9\u0022:{\u0022Password\u0022:\u0022p\\u0022q\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131032,\u0022BytesUsed\u0022:40}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022esc\\u0001\\u007F\\u00E9\u0022:{\u0022Password\u0022:\u0022p\\u0022q\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131032,\u0022BytesUsed\u0022:40}",
+          "reload": {
+            "bytes_free": 131032,
+            "bytes_used": 40,
+            "entries": [
+              {
+                "key": "esc\u0001\u007F\u00E9",
+                "password": "p\u0022q",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "escaping-key",
+      "steps": [
+        {
+          "op": "write",
+          "key": "esc\u0001\u007F\u00E9",
+          "value": "v",
+          "pass": "p\u0022q"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "fill",
+          "rets": "0"
+        },
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "keys": [
+            "b0",
+            "z"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "keys": [
+            "b0",
+            "z"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "length": 131069,
+          "op": "read-length"
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "keys": [
+            "b0",
+            "z"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "length": 131176,
+          "op": "json-length"
+        },
+        {
+          "length": 131176,
+          "op": "json-reload",
+          "reload": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2
+          }
+        }
+      ],
+      "name": "one-byte-free",
+      "steps": [
+        {
+          "op": "fill",
+          "pass": "",
+          "prefix": "b",
+          "count": 1,
+          "bytes": 131069,
+          "char": "x"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "z",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "b0",
+          "value": "s",
+          "pass": ""
+        },
+        {
+          "op": "read-length",
+          "key": "b0",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "json-length"
+        },
+        {
+          "op": "json-reload"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 0,
+          "bytes_used": 131414,
+          "op": "fill",
+          "rets": "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1"
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131414,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131414,
+          "keys": [
+            "k0",
+            "k1",
+            "k10",
+            "k100",
+            "k101",
+            "k102",
+            "k103",
+            "k104",
+            "k105",
+            "k106",
+            "k107",
+            "k108",
+            "k109",
+            "k11",
+            "k110",
+            "k111",
+            "k112",
+            "k113",
+            "k114",
+            "k115",
+            "k116",
+            "k117",
+            "k118",
+            "k119",
+            "k12",
+            "k120",
+            "k121",
+            "k122",
+            "k123",
+            "k124",
+            "k125",
+            "k126",
+            "k127",
+            "k128",
+            "k129",
+            "k13",
+            "k130",
+            "k14",
+            "k15",
+            "k16",
+            "k17",
+            "k18",
+            "k19",
+            "k2",
+            "k20",
+            "k21",
+            "k22",
+            "k23",
+            "k24",
+            "k25",
+            "k26",
+            "k27",
+            "k28",
+            "k29",
+            "k3",
+            "k30",
+            "k31",
+            "k32",
+            "k33",
+            "k34",
+            "k35",
+            "k36",
+            "k37",
+            "k38",
+            "k39",
+            "k4",
+            "k40",
+            "k41",
+            "k42",
+            "k43",
+            "k44",
+            "k45",
+            "k46",
+            "k47",
+            "k48",
+            "k49",
+            "k5",
+            "k50",
+            "k51",
+            "k52",
+            "k53",
+            "k54",
+            "k55",
+            "k56",
+            "k57",
+            "k58",
+            "k59",
+            "k6",
+            "k60",
+            "k61",
+            "k62",
+            "k63",
+            "k64",
+            "k65",
+            "k66",
+            "k67",
+            "k68",
+            "k69",
+            "k7",
+            "k70",
+            "k71",
+            "k72",
+            "k73",
+            "k74",
+            "k75",
+            "k76",
+            "k77",
+            "k78",
+            "k79",
+            "k8",
+            "k80",
+            "k81",
+            "k82",
+            "k83",
+            "k84",
+            "k85",
+            "k86",
+            "k87",
+            "k88",
+            "k89",
+            "k9",
+            "k90",
+            "k91",
+            "k92",
+            "k93",
+            "k94",
+            "k95",
+            "k96",
+            "k97",
+            "k98",
+            "k99"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "length": 1000,
+          "op": "read-length"
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131414,
+          "keys": [
+            "k0",
+            "k1",
+            "k10",
+            "k100",
+            "k101",
+            "k102",
+            "k103",
+            "k104",
+            "k105",
+            "k106",
+            "k107",
+            "k108",
+            "k109",
+            "k11",
+            "k110",
+            "k111",
+            "k112",
+            "k113",
+            "k114",
+            "k115",
+            "k116",
+            "k117",
+            "k118",
+            "k119",
+            "k12",
+            "k120",
+            "k121",
+            "k122",
+            "k123",
+            "k124",
+            "k125",
+            "k126",
+            "k127",
+            "k128",
+            "k129",
+            "k13",
+            "k130",
+            "k14",
+            "k15",
+            "k16",
+            "k17",
+            "k18",
+            "k19",
+            "k2",
+            "k20",
+            "k21",
+            "k22",
+            "k23",
+            "k24",
+            "k25",
+            "k26",
+            "k27",
+            "k28",
+            "k29",
+            "k3",
+            "k30",
+            "k31",
+            "k32",
+            "k33",
+            "k34",
+            "k35",
+            "k36",
+            "k37",
+            "k38",
+            "k39",
+            "k4",
+            "k40",
+            "k41",
+            "k42",
+            "k43",
+            "k44",
+            "k45",
+            "k46",
+            "k47",
+            "k48",
+            "k49",
+            "k5",
+            "k50",
+            "k51",
+            "k52",
+            "k53",
+            "k54",
+            "k55",
+            "k56",
+            "k57",
+            "k58",
+            "k59",
+            "k6",
+            "k60",
+            "k61",
+            "k62",
+            "k63",
+            "k64",
+            "k65",
+            "k66",
+            "k67",
+            "k68",
+            "k69",
+            "k7",
+            "k70",
+            "k71",
+            "k72",
+            "k73",
+            "k74",
+            "k75",
+            "k76",
+            "k77",
+            "k78",
+            "k79",
+            "k8",
+            "k80",
+            "k81",
+            "k82",
+            "k83",
+            "k84",
+            "k85",
+            "k86",
+            "k87",
+            "k88",
+            "k89",
+            "k9",
+            "k90",
+            "k91",
+            "k92",
+            "k93",
+            "k94",
+            "k95",
+            "k96",
+            "k97",
+            "k98",
+            "k99"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "length": 135387,
+          "op": "json-length"
+        },
+        {
+          "length": 135387,
+          "op": "json-reload",
+          "reload": {
+            "bytes_free": 0,
+            "bytes_used": 131414,
+            "count": 131
+          }
+        }
+      ],
+      "name": "full-store",
+      "steps": [
+        {
+          "op": "fill",
+          "pass": "",
+          "prefix": "k",
+          "count": 140,
+          "bytes": 1000,
+          "char": "x"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "k0",
+          "value": "s",
+          "pass": ""
+        },
+        {
+          "op": "read-length",
+          "key": "k0",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "k139",
+          "pass": ""
+        },
+        {
+          "op": "json-length"
+        },
+        {
+          "op": "json-reload"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131067,
+          "bytes_used": 5,
+          "keys": [
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131029,
+          "bytes_used": 43,
+          "keys": [
+            "Alpha",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131025,
+          "bytes_used": 47,
+          "keys": [
+            "Alpha",
+            "beta",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131022,
+          "bytes_used": 50,
+          "keys": [
+            "Alpha",
+            "beta",
+            "\u00E9",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131019,
+          "bytes_used": 53,
+          "keys": [
+            "Alpha",
+            "beta",
+            "\u00E9",
+            "K0",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131016,
+          "bytes_used": 56,
+          "keys": [
+            "Alpha",
+            "beta",
+            "\u00E9",
+            "k0",
+            "K0",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131012,
+          "bytes_used": 60,
+          "keys": [
+            "a-b",
+            "Alpha",
+            "beta",
+            "\u00E9",
+            "k0",
+            "K0",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131008,
+          "bytes_used": 64,
+          "keys": [
+            "a_b",
+            "a-b",
+            "Alpha",
+            "beta",
+            "\u00E9",
+            "k0",
+            "K0",
+            "zeta"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "keys": [
+            "a_b",
+            "a-b",
+            "Alpha",
+            "beta",
+            "\u00E9",
+            "k0",
+            "K0",
+            "zeta"
+          ],
+          "op": "order"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022a_b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00227\u0022},\u0022a-b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00226\u0022},\u0022Alpha\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u00222\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022\u0022},\u0022\\u00E9\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00223\u0022},\u0022k0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00225\u0022},\u0022K0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022}},\u0022BytesFree\u0022:131008,\u0022BytesUsed\u0022:64}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022Alpha\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u00222\u0022},\u0022K0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022},\u0022a-b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00226\u0022},\u0022a_b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00227\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022\u0022},\u0022k0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00225\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022\\u00E9\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00223\u0022}},\u0022BytesFree\u0022:131008,\u0022BytesUsed\u0022:64}",
+          "reload": {
+            "bytes_free": 131008,
+            "bytes_used": 64,
+            "entries": [
+              {
+                "key": "Alpha",
+                "password": "p",
+                "value": "2"
+              },
+              {
+                "key": "K0",
+                "password": "",
+                "value": "4"
+              },
+              {
+                "key": "a-b",
+                "password": "",
+                "value": "6"
+              },
+              {
+                "key": "a_b",
+                "password": "",
+                "value": "7"
+              },
+              {
+                "key": "beta",
+                "password": "",
+                "value": ""
+              },
+              {
+                "key": "k0",
+                "password": "",
+                "value": "5"
+              },
+              {
+                "key": "zeta",
+                "password": "",
+                "value": "1"
+              },
+              {
+                "key": "\u00E9",
+                "password": "",
+                "value": "3"
+              }
+            ]
+          }
+        },
+        {
+          "bytes_free": 131008,
+          "bytes_used": 64,
+          "op": "over-limit",
+          "over": false
+        }
+      ],
+      "name": "key-order",
+      "steps": [
+        {
+          "op": "write",
+          "key": "zeta",
+          "value": "1",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "Alpha",
+          "value": "2",
+          "pass": "p"
+        },
+        {
+          "op": "write",
+          "key": "beta",
+          "value": "",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u00E9",
+          "value": "3",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "K0",
+          "value": "4",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "k0",
+          "value": "5",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "a-b",
+          "value": "6",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "a_b",
+          "value": "7",
+          "pass": ""
+        },
+        {
+          "op": "order"
+        },
+        {
+          "op": "json"
+        },
+        {
+          "op": "over-limit"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "keys": [
+            "alpha"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131022,
+          "bytes_used": 50,
+          "keys": [
+            "alpha",
+            "shared"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131065,
+          "bytes_used": 7,
+          "keys": [
+            "beta"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131054,
+          "bytes_used": 18,
+          "keys": [
+            "beta",
+            "shared"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131012,
+          "bytes_used": 60,
+          "keys": [
+            "beta",
+            "gamma",
+            "shared"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131012,
+            "bytes_used": 60,
+            "count": 3,
+            "keys": [
+              "beta",
+              "gamma",
+              "shared"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 130973,
+            "bytes_used": 99,
+            "count": 4,
+            "keys": [
+              "alpha",
+              "beta",
+              "gamma",
+              "shared"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "count": 2,
+            "keys": [
+              "alpha",
+              "shared"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022two\u0022},\u0022gamma\u0022:{\u0022Password\u0022:\u0022secret\u0022,\u0022Value\u0022:\u0022three\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022}},\u0022BytesFree\u0022:130973,\u0022BytesUsed\u0022:99}",
+          "root_column_length": 207,
+          "root_column_sha256": "86ace1892ed1b6b443a9b438c2854eccb1b4406815e137aaab03b078e2ab5786",
+          "root_reload": {
+            "bytes_free": 130973,
+            "bytes_used": 99,
+            "count": 4,
+            "keys": [
+              "alpha",
+              "beta",
+              "gamma",
+              "shared"
+            ]
+          },
+          "source_order": [
+            "beta",
+            "gamma",
+            "shared"
+          ]
+        },
+        {
+          "bytes_free": 131063,
+          "bytes_used": 9,
+          "keys": [
+            "delta"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "op": "read",
+          "value": "two"
+        },
+        {
+          "op": "read",
+          "value": "three"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "root"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022two\u0022},\u0022gamma\u0022:{\u0022Password\u0022:\u0022secret\u0022,\u0022Value\u0022:\u0022three\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022}},\u0022BytesFree\u0022:130973,\u0022BytesUsed\u0022:99}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022two\u0022},\u0022gamma\u0022:{\u0022Password\u0022:\u0022secret\u0022,\u0022Value\u0022:\u0022three\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022}},\u0022BytesFree\u0022:130973,\u0022BytesUsed\u0022:99}",
+          "reload": {
+            "bytes_free": 130973,
+            "bytes_used": 99,
+            "entries": [
+              {
+                "key": "alpha",
+                "password": "",
+                "value": "one"
+              },
+              {
+                "key": "beta",
+                "password": "",
+                "value": "two"
+              },
+              {
+                "key": "gamma",
+                "password": "secret",
+                "value": "three"
+              },
+              {
+                "key": "shared",
+                "password": "pw",
+                "value": "root"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-basic",
+      "steps": [
+        {
+          "op": "write",
+          "key": "alpha",
+          "value": "one",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "shared",
+          "value": "root",
+          "pass": "pw"
+        },
+        {
+          "op": "write-child",
+          "key": "beta",
+          "value": "two",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "shared",
+          "value": "child",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "gamma",
+          "value": "three",
+          "pass": "secret"
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "write-child",
+          "key": "delta",
+          "value": "four",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "beta",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "gamma",
+          "pass": "secret"
+        },
+        {
+          "op": "read",
+          "key": "gamma",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": "pw"
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "fill",
+          "rets": "0"
+        },
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 131069,
+          "bytes_used": 3,
+          "keys": [
+            "z0"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "keys": [
+            "z0",
+            "z1"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131063,
+          "bytes_used": 9,
+          "keys": [
+            "z0",
+            "z1",
+            "z2"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131056,
+          "bytes_used": 16,
+          "keys": [
+            "b0",
+            "z0",
+            "z1",
+            "z2"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131056,
+            "bytes_used": 16,
+            "count": 4,
+            "keys": [
+              "b0",
+              "z0",
+              "z1",
+              "z2"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 0,
+            "bytes_used": 131074,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z0"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 1,
+            "bytes_used": 131071,
+            "count": 1,
+            "keys": [
+              "b0"
+            ]
+          },
+          "root_column": null,
+          "root_column_length": 131177,
+          "root_column_sha256": "d64a3a0aba07f392160e38ee947f12127ca94dafd6d5b4453b6c22eec266c21c",
+          "root_reload": {
+            "bytes_free": 0,
+            "bytes_used": 131074,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z0"
+            ]
+          },
+          "source_order": [
+            "b0",
+            "z0",
+            "z1",
+            "z2"
+          ]
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131074,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131074,
+          "keys": [
+            "b0",
+            "z0"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131074,
+          "keys": [
+            "b0",
+            "z0"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "length": 131069,
+          "op": "read-length"
+        },
+        {
+          "length": 1,
+          "op": "read-length"
+        }
+      ],
+      "name": "merge-near-cap",
+      "steps": [
+        {
+          "op": "fill",
+          "pass": "",
+          "prefix": "b",
+          "count": 1,
+          "bytes": 131069,
+          "char": "x"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write-child",
+          "key": "z0",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "z1",
+          "value": "w",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "z2",
+          "value": "u",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "b0",
+          "value": "other",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "new",
+          "value": "value",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "b0",
+          "value": "s",
+          "pass": ""
+        },
+        {
+          "op": "read-length",
+          "key": "b0",
+          "pass": ""
+        },
+        {
+          "op": "read-length",
+          "key": "z0",
+          "pass": ""
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "fill",
+          "rets": "0"
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "keys": [
+            "b0",
+            "z"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "bytes_free": 131069,
+          "bytes_used": 3,
+          "keys": [
+            "c0"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "keys": [
+            "c0",
+            "c1"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131066,
+            "bytes_used": 6,
+            "count": 2,
+            "keys": [
+              "c0",
+              "c1"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z"
+            ]
+          },
+          "root_column": null,
+          "root_column_length": 131176,
+          "root_column_sha256": "d480b16da8bc7277d9708998ae73dff2145ab80da7abaf395477650aa39f54e4",
+          "root_reload": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z"
+            ]
+          },
+          "source_order": [
+            "c0",
+            "c1"
+          ]
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "v"
+        }
+      ],
+      "name": "merge-over-limit",
+      "steps": [
+        {
+          "op": "fill",
+          "pass": "",
+          "prefix": "b",
+          "count": 1,
+          "bytes": 131069,
+          "char": "x"
+        },
+        {
+          "op": "write",
+          "key": "z",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write-child",
+          "key": "c0",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "c1",
+          "value": "w",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "c0",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "z",
+          "pass": ""
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131030,
+          "bytes_used": 42,
+          "keys": [
+            "shared"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131049,
+          "bytes_used": 23,
+          "count": 3,
+          "keys": [
+            "",
+            "shared",
+            "zeta"
+          ],
+          "op": "load-child"
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131049,
+            "bytes_used": 23,
+            "count": 3,
+            "keys": [
+              "",
+              "shared",
+              "zeta"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "count": 2,
+            "keys": [
+              "shared",
+              "zeta"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131030,
+            "bytes_used": 42,
+            "count": 1,
+            "keys": [
+              "shared"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131022,\u0022BytesUsed\u0022:50}",
+          "root_column_length": 124,
+          "root_column_sha256": "aadb2d46cc8e2b444fe44c8cce85487500da8ea23bb950bfebd19ad783ec0871",
+          "root_reload": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "count": 2,
+            "keys": [
+              "shared",
+              "zeta"
+            ]
+          },
+          "source_order": [
+            "",
+            "shared",
+            "zeta"
+          ]
+        },
+        {
+          "op": "read",
+          "value": "nine"
+        },
+        {
+          "op": "read",
+          "value": "nine"
+        },
+        {
+          "op": "read",
+          "value": "root"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131022,\u0022BytesUsed\u0022:50}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131022,\u0022BytesUsed\u0022:50}",
+          "reload": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "entries": [
+              {
+                "key": "shared",
+                "password": "pw",
+                "value": "root"
+              },
+              {
+                "key": "zeta",
+                "password": "",
+                "value": "nine"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-seeded-column",
+      "steps": [
+        {
+          "op": "write",
+          "key": "shared",
+          "value": "root",
+          "pass": "pw"
+        },
+        {
+          "op": "load-child",
+          "text": "{\u0022Data\u0022:{\u0022\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022blank\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022child-pw\u0022,\u0022Value\u0022:\u0022from-column\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131049,\u0022BytesUsed\u0022:23}"
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "read",
+          "key": "zeta",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "zeta",
+          "pass": "anything"
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": "pw"
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": "child-pw"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131000,
+          "bytes_used": 72,
+          "count": 2,
+          "keys": [
+            "a",
+            "b"
+          ],
+          "op": "load"
+        },
+        {
+          "bytes_free": 131068,
+          "bytes_used": 4,
+          "keys": [
+            "c"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131068,
+            "bytes_used": 4,
+            "count": 1,
+            "keys": [
+              "c"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 130996,
+            "bytes_used": 76,
+            "count": 3,
+            "keys": [
+              "a",
+              "b",
+              "c"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131000,
+            "bytes_used": 72,
+            "count": 2,
+            "keys": [
+              "a",
+              "b"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022},\u0022c\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022333\u0022}},\u0022BytesFree\u0022:130996,\u0022BytesUsed\u0022:76}",
+          "root_column_length": 144,
+          "root_column_sha256": "13afe94e5b463fbaee2cd2df9b63fa0de50f3ee3c9f21e3bd826274b8f45896d",
+          "root_reload": {
+            "bytes_free": 130996,
+            "bytes_used": 76,
+            "count": 3,
+            "keys": [
+              "a",
+              "b",
+              "c"
+            ]
+          },
+          "source_order": [
+            "c"
+          ]
+        },
+        {
+          "bytes_free": 130996,
+          "bytes_used": 76,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "op": "read",
+          "value": "22"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022},\u0022c\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022333\u0022}},\u0022BytesFree\u0022:130996,\u0022BytesUsed\u0022:76}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022},\u0022c\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022333\u0022}},\u0022BytesFree\u0022:130996,\u0022BytesUsed\u0022:76}",
+          "reload": {
+            "bytes_free": 130996,
+            "bytes_used": 76,
+            "entries": [
+              {
+                "key": "a",
+                "password": "",
+                "value": "1"
+              },
+              {
+                "key": "b",
+                "password": "p",
+                "value": "22"
+              },
+              {
+                "key": "c",
+                "password": "",
+                "value": "333"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-loaded-root",
+      "steps": [
+        {
+          "op": "load",
+          "text": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022}},\u0022BytesFree\u0022:131000,\u0022BytesUsed\u0022:72}"
+        },
+        {
+          "op": "write-child",
+          "key": "c",
+          "value": "333",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "b",
+          "pass": "p"
+        },
+        {
+          "op": "read",
+          "key": "b",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "keys": [
+            "alpha"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "root_column_length": 81,
+          "root_column_sha256": "c6d11e06a50093e62d7053007e76784470b708de61a88c29faf03c13f2723f53",
+          "root_reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "source_order": []
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "root_column_length": 81,
+          "root_column_sha256": "c6d11e06a50093e62d7053007e76784470b708de61a88c29faf03c13f2723f53",
+          "root_reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "source_order": []
+        },
+        {
+          "op": "read",
+          "value": "one"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "entries": [
+              {
+                "key": "alpha",
+                "password": "",
+                "value": "one"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-empty-child",
+      "steps": [
+        {
+          "op": "write",
+          "key": "alpha",
+          "value": "one",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "read",
+          "key": "alpha",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131072,
+          "bytes_used": 2,
+          "count": 1,
+          "keys": [
+            "k"
+          ],
+          "op": "load"
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 2,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131072,\u0022BytesUsed\u0022:2}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131072,\u0022BytesUsed\u0022:2}",
+          "reload": {
+            "bytes_free": 131072,
+            "bytes_used": 2,
+            "entries": [
+              {
+                "key": "k",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "load-bytes-used-only",
+      "steps": [
+        {
+          "op": "load",
+          "text": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesUsed\u0022:2}"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131072,
+          "bytes_used": 2147483647,
+          "count": 1,
+          "keys": [
+            "k"
+          ],
+          "op": "load"
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 2147483647,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": -2147483643,
+          "keys": [
+            "k",
+            "z"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": -2147483643,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022z\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022value\u0022}},\u0022BytesFree\u0022:0,\u0022BytesUsed\u0022:-2147483643}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022z\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022value\u0022}},\u0022BytesFree\u0022:0,\u0022BytesUsed\u0022:-2147483643}",
+          "reload": {
+            "bytes_free": 0,
+            "bytes_used": -2147483643,
+            "entries": [
+              {
+                "key": "k",
+                "password": "",
+                "value": "v"
+              },
+              {
+                "key": "z",
+                "password": "",
+                "value": "value"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "write-onto-corrupted-account",
+      "steps": [
+        {
+          "op": "load",
+          "text": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131072,\u0022BytesUsed\u0022:2147483647}"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "z",
+          "value": "value",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    }
+  ],
+  "culture": "",
+  "globalization": "full",
+  "linksetdata-max": 131072,
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}

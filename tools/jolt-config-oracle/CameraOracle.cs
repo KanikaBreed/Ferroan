@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned RaycastWorld (JoltScene.cs 2681-2690), DrainCameraRays
 // (2693-2705), AnswerCameraRay (2707-2724) and Dispose (3721-3724). The base

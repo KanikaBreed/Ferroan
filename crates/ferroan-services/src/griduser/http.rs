@@ -27,7 +27,7 @@
 //   Source/OpenSim.Server.Handlers/GridUser/GridUserServerPostHandler.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `POST /griduser`.
 //!
@@ -77,6 +77,12 @@ impl GridUserHttp {
 
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.inner.service.pool_occupancy()
+    }
+
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.inner.service.closer()
     }
 
     pub fn into_router(self) -> Router {

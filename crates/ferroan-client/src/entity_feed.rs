@@ -34,7 +34,7 @@
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // CameraConstraint follows LLClientView.cs 6965–6974 at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One viewer's entity updates, as the circuit sees them. The region fills
 //! the feed. When Task asks for more, the circuit takes full prim updates and
@@ -59,8 +59,9 @@ use std::time::Duration;
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint, CoarseLocationUpdate,
-    ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation, kill_object,
+    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
+    CoarseLocationUpdate, EconomyData, ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply,
+    ObjectUpdate, PayPriceReply, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -103,17 +104,68 @@ pub enum AvatarPacket {
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
     /// `AgentInfo` is omitted, matching the template Pin8 encodes.
     Alert(AlertMessage),
+    /// `SendAgentAlertMessage`: `OutPacket` on the task category, reliable
+    /// and not zero-coded (`LLClientView.cs` 3232–3244).
+    AgentAlert(AgentAlertMessage),
     /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
     /// not zero-coded (`LLClientView.cs` 6126–6170).
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
+    /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, the
+    /// packet class reliable and zero-coded. C# writes it on the `Asset`
+    /// throttle category; Ferroan's circuit carries it with the other avatar
+    /// packets on the task outbox (docs/found/Q213.md).
+    CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendEconomyData` (Q614): the money module's answer to an
+    /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
+    /// flag; the packet class is zero-coded (3062–3088).
+    EconomyData(EconomyData),
+    /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
+    /// and reliable (`LLClientView.cs` 2320–2338).
+    MoneyBalanceReply(MoneyBalanceReply),
+    /// `SendPayPrice` (Q615): the money module's pay price reply. The packet
+    /// class defaults the reliable flag on and the template leaves it
+    /// unencoded, so the circuit writes it reliable and not zero-coded
+    /// (`LLClientView.cs` 2339–2371).
+    PayPriceReply(PayPriceReply),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for this client. C# writes it with `OutPacket` on
+    /// the `Task` category (`LLClientView.cs` 6676), so it is reliable and, as
+    /// the template marks 142, zero-coded. The frame builds the packet and
+    /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
+    /// session, which is what `SessionId` is.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer. Reliable, and zero-coded
+    /// as the template declares it (`LLClientView.cs` 3439–3445).
+    Health(f32),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
-/// `AlertInfo` is a count of zero. Pin8's template has no `AgentInfo` block,
-/// so that trailing block stays omitted.
+/// `AlertInfo` is a count of zero, and nothing follows it.
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = str_field(text);
+    message
+}
+
+/// `SendAgentAlertMessage(text, false)` (`LLClientView.cs` 3232–3244): a
+/// non-modal alert gains a leading slash unless it already starts with
+/// `ALERT: ` or `NOTIFY: ` or is one of the two home messages, and the text is
+/// `Util.StringToBytes256`, 255 bytes with the terminator.
+pub fn agent_alert_message(agent: uuid::Uuid, text: &str) -> AgentAlertMessage {
+    let plain = text.starts_with("ALERT: ")
+        || text.starts_with("NOTIFY: ")
+        || text == "Home position set."
+        || text == "You died and have been teleported to your home location";
+    let shown = if plain {
+        text.to_owned()
+    } else {
+        format!("/{text}")
+    };
+    let mut message = AgentAlertMessage::default();
+    message.agent_data.agent_id = agent;
+    message.alert_data.modal = false;
+    message.alert_data.message = crate::arrival::string_to_bytes(&shown, 255);
     message
 }
 
@@ -231,6 +283,13 @@ pub trait EntityUpdates: Send + Sync {
     /// A feed that never reaches that gate leaves this false.
     fn take_land_pass(&self) -> bool {
         false
+    }
+    /// The wind `LayerData` the frame produced for this viewer since the last
+    /// take. `SendWindData` writes the cached packet on every wind update; the
+    /// packet is reliable and zero-coded. A feed that never reaches the wind
+    /// gate leaves this `None`.
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        None
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {
@@ -547,14 +606,13 @@ mod tests {
             .join("../../fixtures/jolt-file/note-dilation/wire.txt")
     }
 
-    /// Pin8 writes an empty `AlertInfo` and has no `AgentInfo` block.
+    /// Pin8 writes an empty `AlertInfo` and nothing after it.
     #[test]
     fn a_denied_rez_alert_writes_an_empty_info_block() {
         let text = "You cannot create objects here.";
         let message = alert_message(text);
-        assert_eq!(message.omitted_trailing_blocks, 1);
+        assert_eq!(message.omitted_trailing_blocks, 0);
         assert!(message.alert_info.is_empty());
-        assert!(message.agent_info.is_empty());
         let mut writer = ferroan_protocol::Writer::new();
         ferroan_protocol::Msg::encode_body(&message, &mut writer);
         let body = str_field(text);
@@ -563,5 +621,129 @@ mod tests {
         expect.extend_from_slice(&body);
         expect.push(0);
         assert_eq!(writer.buf, expect);
+    }
+
+    /// Q73: `SendAgentAlertMessage(text, false)` (`LLClientView.cs`
+    /// 3232–3244) gains a leading slash unless the text already carries one of
+    /// the special formats, and the text is `Util.StringToBytes256`: the 255
+    /// cap includes the terminator.
+    #[test]
+    fn the_agent_alert_gains_a_slash_unless_the_text_already_carries_one() {
+        let agent = uuid::Uuid::from_u128(7);
+        let text = "Unable to rez: could not find asset 00000000-0000-0000-0000-000000000041 for item Inventory Name";
+        let message = agent_alert_message(agent, text);
+        assert_eq!(message.agent_data.agent_id, agent);
+        assert!(!message.alert_data.modal);
+        assert_eq!(
+            message.alert_data.message,
+            crate::arrival::string_to_bytes(&format!("/{text}"), 255)
+        );
+        for plain in [
+            "ALERT: an alert",
+            "NOTIFY: a notification",
+            "Home position set.",
+            "You died and have been teleported to your home location",
+        ] {
+            let message = agent_alert_message(agent, plain);
+            assert_eq!(
+                message.alert_data.message,
+                crate::arrival::string_to_bytes(plain, 255),
+                "{plain}"
+            );
+        }
+        // The slash counts against the cap: 254 bytes of text plus the NUL.
+        let long = "x".repeat(300);
+        let message = agent_alert_message(agent, &long);
+        assert_eq!(message.alert_data.message.len(), 255);
+        assert!(message.alert_data.message.starts_with(b"/xxx"));
+        assert_eq!(message.alert_data.message[254], 0);
+    }
+
+    /// Q73: the alert the rez sends is the pinned capture's packet shape.
+    /// `fixtures/oracle/packet/AgentAlertMessage.bin` (OpenMetaverse oracle,
+    /// Pin10 template) fixes the message number and framing — `ff ff 00 87`,
+    /// Low(135), reliable, unencoded — and the body layout the typed decode
+    /// reads: the agent id, one modal octet, and a message field with a
+    /// one-byte length. `LLClientView.cs` 3232–3244 at Pin10 assigns
+    /// `AlertData.Modal = modal` and `AlertData.Message =
+    /// Util.StringToBytes256(message)` (`Source/OpenSim.Framework/Util.cs`
+    /// 2866–2883, `Utils.StringToBytes(str, 255)`). The capture's sample is
+    /// modal with a three-byte message; every rez alert Ferroan sends is
+    /// non-modal — every call site passes `false` — so the test also pins the
+    /// one octet that differs.
+    #[test]
+    fn the_agent_alert_matches_the_captured_packet_shape() {
+        use ferroan_protocol::{Msg, MsgId, PacketFlags, Writer, build_packet, parse_packet};
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/oracle/packet/AgentAlertMessage.bin"
+        );
+        let bytes = std::fs::read(path).unwrap();
+        let packet = parse_packet(&bytes).unwrap();
+        // Category and reliability come from the capture's own header.
+        assert_eq!(packet.id, <AgentAlertMessage as Msg>::ID);
+        assert_eq!(packet.id, MsgId::Low(135));
+        assert_eq!(packet.flags & PacketFlags::ZEROCODED, 0, "unencoded");
+        assert_ne!(packet.flags & PacketFlags::RELIABLE, 0, "reliable");
+        // The body layout the typed decode reads.
+        let captured = AgentAlertMessage::decode(&packet.body).unwrap();
+        assert_eq!(
+            captured.agent_data.agent_id,
+            uuid::Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap()
+        );
+        assert!(captured.alert_data.modal, "the capture's sample is modal");
+        assert_eq!(captured.alert_data.message, vec![0x11, 0x22, 0x33]);
+        // The whole capture, rebuilt through the typed encoder and the same
+        // framing rules, is the capture byte for byte.
+        let mut rebuilt = Vec::new();
+        build_packet(
+            &captured,
+            packet.sequence,
+            packet.flags & PacketFlags::RELIABLE != 0,
+            packet.flags & PacketFlags::RESENT != 0,
+            &packet.acks,
+            &mut rebuilt,
+        );
+        assert_eq!(rebuilt, bytes, "the capture re-encodes byte for byte");
+        // The modal octet is the only byte that flips: with `modal` false the
+        // encoding differs from the capture at exactly one position, sixteen
+        // into the body — past the agent id and nothing else.
+        let mut flipped = captured.clone();
+        flipped.alert_data.modal = false;
+        let mut body = Writer::new();
+        flipped.encode_body(&mut body);
+        let differs: Vec<usize> = body
+            .buf
+            .iter()
+            .zip(&packet.body)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(differs, vec![16], "the modal octet is the only difference");
+        // What the rez sends: the same shape, non-modal, the agent named, and
+        // the message the slash rule and the 255 cap produce.
+        let agent = uuid::Uuid::from_u128(7);
+        let text = "Unable to rez: could not find asset 00000000-0000-0000-0000-000000000052 for item Inv Box";
+        let message = agent_alert_message(agent, text);
+        assert!(!message.alert_data.modal);
+        assert_eq!(message.agent_data.agent_id, agent);
+        assert_eq!(
+            message.alert_data.message,
+            crate::arrival::string_to_bytes(&format!("/{text}"), 255)
+        );
+        assert!(message.alert_data.message.len() <= 255);
+        // The whole packet the circuit frames: the agent id, the modal octet,
+        // the one-byte length and the message; it decodes back to itself.
+        let mut encoded = Writer::new();
+        message.encode_body(&mut encoded);
+        assert_eq!(
+            encoded.buf.len(),
+            18 + message.alert_data.message.len(),
+            "sixteen agent bytes, the modal octet, the length byte"
+        );
+        assert_eq!(encoded.buf[16], 0, "non-modal");
+        assert_eq!(&encoded.buf[18..], message.alert_data.message.as_slice());
+        assert_eq!(AgentAlertMessage::decode(&encoded.buf).unwrap(), message);
     }
 }

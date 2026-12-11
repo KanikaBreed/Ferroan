@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Arguments for `cargo xtask live`.
 //!
@@ -168,6 +168,9 @@ enum Command {
         urls: Vec<String>,
     },
     Gate,
+    /// `live experience`: the pinned C# Robust with
+    /// `ExperienceServiceConnector` on a MySQL `Experience` store (Q640).
+    Experience,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +289,7 @@ fn execute(command: Command) -> ExitCode {
         Command::Fixture { kind, path } => fixture(kind, &path),
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
         Command::Gate => crate::gate::run(),
+        Command::Experience => crate::experience_live::run(),
     }
 }
 
@@ -437,6 +441,25 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
         }),
         ["record-twice"] => Ok(Command::RecordTwice),
         ["gate"] => Ok(Command::Gate),
+        ["experience", rest @ ..] => {
+            let flags = flags(rest)?;
+            if flags.running
+                || flags.region_ferroan
+                || flags.bind.is_some()
+                || flags.rust_services.is_some()
+                || flags.backend.is_some()
+                || flags.basic_physics
+            {
+                return Err(ParseFail::Usage);
+            }
+            if flags.db_set && flags.db != Database::Mysql {
+                return Err(ParseFail::Message(
+                    "the experience service is MySQL only; the pin has no other Experience store"
+                        .to_string(),
+                ));
+            }
+            Ok(Command::Experience)
+        }
         ["run", rest @ ..] => parse_run(rest),
         ["compare", service, rest @ ..] => {
             if service.starts_with('-') {
@@ -612,10 +635,19 @@ fn enforce_flags(
     // Child view keeps basicphysics when Ferroan is home. The neighbour stays C#.
     if matches!(policy, Policy::ChildView) {
         if !grid || !flags.basic_physics {
-            return Err(ParseFail::Message(
-                "use live run child-view grid --physics basicphysics for the Pin8 capture"
-                    .to_string(),
-            ));
+            return Err(ParseFail::Message(format!(
+                "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
+            )));
+        }
+        return Ok(());
+    }
+    // Object cross: the Pin8 capture, or a Ferroan home that sends the linkset
+    // to the C# neighbour (Q77). The neighbour stays C# with basicphysics.
+    if matches!(policy, Policy::CrossOut) {
+        if !grid || !flags.basic_physics {
+            return Err(ParseFail::Message(format!(
+                "use live run {scenario} grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan"
+            )));
         }
         return Ok(());
     }
@@ -966,6 +998,7 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "perm-deny",
             "edit-linkset",
             "object-cross",
             "seated-cross",
@@ -997,11 +1030,13 @@ mod tests {
                         | "prim-compressed"
                         | "object-properties"
                         | "child-view"
+                        | "object-cross"
                         | "object-culling"
                         | "object-culling-edge"
                         | "rez-prim"
                         | "rez-ray"
                         | "edit-transform"
+                        | "perm-deny"
                         | "edit-linkset"
                         | "prim-probes"
                 )
@@ -1124,11 +1159,11 @@ mod tests {
             })
         ));
         assert!(matches!(
-            parse(&["login-fixtures", "/tmp/capture"]),
+            parse(&["login-fixtures", "capture"]),
             Ok(Command::Fixture {
                 kind: Fixture::Login,
                 path
-            }) if path == "/tmp/capture"
+            }) if path == "capture"
         ));
     }
 
@@ -1141,6 +1176,43 @@ mod tests {
         assert!(parse(&["up", "grid"]).is_err());
         assert!(parse(&["compare"]).is_err());
         assert!(parse(&["assets", "grid"]).is_err());
+    }
+
+    /// Q640: `live experience` is the MySQL profile only. The bare form and
+    /// `--db mysql` parse; any other database names the pin's one store; the
+    /// grid-run flags stay usage errors.
+    #[test]
+    fn experience_takes_only_the_mysql_profile() {
+        assert_eq!(parse(&["experience"]).unwrap(), Command::Experience);
+        assert_eq!(
+            parse(&["experience", "--db", "mysql"]).unwrap(),
+            Command::Experience
+        );
+        for db in ["sqlite", "pgsql"] {
+            assert!(matches!(
+                parse(&["experience", "--db", db]),
+                Err(ParseFail::Message(text)) if text.contains("MySQL only")
+            ));
+        }
+        assert!(matches!(
+            parse(&["experience", "--db"]),
+            Err(ParseFail::Usage)
+        ));
+        for flag in [
+            vec!["--running"],
+            vec!["--region", "ferroan"],
+            vec!["--bind", "127.0.0.2"],
+            vec!["--rust", "assets"],
+            vec!["--backend", "xasset"],
+            vec!["--physics", "basicphysics"],
+        ] {
+            let mut args = vec!["experience"];
+            args.extend(flag.iter());
+            assert!(
+                matches!(parse(&args), Err(ParseFail::Usage)),
+                "accepted {args:?}"
+            );
+        }
     }
 
     #[test]
@@ -1246,11 +1318,13 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "perm-deny",
             "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
             "child-mirror",
+            "child-teleport",
             "store-handoff",
             "prim-load",
             "parcel-timing",
@@ -1319,6 +1393,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
         ) && region
@@ -1330,16 +1405,32 @@ mod tests {
             );
             return;
         }
-        if scenario == "child-view" {
+        if matches!(scenario, "child-view" | "child-teleport") {
             if !grid || !physics {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
-                        "use live run child-view grid --physics basicphysics for the Pin8 capture",
+                        format!(
+                            "use live run {scenario} grid --physics basicphysics for the Pin8 capture"
+                        ),
                         "{label}"
                     ),
                     other => {
                         panic!("{label} should require the child-view grid form, got {other:?}")
+                    }
+                }
+                return;
+            }
+        } else if scenario == "object-cross" {
+            if !grid || !physics {
+                match parsed {
+                    Err(ParseFail::Message(text)) => assert_eq!(
+                        text,
+                        "use live run object-cross grid --physics basicphysics for the Pin8 capture, or add --region ferroan to cross from Ferroan",
+                        "{label}"
+                    ),
+                    other => {
+                        panic!("{label} should require the object-cross grid form, got {other:?}")
                     }
                 }
                 return;
@@ -1376,7 +1467,7 @@ mod tests {
             }
         } else if (matches!(
             scenario,
-            "prim-capture" | "object-cross" | "seated-cross" | "store-handoff" | "prim-load"
+            "prim-capture" | "seated-cross" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
             "prim-arrival"
@@ -1388,6 +1479,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "perm-deny"
                 | "edit-linkset"
                 | "prim-probes"
         ) && !region))

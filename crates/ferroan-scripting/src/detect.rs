@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19a detect recording and the P4.5 match against it.
 //!
@@ -11,13 +11,14 @@
 //! script's `llDetected*` getters read of it.
 //!
 //! P4.5 (Q239) implements the detect parameters against this file, and its
-//! expected values are the recording. This test matches the file now: the
-//! digest covers it, the script hash ties it to `detect.lsl`, one touch
-//! carries one detect record and the link message an empty array, the
-//! script's touch reads are the record's keys and link numbers exactly, and
-//! the out-of-range reads of the empty array are face −1 and touch ST and UV
-//! (−1, −1, 0). Ferroan's own detect records come with P4.5; until then this
-//! is the recording side of the match.
+//! expected values are the recording. This test matches the file now: this
+//! set's own digest (`detect.sha256`, Q432's per-set convention) covers it, the
+//! script hash ties it to `detect.lsl`, one touch carries one detect record and
+//! the link message the empty array — told apart from a post that carried none
+//! at all, as `link.txt` records it — the script's touch reads are the record's
+//! keys and link numbers exactly, and the out-of-range reads of the empty array
+//! are face −1 and touch ST and UV (−1, −1, 0). Ferroan's own detect records
+//! come with P4.5; until then this is the recording side of the match.
 
 #![cfg(test)]
 
@@ -75,17 +76,14 @@ mod tests {
     /// are the recording; the row itself gives the out-of-range face, ST and UV.
     #[test]
     fn the_detect_recording_matches_the_p4_19a_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/detect.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/detect.sha256");
         let script = include_str!("../../../fixtures/script-oracle/detect.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{text}").as_bytes()),
-            digest.trim()
-        );
+        // The digest is this set's own (`detect.sha256`, written by the oracle
+        // beside the recording, Q432's per-set convention), and the run is of
+        // this script.
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut engine = None;
         let mut script_hash = None;
@@ -102,7 +100,13 @@ mod tests {
                 ["script", hash] => script_hash = Some(*hash),
                 ["event", name, outcome] => events.push(format!("{name} {outcome}")),
                 ["detect", event, count] => {
-                    let previous = counts.insert(*event, count.parse().unwrap());
+                    // The count is the length the harness recorded from a real detect
+                    // array, or its `null` for a post that carried none at all: the row
+                    // names the empty detect array, and the match tells it from none.
+                    let length: usize = count.parse().unwrap_or_else(|_| {
+                        panic!("the detect count {count:?} is not a recorded array length")
+                    });
+                    let previous = counts.insert(*event, length);
                     assert_eq!(previous, None, "the recording counts {event} twice");
                 }
                 [
@@ -176,7 +180,10 @@ mod tests {
         );
         assert_eq!(queue, Some("0"), "the script's queue is not empty");
 
-        // One touch, an empty link-message array.
+        // One touch, and the link message's empty array: a recorded length of zero,
+        // which is what a real array of none is. A post that carried no detect array
+        // at all would be recorded `null` and fail the parse above, so the match
+        // tells the empty array from none.
         assert_eq!(
             counts.get("TOUCH_START"),
             Some(&1),
@@ -185,7 +192,7 @@ mod tests {
         assert_eq!(
             counts.get("LINK_MESSAGE"),
             Some(&0),
-            "the link message is not empty"
+            "the link message does not carry the empty array the row names"
         );
         assert_eq!(
             counts.len(),

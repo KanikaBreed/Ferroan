@@ -70,10 +70,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // The file's history in Tranquillity starts in 2023, so which of the two
-// applies is not certain. This port keeps both. Both are compatible with
-// GPL-3.0-or-later.
+// applies is not certain. This port keeps both. Both allow the port to
+// form part of Ferroan's MIT-licensed work.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! XML2 and original-format object XML for a loaded [`ObjectGroup`].
 //!
@@ -118,8 +118,10 @@ pub use coalesced::{
     first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
 };
 
+pub(crate) use coalesced::check_prim_count;
 #[cfg(test)]
 pub(crate) use xml_read::blank_item;
+pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
 /// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.
@@ -127,18 +129,25 @@ pub(crate) fn sanitize_object_xml(xml: &str) -> String {
     xml_read::sanitize_xml(xml)
 }
 
-/// XML2: the form a crossing sends. No script state.
+/// XML2 of a group in no scene: `RegionHandle` is 0. No script state.
 pub fn to_xml2(group: &ObjectGroup) -> String {
-    write_group(group, false)
+    write_group(group, false, 0)
+}
+
+/// XML2 the form a crossing sends: each part carries the `RegionHandle` of
+/// the scene it is in (`SceneObjectPart.RegionHandle`, set as the group is
+/// attached). No script state.
+pub fn to_xml2_in_region(group: &ObjectGroup, region_handle: u64) -> String {
+    write_group(group, false, region_handle)
 }
 
 /// Original XML: the form inventory stores. A loaded group has no script state,
 /// so none is written.
 pub fn to_original_xml(group: &ObjectGroup) -> String {
-    write_group(group, true)
+    write_group(group, true, 0)
 }
 
-fn write_group(group: &ObjectGroup, original: bool) -> String {
+fn write_group(group: &ObjectGroup, original: bool, region_handle: u64) -> String {
     let mut out = Out::default();
     let Some(root) = group.parts.first() else {
         return String::new();
@@ -146,10 +155,10 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
     out.start("SceneObjectGroup");
     if original {
         out.start("RootPart");
-        write_part(&mut out, root, root);
+        write_part(&mut out, root, root, region_handle);
         out.end("RootPart");
     } else {
-        write_part(&mut out, root, root);
+        write_part(&mut out, root, root, region_handle);
     }
     out.start("OtherParts");
     for part in group.parts.iter().skip(1) {
@@ -158,10 +167,10 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
         }
         if original {
             out.start("Part");
-            write_part(&mut out, part, root);
+            write_part(&mut out, part, root, region_handle);
             out.end("Part");
         } else {
-            write_part(&mut out, part, root);
+            write_part(&mut out, part, root, region_handle);
         }
     }
     out.end("OtherParts");
@@ -175,7 +184,7 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
     out.s
 }
 
-fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
+fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart, region_handle: u64) {
     let is_root = part.uuid == root.uuid;
     out.start_part();
     out.bool("AllowedDrop", part.allowed_drop);
@@ -201,7 +210,7 @@ fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
     out.display("Material", part.material);
     out.bool("PassTouches", part.pass_touches);
     out.bool("PassCollisions", part.pass_collisions);
-    out.elem("RegionHandle", "0");
+    out.display("RegionHandle", region_handle);
     out.display("ScriptAccessPin", part.script_access_pin);
     out.vec3(
         "GroupPosition",
@@ -525,6 +534,20 @@ fn write_inertia(out: &mut Out, inertia: &PhysicsInertia) {
     out.end("PhysicsInertia");
 }
 
+/// The `PhysInertia` column's cell text for one stored override:
+/// `PhysicsInertiaData.ToXml2`, which `SQLiteSimulationData` writes to the
+/// column (or `String.Empty` for a null override — a cleared override never
+/// comes through here, the column writer spells that empty).
+#[cfg(test)]
+pub(crate) fn inertia_cell(inertia: &PhysicsInertia) -> String {
+    let mut out = Out {
+        s: String::new(),
+        open: Vec::new(),
+    };
+    write_inertia(&mut out, inertia);
+    out.s
+}
+
 fn dyn_xml(attrs: &DynAttrs) -> String {
     to_xml_string(&Llsd::Map(attrs.namespaces.clone()))
 }
@@ -532,7 +555,7 @@ fn dyn_xml(attrs: &DynAttrs) -> String {
 fn media_xml(faces: &[MediaFace]) -> String {
     let items = faces
         .iter()
-        .map(|face| Llsd::Map(media_map(face)))
+        .map(|face| Llsd::Map(media_face_osd(face)))
         .collect();
     let mut text = String::from(r#"<OSMedia type="sl" version="0.1"><OSData>"#);
     text.push_str(&to_xml_string(&Llsd::Array(items)));
@@ -540,7 +563,10 @@ fn media_xml(faces: &[MediaFace]) -> String {
     text
 }
 
-fn media_map(face: &MediaFace) -> Map {
+/// `MediaEntry.GetOSD` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`:
+/// one face as the LLSD map the object writer and the `ObjectMedia` reply both
+/// carry, in the order the pin's serializer writes it.
+pub fn media_face_osd(face: &MediaFace) -> Map {
     let mut map = Map::new();
     map.insert(
         "alt_image_enable".to_owned(),
@@ -611,7 +637,7 @@ fn materials_bin(materials: &RenderMaterials) -> Vec<u8> {
     out
 }
 
-fn linkset_json(data: &LinksetData) -> Option<String> {
+pub(crate) fn linkset_json(data: &LinksetData) -> Option<String> {
     let entries = data
         .entries
         .as_ref()
@@ -1402,7 +1428,7 @@ fn push_json_option(value: Option<&str>, out: &mut String) {
     }
 }
 
-fn push_json_string(text: &str, out: &mut String) {
+pub(crate) fn push_json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {
@@ -1633,6 +1659,103 @@ mod tests {
                 .get(at..expected.len().min(at + window))
                 .unwrap_or("")
         );
+    }
+
+    /// Q573: the `PhysInertia` column text in both directions. `inertia_cell`
+    /// must reproduce, byte for byte, the `PhysicsInertiaData.ToXml2` text
+    /// the pin recorded for the parsed values, and `parse_inertia` must
+    /// return the values the pin parsed from the same text — including the
+    /// empty cell and the truncated cell the store can hand us. The fixture's
+    /// `text_hex` is the UTF-8 bytes of the text itself.
+    #[test]
+    fn inertia_cell_text_and_parse_match_the_recorded_pin_values() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixture_dir().join("inertia.json")).unwrap(),
+        )
+        .unwrap();
+        let le = |hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let le3 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+            ]
+        };
+        let le4 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+                le(array[3].as_str().unwrap()),
+            ]
+        };
+        let entries = fixture["xml"].as_array().unwrap();
+        assert_eq!(entries.len(), 6, "the probe recorded six xml cases");
+        for entry in entries {
+            let name = entry["name"].as_str().unwrap();
+            let text = entry["text"].as_str().unwrap();
+            if let Some(hex) = entry["text_hex"].as_str() {
+                let bytes: Vec<u8> = (0..hex.len() / 2)
+                    .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                    .collect();
+                assert_eq!(
+                    bytes,
+                    text.as_bytes(),
+                    "{name}: text_hex is the text's bytes"
+                );
+            }
+            // The FromXml direction: the recorded parsed values.
+            let parsed = crate::payloads::parse_inertia(text);
+            match &entry["parsed"] {
+                serde_json::Value::Null => {
+                    assert!(parsed.unwrap().is_none(), "{name}: the empty cell");
+                }
+                recorded => {
+                    let Some(got) = parsed.unwrap() else {
+                        panic!("{name}: the recorded cell must parse");
+                    };
+                    assert_eq!(
+                        got.mass.to_bits(),
+                        le(recorded["mass"].as_str().unwrap()).to_bits(),
+                        "{name}: mass"
+                    );
+                    assert_eq!(
+                        got.center.map(f32::to_bits),
+                        le3(&recorded["center"]).map(f32::to_bits),
+                        "{name}: centre"
+                    );
+                    assert_eq!(
+                        got.inertia.map(f32::to_bits),
+                        le3(&recorded["inertia"]).map(f32::to_bits),
+                        "{name}: inertia"
+                    );
+                    assert_eq!(
+                        got.rotation.map(f32::to_bits),
+                        le4(&recorded["aux"]).map(f32::to_bits),
+                        "{name}: aux"
+                    );
+                }
+            }
+            // The ToXml direction: the three complete cells, rebuilt from
+            // their recorded parsed values, must serialize byte for byte.
+            if entry["text_hex"].is_string() {
+                let recorded = &entry["parsed"];
+                let data = crate::PhysicsInertia {
+                    mass: le(recorded["mass"].as_str().unwrap()),
+                    center: le3(&recorded["center"]),
+                    inertia: le3(&recorded["inertia"]),
+                    rotation: le4(&recorded["aux"]),
+                };
+                assert_same(name, &super::inertia_cell(&data), text);
+            }
+        }
     }
 
     #[test]

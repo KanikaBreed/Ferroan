@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! INI text as Nini 0.9.2.16 reads it in `IniFileType.Standard`.
 //!
@@ -14,6 +14,41 @@ use crate::error::ConfigError;
 pub(crate) const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_SECTIONS: usize = 8_192;
 const MAX_KEYS_PER_SECTION: usize = 8_192;
+
+// Every bound in this module reports here, so a limit hit always leaves a
+// readout (AGENTS.md section 6). The route names the reader, not the bound.
+fn ini_bytes_limit(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_INI_BYTES,
+        ferroan_diag::Kind::Hard,
+        MAX_TEXT as u64,
+        observed,
+        "config.parse",
+    );
+    ConfigError::Limit { what: "ini bytes" }
+}
+
+fn section_limit(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_SECTIONS,
+        ferroan_diag::Kind::Hard,
+        MAX_SECTIONS as u64,
+        observed,
+        "config.parse",
+    );
+    ConfigError::Limit { what: "sections" }
+}
+
+fn key_limit(observed: u64) -> ConfigError {
+    ferroan_diag::refuse(
+        ferroan_diag::CONFIG_KEYS,
+        ferroan_diag::Kind::Hard,
+        MAX_KEYS_PER_SECTION as u64,
+        observed,
+        "config.parse",
+    );
+    ConfigError::Limit { what: "keys" }
+}
 
 /// One loaded configuration. Sections and keys keep the order Nini keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -37,7 +72,7 @@ impl Config {
     /// Parses INI text. Does not substitute `${...}` and does not read includes.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         if text.len() > MAX_TEXT {
-            return Err(ConfigError::Limit { what: "ini bytes" });
+            return Err(ini_bytes_limit(text.len() as u64));
         }
         let mut reader = Reader::new(text);
         let mut config = Self::default();
@@ -59,7 +94,7 @@ impl Config {
                         }
                     }
                     if config.sections.len() >= MAX_SECTIONS {
-                        return Err(ConfigError::Limit { what: "sections" });
+                        return Err(section_limit(config.sections.len() as u64 + 1));
                     }
                     config.sections.push(Section {
                         name,
@@ -76,7 +111,7 @@ impl Config {
                         continue;
                     }
                     if section.keys.len() >= MAX_KEYS_PER_SECTION {
-                        return Err(ConfigError::Limit { what: "keys" });
+                        return Err(key_limit(section.keys.len() as u64 + 1));
                     }
                     section.keys.push(Key { name, value });
                 }
@@ -95,25 +130,46 @@ impl Config {
 
     /// Copies sections from `other`. An existing key is overwritten in place.
     /// A new key is appended. A new section is appended.
-    pub fn merge(&mut self, other: &Self) {
+    ///
+    /// The merged configuration holds the same caps one parsed file holds:
+    /// [`MAX_SECTIONS`] sections and [`MAX_KEYS_PER_SECTION`] keys in each.
+    /// Without them the loaders' source list, which `push_unique` allows to
+    /// reach 10,000 files, could grow the result past any bound — 800 files of
+    /// 64 sections each took 14.3 s and 16 files at the section cap took
+    /// 88.6 s on the debug build before Q587 capped it (`docs/found/Q587.md`).
+    pub fn merge(&mut self, other: &Self) -> Result<(), ConfigError> {
         for section in &other.sections {
-            if let Some(existing) = self
+            let Some(index) = self
                 .sections
-                .iter_mut()
-                .find(|item| item.name == section.name)
-            {
-                for key in &section.keys {
-                    if let Some(slot) = existing.keys.iter_mut().find(|item| item.name == key.name)
-                    {
-                        slot.value.clone_from(&key.value);
-                    } else {
-                        existing.keys.push(key.clone());
+                .iter()
+                .position(|item| item.name == section.name)
+            else {
+                if self.sections.len() >= MAX_SECTIONS {
+                    return Err(section_limit(self.sections.len() as u64 + 1));
+                }
+                self.sections.push(section.clone());
+                continue;
+            };
+            for key in &section.keys {
+                let found = self.sections[index]
+                    .keys
+                    .iter()
+                    .position(|item| item.name == key.name);
+                match found {
+                    Some(slot) => {
+                        self.sections[index].keys[slot].value.clone_from(&key.value);
+                    }
+                    None => {
+                        let held = self.sections[index].keys.len();
+                        if held >= MAX_KEYS_PER_SECTION {
+                            return Err(key_limit(held as u64 + 1));
+                        }
+                        self.sections[index].keys.push(key.clone());
                     }
                 }
-            } else {
-                self.sections.push(section.clone());
             }
         }
+        Ok(())
     }
 
     /// Value of `key` in `section`, or `None` when either is absent.
@@ -238,7 +294,7 @@ pub(crate) fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, ConfigErro
     })?;
     let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     if length > MAX_TEXT as u64 {
-        return Err(ConfigError::Limit { what: "ini bytes" });
+        return Err(ini_bytes_limit(length));
     }
     let mut bytes = Vec::new();
     file.take(MAX_TEXT as u64 + 1)
@@ -248,7 +304,7 @@ pub(crate) fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, ConfigErro
             message: error.to_string(),
         })?;
     if bytes.len() > MAX_TEXT {
-        return Err(ConfigError::Limit { what: "ini bytes" });
+        return Err(ini_bytes_limit(bytes.len() as u64));
     }
     Ok(bytes)
 }
@@ -450,4 +506,95 @@ fn is_nini_whitespace(ch: Option<char>) -> bool {
 fn trim_end_ws(text: &mut String) {
     let trimmed = text.trim_end();
     text.truncate(trimmed.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TEXT, read_bounded};
+    use crate::ConfigError;
+
+    /// The count `ferroan_diag::metrics()` holds for refusals under
+    /// `config.ini-bytes`, and 0 before the first.
+    ///
+    /// `metrics()` reports one counter per (limit, action) pair and carries no
+    /// per-call value, so the count is the only handle a test has on a single
+    /// refusal. A missing line reads as 0, which makes the first refusal a delta
+    /// of one and a stripped report a delta of zero.
+    fn ini_bytes_refusals() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"config.ini-bytes\",action=\"refuse\"} ";
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(count) = line.strip_prefix(needle) {
+                return count.trim().parse().expect("the counter is an integer");
+            }
+        }
+        0
+    }
+
+    /// The file byte cap, on its own site and through its own function.
+    ///
+    /// This is a unit test and not a case in `tests/config_limits.rs` because
+    /// the report cannot be pinned from outside the module. `Config::parse_file`
+    /// calls `read_bounded` and then `Config::parse`, and both report
+    /// `config.ini-bytes` through the same `ini_bytes_limit`, so at the public
+    /// entry point a counter delta of one is satisfied by the second site
+    /// whether or not the first one reports at all: deleting the report from
+    /// `read_bounded` leaves `parse` to raise the id on the bytes it was handed.
+    /// Calling `read_bounded` directly removes the second site from the
+    /// question, which is what makes the assertion below able to fail.
+    ///
+    /// The file is sparse. `set_len` is what `stat` reports, `read_bounded`
+    /// refuses on the declared length before it reads a byte, and the 16 MiB the
+    /// file names costs no disk — the same shape as the bound's own purpose,
+    /// which is a file whose declared length is the only thing checkable before
+    /// reading it, as one left by another writer is.
+    ///
+    /// The second charge in `read_bounded`, on the bytes actually read, is not
+    /// reachable by any portable input and no test pins it. `take(MAX_TEXT + 1)`
+    /// caps the read one byte past the bound, so a regular file over the cap
+    /// always trips the declared length first; that charge fires only where the
+    /// declared length understates the file, a file under a writer or a special
+    /// file. The row in `docs/LIMITS.md` says so rather than claiming both.
+    #[test]
+    fn the_file_byte_cap_reports() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q587-ini-bytes");
+        let path = dir.path().join("over-the-cap.ini");
+        std::fs::File::create(&path)
+            .expect("create the file")
+            .set_len(MAX_TEXT as u64 + 1)
+            .expect("extend it past the cap");
+
+        let before = ini_bytes_refusals();
+        let result = read_bounded(&path);
+        // The refusal is asserted before the value is unwrapped, because
+        // `expect_err` on an `Ok` prints the whole `Vec` and this one holds
+        // 16 MiB of zeros: a regression would answer with 32 MiB of log.
+        assert!(result.is_err(), "the file byte cap did not refuse");
+        let error = result.expect_err("the file byte cap");
+        assert_eq!(error, ConfigError::Limit { what: "ini bytes" });
+        assert_eq!(
+            ini_bytes_refusals(),
+            before + 1,
+            "the file path's refusal was not reported through ferroan-diag"
+        );
+
+        // A file of exactly the cap is not over it, so the read runs to the end
+        // of the sparse file and reports nothing. The boundary is the point: the
+        // check is `>`, and a file one byte shorter would pass the same way
+        // without pinning it, while this one fails if the check becomes `>=`.
+        let at = dir.path().join("at-the-cap.ini");
+        std::fs::File::create(&at)
+            .expect("create the file")
+            .set_len(MAX_TEXT as u64)
+            .expect("extend it to the cap");
+        let before = ini_bytes_refusals();
+        let bytes = read_bounded(&at).expect("a file at the cap is under it");
+        assert_eq!(bytes.len(), MAX_TEXT);
+        assert_eq!(
+            ini_bytes_refusals(),
+            before,
+            "a file at the cap reported the cap"
+        );
+
+        dir.assert_removed();
+    }
 }

@@ -1,0 +1,18 @@
+# Ferroan OSSL gate oracle: the shipped config-include/osslDefaultEnable.ini
+# (P4.16), expanded with the pin's Nini and read by the pinned OsslGate.cs at
+# revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a. Generated; do not edit by hand.
+# The scene is empty, so the row's stub grants no role token. Each line is one
+# call: `master`, or `test`/`check` with the threat word and the function, then
+# `ok` or `denied` and the escaped reason or thrown text.
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+gate true VeryLow
+master ok
+test VeryLow osGetGridName ok
+test Severe osRegexIsMatch ok
+test VeryLow osAvatarPlayAnimation denied osAvatarPlayAnimation disabled in region configuration
+test Severe osConsoleCommand denied osConsoleCommand disabled in region configuration
+test Moderate osDie denied osDie permission denied
+test High osWindVolumeCreate denied osWindVolumeCreate permission denied
+test Moderate osGetGridHomeURI denied osGetGridHomeURI permission denied
+test VeryLow osGetAgents denied osGetAgents permission denied
+test Moderate osSetSunParam denied osSetSunParam permission denied

@@ -13,5 +13,8 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1"
 
+[dev-dependencies]
+ferroan-testkit = { path = "../ferroan-testkit" }
+
 [lints]
 workspace = true

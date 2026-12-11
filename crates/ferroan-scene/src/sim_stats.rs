@@ -29,7 +29,7 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The region's stats reporter.
 //!
@@ -68,8 +68,9 @@ use ferroan_scripting::{RegionInputs, RegionReport, ScriptThread, sim_stats_mess
 use crate::avatars::AvatarPacket;
 use crate::terse::ViewerFeed;
 
-/// `SimStatsReporter`'s default `m_statsUpdatesEveryMS`. Pin9 has no caller
-/// of `SetUpdateMS`, so the interval stays three seconds.
+/// `SimStatsReporter`'s default `m_statsUpdatesEveryMS` (`SimStatsReporter.cs`
+/// 96 at Pin10 `7dbaf74dd6`, as the test beside it cites). The pin has no
+/// caller of `SetUpdateMS`, so the interval stays three seconds.
 pub(crate) const STATS_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The region words and counts one report reads, as the last frame left them.
@@ -317,6 +318,15 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `m_statsUpdatesEveryMS` (`SimStatsReporter.cs` 96 at Pin10
+    /// `7dbaf74dd6`), the cadence P5.78's row names. The pin has no caller of
+    /// `SetUpdateMS`, so three seconds is the interval a viewer sees, and the
+    /// live region test waits eight seconds for the first report because of it.
+    #[test]
+    fn the_report_interval_is_the_pinned_three_seconds() {
+        assert_eq!(STATS_INTERVAL, Duration::from_millis(3000));
+    }
 
     /// The FPS kept between reports is the last interval's unrounded value.
     /// The frame window runs between the last frames of two reports, apart

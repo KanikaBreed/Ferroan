@@ -17,6 +17,7 @@ ferroan-diag = { path = "../ferroan-diag" }
 ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-log = { path = "../ferroan-log" }
+ferroan-outbound = { path = "../ferroan-outbound" }
 ferroan-scene = { path = "../ferroan-scene" }
 ferroan-services = { path = "../ferroan-services" }
 ferroan-types = { path = "../ferroan-types" }
@@ -36,5 +37,6 @@ workspace = true
 [dev-dependencies]
 ferroan-capture = { path = "../ferroan-capture" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-testkit = { path = "../ferroan-testkit" }
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["test-util"] }

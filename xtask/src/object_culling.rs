@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Distance culling with the viewer object cache off.
 //! Each datagram is re-encoded before any identifier is replaced. The

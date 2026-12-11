@@ -36,7 +36,7 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 //   OpenMetaverse SimAccess.Down (254) and the PG access byte (13)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Viewer packets for one source-region hop.
 //!

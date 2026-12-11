@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Throwaway MySQL and PostgreSQL servers in a non-UTC zone. Pin8 reads the
 //! Presence and password-token rows Ferroan writes. The containers are removed

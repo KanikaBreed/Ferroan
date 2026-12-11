@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Viewer bake read. `GET /texture/<agent>/<channel>/<uuid>` returns the asset
 //! bytes only when the avatar index still names that uuid for the channel.

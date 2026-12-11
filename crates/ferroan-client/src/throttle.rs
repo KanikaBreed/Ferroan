@@ -39,7 +39,7 @@
 //   GetThrottlesPacked and the child scale rechecked at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Per-circuit category token buckets.
 //!
@@ -57,6 +57,9 @@ use tokio::time::Instant;
 
 pub(crate) const RESEND: usize = 0;
 pub(crate) const LAND: usize = 1;
+/// `ThrottleOutPacketType.Wind`: the wind `LayerData` bucket, at the same
+/// 1750 B/s default as the cloud slot beside it.
+pub(crate) const WIND: usize = 2;
 pub(crate) const TASK: usize = 4;
 const SLOTS: usize = 8;
 

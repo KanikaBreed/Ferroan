@@ -1,0 +1,71 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script 93fbbdafaaf64bdd801539c74687d60f675d5ac14f26d2a8a2dcce2afa7bdd6f
+section floor
+floor 0.1
+armed interval 100 handles 1 wake 100
+step 90 ticks 0 handles 1 queue 0 wake 100
+step 100 ticks 1 handles 1 queue 0 wake 200 armed-at 100
+event STATE_ENTRY ran
+event LISTEN ran
+event TIMER ran
+said entry
+said floor
+said tick
+queue 0
+runstate Waiting
+section stop
+armed interval 500 handles 1 wake 500
+stopped interval 0 handles 0 wake none
+step 1000 ticks 0 handles 0 queue 0 wake none
+armed interval 500 handles 1 wake 1500
+stopped interval -1000 handles 0 wake none
+step 2000 ticks 0 handles 0 queue 0 wake none
+event STATE_ENTRY ran
+event LISTEN ran
+event LISTEN ran
+event LISTEN ran
+event LISTEN ran
+said entry
+said half
+said zero
+said half
+said neg
+queue 0
+runstate Waiting
+section queued
+armed interval 100 handles 1 wake 100
+step 100 ticks 0 handles 0 queue 1 TIMER wake 5000
+step 200 ticks 0 handles 0 queue 1 TIMER wake 5000
+deliver 5000 ticks 1 handles 1 queue 0 wake 5100 armed-at 5000
+step 5099 ticks 1 handles 1 queue 0 wake 5100
+step 5100 ticks 2 handles 1 queue 0 wake 5200 armed-at 5100
+event STATE_ENTRY ran
+event LISTEN ran
+event LISTEN ran
+event TIMER ran
+event TIMER ran
+said entry
+said ten
+said busy
+said tick
+said tick
+queue 0
+runstate Waiting
+section replace
+armed interval 100 handles 1 wake 100
+step 100 ticks 0 handles 0 queue 1 TIMER wake 5000
+rearm 5000 ticks 0 handles 1 queue 0 wake 5500 armed-at 5000 interval 500
+step 5499 ticks 0 handles 1 queue 0 wake 5500
+step 5500 ticks 1 handles 1 queue 0 wake 6000 armed-at 5500
+event STATE_ENTRY ran
+event LISTEN ran
+event LISTEN ran
+event TIMER ran
+said entry
+said ten
+said busy
+said rearmed
+said tick
+queue 0
+runstate Waiting

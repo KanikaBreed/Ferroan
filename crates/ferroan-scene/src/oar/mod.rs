@@ -34,15 +34,16 @@
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (SaveBakedTerrain 2291–2294)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! OAR control file and the region a path belongs to.
+//! OAR control file, the region a path belongs to, and the archive a save writes.
 //!
 //! `load_oar` is `FindAndLoadControlFile` plus the `GetRegionFromPath` test
 //! `DearchiveRegion` applies to every later member. The walk decides from the
 //! path and the declared size, then reads or skips. `load_oar` keeps no member
-//! body after the control file. Objects, parcels and settings stay with
-//! their own rows. [`load_oar_assets`] uploads `assets/` members. A
+//! body after the control file. Objects and parcels stay with their own rows.
+//! [`load_oar_assets`] uploads `assets/` members and [`load_oar_settings`]
+//! applies the `settings/` members a non-merge load reaches. A
 //! `terrains/` `.r32` or `.f32` member the walk will read is refused above
 //! 75,759,615 bytes before the body is read (`oar.terrain-member`). A member
 //! Pin9 skips is skipped first, and the load completes. [`load_oar_terrain`]
@@ -51,11 +52,21 @@
 //! row for the deferred tick. A throw reports an empty scene list. The regions
 //! parsed before a throw that happens after the control file stay on the
 //! report.
+//!
+//! [`save_oar`] is the other direction: `ArchiveWriteRequest.ArchiveRegion`, the
+//! control file, the member layout and the tar and gzip writer. The bodies of
+//! the `settings/`, `landdata/`, `terrains/` and `objects/` members belong to
+//! P5.64, P5.65 and P5.66, so the writer takes each one from the caller and
+//! [`member_plan`] is the layout on its own.
 
 mod assets;
 mod console;
 mod control;
-mod tar;
+mod save;
+mod save_console;
+mod settings;
+pub(crate) mod tar;
+mod tar_writer;
 mod xml_text;
 
 pub use assets::{
@@ -63,6 +74,17 @@ pub use assets::{
     load_oar_assets,
 };
 pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
+pub use save::{
+    ASSETS_PATH, CONTROL_FILE_PATH, LANDDATA_PATH, MemberKind, OBJECTS_PATH, REGIONS_PATH,
+    SETTINGS_PATH, SaveError, SaveMember, SaveObject, SaveRegion, SaveReport, ScenesGroup,
+    TERRAINS_PATH, create_control_file, land_data_path, member_plan, object_filename, object_path,
+    save_oar, save_oar_to_file,
+};
+pub use save_console::{SaveOarOptions, SaveOarParse, parse_save_oar};
+pub use settings::{
+    OarEstateWrite, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome,
+    load_oar_settings,
+};
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -824,6 +846,35 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_settings_member_past_its_cap_is_refused_before_the_body() {
+        // `oar.settings-bytes` is the bound `oar/settings.rs` cites for the
+        // spawn list, the sky and water frames and the embedded environment
+        // document. Each of those is parsed from a body this walk reads, so
+        // the refusal has to land before the read, not after it.
+        let mut bytes = tar_member("archive.xml", control_xml());
+        let declared = i32::try_from(tar::MAX_SETTINGS_BYTES).unwrap() + 1;
+        bytes.extend(header_only("settings/a.ini", declared));
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_SETTINGS_BYTES);
+        // `PanicAfter` ends the archive after the header, so a cap checked
+        // once the body is being read panics instead of refusing.
+        let report = load_bytes(PanicAfter::new(bytes), |_, _, _, relative, _| {
+            relative.starts_with("settings/")
+        });
+        let error = report.error.expect("settings class cap");
+        assert!(error.contains(ferroan_diag::OAR_SETTINGS_BYTES), "{error}");
+        assert!(!error.contains(ferroan_diag::OAR_MEMBER_BYTES), "{error}");
+        assert_eq!(limit_hits(ferroan_diag::OAR_SETTINGS_BYTES), before + 1);
+        assert!(
+            report
+                .entries
+                .iter()
+                .all(|entry| entry.path != "settings/a.ini"),
+            "the refused member was retained"
+        );
+    }
+
+    #[test]
     fn a_skipped_member_past_its_class_cap_is_not_a_class_hit() {
         let mut bytes = tar_member("archive.xml", control_xml());
         let declared = i32::try_from(tar::MAX_TERRAIN_BYTES).unwrap() + 1;
@@ -1021,17 +1072,9 @@ mod tests {
         }
     }
 
-    async fn open_region_store() -> (std::path::PathBuf, String, ferroan_db::Pool) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-oar-baked-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+    async fn open_region_store() -> (ferroan_testkit::TempDir, String, ferroan_db::Pool) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-oar-baked");
+        let path = dir.path().join("RegionStore.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/RegionStore.db");
         std::fs::copy(&fixture, &path).unwrap();
@@ -1045,7 +1088,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_member_bakes_its_resolved_scene_before_the_walk_advances() {
-        let (dir, _, pool) = open_region_store().await;
+        let (_dir, _, pool) = open_region_store().await;
         let db = pool.sqlite().unwrap();
         sqlx::query("CREATE TABLE writes (region TEXT, revision INTEGER, heightfield BLOB)")
             .execute(db)
@@ -1162,12 +1205,11 @@ mod tests {
             .unwrap();
         assert_eq!(baked.cells()[0], 1.0);
         pool.close().await;
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_successful_merge_stores_the_baked_row_and_leaves_the_live_row() {
-        let (dir, connection, pool) = open_region_store().await;
+        let (_dir, connection, pool) = open_region_store().await;
         let region = one_region().id;
         let mut job = flat_job(false, false);
         crate::store::store_terrain(&pool, region, &job.maps[&region])
@@ -1246,7 +1288,6 @@ mod tests {
             .unwrap();
         assert!(baked.cells().iter().all(|cell| *cell == 0.0));
         reopened.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

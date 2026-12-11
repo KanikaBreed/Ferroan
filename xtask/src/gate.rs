@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The Phase 2 gate manifest.
 //!
@@ -1941,7 +1941,7 @@ mod tests {
         ));
         assert!(matches!(
             get("object-cross").unwrap().ferroan,
-            Ferroan::Deny
+            Ferroan::Allow(33)
         ));
         assert!(get("link").is_none());
     }

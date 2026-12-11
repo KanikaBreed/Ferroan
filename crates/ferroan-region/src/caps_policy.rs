@@ -32,7 +32,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Which capability names a region grants, following each module's Initialise
 //! and RegisterCaps. The seed still returns a name only when the client asks.
@@ -40,15 +40,33 @@
 use ferroan_client::{CapGrantSet, CapTarget};
 use ferroan_config::Config;
 
+use crate::config::RegionConfigError;
+
 const SECTION: &str = "ClientStack.LindenCaps";
 
-pub fn cap_grants(config: &Config) -> CapGrantSet {
+/// The names a region grants, in the order the pin's modules register them.
+///
+/// An `Err` is a configuration value the pin's Nini getter throws on, which
+/// ends that region's startup at the pin rather than starting it without the
+/// module — `MoapModule.Initialise` (66) through `RegionModulesControllerPlugin`
+/// 401, `OpenSimBase` 457 and `LoadRegionsPlugin` 131, none of which catches.
+/// Ferroan refuses the same start instead of granting a seed for a region the
+/// pin would never have built.
+pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     let mut grants = CapGrantSet::default();
     // BunchOfCaps registers this on every region whose config exists. The
     // seed omits it unless the client lists the name.
     grants.grant("NewFileAgentInventory", CapTarget::Local);
+    // LandManagementModule.EventManagerOnRegisterCaps registers
+    // RemoteParcelRequest on every agent's cap set, independent of the
+    // client-stack section below, so it is granted like the inventory upload.
+    grants.grant("RemoteParcelRequest", CapTarget::Local);
+    // MoapModule registers both names on the region's own event, not through
+    // `[ClientStack.LindenCaps]`, so the grant is made before the section check
+    // below returns (`MoapModule.cs` 88 and 101-118).
+    crate::object_media::grant(&mut grants, config)?;
     if !config.section_names().any(|name| name == SECTION) {
-        return grants;
+        return Ok(grants);
     }
     let descendents = cap_setting(config, "Cap_FetchInventoryDescendents2", "");
     if !descendents.is_empty() {
@@ -80,7 +98,7 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     let mesh2 = cap_setting(config, "Cap_GetMesh2", "");
     let asset = cap_setting(config, "Cap_GetAsset", "");
     if texture.is_empty() && mesh.is_empty() && mesh2.is_empty() && asset.is_empty() {
-        return grants;
+        return Ok(grants);
     }
     // GetTexture's external branch registers the string even when it is empty,
     // once another asset cap has enabled the module.
@@ -92,7 +110,7 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     optional_asset(&mut grants, "GetMesh", mesh);
     optional_asset(&mut grants, "GetMesh2", mesh2);
     optional_asset(&mut grants, "ViewerAsset", asset);
-    grants
+    Ok(grants)
 }
 
 fn cap_setting<'a>(config: &'a Config, key: &str, default: &'a str) -> &'a str {
@@ -120,13 +138,17 @@ mod tests {
     use super::*;
 
     fn grants(text: &str) -> CapGrantSet {
-        cap_grants(&Config::parse(text).unwrap())
+        cap_grants(&Config::parse(text).unwrap()).unwrap()
     }
 
     #[test]
-    fn a_missing_section_grants_only_the_upload_cap() {
+    fn a_missing_section_grants_the_two_unconditional_caps() {
+        // BunchOfCaps' upload cap and LandManagementModule's parcel-id cap are
+        // registered on every region; the client-stack caps are not, without
+        // the section.
         let grants = grants("[Startup]\n");
         assert!(grants.contains("NewFileAgentInventory"));
+        assert!(grants.contains("RemoteParcelRequest"));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
     }

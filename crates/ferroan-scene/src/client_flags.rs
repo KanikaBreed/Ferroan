@@ -69,6 +69,10 @@ const GROUP_OWNED: u32 = 0x4_0000;
 const OWNER_MODIFY: u32 = 0x1000_0000;
 const DEFAULT_FLAGS: u32 = MODIFY | COPY | MOVE | TRANSFER | YOU_OWNER | ANY_OWNER | OWNER_MODIFY;
 pub(crate) const OBJECT_MANIPULATE: u64 = 1 << 38;
+/// `GroupPowers.ObjectSetForSale` (GroupManager.cs at libopenmetaverse
+/// a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b). `CanSellObject` asks for this
+/// bit when a deeded group's member sells its object.
+pub(crate) const OBJECT_SET_FOR_SALE: u64 = 1 << 39;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PermissionMode {
@@ -431,7 +435,7 @@ mod tests {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
                 .unwrap();
-        assert_eq!(fixture.cases.len(), 83);
+        assert_eq!(fixture.cases.len(), 88);
         let template = part_with_item();
         let (agent, owner, group) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         for case in &fixture.cases {
@@ -547,19 +551,28 @@ mod tests {
 
             // The store restores world objects. Use a linked part so its live Scripted
             // bit survives the load path's separate clearing of that bit on the root.
-            if !input.attachment {
-                let mut child = part.clone();
-                child.uuid = Uuid::from_u128(4);
-                child.flags = input.flags;
-                let update =
-                    crate::prim_update::StoredPrimUpdate::from_store(&child, &linkset, 2, 1, false)
-                        .unwrap();
-                assert_eq!(
-                    update.block_for(viewer).update_flags,
-                    expected.generate_client_flags,
-                    "{name}: ObjectUpdate"
-                );
-            }
+            // `IsAttachment` goes in as the case carries it: `GetObjectPermissions`
+            // returns 0 for a group that is not the viewer's when
+            // `group.IsAttachment` (`PermissionsModule.cs` 961 and 1014), so the
+            // seven attachment cases below would not reach the recorded word while
+            // the builder hardcoded `false` (Q571a).
+            let mut child = part.clone();
+            child.uuid = Uuid::from_u128(4);
+            child.flags = input.flags;
+            let update = crate::prim_update::StoredPrimUpdate::from_store(
+                &child,
+                &linkset,
+                2,
+                1,
+                false,
+                input.attachment,
+            )
+            .unwrap();
+            assert_eq!(
+                update.block_for(viewer).update_flags,
+                expected.generate_client_flags,
+                "{name}: ObjectUpdate"
+            );
         });
     }
 }

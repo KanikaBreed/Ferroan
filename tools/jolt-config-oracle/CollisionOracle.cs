@@ -1,10 +1,29 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned JoltScene.DispatchContacts (JoltScene.cs 3253-3416) and the
 // collision sound gate (SceneObjectPart.cs 3036-3062). Prim actors are
 // uninitialized and carry no body the backend created. IsBodyAwake is the
 // only backend call. Script events are not subscribed.
+//
+// Q144 (P3.18b) adds the delivery block at JoltScene.cs 3325-3362: the struck
+// part on each side is the report's child user data, the other side is named by
+// its body (the root of a physical linkset), and a volume detector's contacts
+// go to the detector alone (3327-3339). The three cases `linkset-hit`,
+// `linkset-hit-both` and `sensor-linkset` carry a child id that differs from its
+// body id, which no earlier case does: every pair before them reports a part as
+// its own body, so neither column was observable. The three detector cases
+// `sensor-detector-a`, `sensor-detector-b` and `sensor-both` put the detector on
+// one side, the other and both, each on the pair `1 1 2 2` whose child and body
+// ids agree, so a gate read off the wrong side is recorded as a different set
+// without the naming rule changing under it. `sensor-release` carries the same
+// rule across three heartbeats, at 20, 20.5 and 21.
+// `sensor-linkset` resolves the detector flag the way the dispatcher reads it:
+// IsVolumeDetectPart is (_linkRoot ?? this)._isVolumeDetect (JoltPrim.cs 2271),
+// so the case wires a welded child's _linkRoot at a root that carries the flag
+// while the child's own field stays false, and the recorded actor column is the
+// resolved value read back off the prim. The oracle refuses to write that line
+// when the resolution did not happen.
 
 using System.Collections;
 using System.Globalization;
@@ -31,6 +50,8 @@ static class CollisionOracle
         text.Append("source JoltScene.cs 3253-3416\n");
         text.Append("tracker CollisionFrameTracker.cs 45-212\n");
         text.Append("asleep JoltScene.cs 3541-3549\n");
+        text.Append("source_detect JoltScene.cs 3325-3362\n");
+        text.Append("detector JoltScene.cs 3431-3432 JoltPrim.cs 2225 2271\n");
         text.Append("sound SceneObjectPart.cs 3036-3062\n");
         text.Append("sound_play CollisionSounds.cs 170-179\n");
         text.Append("sound_play CollisionSounds.cs 219-228\n");
@@ -130,6 +151,95 @@ static class CollisionOracle
             Frame.Make(1, false, false, phase, PersistPair(2, 3, 2f, 0f, 0f, 0f, 0f, 1f, 0.6f)),
         });
 
+        // Q144 (P3.18b): the struck part on each side is the report's child user
+        // data and the other side is named by its body. A physical linkset
+        // reports its struck child (link 3) with the root's LocalID as the body
+        // user data (ResolveStruckPart, JoltPhysicsBackend.cs 1599-1604), so
+        // link 3 is the part delivered to and the root is the collider named on
+        // it. Every pair before this point reports a part as its own body, so
+        // neither column is observable there.
+        Actor[] linkset =
+        {
+            Actor.Make(1, true, true, true),
+            Actor.Make(3, true, true, true),
+            Actor.Make(5, true, true, true),
+        };
+        Run(text, "linkset-hit", new[]
+        {
+            Frame.Make(0, false, false, linkset,
+                Contact.Make(ContactPhase.Persist, 3, 1, 5, 5, 1f, 2f, 3f, 0f, 0f, 1f, 0.5f)),
+        });
+
+        Actor[] twoLinksets =
+        {
+            Actor.Make(1, true, true, true),
+            Actor.Make(3, true, true, true),
+            Actor.Make(6, true, true, true),
+            Actor.Make(7, true, true, true),
+        };
+        Run(text, "linkset-hit-both", new[]
+        {
+            Frame.Make(0, false, false, twoLinksets,
+                Contact.Make(ContactPhase.Persist, 3, 1, 7, 6, 1f, 2f, 3f, 0f, 0f, 1f, 0.75f)),
+        });
+
+        // A volume detector's contacts go to the detector alone: what passes
+        // through it is not told (JoltScene.cs 3322-3339). Each case puts the
+        // detector on one side only, so a gate read off the wrong side is
+        // recorded as a different set, and both detectors leave nobody told
+        // while still scoring both struck parts.
+        Actor[] detectorOnA = { Actor.Make(1, true, true, true, true), Actor.Make(2, true, true, true) };
+        Run(text, "sensor-detector-a", new[]
+        {
+            Frame.Make(0, false, false, detectorOnA,
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 2f, 3f, 0f, 0f, 1f, 0.4f)),
+        });
+        Actor[] detectorOnB = { Actor.Make(1, true, true, true), Actor.Make(2, true, true, true, true) };
+        Run(text, "sensor-detector-b", new[]
+        {
+            Frame.Make(0, false, false, detectorOnB,
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 2f, 3f, 0f, 0f, 1f, 0.4f)),
+        });
+        Actor[] bothDetectors =
+        {
+            Actor.Make(1, true, true, true, true),
+            Actor.Make(2, true, true, true, true),
+        };
+        Run(text, "sensor-both", new[]
+        {
+            Frame.Make(0, false, false, bothDetectors,
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 2f, 3f, 0f, 0f, 1f, 0.4f)),
+        });
+
+        // The part the detector passed through is never in the tracker, so it
+        // gets no empty update when the pair separates: the detector's set is
+        // held across the second heartbeat and only it ends on the third.
+        Actor[] held = { Actor.Make(1, true, true, true, true), Actor.Make(2, true, true, true) };
+        Run(text, "sensor-release", new[]
+        {
+            Frame.Make(20, false, false, held,
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 2f, 3f, 0f, 0f, 1f, 0.3f)),
+            Frame.Make(20.5, false, false, held,
+                Contact.Make(ContactPhase.Persist, 1, 1, 2, 2, 1f, 2f, 3f, 0f, 0f, 1f, 0.3f)),
+            Frame.Make(21, false, false, held),
+        });
+
+        // The flag the dispatcher reads is IsVolumeDetectPart, which for a
+        // welded child is its root's (JoltPrim.cs 2271). The child's own field
+        // stays false and the root carries it, so the recorded column can only
+        // have come through _linkRoot; WireLinkRoots refuses the case otherwise.
+        Actor[] linksetSensor =
+        {
+            Actor.Make(1, false, true, true, true),
+            Actor.Make(3, true, true, true, false, 1),
+            Actor.Make(5, true, true, true),
+        };
+        Run(text, "sensor-linkset", new[]
+        {
+            Frame.Make(0, false, false, linksetSensor,
+                Contact.Make(ContactPhase.Persist, 3, 1, 5, 5, 1f, 2f, 3f, 0f, 0f, 1f, 0.6f)),
+        });
+
         text.Append(SoundText());
         return text.ToString();
     }
@@ -158,6 +268,7 @@ static class CollisionOracle
         var scene = new JoltScene();
         IDictionary prims = Prims(scene);
         var actors = new SortedDictionary<uint, object>();
+        var described = new Dictionary<uint, Actor>();
         foreach (Frame frame in frames)
         {
             foreach (Actor actor in frame.Actors)
@@ -165,10 +276,15 @@ static class CollisionOracle
                 if (actors.ContainsKey(actor.Id))
                     continue;
                 object prim = NewPrim(backend, actor.Id);
+                // Set at creation as well as per frame, so WireLinkRoots reads
+                // the flag the dispatcher will resolve before it wires anything.
+                Set(prim, "_isVolumeDetect", actor.VolumeDetect);
                 actors.Add(actor.Id, prim);
+                described.Add(actor.Id, actor);
                 prims[actor.Id] = prim;
             }
         }
+        WireLinkRoots(actors, described);
 
         var sends = new List<Sent>();
         foreach (KeyValuePair<uint, object> kv in actors)
@@ -191,6 +307,7 @@ static class CollisionOracle
                 object prim = actors[actor.Id];
                 Set(prim, "_isPhysical", actor.Physical);
                 Set(prim, "_subscribedMs", actor.Subscribed ? 50 : 0);
+                Set(prim, "_isVolumeDetect", actor.VolumeDetect);
                 backend.AwakeBodies[actor.Id] = actor.Awake;
             }
             Set(scene, "SimTime", frame.Time);
@@ -212,10 +329,19 @@ static class CollisionOracle
         Actor[] ordered = frame.Actors.OrderBy(actor => actor.Id).ToArray();
         foreach (Actor actor in ordered)
         {
+            // The last column is the flag the dispatcher consulted, read back
+            // off the prim: IsVolumeDetectPart, which for a welded child is its
+            // root's (JoltPrim.cs 2271). An actor the case did not wire must
+            // read the flag it was given.
+            bool detector = DetectorOf(actors[actor.Id]);
+            if (detector != actor.VolumeDetect && actor.LinkRoot == 0)
+                throw new InvalidOperationException(
+                    $"actor {actor.Id.ToString(CultureInfo.InvariantCulture)} reads detector flag {detector}, not the {actor.VolumeDetect} it was given");
             text.Append("actor ").Append(actor.Id.ToString(CultureInfo.InvariantCulture));
             text.Append(actor.Subscribed ? " 1" : " 0");
             text.Append(actor.Physical ? " 1" : " 0");
-            text.Append(actor.Awake ? " 1\n" : " 0\n");
+            text.Append(actor.Awake ? " 1" : " 0");
+            text.Append(detector ? " 1\n" : " 0\n");
         }
         foreach (Contact contact in frame.Contacts)
             contact.Write(text);
@@ -373,6 +499,53 @@ static class CollisionOracle
         return prim;
     }
 
+    // Q144: IsVolumeDetectPart is (_linkRoot ?? this)._isVolumeDetect
+    // (JoltPrim.cs 2271), so a welded child's detector flag is its root's.
+    // WireLinkRoots points the described children at their roots and refuses
+    // the case when the flag it records did not come through the wiring: the
+    // child's own field stays false and the root's carries true, which is the
+    // only way a recording can name a detector the child does not itself hold.
+    static void WireLinkRoots(SortedDictionary<uint, object> actors, Dictionary<uint, Actor> described)
+    {
+        foreach (KeyValuePair<uint, Actor> entry in described)
+        {
+            Actor actor = entry.Value;
+            if (actor.LinkRoot == 0)
+                continue;
+            if (!actors.TryGetValue(actor.LinkRoot, out object root))
+                throw new InvalidOperationException(
+                    $"actor {actor.Id} links to {actor.LinkRoot}, which the case does not create");
+            Set(actors[entry.Key], "_linkRoot", root);
+            if (GetField(actors[entry.Key], "_isVolumeDetect"))
+                throw new InvalidOperationException($"actor {actor.Id} carries its own detector flag as well as its root's");
+            if (!GetField(root, "_isVolumeDetect"))
+                throw new InvalidOperationException($"actor {actor.Id}'s root {actor.LinkRoot} carries no detector flag");
+            if (!DetectorOf(actors[entry.Key]))
+                throw new InvalidOperationException($"actor {actor.Id} does not resolve its detector flag through its root");
+        }
+    }
+
+    static bool DetectorOf(object prim)
+    {
+        PropertyInfo property = prim.GetType().GetProperty(
+            "IsVolumeDetectPart", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        if (property == null)
+            throw new InvalidOperationException("JoltPrim has no IsVolumeDetectPart");
+        return (bool)property.GetValue(prim);
+    }
+
+    static bool GetField(object target, string name)
+    {
+        for (Type type = target.GetType(); type != null; type = type.BaseType)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (field == null)
+                continue;
+            return (bool)field.GetValue(target);
+        }
+        throw new InvalidOperationException(name + " is missing");
+    }
+
     static void InvokeDispatch(JoltScene scene, ContactReport[] reports, bool overflow, bool merge)
     {
         MethodInfo method = typeof(JoltScene).GetMethod("DispatchContacts", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -449,9 +622,24 @@ static class CollisionOracle
         internal bool Subscribed;
         internal bool Physical;
         internal bool Awake;
+        /// `JoltPrim._isVolumeDetect`, the flag `IsVolumeDetectPart` reads.
+        internal bool VolumeDetect;
+        /// The LocalID whose `_isVolumeDetect` this prim resolves through
+        /// (`IsVolumeDetectPart`, JoltPrim.cs 2271), or 0 for a prim of its own.
+        internal uint LinkRoot;
 
-        internal static Actor Make(uint id, bool subscribed, bool physical, bool awake)
-            => new Actor { Id = id, Subscribed = subscribed, Physical = physical, Awake = awake };
+        internal static Actor Make(
+            uint id, bool subscribed, bool physical, bool awake,
+            bool volumeDetect = false, uint linkRoot = 0)
+            => new Actor
+            {
+                Id = id,
+                Subscribed = subscribed,
+                Physical = physical,
+                Awake = awake,
+                VolumeDetect = volumeDetect,
+                LinkRoot = linkRoot,
+            };
     }
 
     sealed class Contact

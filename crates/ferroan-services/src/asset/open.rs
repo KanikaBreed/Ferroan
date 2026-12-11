@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `[AssetService]` and `[Network]` keys `ferroan-robust` reads.
 //!
@@ -441,12 +441,14 @@ mod tests {
 
     #[tokio::test]
     async fn xasset_refuses_sqlite_a_bad_chain_and_an_unknown_loader() {
-        let sqlite = parsed(
+        let dir = ferroan_testkit::TempDir::new("ferroan-q22b");
+        let sqlite = parsed(&format!(
             "[AssetService]\n\
              LocalServiceModule = OpenSim.Services.AssetService.dll:XAssetService\n\
              StorageProvider = OpenSim.Data.SQLite.dll\n\
-             ConnectionString = Data Source=/tmp/ferroan-q22b-unused.db;Version=3\n",
-        );
+             ConnectionString = Data Source={};Version=3\n",
+            dir.path().join("unused.db").display()
+        ));
         let Err(error) = AssetHttp::open(&sqlite).await else {
             panic!("sqlite xasset was accepted");
         };
@@ -490,25 +492,28 @@ mod tests {
 
     #[tokio::test]
     async fn fsasset_rejects_sqlite_and_a_bad_interval_before_connecting() {
-        let sqlite = parsed(
+        let dir = ferroan_testkit::TempDir::new("ferroan-q23c");
+        let sqlite = parsed(&format!(
             "[AssetService]\n\
              LocalServiceModule = OpenSim.Services.FSAssetService.dll:FSAssetConnector\n\
              StorageProvider = OpenSim.Data.SQLite.dll\n\
-             ConnectionString = Data Source=/tmp/ferroan-q23c-unused.db;Version=3\n",
-        );
+             ConnectionString = Data Source={};Version=3\n",
+            dir.path().join("unused.db").display()
+        ));
         let Err(error) = AssetHttp::open(&sqlite).await else {
             panic!("sqlite fsasset was accepted");
         };
         assert!(error.to_string().contains("storage interface"), "{error}");
 
-        let days = parsed(
+        let days = parsed(&format!(
             "[AssetService]\n\
              LocalServiceModule = OpenSim.Services.FSAssetService.dll:FSAssetConnector\n\
              StorageProvider = OpenSim.Data.MySQL.dll\n\
              ConnectionString = Server=127.0.0.1;Port=1;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None\n\
              DaysBetweenAccessTimeUpdates = never\n\
-             BaseDirectory = /tmp/ferroan-q23c-unused-base\n",
-        );
+             BaseDirectory = {}\n",
+            dir.path().join("unused-base").display()
+        ));
         let Err(error) = AssetHttp::open(&days).await else {
             panic!("a bad access interval was accepted");
         };

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 using System.Collections;
 using System.Collections.Specialized;
@@ -108,11 +108,411 @@ static class Program
             ["max_bytes"] = 6000000,
             ["wearables"] = wearables,
             ["cached"] = cached,
+            ["set_appearance"] = SetAppearance(),
+            ["texture_bakes"] = TextureBakes(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
     }
+
+    /// <summary>
+    /// The `AgentSetAppearance` bake of Q52: the entry a viewer's bake pass
+    /// sends, the pinned `AvatarAppearance.SetTextureEntries` conversion of
+    /// it, and `GetBakesBytes` of the result, plus the two datagrams
+    /// `AgentSetAppearancePacket` encodes to. Ferroan replays
+    /// `packet_hex` and `packet_bare_hex` through its circuit and pins its
+    /// conversion and its default entry against `incoming_hex` and
+    /// `bakes_hex`. Face 8 carries a repeat the conversion drops — it copies
+    /// the `TextureID` only — so the recorded wire entry and the recorded
+    /// conversion are different bytes and a pass-through would match neither.
+    /// Applying the entry a second time pins the unchanged appearance's
+    /// `changed` as well.
+    ///
+    /// `absent_default` and `short_stub` pin the two incoming entries whose
+    /// absent faces are *not* `DEFAULT_AVATAR_TEXTURE`: one whose default face
+    /// is a real bake id, and one too short to carry a default face at all.
+    /// `AbsentFaceFacts` measures what the pinned code does with them — the id
+    /// an absent face reads, how many of the 45 faces `SetTextureEntries` then
+    /// copies, its return value, and the conversion's `GetBakesBytes` — so a
+    /// port that reads an absent face as the global default, or that writes
+    /// the `GetBytes` form where the pin reads `GetBakesBytes`, is held to the
+    /// C# bytes. On these two entries the two encoders of the same converted
+    /// entry disagree (287 bytes against 141 and 87), which is the gap the
+    /// review's `GetBakesBytes` FIX closes; the shipped entry above is the one
+    /// shape where they coincide, and both are recorded.
+    /// </summary>
+    static JsonObject SetAppearance()
+    {
+        UUID def = AppearanceManager.DEFAULT_AVATAR_TEXTURE;
+        string[] bakedText =
+        {
+            "aaaaaaaa-0000-4000-8000-000000000008",
+            "aaaaaaaa-0000-4000-8000-000000000009",
+            "aaaaaaaa-0000-4000-8000-00000000000a",
+            "aaaaaaaa-0000-4000-8000-00000000000b"
+        };
+        var baked = bakedText.Select(UUID.Parse).ToArray();
+
+        // The entry the viewer's bake pass sends: the default entry with
+        // faces 8..=11 carrying the baked ids, as CreateFace and TextureID
+        // build it, face 8 with a repeat on top, and its wire bytes.
+        var incoming = new Primitive.TextureEntry(def);
+        for (int i = 0; i < baked.Length; i++)
+        {
+            var face = incoming.CreateFace((uint)(8 + i));
+            face.TextureID = baked[i];
+            if (i == 0)
+                face.RepeatU = 2.5f;
+        }
+        byte[] wire = incoming.GetBytes();
+
+        // The packet a viewer puts on the wire for it, and the same packet
+        // with an empty texture entry: a size and slider change with no bake.
+        var packet = new AgentSetAppearancePacket();
+        // The sequences differ: a viewer numbers its reliable packets, and a
+        // circuit reads a repeated sequence as a resend to drop.
+        packet.Header.Sequence = 1;
+        packet.AgentData.AgentID = Agent;
+        packet.AgentData.SessionID = Session;
+        packet.AgentData.SerialNum = 1;
+        packet.AgentData.Size = new Vector3(0.45f, 0.6f, 1.95f);
+        packet.VisualParam = Params();
+        packet.WearableData = Wearables(baked);
+        packet.ObjectData.TextureEntry = wire;
+        string packetHex = OnWire(packet);
+
+        var bare = new AgentSetAppearancePacket();
+        bare.Header.Sequence = 2;
+        bare.AgentData.AgentID = Agent;
+        bare.AgentData.SessionID = Session;
+        bare.AgentData.SerialNum = 1;
+        bare.AgentData.Size = new Vector3(0.45f, 0.6f, 1.95f);
+        bare.VisualParam = Params();
+        bare.WearableData = Wearables(baked);
+        bare.ObjectData.TextureEntry = new byte[0];
+        string bareHex = OnWire(bare);
+
+        // The pinned decision code: a default appearance takes the entry the
+        // way AvatarFactoryModule.SetAppearance does, and the stored bytes
+        // are GetBakesBytes of the result.
+        var appearance = new AvatarAppearance();
+        bool changed = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        string bakes = Hex(appearance.Texture.GetBakesBytes());
+        bool changedAgain = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        string bakesAgain = Hex(appearance.Texture.GetBakesBytes());
+
+        var faces = new JsonArray();
+        for (int i = 0; i < baked.Length; i++)
+        {
+            var face = new JsonObject { ["index"] = 8 + i, ["id"] = baked[i].ToString() };
+            if (i == 0)
+                face["repeat_u"] = 2.5f;
+            faces.Add(face);
+        }
+
+        // The two incoming entries whose absent faces are *not* the global
+        // default, and what the pinned code does with them.
+        //
+        // `TextureEntry.GetFace(i)` does not report an absent face: it creates
+        // one from the entry's own `DefaultTexture`, so the id the loop reads is
+        // that default's — not `DEFAULT_AVATAR_TEXTURE` unless the entry's
+        // default happens to be. `AbsentFaceFacts` measures exactly that, plus
+        // how many of the 45 faces `SetTextureEntries` then copies, which is the
+        // whole of the decision a port can get wrong.
+        //
+        // The recorded bytes are the conversion's `GetBakesBytes`: on these two
+        // entries the pin's two encoders of the same converted entry disagree
+        // (`GetBakesBytes` 287 bytes, `GetBytes` 141 and 87), the shipped case
+        // above is the one shape where they coincide at 136, and Ferroan now
+        // stores and sends the `GetBakesBytes` form on all three. See
+        // docs/found/Q52.md.
+        UUID packedDefault = baked[baked.Length - 1];
+        var repacked = new Primitive.TextureEntry(packedDefault);
+        for (int i = 0; i < baked.Length; i++)
+            repacked.CreateFace((uint)(8 + i)).TextureID = baked[i];
+        byte[] repackedWire = repacked.GetBytes();
+
+        // An entry too short to carry a default face. `FromBytes` leaves
+        // `DefaultTexture` null for 2 to 15 bytes, `GetFace(i)` then builds
+        // every face from a null default and its `TextureID` is `UUID.Zero`,
+        // which is not the default either — so C# copies all 45 and reports a
+        // change. The stub is the first eight bytes of the entry above;
+        // `HandlerAgentSetAppearance` builds an entry past one byte, so this is
+        // a payload a viewer can put on the wire.
+        byte[] stubWire = new byte[8];
+        Array.Copy(wire, stubWire, stubWire.Length);
+
+        // Two entries carrying a *present* face without the TextureID attribute
+        // bit: face 8 carries only the colour bit, so the wire carries no id
+        // for it and the pinned `TextureID` getter reads the entry's default
+        // face through the fallback (`TextureEntry.cs` 525-529).
+        // `default_default` is the shape whose default is the global one, so
+        // the face reads as "no bake" and the look is left alone;
+        // `default_bake` is the shape whose default is a real bake id, so the
+        // face reads as that id and every face takes the copy branch. A port
+        // that reads the raw field instead of the property writes a zero id
+        // where the pin writes the default's.
+        var attrDefault = new Primitive.TextureEntry(def);
+        attrDefault.CreateFace(8).RGBA = new Color4(0f, 0f, 0f, 1f);
+        byte[] attrDefaultWire = attrDefault.GetBytes();
+
+        var attrBake = new Primitive.TextureEntry(packedDefault);
+        attrBake.CreateFace(8).RGBA = new Color4(0f, 0f, 0f, 1f);
+        byte[] attrBakeWire = attrBake.GetBytes();
+
+        return new JsonObject
+        {
+            ["default_hex"] = Hex(new Primitive.TextureEntry(def).GetBytes()),
+            ["incoming_hex"] = Hex(wire),
+            ["baked_faces"] = faces,
+            ["packet_hex"] = packetHex,
+            ["packet_bare_hex"] = bareHex,
+            ["size"] = new JsonArray { 0.45f, 0.6f, 1.95f },
+            ["visual_params"] = new JsonArray { 9, 8, 7 },
+            ["changed"] = changed,
+            ["changed_again"] = changedAgain,
+            ["bakes_hex"] = bakes,
+            ["bakes_hex_again"] = bakesAgain,
+            ["absent_default"] = AbsentFaceFacts(repackedWire),
+            ["short_stub"] = AbsentFaceFacts(stubWire),
+            ["attribute_bits"] = new JsonObject
+            {
+                ["default_default"] = AttributeBitFacts(attrDefaultWire),
+                ["default_bake"] = AttributeBitFacts(attrBakeWire)
+            }
+        };
+    }
+
+    /// <summary>
+    /// What the pinned code does with an incoming entry's absent faces, and
+    /// what it keeps of the result. <paramref name="wire"/> is decoded twice,
+    /// because <c>TextureEntry.GetFace</c> creates the face it reports: the
+    /// first decode answers the id an absent face reads, the second is the
+    /// entry <c>SetTextureEntries</c> takes, and <c>copied_faces</c> counts
+    /// the faces that run takes the copy branch for by the pinned predicate
+    /// (<c>AvatarAppearance.cs</c> 394), on a third decode of the same bytes.
+    ///
+    /// The bytes are the conversion's <c>GetBakesBytes</c> — the form the
+    /// pin broadcasts and re-decodes. <c>changed_again</c> and
+    /// <c>bakes_hex_again</c> run the same entry a second time on the
+    /// appearance the copy constructor re-decodes to
+    /// (<c>AvatarAppearance.cs</c> 276-277), which is the state a stored look
+    /// in that form reads as: the baked faces survived the round trip and the
+    /// rest did not, so the second run reports a change on the faces the wire
+    /// entry does not carry and writes the same bytes back.
+    /// <c>stored_faces</c> and <c>stored_default_face_id</c> are that
+    /// re-decoded entry read face by face.
+    /// </summary>
+    static JsonObject AbsentFaceFacts(byte[] wire)
+    {
+        var probe = new Primitive.TextureEntry(wire, 0, wire.Length);
+        string absentId = probe.GetFace(0).TextureID.ToString();
+        bool hasDefault = probe.DefaultTexture != null;
+        UUID? defaultId = probe.DefaultTexture?.TextureID;
+
+        var appearance = new AvatarAppearance();
+        bool changed = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakes = appearance.Texture.GetBakesBytes();
+
+        int copied = 0;
+        var scan = new Primitive.TextureEntry(wire, 0, wire.Length);
+        for (uint i = 0; i < AvatarAppearance.TEXTURE_COUNT; ++i)
+        {
+            if (!scan.GetFace(i).TextureID.Equals(AppearanceManager.DEFAULT_AVATAR_TEXTURE))
+                ++copied;
+        }
+
+        // The copy constructor's re-decode of the same conversion, and the
+        // second run on it.
+        var copy = new AvatarAppearance(appearance);
+        bool changedAgain = copy.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakesAgain = copy.Texture.GetBakesBytes();
+        var stored = new Primitive.TextureEntry(bakes, 0, bakes.Length);
+        var storedFaces = new JsonArray();
+        for (uint i = 0; i < AvatarAppearance.TEXTURE_COUNT; ++i)
+        {
+            if (stored.FaceTextures[i] != null)
+            {
+                storedFaces.Add(new JsonObject
+                {
+                    ["index"] = (int)i,
+                    ["id"] = stored.FaceTextures[i].TextureID.ToString()
+                });
+            }
+        }
+
+        return new JsonObject
+        {
+            ["bytes"] = wire.Length,
+            ["incoming_hex"] = Hex(wire),
+            ["has_default_face"] = hasDefault,
+            ["default_face_id"] = defaultId?.ToString(),
+            ["absent_face_id"] = absentId,
+            ["copied_faces"] = copied,
+            ["changed"] = changed,
+            ["bakes_hex"] = Hex(bakes),
+            ["changed_again"] = changedAgain,
+            ["bakes_hex_again"] = Hex(bakesAgain),
+            ["stored_faces"] = storedFaces,
+            ["stored_default_face_id"] = stored.DefaultTexture?.TextureID.ToString()
+        };
+    }
+
+    /// <summary>
+    /// What the pinned code does with an incoming entry whose face is
+    /// *present* but carries no TextureID attribute bit: the wire carries no
+    /// id for it, and the `TextureID` getter reads the entry's default face
+    /// through the fallback (<c>TextureEntry.cs</c> 525-529), so the recorded
+    /// <c>present_face_id</c> is what <c>GetFace(8).TextureID</c> answers —
+    /// the id <c>SetTextureEntries</c>'s first comparison sees. The conversion
+    /// then runs as <see cref="AbsentFaceFacts"/> records it: the first
+    /// application, the copy constructor's re-decode and the second
+    /// application, with the stored bytes the conversion's
+    /// <c>GetBakesBytes</c>. Face 8 is baked, so the recorded bytes show what
+    /// the face was read as: the global default leaves the look unchanged,
+    /// and a real bake id takes the copy branch on every face.
+    /// </summary>
+    static JsonObject AttributeBitFacts(byte[] wire)
+    {
+        var probe = new Primitive.TextureEntry(wire, 0, wire.Length);
+        string presentId = probe.GetFace(8).TextureID.ToString();
+        bool hasDefault = probe.DefaultTexture != null;
+        UUID? defaultId = probe.DefaultTexture?.TextureID;
+
+        var appearance = new AvatarAppearance();
+        bool changed = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakes = appearance.Texture.GetBakesBytes();
+
+        var copy = new AvatarAppearance(appearance);
+        bool changedAgain = copy.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        byte[] bakesAgain = copy.Texture.GetBakesBytes();
+
+        return new JsonObject
+        {
+            ["bytes"] = wire.Length,
+            ["incoming_hex"] = Hex(wire),
+            ["face_index"] = 8,
+            ["has_default_face"] = hasDefault,
+            ["default_face_id"] = defaultId?.ToString(),
+            ["present_face_id"] = presentId,
+            ["changed"] = changed,
+            ["bakes_hex"] = Hex(bakes),
+            ["changed_again"] = changedAgain,
+            ["bakes_hex_again"] = Hex(bakesAgain)
+        };
+    }
+
+    /// <summary>
+    /// The seven `GetBakesBytes` cases the ferroan-types encoder tests replay.
+    /// Each builds the entry the Rust test builds — a `TextureEntry` on the
+    /// default below with `CreateFace` per face and the same ids — and records
+    /// the pinned encoder's answer, so every byte those tests assert comes from
+    /// the pin's assemblies through this oracle and `cargo xtask viewer-bakes
+    /// generate` regenerates it. The default is the synthetic id the Rust tests
+    /// use, not the grid's `DEFAULT_AVATAR_TEXTURE`: these cases pin the
+    /// encoder's shape, while the shipped `set_appearance` entry above pins the
+    /// conversion on the pin's own default. The NaN case pins the .NET
+    /// `float.NaN` bit pattern on this runtime, `0xffc00000` with the sign bit
+    /// set, which the encoder stores as given; the legacy case records the
+    /// 21-face pick beside the 45-face one.
+    /// </summary>
+    static JsonArray TextureBakes()
+    {
+        UUID def = new UUID("00112233-4455-6677-8899-aabbccddeeff");
+
+        // Faces 8..=11 carrying four different ids, as a viewer's bake entry
+        // does: the one shape where the two encoders agree.
+        var distinct = new Primitive.TextureEntry(def);
+        for (int i = 0; i < 4; i++)
+            distinct.CreateFace((uint)(8 + i)).TextureID = Id(8 + i);
+
+        // The four baked faces carry one id and a non-baked pair (0 and 3)
+        // another: GetBakesBytes writes each baked face on its own and never
+        // the pair, GetBytes groups the run and writes the pair.
+        var shared = new Primitive.TextureEntry(def);
+        UUID x = Id(0xb);
+        for (int i = 0; i < 4; i++)
+            shared.CreateFace((uint)(8 + i)).TextureID = x;
+        shared.CreateFace(0).TextureID = Id(1);
+        shared.CreateFace(3).TextureID = Id(1);
+
+        // One property-driven difference per section, each on its own baked
+        // face, and no texture id on any of them: the texture section stays
+        // empty and every section below it shows its own write.
+        var sections = new Primitive.TextureEntry(def);
+        sections.CreateFace(9).RepeatU = 2.5f;
+        sections.CreateFace(41).RepeatV = 2.5f;
+        sections.CreateFace(10).RGBA = new Color4(0f, 0f, 0f, 1f);
+        sections.CreateFace(11).OffsetU = 0.5f;
+        sections.CreateFace(42).OffsetV = 0.5f;
+        sections.CreateFace(20).Rotation = 90f;
+        sections.CreateFace(44).Glow = 0.5f;
+        sections.CreateFace(8).Bump = Bumpiness.Darkness;
+        sections.CreateFace(19).MediaFlags = true;
+        sections.CreateFace(40).MaterialID = Id(7);
+
+        // A NaN repeat is never equal, so the RepeatU section writes it, and
+        // the value written is the face's stored bits.
+        var nan = new Primitive.TextureEntry(def);
+        nan.CreateFace(10).RepeatU = float.NaN;
+
+        // Fewer than 16 bytes leave the default face null, and both encoders
+        // answer an empty array.
+        var stub = new Primitive.TextureEntry(new byte[8], 0, 8);
+
+        // Faces 44 and 8 carry distinct ids: with 45 faces the full set
+        // writes both, 44 first; with 21 the legacy six leave out face 44.
+        var legacy = new Primitive.TextureEntry(def);
+        legacy.CreateFace(44).TextureID = Id(2);
+        legacy.CreateFace(8).TextureID = Id(3);
+
+        // The entry a presence holds before its first bake: no faces, and the
+        // two encoders agree at the 64-byte default.
+        var bare = new Primitive.TextureEntry(def);
+
+        return new JsonArray
+        {
+            BakesCase("distinct", distinct),
+            BakesCase("shared", shared),
+            BakesCase("sections", sections),
+            BakesCase("nan", nan),
+            BakesCase("null-default", stub),
+            new JsonObject
+            {
+                ["name"] = "legacy",
+                ["bakes_hex"] = Hex(legacy.GetBakesBytes(45)),
+                ["bytes_hex"] = Hex(legacy.GetBytes()),
+                ["bakes_hex_21"] = Hex(legacy.GetBakesBytes(21))
+            },
+            BakesCase("default-entry", bare)
+        };
+    }
+
+    static JsonObject BakesCase(string name, Primitive.TextureEntry entry)
+    {
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["bakes_hex"] = Hex(entry.GetBakesBytes()),
+            ["bytes_hex"] = Hex(entry.GetBytes())
+        };
+    }
+
+    static AgentSetAppearancePacket.VisualParamBlock[] Params() => new[]
+    {
+        new AgentSetAppearancePacket.VisualParamBlock { ParamValue = 9 },
+        new AgentSetAppearancePacket.VisualParamBlock { ParamValue = 8 },
+        new AgentSetAppearancePacket.VisualParamBlock { ParamValue = 7 }
+    };
+
+    static AgentSetAppearancePacket.WearableDataBlock[] Wearables(UUID[] baked) => baked
+        .Select((id, i) => new AgentSetAppearancePacket.WearableDataBlock
+        {
+            CacheID = id,
+            TextureIndex = (byte)(8 + i)
+        })
+        .ToArray();
 
     /// <summary>
     /// POSTs with `Content-Type: application/json-rpc` to `/` on a started

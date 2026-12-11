@@ -1,10 +1,12 @@
 [workspace]
 members = [
+    "crates/ferroan-testkit",
     "crates/ferroan-types",
     "crates/ferroan-db",
     "crates/ferroan-config",
     "crates/ferroan-diag",
     "crates/ferroan-log",
+    "crates/ferroan-outbound",
     "crates/ferroan-llsd",
     "crates/ferroan-http",
     "crates/ferroan-protocol",
@@ -18,6 +20,7 @@ members = [
     "crates/ferroan-scripting",
     "crates/ferroan-regex",
     "crates/ferroan-format",
+    "crates/ferroan-modules",
     "tools/bot",
     "tools/script-link",
     "xtask",
@@ -27,7 +30,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "MIT"
 repository = "https://github.com/KanikaBreed/Ferroan"
 publish = false
 

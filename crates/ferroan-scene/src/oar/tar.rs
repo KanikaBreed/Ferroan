@@ -28,7 +28,7 @@
 //   (ReadEntry, ReadHeader, ReadData, ConvertOctalBytesToDecimal)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Streaming tar members the way `TarArchiveReader` returns them.
 //!
@@ -48,28 +48,67 @@ use ferroan_diag::{
     OAR_OBJECT_BYTES, OAR_PATH_BYTES, OAR_SETTINGS_BYTES, OAR_TERRAIN_BYTES, OAR_TERRAIN_MEMBER,
 };
 
-pub(super) const TYPE_UNKNOWN: &str = "TYPE_UNKNOWN";
-pub(super) const TYPE_NORMAL_FILE: &str = "TYPE_NORMAL_FILE";
-pub(super) const TYPE_HARD_LINK: &str = "TYPE_HARD_LINK";
-pub(super) const TYPE_SYMBOLIC_LINK: &str = "TYPE_SYMBOLIC_LINK";
-pub(super) const TYPE_CHAR_SPECIAL: &str = "TYPE_CHAR_SPECIAL";
-pub(super) const TYPE_BLOCK_SPECIAL: &str = "TYPE_BLOCK_SPECIAL";
-pub(super) const TYPE_DIRECTORY: &str = "TYPE_DIRECTORY";
-pub(super) const TYPE_FIFO: &str = "TYPE_FIFO";
-pub(super) const TYPE_CONTIGUOUS_FILE: &str = "TYPE_CONTIGUOUS_FILE";
+pub(crate) const TYPE_UNKNOWN: &str = "TYPE_UNKNOWN";
+pub(crate) const TYPE_NORMAL_FILE: &str = "TYPE_NORMAL_FILE";
+pub(crate) const TYPE_HARD_LINK: &str = "TYPE_HARD_LINK";
+pub(crate) const TYPE_SYMBOLIC_LINK: &str = "TYPE_SYMBOLIC_LINK";
+pub(crate) const TYPE_CHAR_SPECIAL: &str = "TYPE_CHAR_SPECIAL";
+pub(crate) const TYPE_BLOCK_SPECIAL: &str = "TYPE_BLOCK_SPECIAL";
+pub(crate) const TYPE_DIRECTORY: &str = "TYPE_DIRECTORY";
+pub(crate) const TYPE_FIFO: &str = "TYPE_FIFO";
+pub(crate) const TYPE_CONTIGUOUS_FILE: &str = "TYPE_CONTIGUOUS_FILE";
 
 /// The limit counters are process-wide. Tests that read them take this lock.
 #[cfg(test)]
-pub(super) static LIMIT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static LIMIT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const INDEX_ERROR: &str = "Index was outside the bounds of the array.";
 const BUFFER_ERROR: &str =
     "Index and count must refer to a location within the buffer. (Parameter 'bytes')";
 const CHUNK: usize = 8192;
 
-/// 262144 members. A late control file opens a new session, so each pass has
-/// this budget. Pin8 does not cap the member count.
-const MAX_MEMBERS: u64 = 262_144;
+/// The three bounds [`Session`] enforces while it reads headers, with the id
+/// and the diagnostic route each reports under.
+///
+/// The OAR walk uses [`Caps::oar`], the values and ids it has always used.
+/// The IAR walk passes its own ids over its own values; the same reader then
+/// reports an `iar` refusal instead of an `oar` one. Every id is one row in
+/// `docs/LIMITS.md`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+    pub members: u64,
+    pub members_id: &'static str,
+    pub member_bytes: u64,
+    pub member_bytes_id: &'static str,
+    pub path_bytes: u64,
+    pub path_bytes_id: &'static str,
+    pub route: &'static str,
+}
+
+impl Caps {
+    /// 262144 members. A late control file opens a new session, so each pass
+    /// has this budget. Pin8 does not cap the member count. 1536 MiB per
+    /// member is above the garbage size a 200-byte header declares; Pin8
+    /// allocates the declared size and Ferroan refuses before allocating it.
+    /// 1024 bytes is the path cap after the ASCII replacement Pin8 applies.
+    pub(crate) const fn oar() -> Caps {
+        Caps {
+            members: 262_144,
+            members_id: OAR_MEMBERS,
+            member_bytes: 1_610_612_736,
+            member_bytes_id: OAR_MEMBER_BYTES,
+            path_bytes: 1024,
+            path_bytes_id: OAR_PATH_BYTES,
+            route: "oar",
+        }
+    }
+
+    fn refuse(&self, id: &'static str, configured: u64, observed: u64) -> String {
+        ferroan_diag::refuse(id, Kind::Hard, configured, observed, self.route);
+        format!("{} limit {id}", self.route)
+    }
+}
+
 /// 1536 MiB. Above the garbage size a 200-byte header declares. Pin8 allocates
 /// the declared size. Ferroan refuses before allocating it.
 pub(super) const MAX_MEMBER_BYTES: u64 = 1_610_612_736;
@@ -86,11 +125,9 @@ pub(super) const MAX_LANDDATA_BYTES: u64 = 32 * 1024 * 1024;
 /// Kept `assets/` members, added together. Pin9 stores one batch and drops
 /// the body. This stops a multi-gigabyte archive from being retained whole.
 pub(super) const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
-/// 1024 bytes after the ASCII replacement Pin8 applies to a path.
-const MAX_PATH_BYTES: u64 = 1024;
 
 #[derive(Debug)]
-pub(super) struct Member {
+pub(crate) struct Member {
     pub path: String,
     pub kind: &'static str,
     pub size: i32,
@@ -101,32 +138,40 @@ enum Pending {
     Waiting { size: i32 },
 }
 
-pub(super) struct Session<R> {
+pub(crate) struct Session<R> {
     reader: R,
     members: u64,
     pending: Pending,
+    caps: Caps,
 }
 
 impl<R: Read> Session<R> {
-    pub(super) fn new(reader: R) -> Self {
+    /// A session over the OAR bounds, [`Caps::oar`].
+    pub(crate) fn new(reader: R) -> Self {
+        Self::with_caps(reader, Caps::oar())
+    }
+
+    /// A session over the bounds its walk reports under.
+    pub(crate) fn with_caps(reader: R, caps: Caps) -> Self {
         Self {
             reader,
             members: 0,
             pending: Pending::Clear,
+            caps,
         }
     }
 
-    pub(super) fn next_member(&mut self) -> Result<Option<Member>, String> {
+    pub(crate) fn next_member(&mut self) -> Result<Option<Member>, String> {
         if matches!(self.pending, Pending::Waiting { .. }) {
             return Err("a tar member body is still unread".to_string());
         }
         let Some(member) = self.read_header()? else {
             return Ok(None);
         };
-        if self.members >= MAX_MEMBERS {
-            return Err(refuse(
-                OAR_MEMBERS,
-                MAX_MEMBERS,
+        if self.members >= self.caps.members {
+            return Err(self.caps.refuse(
+                self.caps.members_id,
+                self.caps.members,
                 self.members.saturating_add(1),
             ));
         }
@@ -135,12 +180,12 @@ impl<R: Read> Session<R> {
         Ok(Some(member))
     }
 
-    pub(super) fn read_body(&mut self) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_body(&mut self) -> Result<Vec<u8>, String> {
         let size = self.take_pending()?;
         self.consume(size, true)
     }
 
-    pub(super) fn skip_body(&mut self) -> Result<(), String> {
+    pub(crate) fn skip_body(&mut self) -> Result<(), String> {
         let size = self.take_pending()?;
         self.consume(size, false)?;
         Ok(())
@@ -167,7 +212,7 @@ impl<R: Read> Session<R> {
             (path, self.read_block()?)
         } else {
             let path = ascii(&header[..100]).trim_matches('\0').to_string();
-            check_path(&path)?;
+            self.check_path(&path)?;
             (path, header)
         };
         let size = octal(&header, 124, 11)?;
@@ -188,16 +233,32 @@ impl<R: Read> Session<R> {
             return Err(negative_count(name_len));
         }
         let declared = u64::from(name_len as u32);
-        if declared > MAX_MEMBER_BYTES {
-            return Err(refuse(OAR_MEMBER_BYTES, MAX_MEMBER_BYTES, declared));
+        if declared > self.caps.member_bytes {
+            return Err(self.caps.refuse(
+                self.caps.member_bytes_id,
+                self.caps.member_bytes,
+                declared,
+            ));
         }
-        if declared > MAX_PATH_BYTES {
-            return Err(refuse(OAR_PATH_BYTES, MAX_PATH_BYTES, declared));
+        if declared > self.caps.path_bytes {
+            return Err(self
+                .caps
+                .refuse(self.caps.path_bytes_id, self.caps.path_bytes, declared));
         }
         let raw = self.consume(name_len, true)?;
         let path = ascii(&raw);
-        check_path(&path)?;
+        self.check_path(&path)?;
         Ok(path)
+    }
+
+    fn check_path(&self, path: &str) -> Result<(), String> {
+        let len = path.len() as u64;
+        if len > self.caps.path_bytes {
+            return Err(self
+                .caps
+                .refuse(self.caps.path_bytes_id, self.caps.path_bytes, len));
+        }
+        Ok(())
     }
 
     fn consume(&mut self, size: i32, keep: bool) -> Result<Vec<u8>, String> {
@@ -205,8 +266,12 @@ impl<R: Read> Session<R> {
             return Err(negative_count(size));
         }
         let declared = u64::from(size as u32);
-        if declared > MAX_MEMBER_BYTES {
-            return Err(refuse(OAR_MEMBER_BYTES, MAX_MEMBER_BYTES, declared));
+        if declared > self.caps.member_bytes {
+            return Err(self.caps.refuse(
+                self.caps.member_bytes_id,
+                self.caps.member_bytes,
+                declared,
+            ));
         }
         let data = self.take_bytes(size as usize, keep)?;
         if size % 512 != 0 {
@@ -225,7 +290,7 @@ impl<R: Read> Session<R> {
         if keep {
             // One reservation. Doubling would hold the member twice for a moment.
             // A garbage declared size cannot reserve past the member cap.
-            let bound = usize::try_from(MAX_MEMBER_BYTES).unwrap_or(usize::MAX);
+            let bound = usize::try_from(self.caps.member_bytes).unwrap_or(usize::MAX);
             out.reserve(want.min(bound));
         }
         let mut left = want;
@@ -332,14 +397,6 @@ fn class_cap(relative: &str) -> Option<(&'static str, u64)> {
     } else {
         None
     }
-}
-
-fn check_path(path: &str) -> Result<(), String> {
-    let len = path.len() as u64;
-    if len > MAX_PATH_BYTES {
-        return Err(refuse(OAR_PATH_BYTES, MAX_PATH_BYTES, len));
-    }
-    Ok(())
 }
 
 fn refuse(id: &'static str, configured: u64, observed: u64) -> String {
@@ -515,10 +572,10 @@ mod tests {
         let block = header("a.txt", octal_field(0).as_bytes(), b'0');
         let mut session = Session::new(Repeat {
             block,
-            left: usize::try_from(MAX_MEMBERS).unwrap() + 1,
+            left: usize::try_from(Caps::oar().members).unwrap() + 1,
             offset: 0,
         });
-        for _ in 0..MAX_MEMBERS {
+        for _ in 0..Caps::oar().members {
             session.next_member().unwrap().unwrap();
             session.skip_body().unwrap();
         }
@@ -531,7 +588,7 @@ mod tests {
     #[test]
     fn a_long_name_past_the_path_cap_is_refused_before_the_body() {
         let _guard = LIMIT_TEST.lock().unwrap();
-        let field = octal_field(i32::try_from(MAX_PATH_BYTES).unwrap() + 1);
+        let field = octal_field(i32::try_from(Caps::oar().path_bytes).unwrap() + 1);
         let block = header("././@LongLink", field.as_bytes(), b'L');
         let mut session = Session::new(Cursor::new(block));
         let before = hits(OAR_PATH_BYTES);

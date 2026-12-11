@@ -1,21 +1,47 @@
 [package]
 name = "ferroan-scripting"
-description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, script stats and the C interface over Executor"
+description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, script stats, the OSSL gate and the C interface over Executor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only conformance host (P4.28a1). Off by default: the native entry
+# point ferroan_executor_conformance and the ScriptThread::run_conformance
+# command are the test-only part of the shim, and an ordinary library
+# consumer must not reach them. The crate's own conformance tests and
+# `cargo xtask check` enable this feature; the build script defines
+# FERROAN_CONFORMANCE for the shim only when it is on.
+conformance = []
+# Test-only golden-fixture harness (P4.27a). Off by default: `SavedThread`
+# and the shim's saved entries restore and run a saved thread on the
+# calling thread, and an ordinary library consumer must not reach them
+# (D6 keeps the engine on the script thread). The crate's own fixture
+# tests and `cargo xtask check` enable this feature; the plain build
+# exports no off-thread entry.
+golden-fixtures = []
+
 [dependencies]
+aes = "0.9.4"
+# `alloc` turns on cipher's allocating `encrypt_padded_vec`/`decrypt_padded_vec`;
+# cbc's default is `block-padding` alone, which cfg's those methods out.
+cbc = { version = "0.2.1", features = ["alloc"] }
+ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+getrandom = "0.4"
 md-5 = "0.10.6"
+sha2 = "0.10.9"
+tracing = "0.1"
+uuid = "1.27.0"
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }
+ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
-sha2 = "0.10.9"
 
 [build-dependencies]
 sha2 = "0.10.9"

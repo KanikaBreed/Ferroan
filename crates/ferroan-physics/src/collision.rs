@@ -46,7 +46,7 @@
 //   (lines 170-179 and 219-228)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // The actor set remains available under MPL-2.0. The sound gate remains
-// available under BSD-3-Clause. Both form part of Ferroan's GPL-3.0-or-later
+// available under BSD-3-Clause. Both form part of Ferroan's MIT-licensed
 // work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
@@ -63,6 +63,11 @@
 //! Repeat timestamps are kept only for those retained ids.
 //! A sound is `abs(speed) > 0.2` on a new contact, for either sign, and the
 //! play path also requires `abs(speed) >= 0.2f`.
+//!
+//! Q144 (`JoltScene.cs` 3325-3362): delivery goes to the *struck* part on each
+//! side, the report's child user data, and names the other side by its body,
+//! the root of a physical linkset. A volume-detect actor's contacts reach it
+//! alone, so the part it passes through is not told.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -109,6 +114,10 @@ pub struct Actor {
     pub subscribed: bool,
     pub physical: bool,
     pub awake: bool,
+    /// `JoltPrim.IsVolumeDetectPart`, the flag `IsVolumeDetectPrim` reads
+    /// (`JoltScene.cs` 3431-3432). A volume detector's contacts go to the
+    /// detector alone: the part it passes through is not told (Q144).
+    pub volume_detect: bool,
 }
 
 pub struct FrameInput {
@@ -168,8 +177,17 @@ impl ActorSets {
         }
     }
 
-    /// Replay one `DispatchContacts` call. Avatar delivery is P3.18c. Volume
-    /// detect on these actors is false.
+    /// Replay one `DispatchContacts` call. Avatar delivery is P3.18c. A
+    /// volume-detect actor is the `detector_a`/`detector_b` gate of
+    /// `JoltScene.cs` 3327-3339 (Q144): its contacts reach it alone.
+    ///
+    /// The allocations follow the admitted actors and contacts, never
+    /// `capacity`: a larger cap only admits more of what the frame already
+    /// holds. A production frame comes from the Jolt contact buffer that
+    /// `physics.contacts` bounds (`JoltScene._contactBufMax`). Finding F107's
+    /// 6,442,450,944-byte allocation was the harness's own vector: it read a
+    /// contact count of 1,160,192,605 from mutated bytes and pushed that many
+    /// 48-byte reports before this call ran.
     pub fn dispatch(&mut self, frame: &FrameInput) -> FrameOutput {
         self.begin_frame();
         self.now = frame.time;
@@ -218,10 +236,20 @@ impl ActorSets {
                 normal: contact.normal,
                 relative_speed: contact.relative_speed,
             };
-            if subscribed(&actors, contact.child_a) {
+            // Q144 (`JoltScene.cs` 3327-3339). A volume detector's contacts go
+            // to the detector alone, so each side is told only when the *other*
+            // side is not a detector; what passes through it is not told. The
+            // struck part on each side is the child user data - the compound
+            // child a welded linkset reports - and the other side is named by
+            // its body: the root of a physical linkset, any other prim as
+            // itself. Both read the frame's resolved actors, as
+            // `IsVolumeDetectPrim` and `IsSubscribedPrim` read `_framePrims`.
+            let detector_a = is_volume_detect(&actors, contact.child_a);
+            let detector_b = is_volume_detect(&actors, contact.child_b);
+            if !detector_b && subscribed(&actors, contact.child_a) {
                 self.add_collider(contact.child_a, contact.user_b, point);
             }
-            if subscribed(&actors, contact.child_b) {
+            if !detector_a && subscribed(&actors, contact.child_b) {
                 let mut toward_b = point;
                 toward_b.normal = negate(contact.normal);
                 self.add_collider(contact.child_b, contact.user_a, toward_b);
@@ -466,6 +494,13 @@ fn subscribed(actors: &BTreeMap<u32, Actor>, id: u32) -> bool {
     actors.get(&id).is_some_and(|actor| actor.subscribed)
 }
 
+/// `IsVolumeDetectPrim` (`JoltScene.cs` 3431-3432): an id that resolves this
+/// frame to a prim flagged `_isVolumeDetect`. An id the frame did not resolve
+/// is not a detector, as an unresolvable LocalID is not a subscribed prim.
+fn is_volume_detect(actors: &BTreeMap<u32, Actor>, id: u32) -> bool {
+    actors.get(&id).is_some_and(|actor| actor.volume_detect)
+}
+
 fn pair_key(a: u32, b: u32) -> u64 {
     if a <= b {
         ((a as u64) << 32) | u64::from(b)
@@ -550,6 +585,8 @@ mod tests {
         assert!(text.contains("source JoltScene.cs 3253-3416\n"));
         assert!(text.contains("tracker CollisionFrameTracker.cs 45-212\n"));
         assert!(text.contains("asleep JoltScene.cs 3541-3549\n"));
+        assert!(text.contains("source_detect JoltScene.cs 3325-3362\n"));
+        assert!(text.contains("detector JoltScene.cs 3431-3432 JoltPrim.cs 2225 2271\n"));
         assert!(text.contains("sound SceneObjectPart.cs 3036-3062\n"));
         assert!(text.contains("native not_called\n"));
         assert!(text.contains("scripts not_called\n"));
@@ -565,8 +602,10 @@ mod tests {
 
         let mut cases = text.split("\ncase ");
         let _header = cases.next().expect("header");
+        let mut seen: Vec<&str> = Vec::new();
         for case_body in cases {
             let (name, body) = case_body.split_once('\n').expect("case name");
+            seen.push(name);
             if name == "sound" {
                 assert_sounds(body);
                 continue;
@@ -591,6 +630,23 @@ mod tests {
                 assert_eq!(got, expected, "case {name}");
                 assert_case_shape(name, &input, &output);
             }
+        }
+        // Q144's cases must be in the recording. A regeneration that dropped one
+        // would leave the struck-child naming or the detector rule unproven while
+        // the suite still went green, so the names are required, not optional.
+        for required in [
+            "linkset-hit",
+            "linkset-hit-both",
+            "sensor-detector-a",
+            "sensor-detector-b",
+            "sensor-both",
+            "sensor-release",
+            "sensor-linkset",
+        ] {
+            assert!(
+                seen.contains(&required),
+                "the recording lost case {required}"
+            );
         }
     }
 
@@ -698,6 +754,135 @@ mod tests {
                 assert!(current_2 < current_3);
                 assert!(current_3 < end_1);
             }
+            // Q144 (P3.18b). The struck part is the report's child user data and
+            // the other side is named by its body, so a linkset's root is scored
+            // and tracked for nothing: only the struck child carries the hit.
+            // Naming the other side by the child instead of the body, or
+            // delivering to the root instead of the struck child, changes the
+            // collider these assert.
+            "linkset-hit" => {
+                assert!(
+                    send_names(output, 3, 5),
+                    "link 3 is the struck part delivered to"
+                );
+                assert!(
+                    send_names(output, 5, 1),
+                    "the other side is named by the root"
+                );
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 1),
+                    "the root is not delivered to"
+                );
+                assert_eq!(
+                    normal_bits(output, 3, 5),
+                    [0, 0, 0x3F800000],
+                    "side A keeps the normal"
+                );
+                assert_eq!(
+                    normal_bits(output, 5, 1),
+                    [0x80000000, 0x80000000, 0xBF800000],
+                    "side B is given the reversed normal"
+                );
+                assert_eq!(score(output, 3), 1);
+                assert_eq!(score(output, 5), 1);
+                assert_eq!(score(output, 1), 0, "the root is not a struck part");
+                assert_eq!(output.tracked, vec![3, 5]);
+            }
+            "linkset-hit-both" => {
+                assert!(send_names(output, 3, 6));
+                assert!(send_names(output, 7, 1));
+                assert_eq!(score(output, 3), 1);
+                assert_eq!(score(output, 7), 1);
+                assert_eq!(score(output, 1), 0);
+                assert_eq!(score(output, 6), 0);
+                assert_eq!(output.tracked, vec![3, 7]);
+            }
+            // A volume detector's contacts go to the detector alone. Each case
+            // puts the detector on one side, so reading the gate off the wrong
+            // side drops the detector's own send or keeps the other one.
+            "sensor-detector-a" => {
+                assert!(send_names(output, 1, 2), "the detector is told");
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 2),
+                    "what passes through it is not told"
+                );
+                assert_eq!(normal_bits(output, 1, 2), [0, 0, 0x3F800000]);
+                assert_eq!(score(output, 1), 1, "both struck parts still score");
+                assert_eq!(score(output, 2), 1);
+                assert_eq!(output.tracked, vec![1]);
+            }
+            "sensor-detector-b" => {
+                assert!(send_names(output, 2, 1), "the detector is told");
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 1),
+                    "what passes through it is not told"
+                );
+                assert_eq!(
+                    normal_bits(output, 2, 1),
+                    [0x80000000, 0x80000000, 0xBF800000],
+                    "the detector on side B is given the reversed normal"
+                );
+                assert_eq!(score(output, 1), 1);
+                assert_eq!(score(output, 2), 1);
+                assert_eq!(output.tracked, vec![2]);
+            }
+            "sensor-both" => {
+                assert!(output.sends.is_empty(), "two detectors tell nobody");
+                assert!(output.tracked.is_empty());
+                assert!(output.current.is_empty());
+                assert_eq!(score(output, 1), 1);
+                assert_eq!(score(output, 2), 1);
+            }
+            "sensor-release" => {
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 2),
+                    "the passed-through part is never tracked"
+                );
+                if (input.time - 21.0).abs() > 1e-15 {
+                    assert!(send_names(output, 1, 2), "the detector keeps its set");
+                }
+                if (input.time - 21.0).abs() < 1e-15 {
+                    let ends: Vec<u32> = output
+                        .sends
+                        .iter()
+                        .filter(|send| send.colliders.is_empty())
+                        .map(|send| send.prim)
+                        .collect();
+                    assert_eq!(ends, vec![1], "only the detector ends");
+                }
+            }
+            // The detector flag the dispatcher reads is IsVolumeDetectPart,
+            // which for a welded child is its root's. The fixture's column is
+            // that resolved value read back off the prim, and the detector is
+            // still delivered to: the gate suppresses the *other* side.
+            "sensor-linkset" => {
+                assert!(
+                    input
+                        .actors
+                        .iter()
+                        .any(|actor| actor.id == 3 && actor.volume_detect),
+                    "the struck child resolves its detector flag through its root"
+                );
+                assert!(
+                    !input
+                        .actors
+                        .iter()
+                        .any(|actor| actor.id == 1 && actor.subscribed),
+                    "the root carries no subscription of its own here"
+                );
+                assert!(send_names(output, 3, 5), "the detector linkset is told");
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 5),
+                    "the part it passed through is not told"
+                );
+                assert!(
+                    !output.sends.iter().any(|send| send.prim == 1),
+                    "an unsubscribed root is not told"
+                );
+                assert_eq!(score(output, 3), 1);
+                assert_eq!(score(output, 5), 1);
+                assert_eq!(output.tracked, vec![3]);
+            }
             _ => {}
         }
     }
@@ -800,6 +985,7 @@ mod tests {
             subscribed: true,
             physical: true,
             awake: true,
+            volume_detect: false,
         }
     }
 
@@ -825,9 +1011,11 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The crate's shared limit lock: this module's `physics.contacts` drop
+    /// id is counted by the contact-log and scene-ring tests in `native.rs`,
+    /// and their deltas are exact only while one lock serializes all three.
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::terrain::test_refusal_lock()
     }
 
     fn score(output: &FrameOutput, id: u32) -> i32 {
@@ -851,6 +1039,25 @@ mod tests {
             .find(|(id, _)| *id == collider)
             .expect("collider");
         contact.relative_speed.to_bits()
+    }
+
+    /// The surface normal one delivered collider carries, as float bits.
+    fn normal_bits(output: &FrameOutput, prim: u32, collider: u32) -> [u32; 3] {
+        let send = output
+            .sends
+            .iter()
+            .find(|send| send.prim == prim)
+            .expect("send");
+        let (_, contact) = send
+            .colliders
+            .iter()
+            .find(|(id, _)| *id == collider)
+            .expect("collider");
+        [
+            contact.normal[0].to_bits(),
+            contact.normal[1].to_bits(),
+            contact.normal[2].to_bits(),
+        ]
     }
 
     fn send_names(output: &FrameOutput, prim: u32, collider: u32) -> bool {
@@ -894,6 +1101,7 @@ mod tests {
                     subscribed: words.next().expect("subscribed") == "1",
                     physical: words.next().expect("physical") == "1",
                     awake: words.next().expect("awake") == "1",
+                    volume_detect: words.next().expect("volume detect") == "1",
                 });
             } else if let Some(rest) = line.strip_prefix("contact ") {
                 contacts.push(parse_contact(rest));
@@ -1009,5 +1217,64 @@ mod tests {
         text.lines()
             .find_map(|line| line.strip_prefix(prefix))
             .expect("prefix")
+    }
+
+    /// F107: 4096 stored bytes. The harness read a contact count of
+    /// 1,160,192,605 at offset 25 and pushed that many 48-byte reports from
+    /// fixed offsets into its own vector before calling `dispatch`; the
+    /// first allocation that does not fit is 2^27 × 48 = 6,442,450,944
+    /// bytes, the size the finding reported. `dispatch` allocates with the
+    /// admitted actors and contacts, never with `capacity`, and a production
+    /// frame comes from the Jolt contact buffer `physics.contacts` bounds.
+    /// No packet, HTTP body, LLSD value, database row, archive,
+    /// configuration file or script call reaches this module yet.
+    #[test]
+    fn f107_collision_dispatch() {
+        let bytes = include_bytes!("../tests/findings/F107.bin");
+        assert_eq!(bytes.len(), 4096);
+        let contact_count = u32::from_le_bytes(bytes[25..29].try_into().unwrap());
+        assert_eq!(contact_count, 1_160_192_605);
+        assert_eq!(std::mem::size_of::<ContactReport>(), 48);
+        assert_eq!(
+            (1usize << 27) * std::mem::size_of::<ContactReport>(),
+            6_442_450_944
+        );
+        // The decoded cap is 649 and the frame holds one actor and one
+        // contact. A capacity past every `usize` admits the same small
+        // frame: the output follows the frame, not the cap.
+        let capacity = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
+        assert_eq!(capacity, 649);
+        let actor = Actor {
+            id: 1,
+            subscribed: true,
+            physical: true,
+            awake: true,
+            volume_detect: false,
+        };
+        for cap in [capacity as usize, usize::MAX] {
+            let frame = FrameInput {
+                time: 1.0,
+                merge_substeps: false,
+                overflow: false,
+                capacity: cap,
+                actors: vec![actor],
+                contacts: vec![ContactReport {
+                    phase: ContactPhase::Begin,
+                    child_a: 1,
+                    user_a: 2,
+                    child_b: 2,
+                    user_b: 1,
+                    point: [0.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    relative_speed: 0.5,
+                }],
+            };
+            let mut sets = ActorSets::new();
+            let output = sets.dispatch(&frame);
+            assert_eq!(output.sends.len(), 1, "cap {cap}");
+            assert_eq!(output.sends[0].prim, 1, "cap {cap}");
+            assert_eq!(output.sends[0].colliders.len(), 1, "cap {cap}");
+            assert_eq!(output.scores.len(), 1, "cap {cap}");
+        }
     }
 }

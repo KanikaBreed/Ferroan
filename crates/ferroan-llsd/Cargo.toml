@@ -13,6 +13,7 @@ ferroan-diag = { path = "../ferroan-diag" }
 indexmap = "2.11.4"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 thiserror = "2.0.21"
+unicode-general-category = "1.1.0"
 uuid = { version = "1.27.0", features = ["v4"] }
 
 [dev-dependencies]

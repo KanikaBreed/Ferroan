@@ -13,17 +13,28 @@ The comparisons are `fixtures/http`, written by `cargo xtask http` calling that 
 
 Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwest. A form call follows `MakeRequest` (non-2xx is an error) or `MakePostRequest` (the body is parsed either way). `accepted_nodelay` sets `TCP_NODELAY` on every accepted socket, matching `HttpListener.cs`. reqwest keeps its default `tcp_nodelay(true)`, matching `OutboundUrlFilter`.
 
+## Control-plane access
+
+`control_plane::ControlPlaneAccess` ports `Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs` (the general `Authorize` address policy; header and revision in the file). It moved here from `ferroan-region` (Q433) so the region, `ferroan-services` and `ferroan-robust` share one implementation. `from_config` reads both `ControlPlaneTrustedHosts` and `TrustedControlPlaneHosts` from `[Security]` and `[Network]`, plus `[Network] hostname`; `resolve` resolves names before listening; `allows` trusts loopback and the listed addresses and refreshes names on an untrusted call at most once a minute. `normalize_address` maps IPv4-mapped IPv6 to IPv4. The policy details are in the [region guide](../ferroan-region/README.md). The tests compare against `fixtures/pin3/trust.json`, which calls the C# class through the [Pin3 oracle](../../tools/pin3-oracle/README.md). Its bounds are `control.hosts`, `control.host-bytes` and `control.addresses` in [LIMITS.md](../../docs/LIMITS.md); over one, `from_config` or `resolve` returns `ControlPlaneError::Limit`.
+
 ## Limits
 
 | Limit | Value | Tranquillity |
 | --- | --- | --- |
 | XML characters | 50_000_000 | `XmlReaderSettings.MaxCharactersInDocument` |
-| XML depth | 64 | none; the reader recurses |
+| XML depth | 64 | none; the reader recurses and the root scan would too |
 | Query bytes | 1 MiB | none |
 | Fields in one map | 4096 | none |
+| Built query | 2 MiB (`http.built-bytes`) | none; `BuildQueryString` appends without a cap |
 | HTTP body | 50_000_000 bytes | the server's own buffering |
 
-Over a limit, Ferroan returns `HttpError::Limit`. Tranquillity's XML parser returns an empty dictionary when the reader throws, including when the character cap is hit. A malformed document still becomes an empty map here, matching that swallow. Depth is the extra refusal: a 64-deep reply is not a document a connector sends.
+Over a limit, Ferroan returns `HttpError::Limit`. Tranquillity's XML parser returns an empty dictionary when the reader throws, including when the character cap is hit. A malformed document still becomes an empty map here, matching that swallow. Depth is the extra refusal, in both places that walk nesting — the reader's `type="List"` children and the scan that looks for the `ServerResponse` root: a 64-deep reply is not a document a connector sends, and following the nesting without a bound uses the stack without one.
+
+Two rules of the pin's are enforced where the Rust side used to be looser, and `fixtures/http` now records each. A character written in a form body is already a complete one, so a surrogate pair is assembled only from `%uXXXX` and a character above U+FFFF is kept rather than narrowed to 16 bits. And the XML 1.0 `Char` production rejects a control character in text, in CDATA and in an attribute value, which makes the whole document unreadable and the answer an empty map; a numeric reference was already refused, and the characters written in the document now are too.
+
+One difference is kept. The scan looks for the root at the top level and after each element it skips, so a `ServerResponse` nested inside another element is not found and the document answers an empty map, where the pin's `ReadToFollowing` finds it at any depth. No connector nests it — `BuildXmlResponse` always emits the root — and the measured pin answers are in [docs/found/Q583.md](../../docs/found/Q583.md).
+
+`crates/ferroan-http/tests/robust_forms_fuzz.rs` is the deterministic bounded campaign behind those two and behind the depth bound: six fixed seeds, a fixed iteration count per family, generated from splitmix64, no socket, about eight seconds in debug. It drives the form entry points, both builders, the reply parser and `FormBody`/`read_body`, and accepts a result only as `Ok` or as the structured refusal documented here. No generated input reaches `http.built-bytes` — the maps it builds are a few kilobytes, and every production caller of the builder hands it scalars it built itself — so tests drive the cap directly and assert the refusal, the length it reports and the boundary on all three arms — a list term, a scalar value and a nested map are each charged their exact encoded length before `url_encode` or `write_json_map` allocates it. Two readouts are measured outside that file, in `tests/xml_depth_readout.rs` and `tests/built_query_readout.rs`, because `ferroan_diag`'s counters are process global and cargo runs one binary's tests in parallel threads: a delta counted where another test can raise the same id counts that test's hit too. The findings, the measured pin answers and the mutation proofs are in [docs/found/Q583.md](../../docs/found/Q583.md).
 
 `BuildQueryString` throws on a null value (`NullReferenceException`). `BuildXmlResponse` skips nulls and throws `ArgumentException` on an empty element name. Both are errors here.
 

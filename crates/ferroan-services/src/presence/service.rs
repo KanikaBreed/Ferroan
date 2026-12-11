@@ -28,7 +28,7 @@
 // Ported from Tranquillity Source/OpenSim.Services.PresenceService/PresenceService.cs and OpenSim.Framework/ExpiringCacheOS.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hash, RandomState};

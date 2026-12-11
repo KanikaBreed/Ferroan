@@ -1,25 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::*;
 use axum::body::{Body, to_bytes};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use tower::ServiceExt;
-
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("bakes-{}", Uuid::new_v4()));
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn config(base: &Path) -> Config {
     let mut c = Config::default();
@@ -45,8 +31,10 @@ fn files(dir: &Path, found: &mut Vec<PathBuf>) {
 
 #[tokio::test]
 async fn xbakes_replies_commands_and_files_match_pin8() {
-    let dir = Directory::new();
-    let cache = Bakes::configured(&config(&dir.0), 8003).unwrap().unwrap();
+    let dir = ferroan_testkit::TempDir::new("bakes");
+    let cache = Bakes::configured(&config(dir.path()), 8003)
+        .unwrap()
+        .unwrap();
     let router = cache.clone().into_router();
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../fixtures/avatar/bakes.json")).unwrap();
@@ -94,11 +82,11 @@ async fn xbakes_replies_commands_and_files_match_pin8() {
             );
         }
         let mut actual = Vec::new();
-        files(&dir.0, &mut actual);
+        files(dir.path(), &mut actual);
         let stored = case["stored"].as_array().unwrap();
         assert_eq!(actual.len(), stored.len());
         for f in stored {
-            let path = dir.0.join(f["path"].as_str().unwrap());
+            let path = dir.path().join(f["path"].as_str().unwrap());
             assert!(actual.contains(&path));
             assert_eq!(
                 STANDARD.encode(fs::read(path).unwrap()),
@@ -110,8 +98,10 @@ async fn xbakes_replies_commands_and_files_match_pin8() {
 
 #[tokio::test]
 async fn nonportable_bake_ids_are_refused_before_file_access() {
-    let dir = Directory::new();
-    let cache = Bakes::configured(&config(&dir.0), 8003).unwrap().unwrap();
+    let dir = ferroan_testkit::TempDir::new("bakes");
+    let cache = Bakes::configured(&config(dir.path()), 8003)
+        .unwrap()
+        .unwrap();
     let router = cache.clone().into_router();
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../fixtures/avatar/bakes.json")).unwrap();
@@ -145,7 +135,7 @@ async fn nonportable_bake_ids_are_refused_before_file_access() {
             assert!(to_bytes(response.into_body(), 32).await.unwrap().is_empty());
         }
     }
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -176,8 +166,10 @@ fn full_ini_keeps_xbakes_opt_in_and_honours_transport_settings() {
 #[tokio::test]
 async fn an_oversized_stream_preserves_the_previous_file() {
     use axum::body::Bytes;
-    let dir = Directory::new();
-    let cache = Bakes::configured(&config(&dir.0), 8003).unwrap().unwrap();
+    let dir = ferroan_testkit::TempDir::new("bakes");
+    let cache = Bakes::configured(&config(dir.path()), 8003)
+        .unwrap()
+        .unwrap();
     let id = "abcdef0123456789";
     let path = cache.path(id).unwrap();
     replace_file(&path, b"previous").unwrap();
@@ -198,8 +190,8 @@ async fn an_oversized_stream_preserves_the_previous_file() {
 
 #[test]
 fn the_read_bound_also_applies_to_files_left_by_another_writer() {
-    let dir = Directory::new();
-    let file = dir.0.join("large");
+    let dir = ferroan_testkit::TempDir::new("bakes");
+    let file = dir.path().join("large");
     File::create(&file)
         .unwrap()
         .set_len(MAX_BYTES as u64 + 1)

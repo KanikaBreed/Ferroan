@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Writes fixtures/config/glob/: what OpenSim.Framework.Util.Glob and the
 // .NET name matcher under it return, so ferroan-config's glob can be compared

@@ -30,7 +30,7 @@
 //     (bounding-size clip, 262–281)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Console-path terrain merge. `HandleLoadOarConsoleCommand` always inserts
 //! `bounding-origin`, so `LoadTerrain` takes `MergeWithBounding`. The older
