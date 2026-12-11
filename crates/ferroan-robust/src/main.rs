@@ -40,9 +40,12 @@
 //! already be an EstateStore: SQLite version 13, MySQL version 38, or
 //! PostgreSQL version 16. An Experience database must be MySQL Experience
 //! version 4, the only Experience store the pin has. A grid service regions
-//! database must already be a Tranquillity regions store: MySQL version 11.
-//! The pin has no SQLite regions data, so the Null provider is the only other
-//! one.
+//! database must already be a Tranquillity regions store, and the pin has
+//! three: Null, MySQL version 11 and PostgreSQL, with no SQLite one. This
+//! build's grid opener serves the Null and MySQL ones and refuses a
+//! `StorageProvider` naming the PostgreSQL regions store the services crate
+//! already ships, which the pin's `GridServiceBase` loads like any other
+//! `IRegionData` plugin, so the start refuses and the process exits with it.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 

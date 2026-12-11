@@ -38,8 +38,15 @@
 //! `GridServiceBase` reads `StorageProvider` and `ConnectionString` from
 //! `[DatabaseService]` and lets a present `[GridService]` key override them,
 //! empty included; `Realm` defaults to `regions`. The pin loads any
-//! `IRegionData` plugin; this build serves the two regions stores Q29a
-//! ported, Null and MySQL, and refuses any other provider. The pin's
+//! `IRegionData` plugin (`GridServiceBase.cs` 74) and the pin has three of
+//! them — `NullRegionData.cs` 36, `MySQLRegionData.cs` 37 and
+//! `PGSQLRegionData.cs` 42 — and no SQLite one, so a `StorageProvider` naming
+//! `OpenSim.Data.PGSQL.dll` is a configuration the pin serves. This opener
+//! serves the Null and MySQL stores Q29a ported and refuses every other
+//! provider, the PostgreSQL regions store Q29b added to this crate included:
+//! a departure from the pin, recorded in docs/found/Q29c.md, because the
+//! row's acceptance clause is the Null provider and MySQL and wiring the
+//! third store into the opener is not this row's. The pin's
 //! `AuthenticationService` key loads an in-process authentication plugin,
 //! which this build does not have, so a non-empty value refuses here rather
 //! than being ignored — `No authentication possible` is then the

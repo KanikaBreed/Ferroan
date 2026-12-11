@@ -114,7 +114,11 @@ order and words: the zero UUID, the Y bound, the overlap box, the reservation
 and authentication rules, and the duplicate name. A `X-SecondLife-Shard`
 header is an empty 403 unless `AllowllHTTPRequestIn` is true, as
 `ServiceAuth.Create` makes it everywhere. A body over the cap is 413 and
-reports `http.query-bytes`. The name lookups, the region lists, the flags, the
+reports `http.query-bytes`. The opener wires the Null and MySQL
+providers only: the crate's PostgreSQL regions store is not wired into
+the grid opener, so a `[GridService]` or `[DatabaseService]` naming it
+refuses the start, where the pin's `GridServiceBase` loads any
+`IRegionData` plugin and serves it. The name lookups, the region lists, the flags, the
 extra features and the console commands are later parts of P1.6.
 
 ### Authorization and authentication
