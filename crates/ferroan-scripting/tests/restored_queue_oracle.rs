@@ -887,11 +887,12 @@ fn the_restored_queue_recording_is_what_the_row_names() {
         );
         // The four fields the five comparisons above do not reach, which are the same four values
         // the `qdetect` listing is asserted against above — `position`, `velocity`, the document's
-        // `pos` as the grab, and `rotation` — rendered by the engine's own string constructors. The
-        // recording carries all nine of them and the match compared five, so a record line carrying
-        // a `grab` from somewhere other than the document would have matched. The rendering is the
-        // document's text at six decimals, not the document's text, which is why this compares
-        // against `lsl_rendered` and not against `detect.attr` directly.
+        // `pos` as the grab, and `rotation` — rendered by the engine's own `ToString` at six
+        // decimals. The recording carries all nine of them and the match compared five, so a
+        // record line carrying a `grab` from somewhere other than the document would have
+        // matched. The rendering is the document's values at six decimals and not the document's
+        // text, which is why this compares against `lsl_rendered` and not against
+        // `detect.attr` directly.
         for (marker, attribute) in [
             (" pos ", "position"),
             (" vel ", "velocity"),

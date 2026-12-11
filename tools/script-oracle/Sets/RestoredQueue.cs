@@ -104,8 +104,10 @@
 // gives the document's own <10.5, 20.25, 30.125> back at itself. The six-decimal
 // <10.500000, 20.250000, 30.125000> on the said rec lines is a third, the pin's
 // Vector3.ToString and Quaternion.ToString at LSL_Types.cs 178 and 694, which is what the
-// script's (string)p cast prints. P4.13b takes the qdetect text as the rule for the listing
-// and the rec text as the rule for the delivery, and the two are not the same text.
+// script's (string)p cast prints. No two of the three are compared with each other: the
+// qdetect lines are asserted against the document's own attributes directly, so this tool's
+// rendering has to give the document's text back at itself, and the record lines are asserted
+// against the six-decimal rendering.
 //
 // The surface-touch fields are the constructor's (Helpers.cs 156-164): ST and UV at (-1, -1, 0),
 // the normal, binormal and position at zero, and the face at -1. P4.5's detect shape names them
@@ -843,9 +845,15 @@ internal static partial class Program
     /// Whether one record the engine holds is the one the document asked for. The UUIDs are
     /// compared as the canonical text the reader's own <c>UUID.TryParse</c> and <c>ToString</c>
     /// produce, the name as the attribute text it copies verbatim, the two integers as integers,
-    /// and the four composites as the text the pin's own string constructors answer from the
-    /// document's attribute - which is the same text the document carries, because those
-    /// constructors parse each field and do not normalize (LSL_Types.cs 95 and 490).
+    /// and the four composites as this set's own <c>Vec</c> and <c>Quat</c> render them, each
+    /// field printed by <c>Num</c> in the double's round-trip format under the invariant
+    /// culture. The pin's constructors are on the far side of that comparison and not in it:
+    /// they parse the attribute into the held value (XMRInstCtor.cs 982-983 and 1009-1019,
+    /// LSL_Types.cs 95 and 490) and do not normalize, so the held value is the document's
+    /// value. <c>Num</c> then prints that double as the shortest text that parses back to it,
+    /// which is the document's own text wherever the document carries that text - and is not
+    /// the six-decimal text the pin's <c>ToString</c> answers at LSL_Types.cs 178 and 694,
+    /// which is a third rendering of the same value and is compared nowhere in this file.
     /// </summary>
     private static bool SameRecord(Detect held, XDetect asked)
         => held.Key.ToString() == asked.Key
