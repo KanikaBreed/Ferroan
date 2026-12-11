@@ -52,6 +52,7 @@ avatar-buoyancy-1
 avatar-buoyancy-half
 avatar-fly-buoyancy
 avatar-fly-buoyancy-0
+avatar-jump
 sit-ray
 inertia
 fast-body

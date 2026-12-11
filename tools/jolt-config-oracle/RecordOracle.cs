@@ -251,6 +251,7 @@ static partial class RecordOracle
         manifest.Append("avatar-buoyancy-half").Append('\n');
         manifest.Append("avatar-fly-buoyancy").Append('\n');
         manifest.Append("avatar-fly-buoyancy-0").Append('\n');
+        manifest.Append("avatar-jump").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
@@ -397,6 +398,9 @@ static partial class RecordOracle
         string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
         RejectMachinePaths(avatarFlyNoBuoyancy, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
+        string avatarJump = AvatarJumpText();
+        RejectMachinePaths(avatarJump, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-jump.txt"), avatarJump);
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);

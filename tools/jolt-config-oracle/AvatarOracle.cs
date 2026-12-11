@@ -61,6 +61,11 @@
 // Each harness-channel recording also carries the pin's own steady-speed
 // measurement (`steady`, `steady_horizontal`, from Harness.Summarise
 // 2149-2154) and the record's buoyancy (`desc_buoyancy`).
+//
+// Q147 (P3.14a) adds the jump channel, `avatar-jump`, with the same
+// two-read rule. It is the one scenario that sets a release, so its recording
+// also carries the pin's release measurement (`release_t`, `peak_rise`, from
+// Harness.Summarise 2122-2133) that `AvatarJumpTests.cs` 20-48 bounds.
 
 using System.Globalization;
 using System.Reflection;
@@ -178,6 +183,27 @@ static partial class RecordOracle
         string second = CaptureAvatar("avatar-fly");
         if (!string.Equals(first, second, StringComparison.Ordinal))
             throw new InvalidOperationException("avatar-fly-buoyancy-0 recording differed between two reads");
+        return first;
+    }
+
+    // Q147 (P3.14a) adds the jump channel: the harness's `avatar-jump`
+    // (Harness.cs 1245-1261) — an avatar standing on level ground at (170, 60)
+    // that jumps once at t = 1 s (`r.ReleaseAt = 1.0`, and `Actor.AvatarJump(0f)`
+    // on the first heartbeat whose `r.Now` is at or after it, k = 11 at 11 Hz).
+    // It is the only avatar scenario that sets a release, so its recording also
+    // carries the pin's own release measurement (`release_t` and `peak_rise`,
+    // from Harness.Summarise 2122-2133: the rise above the release sample's Z
+    // that the samples after the release reach). `AvatarJumpTests.cs` 34-48
+    // bounds that rise against the launch-speed parabola's peak
+    // (`LaunchSpeed^2 / (2 * Gravity)`), and bounds every post-launch sample
+    // against the same parabola within 2 mm; Q147 measures the replay's own
+    // samples the same way and compares both against this recording.
+    static string AvatarJumpText()
+    {
+        string first = CaptureAvatar("avatar-jump");
+        string second = CaptureAvatar("avatar-jump");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-jump recording differed between two reads");
         return first;
     }
 
@@ -573,6 +599,19 @@ static partial class RecordOracle
             // side and compares both numbers.
             text.Append("steady ").Append(F(result.Summary.SteadySpeed)).Append('\n');
             text.Append("steady_horizontal ").Append(F(result.Summary.SteadyHorizontalSpeed)).Append('\n');
+            // The release measurement, for the one scenario that sets a release
+            // (`avatar-jump`, Q147): the harness's own `Summary.ReleaseT` and
+            // `Summary.PeakRise` (Harness.cs 2122-2133 — `relZ` is the last
+            // sample at or after the release's Z, and PeakRise the highest the
+            // samples after the release reach above it). The Rust replay
+            // derives the release sample's own Z from its bit-matched samples
+            // by the same rule, measures its own peak rise the same way, and
+            // compares both against these lines.
+            if (!double.IsNaN(result.Summary.ReleaseT))
+            {
+                text.Append("release_t ").Append(result.Summary.ReleaseT.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+                text.Append("peak_rise ").Append(F(result.Summary.PeakRise)).Append('\n');
+            }
             text.Append("baseline ").Append(Baseline).Append('\n');
             text.Append("heartbeat 1/11\n");
             text.Append("native_file ").Append(native.File).Append('\n');
