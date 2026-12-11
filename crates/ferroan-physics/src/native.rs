@@ -19108,7 +19108,9 @@ mod tests {
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
         )
         .expect("ini");
-        let gravity = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32).config.gravity;
+        let gravity = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32)
+            .config
+            .gravity;
         assert_eq!(gravity, -STANDARD_GRAVITY, "the settings' gravity");
         // `Math.Ceiling(1.0 * rate - 1e-9) / rate` (AvatarJumpTests.cs 32).
         let rate = 11.0f64;
@@ -19230,7 +19232,9 @@ mod tests {
         // the unsupported drain and never re-set — the landing does not
         // queue it.
         for (i, state) in rec.states.iter().enumerate() {
-            let latched = state.latched.expect("the airborne recording carries the latch bit");
+            let latched = state
+                .latched
+                .expect("the airborne recording carries the latch bit");
             assert_eq!(latched, i == JUMP_AIR_BEAT, "state {i} latch");
         }
         // The port's half: the press did not lift. The step after the press
@@ -19240,10 +19244,7 @@ mod tests {
         assert!(!after.supported, "the air step leaves it unsupported");
         assert_eq!(after.gstate, "InAir", "the air step is in the air");
         let vz = f32::from_bits(after.velocity[2]);
-        assert!(
-            vz < LAUNCH_SPEED,
-            "the press did not launch it: vz {vz}"
-        );
+        assert!(vz < LAUNCH_SPEED, "the press did not launch it: vz {vz}");
         // And the landing did not re-jump: the run ends supported and at
         // rest, at the seat the fall gives, not above it.
         let last = rec.states.len() - 1;
@@ -19371,7 +19372,10 @@ mod tests {
             }
         }
         assert_eq!(fields.get("format").map(String::as_str), Some("1"));
-        assert_eq!(fields.get("scenario").map(String::as_str), Some("terrain-lift"));
+        assert_eq!(
+            fields.get("scenario").map(String::as_str),
+            Some("terrain-lift")
+        );
         assert_eq!(fields.get("reads").map(String::as_str), Some("2"));
         assert_eq!(
             fields.get("baseline").map(String::as_str),
@@ -19487,11 +19491,7 @@ mod tests {
                 if raise {
                     let states = physics.scene_character_states().expect("states");
                     compare_lift_character("stand_raised", &states[0], &characters["stand_raised"]);
-                    compare_lift_character(
-                        "flyer_raised",
-                        &states[1],
-                        &characters["flyer_raised"],
-                    );
+                    compare_lift_character("flyer_raised", &states[1], &characters["flyer_raised"]);
                 }
             }
             physics.heartbeat(f64::from(dt)).expect("beat");
@@ -19501,14 +19501,28 @@ mod tests {
                 .chain(fall_samples.iter())
                 .find(|s| s.beat == beat);
             if let Some(sample) = sample {
-                assert_eq!(states[0].active, sample.active, "sample {} active", sample.beat);
+                assert_eq!(
+                    states[0].active, sample.active,
+                    "sample {} active",
+                    sample.beat
+                );
                 assert_eq!(
                     states[0].supported, sample.touching,
                     "sample {} touching",
                     sample.beat
                 );
-                near_floats("lift", "sample position", states[0].position, sample.position);
-                near_floats("lift", "sample velocity", states[0].linear_velocity, sample.velocity);
+                near_floats(
+                    "lift",
+                    "sample position",
+                    states[0].position,
+                    sample.position,
+                );
+                near_floats(
+                    "lift",
+                    "sample velocity",
+                    states[0].linear_velocity,
+                    sample.velocity,
+                );
             }
         }
     }
