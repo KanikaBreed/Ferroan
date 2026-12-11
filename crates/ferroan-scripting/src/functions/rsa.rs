@@ -935,7 +935,7 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
     /// The control - that a key inside both caps is not refused - is not here but
     /// in the replay: `tests/rsa_colour.rs` signs and verifies with the
     /// recording's own 2,048-bit key and compares every said line, so a bound
-    /// that refused every key would empty the forty-nine RSA cases and fail.
+    /// that refused every key would empty the sixty-seven RSA cases and fail.
     #[test]
     fn a_key_past_the_bit_bound_is_refused_and_reported() {
         let pem = WIDE_KEY_PEM.as_bytes();
