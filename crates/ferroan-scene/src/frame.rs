@@ -24330,6 +24330,23 @@ mod tests {
         scene.add_attachment(agent, root_id, 4).unwrap();
         scene.add_attachment(agent, root_id, 5).unwrap();
         assert_eq!(scene.attachments_count(agent), 2);
+        // One remove lifts every entry carrying the root, the all-form the
+        // pin's `List<T>.Remove` (5994, drops the first only) differs from on
+        // a state the pin cannot reach: the two agree behind the refusal at
+        // 684, and the all-form is what keeps the list agreeing with the
+        // registry, which is keyed by root alone. A first-form remove would
+        // leave the count at 1 here and this leg goes red.
+        assert!(scene.remove_attachment(agent, root_id));
+        assert_eq!(
+            scene.attachments_count(agent),
+            0,
+            "one remove lifts both entries carrying the root"
+        );
+        assert!(!scene.objects.is_attachment(root_id));
+        // Seated twice again, the clear leg lifts every entry too.
+        scene.add_attachment(agent, root_id, 4).unwrap();
+        scene.add_attachment(agent, root_id, 5).unwrap();
+        assert_eq!(scene.attachments_count(agent), 2);
         scene.clear_attachments(agent);
         assert_eq!(scene.attachments_count(agent), 0);
         assert!(!scene.objects.is_attachment(root_id));
