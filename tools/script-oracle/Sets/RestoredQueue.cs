@@ -518,14 +518,17 @@ internal static partial class Program
 
     /// <summary>
     /// The running run: the same document with <c>Running</c> true, and the one that carries the
-    /// delivery rather than the listing. It does not read the queue: by the time
+    /// delivery rather than the reader's listing. It reads the queue exactly once, after the pump
+    /// has reached the run's last said line, and does two things with it: it requires the count it
+    /// found to be 0, and it records that count as this section's <c>queue</c> line. What it does
+    /// not take is a listing of what the reader left, because by the time
     /// <c>CreateScriptInstances</c> returns the engine has appended its own region-start
-    /// <c>changed</c> to what the reader left (XMRInstCtor.cs 393-423), and the run thread may
-    /// already be taking events off it, so a listing read here would be a race. The stopped
-    /// section carries the reader's queue, and this section carries what the run loop did with
-    /// it: <c>dequeued</c> counts the five restored events and the changed one, the fifth
-    /// restored event - the one the script has no handler for - is taken off the queue and runs
-    /// nothing, and the queue is empty when the run is finished.
+    /// <c>changed</c> to that (XMRInstCtor.cs 393-423) and the run thread may already be taking
+    /// events off it, so a listing read there would be a race. The stopped section carries the
+    /// reader's listing, and this section carries what the run loop did with it: <c>dequeued</c>
+    /// counts the five restored events and the changed one, the fifth restored event - the one the
+    /// script has no handler for - is taken off the queue and runs nothing, and <c>queue</c> is the
+    /// count the single read above returned, held at 0 by the <c>RequireQueue</c> beside it.
     /// </summary>
     private static Section RunRunningQueue()
     {
