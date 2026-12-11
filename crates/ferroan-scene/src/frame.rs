@@ -80,14 +80,15 @@ use ferroan_diag::{
     REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS,
     SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
+use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
+    SCENE_GET_SCALE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL,
     SCENE_SET_SCALE,
 };
@@ -95,7 +96,6 @@ use ferroan_scripting::{
     EngineLayout, ExecError, HostSay, ListValue, OsslGate, RegionClock, RegionSink, RezError,
     RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
-use ferroan_llsd::{format_real, Llsd};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -157,7 +157,11 @@ const LINK_THIS: i32 = -4;
 fn read_gltf_color(value: &ListValue) -> Result<Option<[f32; 3]>, ()> {
     match value {
         ListValue::Text(bytes) if bytes.is_empty() => Ok(None),
-        ListValue::Vector(c) => Ok(Some([c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)])),
+        ListValue::Vector(c) => Ok(Some([
+            c[0].clamp(0.0, 1.0),
+            c[1].clamp(0.0, 1.0),
+            c[2].clamp(0.0, 1.0),
+        ])),
         _ => Err(()),
     }
 }
@@ -205,10 +209,7 @@ fn osd_to_string(value: &Llsd) -> String {
         Llsd::Real(r) => format_real(*r),
         Llsd::String(s) | Llsd::Uri(s) => s.clone(),
         Llsd::Uuid(u) => u.to_string(),
-        Llsd::Binary(bytes) => bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>(),
+        Llsd::Binary(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         // Dates do not occur in override data; the tick text is the defensive
         // answer rather than a panic on a value the codec never writes.
         Llsd::Date(ticks) => ticks.to_string(),
@@ -4890,21 +4891,24 @@ fn answer(
         }
         #[cfg(test)]
         Request::PartMaterials { local_id, reply } => {
-            let materials = scene.objects.script_part(local_id).map(|part| PartMaterialsState {
-                materials: part.shape.materials.is_some(),
-                entries: crate::xml::material_entries(&part.shape.extra_params),
-                overrides: part
-                    .shape
-                    .materials
-                    .as_ref()
-                    .and_then(|materials| materials.overrides.as_ref())
-                    .map(|overrides| {
-                        overrides
-                            .iter()
-                            .map(|entry| (entry.te_index, entry.data.clone()))
-                            .collect()
-                    }),
-            });
+            let materials = scene
+                .objects
+                .script_part(local_id)
+                .map(|part| PartMaterialsState {
+                    materials: part.shape.materials.is_some(),
+                    entries: crate::xml::material_entries(&part.shape.extra_params),
+                    overrides: part
+                        .shape
+                        .materials
+                        .as_ref()
+                        .and_then(|materials| materials.overrides.as_ref())
+                        .map(|overrides| {
+                            overrides
+                                .iter()
+                                .map(|entry| (entry.te_index, entry.data.clone()))
+                                .collect()
+                        }),
+                });
             let _ = reply.send(materials);
         }
         Request::RezScript {
@@ -8563,7 +8567,10 @@ impl Scene {
         all.sort_by_key(|part| part.link_num);
         match link {
             LINK_SET => all,
-            LINK_ALL_OTHERS => all.into_iter().filter(|p| p.local_id != owner_local).collect(),
+            LINK_ALL_OTHERS => all
+                .into_iter()
+                .filter(|p| p.local_id != owner_local)
+                .collect(),
             LINK_ALL_CHILDREN => all.into_iter().filter(|p| p.local_id != root_id).collect(),
             LINK_THIS => all
                 .into_iter()
@@ -8617,9 +8624,9 @@ impl Scene {
             // face nor ALL_SIDES changes nothing.
             return;
         }
-        let changed = self
-            .objects
-            .apply_render_materials(local_id, |part| gltf::set_render_material(part, face, material));
+        let changed = self.objects.apply_render_materials(local_id, |part| {
+            gltf::set_render_material(part, face, material)
+        });
         if changed {
             self.offer_material(local_id);
         }
@@ -8664,12 +8671,7 @@ impl Scene {
         let Some(&face) = call.args.ints.first() else {
             return SceneAnswer::Failed("llSetRenderMaterial arrived without its face".into());
         };
-        self.apply_render_material(
-            local_id,
-            &host,
-            &String::from_utf8_lossy(material),
-            face,
-        );
+        self.apply_render_material(local_id, &host, &String::from_utf8_lossy(material), face);
         gone
     }
 
@@ -8773,10 +8775,9 @@ impl Scene {
                 gltf::OVERRIDE_GLTF_BASE_ALPHA_MASK => {
                     read_gltf_unit(value).map(gltf::OverrideEdit::AlphaCutoff)
                 }
-                gltf::OVERRIDE_GLTF_BASE_DOUBLE_SIDED => read_gltf_int(value)
-                    .map(|double_sided| {
-                        gltf::OverrideEdit::DoubleSided(double_sided.map(|d| d != 0))
-                    }),
+                gltf::OVERRIDE_GLTF_BASE_DOUBLE_SIDED => read_gltf_int(value).map(|double_sided| {
+                    gltf::OverrideEdit::DoubleSided(double_sided.map(|d| d != 0))
+                }),
                 gltf::OVERRIDE_GLTF_METALLIC_FACTOR => {
                     read_gltf_unit(value).map(gltf::OverrideEdit::MetallicFactor)
                 }
@@ -8802,9 +8803,9 @@ impl Scene {
         let mut changed = false;
         for part in self.get_link_parts(local_id, link) {
             let part_local = part.local_id;
-            let part_changed = self.objects.apply_render_materials(part_local, |part| {
-                gltf::edit(part, face, &edits)
-            });
+            let part_changed = self
+                .objects
+                .apply_render_materials(part_local, |part| gltf::edit(part, face, &edits));
             changed |= part_changed;
             if part_changed {
                 self.offer_material(part_local);
@@ -8858,7 +8859,9 @@ impl Scene {
             return SceneAnswer::Failed("llSetLinkRenderMaterial arrived without its link".into());
         };
         let Some(material) = call.args.texts.first() else {
-            return SceneAnswer::Failed("llSetLinkRenderMaterial arrived without its material".into());
+            return SceneAnswer::Failed(
+                "llSetLinkRenderMaterial arrived without its material".into(),
+            );
         };
         let Some(&face) = call.args.ints.get(1) else {
             return SceneAnswer::Failed("llSetLinkRenderMaterial arrived without its face".into());

@@ -222,15 +222,19 @@ fn gltf_recording() -> GltfRecording {
     );
     let root_script = include_str!("../../../../../fixtures/script-oracle/gltf.lsl");
     let root_hash = gltf_sha256(root_script.as_bytes());
-    let root_cases = parse_cases(include_str!("../../../../../fixtures/script-oracle/gltf-cases.txt"));
+    let root_cases = parse_cases(include_str!(
+        "../../../../../fixtures/script-oracle/gltf-cases.txt"
+    ));
     let linkset_script = include_str!("../../../../../fixtures/script-oracle/gltf-linkset.lsl");
     let linkset_hash = gltf_sha256(linkset_script.as_bytes());
-    let linkset_cases =
-        parse_cases(include_str!("../../../../../fixtures/script-oracle/gltf-linkset-cases.txt"));
+    let linkset_cases = parse_cases(include_str!(
+        "../../../../../fixtures/script-oracle/gltf-linkset-cases.txt"
+    ));
     let phlox_script = include_str!("../../../../../fixtures/script-oracle/gltf-phlox.lsl");
     let phlox_hash = gltf_sha256(phlox_script.as_bytes());
-    let phlox_cases =
-        parse_cases(include_str!("../../../../../fixtures/script-oracle/gltf-phlox-cases.txt"));
+    let phlox_cases = parse_cases(include_str!(
+        "../../../../../fixtures/script-oracle/gltf-phlox-cases.txt"
+    ));
 
     let mut sections: Vec<GltfSection> = Vec::new();
     for line in text.lines() {
@@ -270,7 +274,9 @@ fn gltf_recording() -> GltfRecording {
                 current_section(&mut sections).script = one_word(&mut words, "a script").to_owned();
             }
             Some("sides") => {
-                let sides: i32 = one_word(&mut words, "a sides").parse().expect("a sides line is a number");
+                let sides: i32 = one_word(&mut words, "a sides")
+                    .parse()
+                    .expect("a sides line is a number");
                 current_section(&mut sections).sides = sides;
             }
             Some("prim") => {
@@ -278,18 +284,33 @@ fn gltf_recording() -> GltfRecording {
                 let uuid: Uuid = one_word(&mut words, "a prim uuid")
                     .parse()
                     .unwrap_or_else(|error| panic!("a prim uuid does not parse: {error}"));
-                assert_eq!(one_word(&mut words, "a prim"), "owner", "a prim line has no owner word");
+                assert_eq!(
+                    one_word(&mut words, "a prim"),
+                    "owner",
+                    "a prim line has no owner word"
+                );
                 let owner: Uuid = one_word(&mut words, "a prim owner")
                     .parse()
                     .unwrap_or_else(|error| panic!("a prim owner does not parse: {error}"));
-                assert_eq!(one_word(&mut words, "a prim"), "mask", "a prim line has no mask word");
+                assert_eq!(
+                    one_word(&mut words, "a prim"),
+                    "mask",
+                    "a prim line has no mask word"
+                );
                 let mask = u32::from_str_radix(one_word(&mut words, "a prim mask"), 16)
                     .unwrap_or_else(|error| panic!("a prim mask does not parse: {error}"));
                 assert!(words.next().is_none(), "a prim line has extra words");
-                current_section(&mut sections).prims.push(GltfPrim { role, uuid, owner, mask });
+                current_section(&mut sections).prims.push(GltfPrim {
+                    role,
+                    uuid,
+                    owner,
+                    mask,
+                });
             }
             Some("seed") => {
-                let role = words.next().unwrap_or_else(|| panic!("a seed line has no role"));
+                let role = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a seed line has no role"));
                 let (role, kind) = split_prefix(role);
                 let states = &mut current_section(&mut sections).seeds;
                 match kind {
@@ -305,10 +326,15 @@ fn gltf_recording() -> GltfRecording {
                     "override" => {
                         let te: u8 = one_word(&mut words, "a seed override face")
                             .parse()
-                            .unwrap_or_else(|error| panic!("a seed override face does not parse: {error}"));
+                            .unwrap_or_else(|error| {
+                                panic!("a seed override face does not parse: {error}")
+                            });
                         let data = hex_decode(one_word(&mut words, "a seed override"));
                         let state = part_state_mut(states, role);
-                        state.overrides.get_or_insert_with(Vec::new).push((te, data));
+                        state
+                            .overrides
+                            .get_or_insert_with(Vec::new)
+                            .push((te, data));
                     }
                     _ => panic!("unknown seed line in gltf.txt: {line}"),
                 }
@@ -344,7 +370,8 @@ fn gltf_recording() -> GltfRecording {
                 match kind {
                     "materials" => {
                         let value = one_word(&mut words, "a materials line");
-                        let state = part_state_mut(&mut current_section(&mut sections).states, role);
+                        let state =
+                            part_state_mut(&mut current_section(&mut sections).states, role);
                         match value {
                             "present" => state.materials = true,
                             "none" => state.materials = false,
@@ -357,8 +384,11 @@ fn gltf_recording() -> GltfRecording {
                             .expect("a material face is a number");
                         let id: Uuid = one_word(&mut words, "a material uuid")
                             .parse()
-                            .unwrap_or_else(|error| panic!("a material uuid does not parse: {error}"));
-                        let state = part_state_mut(&mut current_section(&mut sections).states, role);
+                            .unwrap_or_else(|error| {
+                                panic!("a material uuid does not parse: {error}")
+                            });
+                        let state =
+                            part_state_mut(&mut current_section(&mut sections).states, role);
                         state.entries.push((face, id));
                     }
                     "override" => {
@@ -366,7 +396,8 @@ fn gltf_recording() -> GltfRecording {
                             .parse()
                             .expect("an override face is a number");
                         let data = hex_decode(words.next().expect("an override line has no hex"));
-                        let state = part_state_mut(&mut current_section(&mut sections).states, role);
+                        let state =
+                            part_state_mut(&mut current_section(&mut sections).states, role);
                         state
                             .overrides
                             .get_or_insert_with(Vec::new)
@@ -378,9 +409,11 @@ fn gltf_recording() -> GltfRecording {
                             "none",
                             "an overrides line says more than none"
                         );
-                        let state = part_state_mut(&mut current_section(&mut sections).states, role);
+                        let state =
+                            part_state_mut(&mut current_section(&mut sections).states, role);
                         assert!(
-                            state.overrides.is_none() || state.overrides.as_ref().is_some_and(Vec::is_empty),
+                            state.overrides.is_none()
+                                || state.overrides.as_ref().is_some_and(Vec::is_empty),
                             "an overrides none line follows stored overrides"
                         );
                         state.overrides = None;
@@ -430,7 +463,11 @@ fn gltf_recording() -> GltfRecording {
             "a {} section is not the recording of its script",
             section.name
         );
-        assert!(section.sides > 0, "the {} section records no sides", section.name);
+        assert!(
+            section.sides > 0,
+            "the {} section records no sides",
+            section.name
+        );
         assert_eq!(
             section.says.len(),
             case_counts[index],
@@ -500,9 +537,7 @@ fn gltf_recording() -> GltfRecording {
 
 /// One word of a line, with the line's context in the panic.
 fn one_word<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> &'a str {
-    words
-        .next()
-        .unwrap_or_else(|| panic!("{what} has no word"))
+    words.next().unwrap_or_else(|| panic!("{what} has no word"))
 }
 
 /// One stored part for the replay: a blank part with the given uuid, link
@@ -742,7 +777,10 @@ fn the_root_section_matches_the_phlox_recording() {
     let recording = gltf_recording();
     let section = recording.section("root");
     let uuid = Uuid::from_u128(GLTF_ROOT_UUID);
-    assert_eq!(section.prims[0].uuid, uuid, "the root prim is not the recorded one");
+    assert_eq!(
+        section.prims[0].uuid, uuid,
+        "the root prim is not the recorded one"
+    );
     let frame = gltf_frame(vec![gltf_part(
         uuid,
         1,
@@ -772,10 +810,7 @@ fn the_privacy_section_matches_the_phlox_recording() {
     let uuid = Uuid::from_u128(GLTF_ROOT_UUID);
     let mask = section.mask("root");
     let full = ferroan_types::PERM_MODIFY | ferroan_types::PERM_COPY | ferroan_types::PERM_TRANSFER;
-    assert!(
-        mask & full != full,
-        "the privacy mask is full: {mask:08x}"
-    );
+    assert!(mask & full != full, "the privacy mask is full: {mask:08x}");
     // The permissions gate the key read and nothing else: the privacy run's
     // recorded state is the root run's, line for line.
     assert_eq!(
@@ -811,8 +846,14 @@ fn the_linkset_section_matches_the_phlox_recording() {
     let section = recording.section("linkset");
     let root_uuid = Uuid::from_u128(GLTF_ROOT_UUID);
     let child_uuid = Uuid::from_u128(GLTF_CHILD_UUID);
-    assert_eq!(section.prims[0].uuid, root_uuid, "the root prim is not the recorded one");
-    assert_eq!(section.prims[1].uuid, child_uuid, "the child prim is not the recorded one");
+    assert_eq!(
+        section.prims[0].uuid, root_uuid,
+        "the root prim is not the recorded one"
+    );
+    assert_eq!(
+        section.prims[1].uuid, child_uuid,
+        "the child prim is not the recorded one"
+    );
     let frame = gltf_frame(vec![
         gltf_part(
             root_uuid,
@@ -823,9 +864,15 @@ fn the_linkset_section_matches_the_phlox_recording() {
         ),
         gltf_part(child_uuid, 2, section.mask("child"), Vec::new(), None),
     ]);
-    let (says, notes) = start_gltf_script(&frame, root_uuid, GLTF_ITEM_ROOT, recording.linkset_script);
+    let (says, notes) =
+        start_gltf_script(&frame, root_uuid, GLTF_ITEM_ROOT, recording.linkset_script);
     assert_says("linkset", &recording.linkset_cases, &says, &section.says);
-    assert_says("linkset sink", &recording.linkset_cases, &notes, &section.says);
+    assert_says(
+        "linkset sink",
+        &recording.linkset_cases,
+        &notes,
+        &section.says,
+    );
     assert_materials(
         "linkset root",
         section.sides,
@@ -853,8 +900,14 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
     let section = recording.section("phlox");
     let root_uuid = Uuid::from_u128(GLTF_ROOT_UUID);
     let child_uuid = Uuid::from_u128(GLTF_CHILD_UUID);
-    assert_eq!(section.prims[0].uuid, root_uuid, "the root prim is not the recorded one");
-    assert_eq!(section.prims[1].uuid, child_uuid, "the child prim is not the recorded one");
+    assert_eq!(
+        section.prims[0].uuid, root_uuid,
+        "the root prim is not the recorded one"
+    );
+    assert_eq!(
+        section.prims[1].uuid, child_uuid,
+        "the child prim is not the recorded one"
+    );
     let owner = SceneOwner::Part(root_uuid);
 
     // The seeds build the starting state: the root's parseable face-one
@@ -898,7 +951,13 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             vec![gltf_material_item()],
             Some(root_materials),
         ),
-        gltf_part(child_uuid, 2, section.mask("child"), Vec::new(), Some(child_materials)),
+        gltf_part(
+            child_uuid,
+            2,
+            section.mask("child"),
+            Vec::new(),
+            Some(child_materials),
+        ),
     ]);
 
     // The seeds are the state before the run.
@@ -907,13 +966,23 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         entries: Vec::new(),
         overrides: root_seed.overrides.clone(),
     };
-    assert_materials("phlox seed root", section.sides, &empty_entries, &read_materials(&frame, root_uuid));
+    assert_materials(
+        "phlox seed root",
+        section.sides,
+        &empty_entries,
+        &read_materials(&frame, root_uuid),
+    );
     let child_empty = GltfPartState {
         materials: true,
         entries: Vec::new(),
         overrides: child_seed.overrides.clone(),
     };
-    assert_materials("phlox seed child", section.sides, &child_empty, &read_materials(&frame, child_uuid));
+    assert_materials(
+        "phlox seed child",
+        section.sides,
+        &child_empty,
+        &read_materials(&frame, child_uuid),
+    );
 
     // The twelve cases, in the script's order. Each answer is assembled the
     // way the script says it: the dumped list, the cast integer, the verbatim
@@ -1178,8 +1247,11 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         answers.len(),
         section.says.len()
     );
-    for (((name, _expr), answer), want) in
-        recording.phlox_cases.iter().zip(&answers).zip(&section.says)
+    for (((name, _expr), answer), want) in recording
+        .phlox_cases
+        .iter()
+        .zip(&answers)
+        .zip(&section.says)
     {
         let expected = format!("{name} {answer}");
         assert_eq!(
@@ -1359,9 +1431,18 @@ fn a_gone_part_answers_the_pins_null_host() {
         );
     }
     let state = read_materials(&frame, live);
-    assert!(!state.materials, "the gone part's writes touched the live part");
-    assert!(state.entries.is_empty(), "the gone part's writes touched the live part");
-    assert!(state.overrides.is_none(), "the gone part's writes touched the live part");
+    assert!(
+        !state.materials,
+        "the gone part's writes touched the live part"
+    );
+    assert!(
+        state.entries.is_empty(),
+        "the gone part's writes touched the live part"
+    );
+    assert!(
+        state.overrides.is_none(),
+        "the gone part's writes touched the live part"
+    );
 }
 
 /// The delivery half of a material write (D39): the frame offers the viewers
@@ -1374,7 +1455,13 @@ fn a_gone_part_answers_the_pins_null_host() {
 #[test]
 fn a_material_write_offers_the_viewers_the_material_word() {
     let live = Uuid::from_u128(GLTF_ROOT_UUID);
-    let frame = gltf_frame(vec![gltf_part(live, 1, 0, vec![gltf_material_item()], None)]);
+    let frame = gltf_frame(vec![gltf_part(
+        live,
+        1,
+        0,
+        vec![gltf_material_item()],
+        None,
+    )]);
     let feed = material_viewer(&frame, Uuid::from_u128(GLTF_AGENT));
     // Whatever the arrival queued drains first, so the write's word is the
     // only update the feed holds afterwards.

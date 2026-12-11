@@ -72,10 +72,10 @@
 
 use uuid::Uuid;
 
-use ferroan_llsd::{from_notation, to_notation, Llsd, Map};
+use ferroan_llsd::{Llsd, Map, from_notation, to_notation};
 use ferroan_types::{PERM_COPY, PERM_MODIFY, PERM_TRANSFER};
 
-use crate::objects::{omv_uuid, InventoryItem, ObjectPart};
+use crate::objects::{InventoryItem, ObjectPart, omv_uuid};
 use crate::payloads::{MaterialOverride, RenderMaterials};
 use crate::prim_appearance::number_of_sides;
 use crate::xml::{material_entries, set_material_entries};
@@ -232,7 +232,9 @@ impl GltfOverride {
                 }
             }
         }
-        if let Llsd::Array(bc) = parsed.get("bc") && bc.len() >= 3 {
+        if let Llsd::Array(bc) = parsed.get("bc")
+            && bc.len() >= 3
+        {
             ovr.base_color = Some([
                 bc[0].as_f64() as f32,
                 bc[1].as_f64() as f32,
@@ -244,7 +246,9 @@ impl GltfOverride {
                 1.0
             });
         }
-        if let Llsd::Array(ec) = parsed.get("ec") && ec.len() >= 3 {
+        if let Llsd::Array(ec) = parsed.get("ec")
+            && ec.len() >= 3
+        {
             ovr.emissive_color = Some([
                 ec[0].as_f64() as f32,
                 ec[1].as_f64() as f32,
@@ -267,8 +271,24 @@ impl GltfOverride {
             ovr.double_sided = Some(parsed.get("ds").as_bool());
         }
 
-        read_legacy_phlox_slot(&parsed, &mut ovr, SLOT_BASE_COLOR, "tex", "rep", "off", "rot");
-        read_legacy_phlox_slot(&parsed, &mut ovr, SLOT_NORMAL, "ntex", "nrep", "noff", "nrot");
+        read_legacy_phlox_slot(
+            &parsed,
+            &mut ovr,
+            SLOT_BASE_COLOR,
+            "tex",
+            "rep",
+            "off",
+            "rot",
+        );
+        read_legacy_phlox_slot(
+            &parsed,
+            &mut ovr,
+            SLOT_NORMAL,
+            "ntex",
+            "nrep",
+            "noff",
+            "nrot",
+        );
         read_legacy_phlox_slot(
             &parsed,
             &mut ovr,
@@ -278,7 +298,15 @@ impl GltfOverride {
             "mroff",
             "mrrot",
         );
-        read_legacy_phlox_slot(&parsed, &mut ovr, SLOT_EMISSIVE, "etex", "erep", "eoff", "erot");
+        read_legacy_phlox_slot(
+            &parsed,
+            &mut ovr,
+            SLOT_EMISSIVE,
+            "etex",
+            "erep",
+            "eoff",
+            "erot",
+        );
 
         ovr
     }
@@ -427,7 +455,9 @@ fn read_legacy_phlox_slot(
     rot_key: &str,
 ) {
     let tex = map.get(tex_key);
-    if !tex.is_array() && let Some(id) = omv_try_uuid(tex.as_str()) {
+    if !tex.is_array()
+        && let Some(id) = omv_try_uuid(tex.as_str())
+    {
         ovr.set_texture(slot, Some(id));
     }
     if let Some(v) = try_vector2(map.get(rep_key)) {
@@ -445,7 +475,9 @@ fn read_legacy_phlox_slot(
 /// did not parse (`omv_uuid` answers nil for both).
 fn omv_try_uuid(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
-    if matches!(trimmed.len(), 32 | 36) && let Ok(id) = Uuid::parse_str(trimmed) {
+    if matches!(trimmed.len(), 32 | 36)
+        && let Ok(id) = Uuid::parse_str(trimmed)
+    {
         return Some(id);
     }
     None
@@ -504,14 +536,11 @@ fn put_override(part: &mut ObjectPart, face: i32, ovr: &GltfOverride) -> bool {
         .shape
         .materials
         .get_or_insert(RenderMaterials { overrides: None });
-    let indx = materials
-        .overrides
-        .as_ref()
-        .and_then(|overrides| {
-            overrides
-                .iter()
-                .position(|entry| i32::from(entry.te_index) == face)
-        });
+    let indx = materials.overrides.as_ref().and_then(|overrides| {
+        overrides
+            .iter()
+            .position(|entry| i32::from(entry.te_index) == face)
+    });
 
     let Some(data) = data else {
         // Removing: a face with no entry is not a change, and the last entry
@@ -760,7 +789,9 @@ pub fn resolve_render_material(part: &ObjectPart, name: &str) -> Option<Uuid> {
         .iter()
         .find(|item| item.asset_type == ASSET_TYPE_MATERIAL && item.name == name)
         .map(|item| item.asset_id);
-    if let Some(id) = from_inventory && !id.is_nil() {
+    if let Some(id) = from_inventory
+        && !id.is_nil()
+    {
         return Some(id);
     }
     // `UUID.TryParse(name, out material)`: a key resolves even to the zero key.
@@ -825,7 +856,10 @@ mod tests {
     fn unreadable_data_is_an_empty_override() {
         assert_eq!(GltfOverride::from_data(""), GltfOverride::default());
         assert_eq!(GltfOverride::from_data("   "), GltfOverride::default());
-        assert_eq!(GltfOverride::from_data("not llsd at all"), GltfOverride::default());
+        assert_eq!(
+            GltfOverride::from_data("not llsd at all"),
+            GltfOverride::default()
+        );
         assert_eq!(GltfOverride::from_data("[1,2,3]"), GltfOverride::default());
     }
 }
