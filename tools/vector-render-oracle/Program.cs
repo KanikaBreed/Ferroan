@@ -454,7 +454,14 @@ static class Program
         string[] texts =
         [
             "256", "0", "1", "-1", "-0", "+7", "0007", " 7 ", "\t7", "7 ", " 7",
-            "7\n", "7\0", "7 \0", "\07", "", " ", "abc", "1.5", "1e3", "0x10", "1,024",
+            "7\n",
+            // The narrow set's remaining three code points. The recording had
+            // U+0009, U+000A and U+0020 and never U+000B-U+000D, so the
+            // assertions `crates/ferroan-modules/src/draw/dotnet.rs` makes for
+            // U+000B and U+000C rested on another crate's probe; with these
+            // three, every code point `Convert.ToInt32` allows is recorded.
+            "\u000b" + "7", "\u000c" + "7", "\u000d" + "7",
+            "7\0", "7 \0", "\07", "", " ", "abc", "1.5", "1e3", "0x10", "1,024",
             "1_000", "+", "-", "--1", "2147483647", "2147483648", "-2147483648", "-2147483649",
             "99999999999999999999", "５", "１２", "7.0",
             // The whitespace `Convert.ToInt32` refuses and `string.Trim`
@@ -535,6 +542,13 @@ static class Program
             // U+FEFF and U+200B are left out: whether `Char.IsWhiteSpace` counts
             // them decides the name path and nothing here probes it.
             "\u00a0" + "ff", "ff" + "\u00a0", "\u2007" + "ff",
+            // The hex route's allowed side. The colour reads above carry
+            // narrow-set whitespace only around a name, and wide-set
+            // whitespace around hex digits, so no read puts a narrow-set
+            // whitespace in front of hex digits; the U+000B hex assertion
+            // `crates/ferroan-modules/src/draw/dotnet.rs` makes rested on
+            // another crate's probe. This is the pin's answer for that edge.
+            "\u000b" + "ff",
             "\u3000" + "red", "red" + "\u3000",
             // The same question on the name path, which is `value.Trim()` at
             // 199: a value carrying U+FEFF or U+200B around a name answers Red

@@ -402,7 +402,7 @@ fn the_integer_reads_match_the_pins_parse_int_param() {
         );
         checked += 1;
     }
-    assert!(checked >= 48, "only {checked} integer reads recorded");
+    assert!(checked >= 51, "only {checked} integer reads recorded");
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn the_colour_reads_match_the_pins_parse_color() {
         );
         checked += 1;
     }
-    assert!(checked >= 80, "only {checked} colour reads recorded");
+    assert!(checked >= 82, "only {checked} colour reads recorded");
 }
 
 #[test]

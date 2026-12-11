@@ -149,6 +149,18 @@
       "result": 7
     },
     {
+      "text": "\u000B7",
+      "result": 7
+    },
+    {
+      "text": "\f7",
+      "result": 7
+    },
+    {
+      "text": "\r7",
+      "result": 7
+    },
+    {
       "text": "7\u0000",
       "result": 7
     },
@@ -736,6 +748,16 @@
       "value": "\u2007ff",
       "default": "0xFF000000",
       "color": "0xFF000000"
+    },
+    {
+      "value": "\u000Bff",
+      "default": "0xFFFFFFFF",
+      "color": "0x000000FF"
+    },
+    {
+      "value": "\u000Bff",
+      "default": "0xFF000000",
+      "color": "0x000000FF"
     },
     {
       "value": "\u3000red",
