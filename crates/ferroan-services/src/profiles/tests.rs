@@ -1350,19 +1350,48 @@ async fn a_pick_and_an_ad_that_are_not_there_answer_the_fresh_models() {
     let store = open(&db).await;
     // A UUID no fixture row, seed or write script uses.
     let absent = uuid("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
-    // Both expected values are written out from the C# field initialisers over the
-    // derived default rather than taken from `UserProfilePick::new()` and
-    // `UserClassifiedAdd::new()`, which is what the branches under test call. An
-    // expectation built by the same constructor cannot fail when that constructor
-    // moves, and what these two reads answer over no row is the whole of it.
+    // Every field spelled out from the C# field initialisers, `UserProfiles.cs`
+    // 33-49 for the ad and 105-124 for the pick, the way
+    // `defaults_match_the_csharp_field_initializers` lists them: every text field
+    // empty except `GlobalPos`, every id nil, every number and flag zero. Neither
+    // expectation is taken from `UserProfilePick::new()` or
+    // `UserClassifiedAdd::new()`, which is what the branches under test call, nor
+    // from their derived `Default`, which is the ported type and would move with
+    // it. An expectation built by either moves with the code it checks and cannot
+    // fail when that code moves, and what these two reads answer over no row is
+    // the whole of the assertion.
     let fresh_pick = UserProfilePick {
+        pick_id: Uuid::nil(),
+        creator_id: Uuid::nil(),
+        top_pick: false,
+        name: String::new(),
+        original_name: String::new(),
+        desc: String::new(),
+        parcel_id: Uuid::nil(),
+        snapshot_id: Uuid::nil(),
+        parcel_name: String::new(),
+        sim_name: String::new(),
         global_pos: "<0,0,0>".to_string(),
-        ..UserProfilePick::default()
+        gatekeeper: String::new(),
+        sort_order: 0,
+        enabled: false,
     };
     let fresh_ad = UserClassifiedAdd {
         classified_id: absent,
+        creator_id: Uuid::nil(),
+        creation_date: 0,
+        expiration_date: 0,
+        category: 0,
+        name: String::new(),
+        description: String::new(),
+        parcel_id: Uuid::nil(),
+        parent_estate: 0,
+        snapshot_id: Uuid::nil(),
+        sim_name: String::new(),
         global_pos: "<0,0,0>".to_string(),
-        ..UserClassifiedAdd::default()
+        parcel_name: String::new(),
+        flags: 0,
+        price: 0,
     };
 
     // GetPickInfo 348-365: `while (reader.Read())` over no row leaves the model
