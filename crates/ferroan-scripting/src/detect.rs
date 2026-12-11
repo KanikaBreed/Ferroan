@@ -22,14 +22,17 @@
 //! script's touch reads are the record's keys and link numbers exactly, and
 //! the out-of-range reads of the empty array are the pin's own: face −1, touch
 //! ST and UV (−1, −1, 0), `NULL_KEY` for both keys and 0 for the link number.
-//! None of those is read back out of the recording: the revision, the surface
-//! data and the toucher are inputs `Sets/Detect.cs` writes, the record's link
-//! number and group follow from the one-part group the run builds and the mock
-//! client it touches with, and the four out-of-range reads are constants the
-//! pin's compiler table and `InvalidDetect()` hold. A run that stopped
-//! injecting the first, or recorded anything else for the rest, fails here
-//! rather than regenerating a consistent file — which the digest cannot catch,
-//! because `generate` rewrites `detect.txt` and `detect.sha256` together.
+//! None of those is read back out of the recording: the revision and the
+//! surface data are inputs `Sets/Detect.cs` writes, the toucher is the id that
+//! file declares at 31 and this test holds as `TOUCHER_ID`, the recording's own
+//! `toucher` line being only the cross-check that the two are one run's, the
+//! record's link number and group follow from the one-part group the run builds
+//! and the mock client it touches with, and the four out-of-range reads are
+//! constants the pin's compiler table and `InvalidDetect()` hold. A run that
+//! stopped injecting the first, or recorded anything else for the rest, fails
+//! here rather than regenerating a consistent file — which the digest cannot
+//! catch, because `generate` rewrites `detect.txt` and `detect.sha256`
+//! together.
 //! Ferroan's own detect records come with P4.5; until then this is the
 //! recording side of the match.
 
@@ -63,6 +66,24 @@ mod tests {
     /// answers `UUID.Zero` unconditionally, its setter being empty
     /// (`Tests/OpenSim.Tests.Common/Mock/TestClient.cs` 409–413).
     const ZERO_KEY: &str = "00000000-0000-0000-0000-000000000000";
+
+    /// The presence the run touches with, held here rather than read back out of
+    /// the recording.
+    ///
+    /// `tools/script-oracle/Sets/Detect.cs` declares it as the run's toucher —
+    /// `private static readonly UUID ToucherId` at 31, hands it to
+    /// `SceneHelpers.AddScenePresence` at 87 and writes it into the
+    /// recording's own `toucher` line at 137. The record's key and owner are that
+    /// agent id, because the scene knows the toucher as a presence and
+    /// `BuildTouchDetectParams` takes them from it and not from the object
+    /// touched (`Helpers.cs` `Populate`).
+    ///
+    /// Comparing the record against the parsed `toucher` line pins nothing: both
+    /// are written by the one run into the one file, so a run that touched with a
+    /// different presence would regenerate a consistent file and pass. The line
+    /// is still checked, as the cross-check that the recording and this constant
+    /// are the same run's.
+    const TOUCHER_ID: &str = "00000000-0000-0000-0000-000000005555";
 
     /// A canonical UUID string: the shape a key has in the recording.
     fn looks_like_key(text: &str) -> bool {
@@ -313,9 +334,12 @@ mod tests {
 
         // The record's key and owner are the toucher's agent id: the scene knows
         // the toucher as a presence, so BuildTouchDetectParams takes them from it
-        // and not from the object touched (Helpers.cs Populate). The prim line
-        // names that object and its own owner, and neither is the toucher, so a
-        // record built from the prim or from a null presence does not match.
+        // and not from the object touched (Helpers.cs Populate). The id is
+        // TOUCHER_ID, the constant Sets/Detect.cs declares, and not the recording's
+        // own `toucher` line, which the run wrote and which would therefore match
+        // anything. The prim line names that object and its own owner, and neither
+        // is the toucher, so a record built from the prim or from a null presence
+        // does not match.
         let (prim_id, prim_owner) = prim.expect("the recording names no prim");
         let touched = toucher.expect("the recording names no toucher");
         assert!(
@@ -335,14 +359,21 @@ mod tests {
             prim_owner, touched,
             "the toucher is the prim's owner, not a presence"
         );
+        // The recording's own `toucher` line is the run's, and this constant is
+        // the id the harness declares; they must be the same run before either
+        // can say anything about the record.
+        assert_eq!(
+            touched, TOUCHER_ID,
+            "the recording's toucher is not the presence Sets/Detect.cs touches with"
+        );
         assert_eq!(
             touch.key.as_str(),
-            touched,
+            TOUCHER_ID,
             "the record's key is not the toucher's agent id"
         );
         assert_eq!(
             touch.owner.as_str(),
-            touched,
+            TOUCHER_ID,
             "the record's owner is not the toucher's agent id"
         );
 
