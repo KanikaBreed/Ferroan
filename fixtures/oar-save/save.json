@@ -1,0 +1,514 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "stamp": "1700000000",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiverModule.cs",
+    "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveWriteRequest.cs",
+    "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveScenesGroup.cs",
+    "Source/OpenSim.Framework.Serialization/ArchiveConstants.cs",
+    "Source/OpenSim.Framework.Serialization/TarArchiveReader.cs"
+  ],
+  "scene": {
+    "id": "11111111-2222-3333-4444-555555555555",
+    "name": "SaveOar",
+    "loc_x": 1000,
+    "loc_y": 1000,
+    "size_x": 256,
+    "size_y": 256
+  },
+  "prim": {
+    "helper": "SceneHelpers.AddSceneObject",
+    "parts": 1,
+    "owner": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "name_prefix": "Box",
+    "uuid_tail": "00000000000b",
+    "id": "00000000-0000-0000-0000-00000000000b",
+    "name": "BoxPart1",
+    "added": true,
+    "error": null,
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "terrain_module": "registered",
+  "serialiser_module": "registered",
+  "parcels": [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+  ],
+  "saves": [
+    {
+      "name": "default",
+      "args": [
+        "save",
+        "oar"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    },
+    {
+      "name": "noassets",
+      "args": [
+        "save",
+        "oar",
+        "--noassets"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    },
+    {
+      "name": "explicit-path",
+      "args": [
+        "save",
+        "oar",
+        "isle.oar",
+        "--noassets"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "isle.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    },
+    {
+      "name": "profile-warns",
+      "args": [
+        "save",
+        "oar",
+        "-profile",
+        "isle",
+        "--noassets"
+      ],
+      "thrown": null,
+      "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    },
+    {
+      "name": "publish-and-perm",
+      "args": [
+        "save",
+        "oar",
+        "--noassets",
+        "--publish",
+        "--perm=full"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    },
+    {
+      "name": "all",
+      "args": [
+        "save",
+        "oar",
+        "--all",
+        "--noassets"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregions\u003E\n    \u003Crow\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n        \u003Cdir\u003E1_1_SaveOar\u003C/dir\u003E\n        \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n    \u003C/row\u003E\n  \u003C/regions\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "regions/1_1_SaveOar/settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "regions/1_1_SaveOar/landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "regions/1_1_SaveOar/landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "regions/1_1_SaveOar/terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    },
+    {
+      "name": "with-prim",
+      "args": [
+        "save",
+        "oar",
+        "--noassets"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/BoxPart1_000-000-000__00000000-0000-0000-0000-00000000000b.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "name": "single",
+      "multi_region": false,
+      "save_assets": true,
+      "scenes": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Home",
+          "loc_x": 4,
+          "loc_y": 5,
+          "size_x": 256,
+          "size_y": 256,
+          "dir": "1_1_Home"
+        }
+      ],
+      "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-1111-1111-1111-111111111111\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+    },
+    {
+      "name": "single-noassets",
+      "multi_region": false,
+      "save_assets": false,
+      "scenes": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Home",
+          "loc_x": 4,
+          "loc_y": 5,
+          "size_x": 256,
+          "size_y": 256,
+          "dir": "1_1_Home"
+        }
+      ],
+      "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-1111-1111-1111-111111111111\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+    },
+    {
+      "name": "multi",
+      "multi_region": true,
+      "save_assets": true,
+      "scenes": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "West",
+          "loc_x": 10,
+          "loc_y": 20,
+          "size_x": 256,
+          "size_y": 256,
+          "dir": "1_1_West"
+        },
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "name": "East Isle",
+          "loc_x": 12,
+          "loc_y": 20,
+          "size_x": 512,
+          "size_y": 512,
+          "dir": "3_1_East_Isle"
+        },
+        {
+          "id": "33333333-3333-3333-3333-333333333333",
+          "name": "North",
+          "loc_x": 10,
+          "loc_y": 22,
+          "size_x": 256,
+          "size_y": 256,
+          "dir": "1_3_North"
+        }
+      ],
+      "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregions\u003E\n    \u003Crow\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E11111111-1111-1111-1111-111111111111\u003C/id\u003E\n        \u003Cdir\u003E1_1_West\u003C/dir\u003E\n        \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n      \u003Cregion /\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E22222222-2222-2222-2222-222222222222\u003C/id\u003E\n        \u003Cdir\u003E3_1_East_Isle\u003C/dir\u003E\n        \u003Csize_in_meters\u003E512,512\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n    \u003C/row\u003E\n    \u003Crow /\u003E\n    \u003Crow\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E33333333-3333-3333-3333-333333333333\u003C/id\u003E\n        \u003Cdir\u003E1_3_North\u003C/dir\u003E\n        \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n      \u003Cregion /\u003E\n      \u003Cregion /\u003E\n    \u003C/row\u003E\n  \u003C/regions\u003E\n\u003C/archive\u003E"
+    },
+    {
+      "name": "multi-one",
+      "multi_region": true,
+      "save_assets": true,
+      "scenes": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "West",
+          "loc_x": 10,
+          "loc_y": 20,
+          "size_x": 256,
+          "size_y": 256,
+          "dir": "1_1_West"
+        }
+      ],
+      "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregions\u003E\n    \u003Crow\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E11111111-1111-1111-1111-111111111111\u003C/id\u003E\n        \u003Cdir\u003E1_1_West\u003C/dir\u003E\n        \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n    \u003C/row\u003E\n  \u003C/regions\u003E\n\u003C/archive\u003E"
+    },
+    {
+      "name": "multi-empty",
+      "multi_region": true,
+      "save_assets": true,
+      "scenes": [],
+      "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregions /\u003E\n\u003C/archive\u003E"
+    },
+    {
+      "name": "multi-varregion",
+      "multi_region": true,
+      "save_assets": true,
+      "scenes": [
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Small",
+          "loc_x": 0,
+          "loc_y": 0,
+          "size_x": 512,
+          "size_y": 512,
+          "dir": "1_1_Small"
+        },
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "name": "Wide",
+          "loc_x": 1,
+          "loc_y": 0,
+          "size_x": 1024,
+          "size_y": 1024,
+          "dir": "2_1_Wide"
+        }
+      ],
+      "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00221\u0022 minor_version=\u00220\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregions\u003E\n    \u003Crow\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E11111111-1111-1111-1111-111111111111\u003C/id\u003E\n        \u003Cdir\u003E1_1_Small\u003C/dir\u003E\n        \u003Csize_in_meters\u003E512,512\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n      \u003Cregion\u003E\n        \u003Cid\u003E22222222-2222-2222-2222-222222222222\u003C/id\u003E\n        \u003Cdir\u003E2_1_Wide\u003C/dir\u003E\n        \u003Csize_in_meters\u003E1024,1024\u003C/size_in_meters\u003E\n      \u003C/region\u003E\n    \u003C/row\u003E\n  \u003C/regions\u003E\n\u003C/archive\u003E"
+    }
+  ],
+  "names": [
+    {
+      "kind": "object",
+      "object_name": "Box",
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "position": [
+        128,
+        64.5,
+        0
+      ],
+      "filename": "Box_128-064-000__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml",
+      "path": "objects/Box_128-064-000__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml"
+    },
+    {
+      "kind": "object",
+      "object_name": "Two  Spaces",
+      "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "position": [
+        -5,
+        0,
+        1000
+      ],
+      "filename": "Two  Spaces_-005-000-1000__cccccccc-cccc-4ccc-8ccc-cccccccccccc.xml",
+      "path": "objects/Two  Spaces_-005-000-1000__cccccccc-cccc-4ccc-8ccc-cccccccccccc.xml"
+    },
+    {
+      "kind": "object",
+      "object_name": "Tie",
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "position": [
+        0.5,
+        1.5,
+        2.5
+      ],
+      "filename": "Tie_000-002-002__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml",
+      "path": "objects/Tie_000-002-002__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml"
+    },
+    {
+      "kind": "object",
+      "object_name": "Negative zero",
+      "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "position": [
+        -0.5,
+        -1.5,
+        0
+      ],
+      "filename": "Negative zero_-000--002-000__cccccccc-cccc-4ccc-8ccc-cccccccccccc.xml",
+      "path": "objects/Negative zero_-000--002-000__cccccccc-cccc-4ccc-8ccc-cccccccccccc.xml"
+    },
+    {
+      "kind": "object",
+      "object_name": "Wide",
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "position": [
+        12345,
+        0,
+        0
+      ],
+      "filename": "Wide_12345-000-000__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml",
+      "path": "objects/Wide_12345-000-000__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml"
+    },
+    {
+      "kind": "object",
+      "object_name": "\u00E9",
+      "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "filename": "\u00E9_000-000-000__cccccccc-cccc-4ccc-8ccc-cccccccccccc.xml",
+      "path": "objects/\u00E9_000-000-000__cccccccc-cccc-4ccc-8ccc-cccccccccccc.xml"
+    },
+    {
+      "kind": "object",
+      "object_name": "",
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "filename": "_000-000-000__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml",
+      "path": "objects/_000-000-000__bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.xml"
+    },
+    {
+      "kind": "landdata",
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml"
+    },
+    {
+      "kind": "landdata",
+      "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml"
+    }
+  ]
+}
