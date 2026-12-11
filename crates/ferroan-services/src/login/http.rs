@@ -314,8 +314,13 @@ where
     let mut pinned = std::pin::pin!(stream);
     while let Some(chunk) = pinned.as_mut().next().await {
         let chunk = chunk.map_err(|_| BodyFailure::Failed)?;
-        if bytes.len() + chunk.len() > MAX_BODY {
-            return Err(BodyFailure::TooLarge((bytes.len() + chunk.len()) as u64));
+        // Saturating, so the bound the doc above promises holds by
+        // construction and not by an argument about how small a chunk the
+        // stream can hand over: `bytes.len()` is at most `MAX_BODY` once
+        // this check has run once, and the sum is what is compared.
+        let total = bytes.len().saturating_add(chunk.len());
+        if total > MAX_BODY {
+            return Err(BodyFailure::TooLarge(total as u64));
         }
         bytes.extend_from_slice(&chunk);
     }
