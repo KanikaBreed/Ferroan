@@ -428,6 +428,49 @@ static class Oracle
             Range = new[] { 60.0, 1200.0, 70.0, 1200.0 },
             Textures = stock,
         };
+        yield return new MapTileCase
+        {
+            // The block pattern under a textured renderer, which is the only
+            // recorded terrain that falls toward the north-east. Every other
+            // textured case is a ramp or a flat, and a ramp's two slopes make
+            // `getHeight(x, y) - getHeight(x + 1, y + 1)` negative, so the
+            // highlight arm at `TexturedMapTileRenderer.cs` 404-411 runs on no
+            // tile the fixture records: `hfdiff` is past 0.02 only where a cell
+            // is higher than the one north-east of it. The block's edge does it.
+            // At (9, 9) the cell is 80 and its north-east neighbour is 20, so
+            // `getHeight` answers 46.64 against 20 and `hfdiff` is
+            // (46.64 - 20) * 0.06 = 1.5984. The arm desaturates and lightens the
+            // colour the interpolation chose, so a port that dropped it, or that
+            // used the blacken arm's bare `hfdiff` at 416-417 in place of
+            // `hfdiff * highlightfactor`, answers a different tile here. The
+            // shaded renderer's own arm is already covered by `shaded-block-16`,
+            // which is the same pattern.
+            Name = "textured-highlight-16",
+            Textured = true,
+            Pattern = "block:20:60:3:9:3:9",
+            Water = 10,
+            Textures = stock,
+        };
+        yield return new MapTileCase
+        {
+            // `Elevation2` below `Elevation1` at every corner, which is the case
+            // `TexturedMapTileRenderer.cs` 373-379 exists for: "someone tried to
+            // fool us. High value should be higher than low every time". With the
+            // integer column and row ratios the selected corner's pair is the
+            // whole span, so `low` reads 60 and `high` reads 10 and the swap is
+            // the only thing that puts them the right way round. Without it every
+            // cell answers `hsv1` or `hsv4` at 382-383, because `hmod` is either
+            // under `low` or over `high`; with it the cells between the two
+            // interpolate. No other case inverts the pair, so deleting the swap
+            // changes this tile and no other recorded one.
+            Name = "textured-inverted-16",
+            Textured = true,
+            Pattern = "ramp:20:1.25:1.25",
+            Water = 10,
+            Start = new[] { 60.0, 60.0, 60.0, 60.0 },
+            Range = new[] { 10.0, 10.0, 10.0, 10.0 },
+            Textures = stock,
+        };
     }
 
     public static void SetHeightmap(Scene scene, MapTileCase tile)

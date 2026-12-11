@@ -32,19 +32,19 @@ use uuid::Uuid;
 use ferroan_modules::{MapColours, Terrain, TileFailure, create_map_tile};
 
 /// The names `tools/maptile-oracle`'s `Cases()` yields, in the order it yields
-/// them: five shaded and ten textured, at 16, 32 and 256 per side.
+/// them: five shaded and twelve textured, at 16, 32 and 256 per side.
 ///
 /// The digest beside the fixture proves `cases.txt` and `digest.txt` agree with
 /// each other and not that either is the recording this row's evidence is: both
 /// are rewritten together whenever the oracle is run, so a case renamed, or one
-/// swapped for another of the same count, leaves it green and a floor of 15
-/// leaves it green too. These names are the identity of the fifteen bitmaps
+/// swapped for another of the same count, leaves it green and a floor of 17
+/// leaves it green too. These names are the identity of the seventeen bitmaps
 /// `every_recorded_bitmap_matches_the_pin` compares against each case's
 /// `bitmap_digest`, and they are read from the oracle's own `Name =` literals
 /// rather than from the fixture, so the assertion compares the recording against
 /// what the oracle defines and not against itself. A case added to the oracle is
 /// added here with it.
-const CASE_NAMES: [&str; 15] = [
+const CASE_NAMES: [&str; 17] = [
     "shaded-flat-16",
     "shaded-ramp-32",
     "shaded-block-16",
@@ -60,6 +60,8 @@ const CASE_NAMES: [&str; 15] = [
     "textured-branches-16",
     "textured-water-16",
     "textured-ramp-256",
+    "textured-highlight-16",
+    "textured-inverted-16",
 ];
 
 /// The number of fields a case line carries.
