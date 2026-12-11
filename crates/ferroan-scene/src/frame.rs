@@ -68,7 +68,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
@@ -98,6 +98,7 @@ use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::link;
@@ -956,6 +957,43 @@ enum Request {
         height: f32,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152),
+    /// the region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287,
+    /// 20164 and 21741; `OSSL_Api.cs` 3840). `None` reads the stored value back.
+    AllowDamage {
+        allow_damage: Option<bool>,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The delivery the two script events go through (`EventManager.cs` 2513 and
+    /// 2527, subscribed by `PhloxEngine.cs` 456–457). `None` removes it, which
+    /// leaves the door with the pin's null-handler case.
+    DamageListener {
+        listener: Option<Arc<dyn DamageListener>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
+    /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
+    /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
+    /// writes the flag through this and the parcel half is a gap
+    /// (`docs/found/Q572.md`).
+    Invulnerable {
+        agent: Uuid,
+        invulnerable: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `ScenePresence.ApplyDamage` for one presence (5818–5855), run on the frame
+    /// thread beside the state it writes. The answer is what the viewer was told,
+    /// or `None` when the guard, an empty batch or the bound took it.
+    Damage {
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+        /// The thread that raised the damage, captured where the request is built
+        /// and not on the frame thread that answers it (`PhloxEngine.cs` 1877's
+        /// script-thread skip).
+        caller: ThreadId,
+        reply: oneshot::Sender<Option<DamageOutcome>>,
+    },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
@@ -964,6 +1002,22 @@ enum Request {
     MoneyConfig {
         config: crate::money::MoneyModuleConfig,
         reply: oneshot::Sender<()>,
+    },
+    /// The resolved `[NPC]` section, installed before logins (Q627).
+    NpcConfig {
+        config: crate::npc::NpcModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
+    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
+    /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
+    /// The answer is `None` when the NPC module is off, which is the
+    /// registration gate of `AddRegion` (`NPCModule.cs` 78–82): a region with
+    /// no `[NPC]` section has no `INPCModule`, so no create path exists and
+    /// nothing is seated.
+    AddNpc {
+        agent: Uuid,
+        pose: Presence,
+        reply: oneshot::Sender<Option<Presence>>,
     },
     /// `ParcelPropertiesRequest`. The answer follows the queued elements.
     ParcelProperties {
@@ -1239,7 +1293,16 @@ pub const CACHE_EMPTY: u32 = 2;
 struct Avatar {
     pose: Presence,
     body: Body,
+    /// `ScenePresence`'s health, heal rate and invulnerability (Q572): 391–393,
+    /// 598 and 1316. The heal tick reads it every frame and the door writes it.
+    health: AvatarHealth,
     gate: ChildGate,
+    /// `ScenePresence.PresenceType` (`ScenePresence.cs` 130–137), whose setter
+    /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
+    /// every presence the admission, hop and view-child paths seat, and `AddNpc`
+    /// is the only writer of [`PresenceType::Npc`] (Q627). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
+    presence: crate::npc::PresenceType,
     /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
     /// from the parcel under the avatar, and again when a land update or a
     /// move of more than half a metre names a different parcel. Absent when
@@ -1292,6 +1355,11 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// The region's NPC module (`NPCModule`), installed from the resolved
+    /// `[NPC]` section before logins (Q627). The default is the shipped
+    /// region: the section exists with every key commented, so the module is
+    /// enabled with the Nini-default flags and the cap at its field initial.
+    npc: crate::npc::NpcModule,
     /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
@@ -1325,6 +1393,11 @@ struct Scene {
     /// hand-off ran.
     #[cfg(test)]
     inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
+    /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
+    allow_damage: bool,
+    /// The installed damage delivery, or `None` for the pin's null-handler case.
+    damage_listener: Option<Arc<dyn DamageListener>>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1737,6 +1810,7 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            npc: crate::npc::NpcModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
@@ -1748,6 +1822,8 @@ impl TerrainFrame {
             inertia_pending: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
+            allow_damage: false,
+            damage_listener: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2053,6 +2129,86 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152),
+    /// the region flag the script rows gate damage on. The region calls this when
+    /// a settings row was loaded, as it does for the water height; `None` reads
+    /// the stored value back.
+    pub fn allow_damage(&self, allow_damage: Option<bool>) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowDamage {
+            allow_damage,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Install the delivery the two script events go through
+    /// (`EventManager.cs` 2513 and 2527, subscribed by `PhloxEngine.cs`
+    /// 456–457). `None` removes it. Nothing installs one until the attachments
+    /// rows (P2.13a–g) and the script-event bus exist, and the door then runs
+    /// with the pin's null-handler case (`docs/found/Q572.md`).
+    pub fn set_damage_listener(
+        &self,
+        listener: Option<Arc<dyn DamageListener>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DamageListener { listener, reply })?;
+        Ok(answer)
+    }
+
+    /// `ScenePresence.Invulnerable` (598–609) for one presence: the flag both
+    /// damage guards read, and the one the pin's land module writes from the
+    /// region and parcel `AllowDamage` bits. Setting it true heals a presence
+    /// whose health is not already 100 (604–605). A missing presence is left
+    /// alone, as every other per-presence request here is.
+    pub fn set_invulnerable(
+        &self,
+        agent: Uuid,
+        invulnerable: bool,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Invulnerable {
+            agent,
+            invulnerable,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `ScenePresence.ApplyDamage` for one presence (5818–5855), on the frame
+    /// thread beside the state it writes: the guard, `on_damage` with its bounded
+    /// wait and its script-thread skip, the adjusted amounts, the clamps,
+    /// `final_damage`, the death with `TriggerAvatarKill` once, the announce rule
+    /// and the `HealthMessage` send. A delivery that throws is caught, logged and
+    /// carried on at each of the three raises, as the pin's triggers catch a
+    /// delegate that failed (`EventManager.cs` 2519–2523, 2534–2538,
+    /// 2552–2557), so the landing completes whatever the listener does. The
+    /// answer is what the viewer was told, or `None` when the guard, an empty
+    /// batch or the bound took it.
+    ///
+    /// The script bodies that call the door are P4.G8.11 (Q474) and P4.G18.3
+    /// (Q532); the collision batch is fed by the Phase 3 collision rows.
+    pub fn apply_damage(
+        &self,
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+    ) -> Result<Pending<Option<DamageOutcome>>, TerrainError> {
+        let (reply, answer) = pending();
+        // Captured here, on the caller's thread: the frame thread answers this
+        // request and is never the script thread, so reading the current thread
+        // where the door runs could not answer the question.
+        let caller = std::thread::current().id();
+        self.request(Request::Damage {
+            agent,
+            batch,
+            announce,
+            caller,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Install the region values `SendLandProperties` reads. The region calls
     /// this after settings and the estate are loaded, before logins.
     pub fn set_parcel_region(
@@ -2074,6 +2230,21 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::MoneyConfig { config, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the region's NPC module from the resolved `[NPC]` section. The
+    /// region calls this once at startup, before logins, as the pin's
+    /// `Initialise` runs before the first client (Q627). The default until
+    /// then is the shipped region: the section exists with every key
+    /// commented, so the module is enabled with the Nini-default flags and
+    /// the cap at its field initial, 40.
+    pub fn set_npc_config(
+        &self,
+        config: crate::npc::NpcModuleConfig,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::NpcConfig { config, reply })?;
         Ok(answer)
     }
 
@@ -2431,6 +2602,31 @@ impl TerrainFrame {
             owner,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// Seat an NPC presence at `pose` with no viewer circuit (Q627).
+    ///
+    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)` (`NPCModule.cs` 228).
+    /// The answer is the record the frame thread kept, or `None` when the NPC
+    /// module is off: `AddRegion` registers `INPCModule` only while `Enabled`
+    /// (78–82), so a region with no `[NPC]` section, or one with
+    /// `Enabled = false`, has no create path and seats nothing.
+    ///
+    /// The presence has no `viewers` entry, so it has no UDP session and no
+    /// caps, and the grid presence and grid-user reports never see it; the two
+    /// detectors that would report a root presence both return on `sp.IsNPC`
+    /// first (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
+    /// P5.41's `CreateNPC` drives this and adds the owner, the group title, the
+    /// appearance, the attachments, the in-memory circuit and the cap refusal
+    /// (`NPCModule.cs` 162–166, [`crate::npc::NpcModule::cap_allows`]).
+    pub fn add_npc(
+        &self,
+        agent: Uuid,
+        pose: Presence,
+    ) -> Result<Pending<Option<Presence>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AddNpc { agent, pose, reply })?;
         Ok(answer)
     }
 
@@ -3734,6 +3930,43 @@ fn answer(
             scene.money = crate::money::MoneyModule::new(config);
             let _ = reply.send(());
         }
+        Request::NpcConfig { config, reply } => {
+            scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::AddNpc { agent, pose, reply } => {
+            // `AddRegion` registers `INPCModule` only while `Enabled`
+            // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
+            // missing or false has no create path and nothing to seat. The
+            // refusal is not a bound, so it reports no limit id: the module is
+            // simply not there, as a disabled money module registers no
+            // handler (Q614).
+            if scene.npc.enabled() {
+                // `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`
+                // (`NPCModule.cs` 228): a presence with no viewer circuit.
+                // There is no `viewers` entry, so the presence has no UDP
+                // session and no caps, and neither grid detector reports it —
+                // both return on `sp.IsNPC` before they report
+                // (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
+                // The cap is the module's gate on the create that drives this
+                // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
+                // no owner, group, appearance or attachments until then.
+                let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
+                avatar.presence = crate::npc::PresenceType::Npc;
+                // `AddNewAgent` creates the presence through
+                // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
+                // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
+                // in-memory circuit — is what makes it root. So the seat holds
+                // the actor exactly as a login pose does (`Request::Pose`), and
+                // an NPC walk is the Phase 3 character's (P5.42).
+                avatar.body.set_actor(false);
+                let stored = avatar.pose;
+                scene.presences.insert(agent, avatar);
+                let _ = reply.send(Some(stored));
+            } else {
+                let _ = reply.send(None);
+            }
+        }
         Request::FlySlow { fly_slow, reply } => {
             scene.fly_slow = fly_slow;
             for avatar in scene.presences.values_mut() {
@@ -3761,6 +3994,39 @@ fn answer(
             // is counted there, not answered here.
             scene.water_pending = Some(height);
             let _ = reply.send(());
+        }
+        Request::AllowDamage {
+            allow_damage,
+            reply,
+        } => {
+            if let Some(value) = allow_damage {
+                scene.allow_damage = value;
+            }
+            let _ = reply.send(scene.allow_damage);
+        }
+        Request::DamageListener { listener, reply } => {
+            scene.damage_listener = listener;
+            let _ = reply.send(());
+        }
+        Request::Invulnerable {
+            agent,
+            invulnerable,
+            reply,
+        } => {
+            if let Some(avatar) = scene.presences.get_mut(&agent) {
+                avatar.health.set_invulnerable(invulnerable);
+            }
+            let _ = reply.send(());
+        }
+        Request::Damage {
+            agent,
+            batch,
+            announce,
+            caller,
+            reply,
+        } => {
+            let outcome = scene.apply_damage(agent, batch, announce, caller);
+            let _ = reply.send(outcome);
         }
         Request::ParcelProperties {
             agent,
@@ -3938,7 +4204,11 @@ impl Avatar {
         Self {
             body,
             pose,
+            // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
+            // `FrameTime` as `Scene.FrameTime` (1047–1048).
+            health: AvatarHealth::new(FRAME_TIME),
             gate: ChildGate::default(),
+            presence: crate::npc::PresenceType::default(),
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,
@@ -5100,7 +5370,7 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     // only stores the new position; this is the send on the next tick.
     note_parcel_crossings(scene);
     update_presences(scene);
-    heartbeat_end(&mut scene.presences);
+    heartbeat_end(scene);
     scene.send_animation_packs();
     // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
@@ -5290,6 +5560,19 @@ fn consider_culling(scene: &mut Scene) {
     }
 }
 
+/// `PhloxEngine.cs` 1877: the bounded wait after `on_damage` is skipped when the
+/// thread that raised the damage IS the script thread, because a handler posted to
+/// that thread could never run while the door waits for it. `script` is the script
+/// thread's id when one is installed and `None` otherwise, in which case there is
+/// no delivery that could post a handler either, so the door waits.
+///
+/// The comparison takes the caller's id rather than reading the current thread:
+/// the frame thread answers the request, and reading `std::thread::current()`
+/// there could never answer the question.
+fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
+    script.is_none_or(|thread| caller != thread)
+}
+
 impl Scene {
     /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
     /// for one root agent after an `AgentUpdate`. A reset goes straight to
@@ -5423,6 +5706,47 @@ impl Scene {
         if let Some(viewer) = self.viewers.get(to) {
             viewer.link.feed.send_avatar_packet(packet);
         }
+    }
+
+    /// `ScenePresence.ApplyDamage` (5818–5855) for one presence, with the scene's
+    /// own two inputs: the viewer's god flag (`IsViewerUIGod`, 125) and whether
+    /// the caller may wait on `on_damage` (`PhloxEngine.cs` 1877). The health the
+    /// answer names is the `HealthMessage` the presence's own viewer gets.
+    fn apply_damage(
+        &mut self,
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+        caller: ThreadId,
+    ) -> Option<DamageOutcome> {
+        // The listener is cloned out, so the borrow it answers with does not hold
+        // `self` while the presence is taken mutably.
+        let listener = self.damage_listener.clone();
+        let listener = listener.as_ref().map(|listener| listener.as_ref());
+        let viewer_god = self.viewer_is_god(agent);
+        let script = self.script_clock.thread.as_ref().map(|thread| thread.id());
+        let may_wait = may_wait_for(caller, script);
+        let avatar = self.presences.get_mut(&agent)?;
+        let outcome = crate::health::apply_damage(
+            &mut avatar.health,
+            crate::health::Door {
+                agent,
+                viewer_god,
+                listener,
+                may_wait,
+            },
+            &batch,
+            announce,
+        );
+        if let Some(DamageOutcome {
+            send: Some(health), ..
+        }) = outcome
+        {
+            // 5848 and 5854: `ControllingClient.SendHealth`, the `HealthMessage`
+            // on the task throttle (`LLClientView.cs` 3439–3445).
+            self.send(&agent, AvatarPacket::Health(health));
+        }
+        outcome
     }
 
     /// `AvatarFactoryModule.SetAppearance` (the inner overload, 221) under the
@@ -8044,16 +8368,32 @@ pub fn landed_z(start_z: f32, ground: f32) -> f32 {
     movement_z(start_z, ground)
 }
 
-/// `RegionHeartbeatEnd` for every root: the animator updates on every second
-/// one. C# subscribes a presence in `CompleteMovement` and drops it in
-/// `MakeChildAgent`; here a child, and a pose the arrival has not sampled, is
-/// skipped.
-fn heartbeat_end(presences: &mut HashMap<Uuid, Avatar>) {
+/// `RegionHeartbeatEnd` for every root (1318–1359): the animator updates on
+/// every second one and the heal tick runs on every one. C# subscribes a
+/// presence in `CompleteMovement` and drops it in `MakeChildAgent`; here a child,
+/// and a pose the arrival has not sampled, is skipped, which is the same early
+/// return the method makes on `IsChildAgent` (1320–1321) before either half.
+///
+/// The tick's sends are collected and written after the loop: `Scene::send` reads
+/// `viewers` while this holds `presences` mutably, and each presence has its own
+/// viewer, so the order the pin's invocation list runs them in is not observable.
+fn heartbeat_end(scene: &mut Scene) {
     let now = clock_ms(Instant::now());
-    for avatar in presences.values_mut() {
+    let mut healed: Vec<(Uuid, f32)> = Vec::new();
+    for (agent, avatar) in &mut scene.presences {
         if !avatar.body.is_child() {
             avatar.body.heartbeat(now);
+            // 1344–1358: the heal tick, every frame, whatever the animator's
+            // every-second gate above does.
+            if let Some(health) = avatar.health.heal_tick() {
+                healed.push((*agent, health));
+            }
         }
+    }
+    for (agent, health) in healed {
+        // `ControllingClient.SendHealth` (1351, 1356), the `HealthMessage` on the
+        // task throttle (`LLClientView.cs` 3439–3445).
+        scene.send(&agent, AvatarPacket::Health(health));
     }
 }
 
@@ -8164,6 +8504,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod health_damage;
     mod probes;
     mod stored_arrival;
     mod viewer_cache_fixture;
@@ -8221,6 +8562,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            npc: crate::npc::NpcModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects,
@@ -8231,6 +8573,8 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            allow_damage: false,
+            damage_listener: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -11597,6 +11941,191 @@ mod tests {
             .collect()
     }
 
+    /// Q627: the NPC presence. `Scene.AddNewAgent(npcAvatar,
+    /// PresenceType.Npc)` (`NPCModule.cs` 228) seats a presence with no
+    /// `viewers` entry, so it has no UDP session and no caps. The grid presence
+    /// and grid-user reports are unreachable for it structurally: both report
+    /// call sites sit inside a circuit's login loop
+    /// (`crates/ferroan-region/src/main.rs` 2076, 2124) and a presence with no
+    /// viewer has no circuit to reach them, which is what the two detectors
+    /// also do by hand — `PresenceDetector.OnMakeRootAgent` and
+    /// `ActivityDetector`'s each return on `sp.IsNPC` before reporting
+    /// (`PresenceDetector.cs` 64–87, `ActivityDetector.cs` 67–93). A viewer
+    /// login seated beside the NPC stays `User`.
+    #[test]
+    fn an_npc_seats_a_presence_with_no_viewer_circuit() {
+        let mut scene = bare_scene();
+        let user = Uuid::from_u128(6270);
+        let npc = Uuid::from_u128(6271);
+        let (feed, _circuit_open) = open_viewer(&mut scene, user, true);
+        // The login beside the NPC: an attach alone seats no presence.
+        let (login_tx, login) = pending();
+        assert!(answer(
+            Request::Pose {
+                agent: user,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply: login_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(
+            login.blocking_wait().unwrap(),
+            pose_at([128.0, 128.0, 25.0])
+        );
+        // Whatever the attach and the login queued is not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::AddNpc {
+                agent: npc,
+                pose: pose_at([128.0, 130.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        // The answer is the record the frame thread kept.
+        assert_eq!(
+            stored.blocking_wait().unwrap(),
+            Some(pose_at([128.0, 130.0, 25.0]))
+        );
+
+        let avatar = scene.presences.get(&npc).expect("the NPC is seated");
+        assert_eq!(avatar.presence, crate::npc::PresenceType::Npc);
+        // Not a neighbour view child, and not yet root: the actor is held until
+        // arrival samples it, as a login pose is, because the pin's
+        // `AddNewAgent` creates the presence and `CompleteMovement` — P5.41 —
+        // makes it root. A seat that started the actor would report the NPC as
+        // arrived before its create finished.
+        assert!(!avatar.body.child_agent());
+        assert!(avatar.body.is_child());
+        // No viewer entry, so no local id, no session and no circuit.
+        assert!(!scene.viewers.contains_key(&npc));
+        assert!(!scene.viewer_order().iter().any(|(other, _)| *other == npc));
+        // The login beside it is still a user.
+        assert_eq!(
+            scene.presences.get(&user).unwrap().presence,
+            crate::npc::PresenceType::User
+        );
+        // Seating an NPC puts nothing on the viewer's feed: the presence is
+        // absent from what a viewer would be told about the region.
+        assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q627: `AddRegion` registers `INPCModule` only while `Enabled`
+    /// (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is missing or
+    /// false has no create path, and the seat refuses: the answer is `None` and
+    /// nothing is seated. The same seat on the shipped section seats. The
+    /// refusal is not a bound, so it reports no limit id.
+    #[test]
+    fn an_npc_module_off_seats_nothing() {
+        for (config, seated) in [
+            (crate::npc::NpcModuleConfig::disabled(), false),
+            (
+                crate::npc::NpcModuleConfig {
+                    enabled: false,
+                    ..crate::npc::NpcModuleConfig::default()
+                },
+                false,
+            ),
+            (crate::npc::NpcModuleConfig::default(), true),
+        ] {
+            let mut scene = bare_scene();
+            let npc = Uuid::from_u128(6272);
+            // The request takes the config by value, so the message keeps its
+            // own copy of the spelling.
+            let label = format!("{config:?}");
+            let (config_tx, installed) = pending();
+            assert!(answer(
+                Request::NpcConfig {
+                    config,
+                    reply: config_tx,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            installed.blocking_wait().unwrap();
+
+            let (reply, stored) = pending();
+            assert!(answer(
+                Request::AddNpc {
+                    agent: npc,
+                    pose: pose_at([128.0, 130.0, 25.0]),
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            assert_eq!(
+                stored.blocking_wait().unwrap(),
+                seated.then_some(pose_at([128.0, 130.0, 25.0])),
+                "the module is enabled {label}"
+            );
+            assert_eq!(
+                scene.presences.contains_key(&npc),
+                seated,
+                "the module is enabled {label}"
+            );
+        }
+    }
+
+    /// Q627 through the real path: the resolved section is installed on the
+    /// frame thread before logins (`main.rs` calls `set_npc_config` once at
+    /// startup), and the seat answers back through that thread. With the module
+    /// off the answer is `None`; with the shipped section it is the kept
+    /// record. A `set_npc_config` that never reached the module would answer
+    /// the same both times.
+    #[test]
+    fn the_frame_thread_seats_an_npc_only_while_the_module_is_on() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = Uuid::from_u128(6273);
+
+        frame
+            .set_npc_config(crate::npc::NpcModuleConfig::disabled())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .add_npc(npc, pose_at([130.0, 130.0, 25.0]))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            None,
+            "a disabled module seats nothing"
+        );
+
+        frame
+            .set_npc_config(crate::npc::NpcModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .add_npc(npc, pose_at([130.0, 130.0, 25.0]))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(pose_at([130.0, 130.0, 25.0])),
+            "the shipped section seats"
+        );
+    }
+
     /// The agent ids of the full updates, appearances, animations, kills and
     /// create-update replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
@@ -11610,9 +12139,10 @@ mod tests {
                 AvatarPacket::CreateUpdate(packet) => {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
-                // The frame thread's clock decides when a minimap list or a
-                // stats report falls. The money answers (Q614, Q615) fall on
-                // a viewer's own request, never on an arrival.
+                // The frame thread's clock decides when a minimap list, a stats
+                // report or a heal tick's send falls (Q572: 1344–1358).
+                // The money answers (Q614, Q615) fall on a viewer's own
+                // request, never on an arrival.
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
@@ -11620,6 +12150,7 @@ mod tests {
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)
+                | AvatarPacket::Health(_)
                 | AvatarPacket::PayPriceReply(_) => None,
             })
             .collect()
@@ -11892,6 +12423,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            npc: crate::npc::NpcModule::default(),
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
@@ -11909,6 +12441,8 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            allow_damage: false,
+            damage_listener: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,

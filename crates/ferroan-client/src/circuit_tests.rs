@@ -4812,6 +4812,113 @@ async fn a_queued_material_payload_is_reliable_plain_and_follows_full_and_terse(
     assert_eq!(state.pending_task.back().unwrap().bytes, captured);
 }
 
+/// Q572: the `HealthMessage` the heal tick, `setHealthWithUpdate` and the damage
+/// door send leaves the task outbox as the pinned capture's packet.
+///
+/// `fixtures/oracle/packet/HealthMessage.bin` is the OpenMetaverse oracle's
+/// datagram for the template's `HealthMessage Low 138 Trusted Zerocoded`
+/// (`message_template.msg` 2905), and `LLClientView.SendHealth`
+/// (`LLClientView.cs` 3439–3445) writes it through `OutPacket` on the task
+/// category. The capture's header is reliable, sequence 0 and unencoded: the
+/// template declares the message zerocoded and the send path keeps the plain
+/// form when the coded one is not shorter, which for one float it is not.
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` already re-encodes the
+/// capture through the generated struct, so what this covers is the half that
+/// file cannot reach — the arm of `take_avatar_packets` that builds the message
+/// from the `f32` the frame queues, and the two payload flags it gives it. An
+/// arm that cleared `reliable` the way `Coarse` and `SimStats` do, or that
+/// carried `Coding::Plain`, or that hardcoded the capture's health instead of
+/// the number it was handed, fails here.
+#[tokio::test]
+async fn the_health_packet_leaves_the_outbox_as_the_captured_packet() {
+    use ferroan_protocol::Msg;
+    use ferroan_protocol::msgs::HealthMessage;
+
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/oracle/packet/HealthMessage.bin"
+    ))
+    .unwrap();
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(packet.id, <HealthMessage as Msg>::ID);
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(138));
+    assert!(packet.reliable(), "`OutPacket` writes a reliable packet");
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the send path kept the plain form"
+    );
+
+    // The health the capture holds, read back through the generated struct. This
+    // is the one number the capture can fix; the second packet is one step past
+    // it and is checked against the arm's own encoding.
+    let health = HealthMessage::decode(&packet.body)
+        .unwrap()
+        .health_data
+        .health;
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        // The capture's own number and one step past it. Two is the point: an
+        // arm that hardcoded the capture's number would answer the first and
+        // hand the second back as the first's bytes.
+        packets.push(crate::AvatarPacket::Health(health));
+        packets.push(crate::AvatarPacket::Health(health + 1.0));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(HealthMessage::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both health packets left the outbox");
+    // Feed order: `take_avatar_packets` drains the queue front to back and the
+    // outbox keeps that order behind what was already there.
+    let (first, second) = (&queued[0], &queued[1]);
+    for payload in [&queued[0], &queued[1]] {
+        assert!(payload.reliable, "`SendHealth` is reliable");
+        assert!(
+            payload.coding == Coding::Zero,
+            "the template declares it zerocoded"
+        );
+    }
+    // The first is the capture's own message number and body, byte for byte past
+    // the capture's six-byte header.
+    assert_eq!(
+        first.bytes,
+        bytes[ferroan_protocol::packet::HEADER_SIZE..],
+        "the coded part of the capture"
+    );
+
+    // The second carries its own number, read back off the wire the way the
+    // viewer reads it and compared as bits, so a `-0` against a `0` fails and so
+    // does an arm that answered both packets with the capture's number.
+    let (_, id_len) = ferroan_protocol::MsgId::decode(&second.bytes).unwrap();
+    let stepped = HealthMessage::decode(&second.bytes[id_len..]).unwrap();
+    assert_eq!(
+        stepped.health_data.health.to_bits(),
+        (health + 1.0).to_bits()
+    );
+    assert_ne!(second.bytes, first.bytes);
+}
+
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
 /// queued payload to `Coding::Zero` or `reliable: false` fails this test.
 #[tokio::test]

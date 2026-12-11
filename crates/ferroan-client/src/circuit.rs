@@ -1338,6 +1338,15 @@ impl State {
                 // `encode_payload` gives — reliable, plain coding — is the
                 // wire's, as the capture records.
                 AvatarPacket::PayPriceReply(packet) => encode_payload(packet)?,
+                // `SendHealth` writes the `HealthMessage` through `OutPacket`,
+                // which is reliable, and the template declares it zerocoded.
+                AvatarPacket::Health(health) => {
+                    encode_payload(&ferroan_protocol::msgs::HealthMessage {
+                        health_data: ferroan_protocol::msgs::health_message::HealthData {
+                            health: *health,
+                        },
+                    })?
+                }
             };
             self.pending_task.push_back(payload);
         }

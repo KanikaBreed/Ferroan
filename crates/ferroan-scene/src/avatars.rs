@@ -154,6 +154,10 @@ pub enum AvatarPacket {
     /// defaults the reliable flag on and the template leaves it unencoded,
     /// so the circuit writes it reliable and not zero-coded.
     PayPriceReply(ferroan_protocol::msgs::PayPriceReply),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer, as a `HealthMessage` on
+    /// the task throttle (`LLClientView.cs` 3439–3445).
+    Health(f32),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
