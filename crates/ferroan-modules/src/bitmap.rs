@@ -35,7 +35,7 @@ pub struct Bitmap {
 /// in `crates/ferroan-scene/src/height.rs` 383-395, with this value as the
 /// configured edge and the side it saw as the observed one. No region can
 /// outrun it: `RegionConfig` refuses a `SizeX` or `SizeY` other than 256, in
-/// `crates/ferroan-region/src/config.rs` 426-432. A row of its own here would
+/// `crates/ferroan-region/src/config.rs` 449-455. A row of its own here would
 /// count one bound twice, and the only way to reach this refusal is a caller
 /// that handed `Terrain` an edge the heightmap decoder had already refused.
 /// The refusal is not silent: `TileFailure::Dimensions` carries the width and
