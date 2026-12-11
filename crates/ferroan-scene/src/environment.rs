@@ -186,34 +186,39 @@ pub(crate) fn deserialize_document(text: &str) -> Result<Osd, ()> {
     // OSDParser.Deserialize(string). A body with none of these prefixes is JSON.
     if starts(b"<llsd>") || starts(b"<?xml") || starts(b"<? llsd/xml") {
         return ferroan_llsd::from_xml(bytes)
-            .map(osd_from_llsd)
+            .map(|value| osd_from_llsd(&value))
             .map_err(|_| ());
     }
     if starts(b"<? llsd/notatio") {
         return ferroan_llsd::from_notation(bytes)
-            .map(osd_from_llsd)
+            .map(|value| osd_from_llsd(&value))
             .map_err(|_| ());
     }
     if starts(b"<? llsd/binary") {
         return ferroan_llsd::from_binary(bytes)
-            .map(|(value, _)| osd_from_llsd(value))
+            .map(|(value, _)| osd_from_llsd(&value))
             .map_err(|_| ());
     }
     json_document(text)
 }
 
-fn osd_from_llsd(value: Llsd) -> Osd {
+/// The fold a parsed document goes through before the cell reads it. It takes a
+/// reference so a caller that already holds the [`Llsd`] — [`ViewerEnvironment::from_wlosd`]
+/// does, and the document came from a packet rather than from `Deserialize` —
+/// is not made to give it up. The document is still cloned into the cell's own
+/// representation, which is the work the owned form used to do by moving.
+pub(crate) fn osd_from_llsd(value: &Llsd) -> Osd {
     match value {
         Llsd::Undef => Osd::Undef,
-        Llsd::Boolean(bit) => Osd::Bool(bit),
-        Llsd::Integer(number) => Osd::Int(number),
-        Llsd::Real(number) => Osd::Real(number),
-        Llsd::String(text) | Llsd::Uri(text) => Osd::String(text),
+        Llsd::Boolean(bit) => Osd::Bool(*bit),
+        Llsd::Integer(number) => Osd::Int(*number),
+        Llsd::Real(number) => Osd::Real(*number),
+        Llsd::String(text) | Llsd::Uri(text) => Osd::String(text.clone()),
         Llsd::Uuid(id) => Osd::String(id.as_hyphenated().to_string()),
-        Llsd::Array(items) => Osd::Array(items.into_iter().map(osd_from_llsd).collect()),
+        Llsd::Array(items) => Osd::Array(items.iter().map(osd_from_llsd).collect()),
         Llsd::Map(map) => Osd::Map(
-            map.into_iter()
-                .map(|(key, value)| (key, osd_from_llsd(value)))
+            map.iter()
+                .map(|(key, value)| (key.clone(), osd_from_llsd(value)))
                 .collect(),
         ),
         Llsd::Date(_) | Llsd::Binary(_) => Osd::Undef,

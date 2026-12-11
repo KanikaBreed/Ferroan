@@ -74,12 +74,13 @@ use crate::viewer_environment::{convert_from_angles, convert_to_angles};
 /// pin through `tools/skywater-oracle`, which records it beside the frames.
 pub const ASSET_TYPE_TEXTURE: i8 = 0;
 
-/// What a frame read refuses.
+/// What an environment frame or track read refuses.
 ///
-/// Both variants are a C# throw the pin lets reach its caller: `SkyData` and
+/// Every variant is a C# throw the pin lets reach its caller: `SkyData` and
 /// `WaterData` index whatever `osd as OSDMap` gave them without a null check,
-/// and OpenMetaverse raises on a vector or rotation cast of a string its
-/// `Parse` cannot read. Ferroan answers them instead of panicking, so the
+/// OpenMetaverse raises on a vector or rotation cast of a string its `Parse`
+/// cannot read, and `ViewerDaycycle.cs` 80 indexes a WindLight track entry
+/// without a count check. Ferroan answers them instead of panicking, so the
 /// caller that stores a cell can refuse the write the way `RegionLoaded` does.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum FrameError {
@@ -108,6 +109,23 @@ pub enum FrameError {
         field: &'static str,
         kind: &'static str,
     },
+    /// `ViewerDaycycle.cs` 80 builds a `TrackEntry` from
+    /// `innerSetting[0].AsReal()` and `innerSetting[1].AsString()` with no count
+    /// check, so an entry
+    /// of the WindLight sky-track array that is itself an array but holds fewer
+    /// than two elements throws, and the throw reaches the caller before the
+    /// loop reads the entry after it.
+    ///
+    /// Measured through `OpenMetaverse.StructuredData` 1.2.9: an empty array
+    /// read at `[0]` and a one-element array read at `[1]` both raise
+    /// `System.ArgumentOutOfRangeException` ("Index was out of range. Must be
+    /// non-negative and less than the size of the collection. (Parameter
+    /// 'index')"), and a one-element array read at `[0]` returns normally. The
+    /// exact type is not what matters here — both refusals answer the same
+    /// refusal — but the measurement is what says the pin throws at all rather
+    /// than reading a default.
+    #[error("a WindLight sky track entry holds fewer than two elements")]
+    ShortTrackEntry,
 }
 
 /// `SkyData.AbsCoefData`, `ViewerSky.cs` 35-73.

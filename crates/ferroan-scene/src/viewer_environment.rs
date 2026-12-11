@@ -85,7 +85,15 @@
 //!
 //! `SkyData.Name` and `WaterData.Name` exist in the C# but no observable step
 //! of the load path reads them (`ToOSD` writes the frames under their
-//! dictionary keys), so the fields are not modelled.
+//! dictionary keys), so the fields are not modelled. The three `bool`/`string`
+//! fields the pin writes and never reads are in the same class and are not
+//! modelled either: `ViewerEnvironment.IsLegacy` (86, assigned at 366),
+//! `ViewerEnvironment.DayCycleName` (87, never assigned or read anywhere in the
+//! pinned tree) and `ViewerDaycycle.IsStaticDayCycle` (55, assigned at 114 from
+//! a sky track of exactly one keyframe at `-1f`). Nothing in the pinned tree
+//! reads any of the three and no serialized form carries them, so a port that
+//! modelled them would carry a field no observable step can reach. `docs/found/
+//! Q569b.md` records the scan.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -93,7 +101,10 @@ use std::collections::HashMap;
 use ferroan_llsd::{Llsd, Map, format_real, to_notation};
 use uuid::Uuid;
 
-use crate::environment::{Osd, as_integer, as_real, deserialize_document, osd_to_llsd};
+use crate::environment::{
+    Osd, as_integer, as_real, deserialize_document, osd_from_llsd, osd_to_llsd,
+};
+use crate::sky::FrameError;
 
 /// The notation header `SerializeLLSDNotationFull` writes before the element.
 const NOTATION_HEADER: &str = "<? llsd/notation ?>";
@@ -275,6 +286,77 @@ impl DayCycle {
         cycle.insert("type".to_owned(), Llsd::String("daycycle".to_owned()));
         Llsd::Map(cycle)
     }
+
+    /// `DayCycle.FromWLOSD`, 65-115: a legacy WindLight array.
+    ///
+    /// The three slots are read by index and each is optional. Slot 1 is the
+    /// sky track (71-85), slot 2 the sky frames (88-98) and slot 3 the water
+    /// (102-105); a slot that is absent or of another shape is left alone,
+    /// which is what the pin's `as` casts answer (measured: a map, a string and
+    /// an integer all cast to null). An entry of slot 1 that is not an array is
+    /// skipped at 77-78, and one that is an array but holds fewer than two
+    /// elements is [`FrameError::ShortTrackEntry`], because 80 indexes `[0]`
+    /// and `[1]` with no count check and the pin throws there.
+    ///
+    /// The frames go to [`crate::sky::SkyData::from_wlosd`] and
+    /// [`crate::water::WaterData::from_wlosd`], whose refusal is the same
+    /// throw. A frame that will not parse answers `Err` with whatever the
+    /// cycle already held: the pin's exception leaves `skyTrack0` holding the
+    /// entries read before it and `Name`, `waterframes` and `waterTrack`
+    /// untouched, and this stops at the same point.
+    ///
+    /// The water is the exception to "left alone". A default `WaterData` is
+    /// stored under `"WLWater"` at 107 and a `-1f` keyframe added at 108-109
+    /// whatever slot 3 held, and `Name` becomes `"WLDaycycle"` unconditionally
+    /// at 111.
+    ///
+    /// 113-114's `IsStaticDayCycle` is not modelled; the module docs say why.
+    ///
+    /// The name follows this file's [`Self::apply_osd`], the pin's `FromOSD` on
+    /// a day cycle: a pin `From*` that mutates the receiver is an `apply_*`
+    /// here, and the pin's own name survives on [`ViewerEnvironment::from_wlosd`],
+    /// which is the crate's public entry.
+    fn apply_wlosd(&mut self, array: &[Osd]) -> Result<(), FrameError> {
+        if let Some(Osd::Array(sky_tracks)) = array.get(1) {
+            for setting in sky_tracks {
+                let Osd::Array(inner) = setting else {
+                    continue;
+                };
+                let (Some(time), Some(name)) = (inner.first(), inner.get(1)) else {
+                    return Err(FrameError::ShortTrackEntry);
+                };
+                self.sky_track0.push(TrackEntry {
+                    time: as_real(time) as f32,
+                    frame_name: as_string(name),
+                });
+            }
+            // 79: `skyTrack0.Sort(cte)` with `CompareTrackEntries`, which
+            // compares `time` alone.
+            sort_tracks(&mut self.sky_track0);
+        }
+        let mut sky_at: HashMap<&str, usize> = HashMap::new();
+        if let Some(Osd::Map(frames)) = array.get(2) {
+            for (key, value) in frames {
+                let mut sky = crate::sky::SkyData::default();
+                sky.from_wlosd(key, &osd_to_llsd(value))?;
+                set_entry(&mut self.sky_frames, &mut sky_at, key, sky);
+            }
+        }
+        let mut water = crate::water::WaterData::default();
+        if let Some(slot) = array.get(3)
+            && matches!(slot, Osd::Map(_))
+        {
+            water.from_wlosd("WLWater", &osd_to_llsd(slot))?;
+        }
+        let mut water_at: HashMap<&str, usize> = HashMap::new();
+        set_entry(&mut self.water_frames, &mut water_at, "WLWater", water);
+        self.water_track.push(TrackEntry {
+            time: -1.0,
+            frame_name: "WLWater".to_owned(),
+        });
+        self.name = Some("WLDaycycle".to_owned());
+        Ok(())
+    }
 }
 
 /// One keyframe entry of a track: both `key_keyframe` and `key_name` must be
@@ -348,6 +430,33 @@ impl ViewerEnvironment {
         let mut environment = Self::new();
         environment.apply_osd(&body).ok()?;
         Some(environment)
+    }
+
+    /// `ViewerEnvironment.FromWLOSD`, 111-121: a legacy WindLight array.
+    ///
+    /// 114 tests the **cast result**, not the parameter, which is what ENV-1
+    /// (96-109) records: a body that is not an array leaves the cell alone, and
+    /// one that is replaces `Cycle` with a fresh day cycle read through
+    /// [`DayCycle::apply_wlosd`] at 117. The replacement happens at 116, before
+    /// the read, so a body that refuses leaves the fresh cycle in place with
+    /// whatever the track loop reached — the same state the pin's throw leaves.
+    ///
+    /// The argument is folded through [`osd_from_llsd`] first, which is the
+    /// same fold `FromOSDString` pays: a date, uri or binary inside a frame
+    /// body reads as undefined here exactly as it does when the array arrives
+    /// as a serialized document, and a uuid reads as its hyphenated text,
+    /// which the frame ports parse back to the same uuid.
+    ///
+    /// 120's `InvalidateCaches()` is not modelled — the cell carries no cached
+    /// bytes yet — and the pin skips it when the read throws, since the
+    /// exception leaves the method before 120.
+    pub fn from_wlosd(&mut self, osd: &Llsd) -> Result<(), FrameError> {
+        let body = osd_from_llsd(osd);
+        let Osd::Array(array) = &body else {
+            return Ok(());
+        };
+        self.cycle = DayCycle::new();
+        self.cycle.apply_wlosd(array)
     }
 
     fn apply_osd(&mut self, body: &Osd) -> Modelled {
@@ -1080,10 +1189,11 @@ fn real(value: f32) -> Llsd {
 #[cfg(test)]
 mod tests {
     use super::{
-        HashMap, LERP_DOT_MIN, TrackEntry, ViewerEnvironment, approx_equal, as_string, clamp,
-        compare_times, convert_to_angles, dotnet_asin, normalize_quat, normalize3,
+        FrameError, HashMap, LERP_DOT_MIN, TrackEntry, ViewerEnvironment, approx_equal, as_string,
+        clamp, compare_times, convert_to_angles, dotnet_asin, normalize_quat, normalize3,
         parse_uuid_ignoring_tail, slerp, x_rot,
     };
+    use ferroan_llsd::{Llsd, Map};
 
     #[test]
     fn a_fresh_environment_carries_the_csharp_defaults() {
@@ -1878,5 +1988,269 @@ mod tests {
             .expect("both frames resolve");
         assert_eq!(negative_zero.skyfrac.to_bits(), 0x0000_0000);
         assert!(!negative_zero.skyfrac.is_sign_negative());
+    }
+
+    /// A legacy WindLight array in the shape `ViewerEnvironment.ToWLOSD`
+    /// writes: slot 0 the message and region map, slot 1 the sky track, slot 2
+    /// the sky frames and slot 3 the water.
+    ///
+    /// Built from LLSD literals rather than from `SkyData::to_wlosd`, because a
+    /// round trip through this crate's own writer proves nothing about the
+    /// reader; the pin's own bytes come from the oracle fixture.
+    fn windlight_array() -> Llsd {
+        let mut body = Map::new();
+        body.insert(
+            "cloud_scale".to_owned(),
+            Llsd::Array(vec![
+                Llsd::Real(3.5),
+                Llsd::Real(0.0),
+                Llsd::Real(0.0),
+                Llsd::Real(1.0),
+            ]),
+        );
+        let mut frames = Map::new();
+        frames.insert("Dawn".to_owned(), Llsd::Map(body));
+        Llsd::Array(vec![
+            Llsd::Undef,
+            Llsd::Array(vec![
+                Llsd::Array(vec![Llsd::Real(0.75), Llsd::String("Sunset".to_owned())]),
+                Llsd::Array(vec![Llsd::Real(0.25), Llsd::String("Dawn".to_owned())]),
+                // Not an array: 77's cast answers null and 78 skips it.
+                Llsd::Real(0.5),
+            ]),
+            Llsd::Map(frames),
+            Llsd::Map(Map::new()),
+        ])
+    }
+
+    #[test]
+    fn a_windlight_array_builds_the_cell_the_text_forms_then_reproduce() {
+        let mut environment = ViewerEnvironment::new();
+        environment
+            .from_wlosd(&windlight_array())
+            .expect("the array reads");
+
+        // 111: the name is unconditional.
+        assert_eq!(environment.cycle.name.as_deref(), Some("WLDaycycle"));
+        // 75-84: the two array entries become keyframes, the sort at 84 puts
+        // 0.25 ahead of 0.75, and the lone real is skipped at 77-78.
+        assert_eq!(
+            environment.cycle.sky_track0,
+            vec![
+                TrackEntry {
+                    time: 0.25,
+                    frame_name: "Dawn".to_owned()
+                },
+                TrackEntry {
+                    time: 0.75,
+                    frame_name: "Sunset".to_owned()
+                },
+            ]
+        );
+        // Slot 2 went through `SkyData::from_wlosd`, where `cloud_scale` is the
+        // four-wide cast's first component (`ViewerSky.cs` 194-195).
+        assert_eq!(environment.cycle.sky_frames.len(), 1);
+        assert_eq!(environment.cycle.sky_frames[0].0, "Dawn");
+        assert_eq!(environment.cycle.sky_frames[0].1.cloud_scale, 3.5);
+        // 107-109: the water is stored whatever slot 3 held, under the name the
+        // pin passes to `FromWLOSD` at 105.
+        assert_eq!(environment.cycle.water_frames.len(), 1);
+        assert_eq!(environment.cycle.water_frames[0].0, "WLWater");
+        assert_eq!(
+            environment.cycle.water_track,
+            vec![TrackEntry {
+                time: -1.0,
+                frame_name: "WLWater".to_owned()
+            }]
+        );
+        // `FromWLOSD` never touches the three altitude tracks.
+        assert_eq!(environment.cycle.sky_tracks, [None, None, None]);
+        // 111-121 never touch the cell's own scalars either.
+        assert_eq!(environment.day_length, 14400);
+        assert_eq!(environment.day_offset, 57600);
+        assert_eq!(environment.flags, 0);
+        assert_eq!(environment.version, 0);
+        assert_eq!(environment.altitudes, [1000.0, 2000.0, 3000.0]);
+
+        // The acceptance's round trip: `ToOSDString`, then `FromOSDString`,
+        // then `ToOSDString` again.
+        let once = environment.to_osd_string();
+        let back = ViewerEnvironment::from_osd_string(&once).expect("the notation parses");
+        assert_eq!(back.cycle.name.as_deref(), Some("WLDaycycle"));
+        assert_eq!(back.cycle.sky_track0, environment.cycle.sky_track0);
+        // The water track does NOT come back the same, and the pin loses it
+        // too: 330-333, 343-346 and 360-363 each write `0f` for a keyframe
+        // time below zero, so the `-1f` the static water keyframe carries at
+        // 108 is stored as `r0` and reads back as `0`. `track_array` reproduces
+        // the clamp and `negative_track_times_serialize_as_zero` pins it.
+        // `docs/found/Q569b.md` records what it costs.
+        assert_eq!(
+            back.cycle.water_track,
+            vec![TrackEntry {
+                time: 0.0,
+                frame_name: "WLWater".to_owned()
+            }]
+        );
+        assert_eq!(back.cycle.sky_frames.len(), 1);
+        assert_eq!(back.cycle.water_frames.len(), 1);
+        assert_eq!(back.cycle.sky_frames[0].1.cloud_scale, 3.5);
+
+        // The first re-parse is not a fixed point, and neither is the pin's.
+        // `ViewerSky.cs` 335 reads the *second* element of `absorption_config`
+        // into `abscoef_a` again, so `abscoef_a` comes back holding
+        // `abscoef_b`'s value and `abscoef_b` keeps the one it had; `to_osd`
+        // then writes that pair twice. `SkyData::from_osd` reproduces the
+        // defect and names the line, and this is the first time the WindLight
+        // path reaches it, because a cycle built by `FromWLOSD` carries the
+        // field initialisers and nothing else.
+        assert_eq!(
+            back.cycle.sky_frames[0].1.abscoef_a, environment.cycle.sky_frames[0].1.abscoef_b,
+            "335 reads the second element into abscoef_a"
+        );
+        let twice = back.to_osd_string();
+        assert_ne!(twice, once, "the defect must show in the text");
+        // From the second pass on it is a fixed point: both coefficients hold
+        // the same value, so reading either element back changes nothing.
+        let third = ViewerEnvironment::from_osd_string(&twice)
+            .expect("the notation parses")
+            .to_osd_string();
+        assert_eq!(third, twice);
+    }
+
+    #[test]
+    fn a_body_that_is_not_an_array_leaves_the_cell_alone() {
+        let mut environment = ViewerEnvironment::from_osd_string(
+            "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{},'tracks':[[],[],[],[],[]]},'day_length':i9001}",
+        )
+        .expect("the member parses");
+        let before = environment.to_osd_string();
+        // 114 tests the cast result, not the parameter, which is what ENV-1
+        // (96-109) records. Measured: a map, a string and an integer all cast
+        // to null, and the method does nothing but invalidate the caches at
+        // 120.
+        for body in [
+            Llsd::Map(Map::new()),
+            Llsd::String("text".to_owned()),
+            Llsd::Integer(7),
+            Llsd::Undef,
+            Llsd::Boolean(true),
+        ] {
+            environment
+                .from_wlosd(&body)
+                .expect("a null cast is not a failure");
+            assert_eq!(environment.to_osd_string(), before);
+        }
+        // A cell the array did replace stays replaced: the fresh cycle at 116
+        // is assigned before the read at 117, so a later non-array body cannot
+        // undo it.
+        let mut replaced = ViewerEnvironment::new();
+        replaced
+            .from_wlosd(&windlight_array())
+            .expect("the array reads");
+        replaced
+            .from_wlosd(&Llsd::Integer(7))
+            .expect("the cast is null");
+        assert_eq!(replaced.cycle.name.as_deref(), Some("WLDaycycle"));
+    }
+
+    #[test]
+    fn a_short_track_entry_refuses_and_keeps_what_the_loop_reached() {
+        let array = Llsd::Array(vec![
+            Llsd::Undef,
+            Llsd::Array(vec![
+                Llsd::Array(vec![Llsd::Real(0.5), Llsd::String("A".to_owned())]),
+                Llsd::Array(Vec::new()),
+            ]),
+            Llsd::Map(Map::new()),
+            Llsd::Map(Map::new()),
+        ]);
+        let mut environment = ViewerEnvironment::new();
+        let error = environment
+            .from_wlosd(&array)
+            .expect_err("80 indexes [0] and [1] with no count check");
+        assert!(matches!(error, FrameError::ShortTrackEntry), "{error:?}");
+        // The pin's throw leaves `Cycle` the fresh one holding the entries read
+        // before it: the sort at 84 never ran, and 107-111 never ran either.
+        assert_eq!(
+            environment.cycle.sky_track0,
+            vec![TrackEntry {
+                time: 0.5,
+                frame_name: "A".to_owned()
+            }]
+        );
+        assert_eq!(environment.cycle.name, None);
+        assert!(environment.cycle.water_frames.is_empty());
+        assert!(environment.cycle.water_track.is_empty());
+    }
+
+    #[test]
+    fn a_slot_of_another_shape_is_left_alone() {
+        // 71, 88 and 102 each test `Count` before the index, and each slot's
+        // `as` cast answers null for a shape it is not.
+        let array = Llsd::Array(vec![
+            Llsd::Undef,
+            Llsd::Map(Map::new()),
+            Llsd::Array(Vec::new()),
+            Llsd::String("water".to_owned()),
+        ]);
+        let mut environment = ViewerEnvironment::new();
+        environment
+            .from_wlosd(&array)
+            .expect("every slot is optional");
+        assert!(environment.cycle.sky_track0.is_empty());
+        assert!(environment.cycle.sky_frames.is_empty());
+        assert_eq!(environment.cycle.water_frames.len(), 1);
+        assert_eq!(environment.cycle.water_frames[0].0, "WLWater");
+        assert_eq!(
+            environment.cycle.water_track,
+            vec![TrackEntry {
+                time: -1.0,
+                frame_name: "WLWater".to_owned()
+            }]
+        );
+        assert_eq!(environment.cycle.name.as_deref(), Some("WLDaycycle"));
+
+        // Two elements: all three `Count` tests fail, and the water is still
+        // stored.
+        let short = Llsd::Array(vec![
+            Llsd::Undef,
+            Llsd::Array(vec![Llsd::Array(vec![
+                Llsd::Real(0.25),
+                Llsd::String("Only".to_owned()),
+            ])]),
+        ]);
+        let mut environment = ViewerEnvironment::new();
+        environment.from_wlosd(&short).expect("a short array reads");
+        assert_eq!(
+            environment.cycle.sky_track0,
+            vec![TrackEntry {
+                time: 0.25,
+                frame_name: "Only".to_owned()
+            }]
+        );
+        assert!(environment.cycle.sky_frames.is_empty());
+        assert_eq!(environment.cycle.water_frames.len(), 1);
+    }
+
+    #[test]
+    fn a_sky_frame_body_that_is_not_a_map_refuses() {
+        let mut frames = Map::new();
+        frames.insert("Dawn".to_owned(), Llsd::Real(1.0));
+        let array = Llsd::Array(vec![
+            Llsd::Undef,
+            Llsd::Array(Vec::new()),
+            Llsd::Map(frames),
+            Llsd::Map(Map::new()),
+        ]);
+        let mut environment = ViewerEnvironment::new();
+        let error = environment
+            .from_wlosd(&array)
+            .expect_err("95 indexes the body the dictionary gave it");
+        assert!(matches!(error, FrameError::NotAMap), "{error:?}");
+        // The refusal lands inside slot 2, so the track read at 75-84 completed
+        // and nothing after 95 ran.
+        assert!(environment.cycle.sky_track0.is_empty());
+        assert_eq!(environment.cycle.name, None);
+        assert!(environment.cycle.water_frames.is_empty());
     }
 }
