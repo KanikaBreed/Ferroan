@@ -33,9 +33,15 @@
 //!   records the pin's own answers for both, through the reflected
 //!   `parseIntParam`, so neither copy is taken on trust.
 //! * `Int32.TryParse` with `NumberStyles.HexNumber` reads hex digits only.
-//! * `string.ToLower` is the current culture's. The recording names the culture
-//!   it ran under; for the ASCII names and values a draw list carries, and for
-//!   the Latin-1 letters, it is the simple lowercase this uses.
+//! * `string.ToLower` is the current culture's, and the recording names the
+//!   culture it ran under: the empty name, which is `CultureInfo.InvariantCulture`,
+//!   because the build host has no culture configured. For the ASCII names and
+//!   values a draw list carries and for the Latin-1 letters that is the simple
+//!   lowercase this uses, and the recording holds the pin's answer for all of
+//!   them. [D184](../../../../docs/DECISIONS.md) records the one code point where
+//!   the two rules part company: U+0130, which .NET leaves alone under the
+//!   invariant culture and folds to `i` under en-US, and which Rust expands to
+//!   two code points under every culture.
 
 /// `Char.IsWhiteSpace`: Unicode's White_Space property, and nothing added to it.
 ///
@@ -67,9 +73,19 @@ pub fn trim(raw: &str) -> &str {
     raw.trim_matches(is_dotnet_whitespace)
 }
 
-/// `string.ToLower()` under the culture the recording names. Rust's lowercase
-/// is the simple Unicode mapping, which agrees with the invariant and en-US
-/// cultures for every character the fixture exercises.
+/// `string.ToLower()` under the culture the recording names.
+///
+/// **Rust's lowercase is not the simple Unicode mapping, and this is not a
+/// culture-independent restatement of .NET's.** `str::to_lowercase` applies the
+/// full special casing, so U+0130 becomes U+0069 U+0307 — nine code points where
+/// .NET's `TextInfo.ToLower` gives eight under every culture it was measured
+/// under — and `char::to_lowercase` does the same per character. What the two
+/// agree on is the observable. The recording runs under the invariant culture,
+/// whose `ToLower` leaves U+0130 alone, and a name carrying it goes unmatched on
+/// this side either way, so `WİDTH:16` answers the 256 default on each and
+/// `every_recorded_parameter_string_walks_what_the_pin_walked` compares them.
+/// Under en-US .NET folds it to `i` and would honour the name; that divergence
+/// is [D184](../../../../docs/DECISIONS.md) and is not reproduced here.
 pub fn to_lower(raw: &str) -> String {
     raw.to_lowercase()
 }

@@ -98,6 +98,19 @@ pub enum ImageError {
     /// caller draws the same box.
     #[error("the fetched bytes are not an image the decoder reads")]
     NotAnImage,
+    /// The decoder produced a different size than the header the bound was
+    /// checked against. Ferroan refuses rather than reporting one size and
+    /// holding pixels of another; the pin answers whatever its decoder made.
+    #[error(
+        "the header claims {probed_width}x{probed_height} and the decoder produced \
+         {decoded_width}x{decoded_height}"
+    )]
+    Mismatched {
+        probed_width: u32,
+        probed_height: u32,
+        decoded_width: u32,
+        decoded_height: u32,
+    },
 }
 
 /// The pixels `SKImage.FromEncodedData` at 1020 would have returned, and the
@@ -258,6 +271,21 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
         Ok(decoded) => decoded,
         Err(_) => return Err(ImageError::NotAnImage),
     };
+    // The pixels are the decoder's and the bound was checked against the
+    // header's, so the two have to describe one image. `bmp`, `ico` and `webp`
+    // ignore `Limits`, so nothing further in this path checks what the decoder
+    // allocated, and a `Decoded` carrying the header's size over the decoder's
+    // pixels would hand a blit a `row_bytes` that does not describe its own
+    // buffer. With this guard `row_bytes() * height() == data().len()` holds
+    // for every value this function can return, including a zero edge.
+    if decoded.width() != width || decoded.height() != height {
+        return Err(ImageError::Mismatched {
+            probed_width: width,
+            probed_height: height,
+            decoded_width: decoded.width(),
+            decoded_height: decoded.height(),
+        });
+    }
     let rgba = decoded.to_rgba8();
     Ok(Decoded {
         width,

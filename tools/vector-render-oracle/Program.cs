@@ -578,6 +578,13 @@ static class Program
             new("default", "", ""),
             new("default_whitespace", "", "   "),
             new("uppercase", "", "WIDTH:16"),
+            // U+0130, the one Latin code point whose lowercase is a special
+            // casing rule rather than a simple mapping: .NET's `string.ToLower`
+            // maps it code point by code point and cannot change the length,
+            // while Rust's `str::to_lowercase` expands it to U+0069 U+0307.
+            // Whether the pin folds it to `i` and so honours `WİDTH:16` is a
+            // question about 304, and the recording answers it.
+            new("latin_cap_i_with_dot", "", "W\u0130DTH:16"),
             new("spaces_around", "", "  width:16 , height:12  "),
             new("empty_pairs", "", ",,"),
             new("unknown_key", "", "foo:bar"),
