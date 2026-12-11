@@ -1,0 +1,649 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveReadRequest.cs
+//     (Execute 182-248, ReplicateArchivePathToUserInventory 269-291,
+//      ResolveDestinationFolder 313-369, CreateFoldersForPath 389-428,
+//      LoadItem 437-488, LoadAsset 496-567, LoadControlFile 574-592,
+//      LoadInventoryFile 600-640, LoadInventoryLinks 642-665,
+//      LoadAssetFile 671-696)
+//   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
+//     (CONTROL_FILE_PATH, ASSETS_PATH, INVENTORY_PATH, ASSET_EXTENSION_SEPARATOR,
+//      EXTENSION_TO_ASSET_TYPE)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! `InventoryArchiveReadRequest.Execute`: the archive walk, the folder
+//! replication, the item load and the deferred link load.
+//!
+//! The pin's `ControlFileLoaded` is set in the constructor, so both
+//! "does not list archive.xml before" checks are dead code here and are not
+//! carried. The two order checks that do run refuse the load: an `assets/`
+//! member before any `inventory/` member, and an `inventory/` member after any
+//! `assets/` member. A mid-load throw leaves the placements made before it, as
+//! the pin's catch does.
+//!
+//! Q682 stores no asset body: `LoadAsset` runs as far as the path analysis and
+//! the counters, and a passing analysis counts as a restore because the pin's
+//! `Store` never fails. The object-asset creator rewrite behind
+//! `AssetType.Object` is Q686.
+
+use std::collections::{HashMap, HashSet};
+
+use ferroan_diag::{IAR_LOAD_FOLDERS, IAR_LOAD_ITEMS, Kind, refuse};
+use flate2::read::MultiGzDecoder;
+use uuid::Uuid;
+
+use super::items;
+use super::ospa;
+use super::path;
+use super::{
+    ASSET_TYPE_LINK, ASSETS_PATH, CONTROL_FILE_PATH, FOLDER_TYPE_MY_OUTFITS, FOLDER_TYPE_NONE,
+    FOLDER_TYPE_OUTFIT, INVENTORY_PATH, IarAccounts, IarFolder, IarInventory, IarItem, IarUser,
+    Level, LoadError, LoadedNode, MAX_LOAD_FOLDERS, MAX_LOAD_ITEMS, NodeKind, Notice, ascii_decode,
+    iar_caps,
+};
+
+/// `GZipStream`'s refusal of input whose magic is not a gzip header. Input
+/// shorter than two bytes reads as the end of the stream in the pin, so it
+/// reaches the walk as zero members.
+const UNSUPPORTED_COMPRESSION: &str =
+    "The archive entry was compressed using an unsupported compression method.";
+/// `MAX_MAJOR_VERSION`.
+const MAX_MAJOR: i32 = 1;
+/// The null-reference message the pin's `Attribute(...).Value` throws.
+const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
+/// The integer-overflow message `int.Parse` throws.
+const OVERFLOW: &str = "Value was either too large or too small for an Int32.";
+
+/// Everything one `Execute` accumulates: the pin's request fields.
+pub(super) struct State {
+    pub merge: bool,
+    pub user: IarUser,
+    /// `m_resolvedFolders`: archive path to the folder it resolved to.
+    pub resolved: HashMap<String, IarFolder>,
+    /// `m_loadedNodes`, in insertion order, with the key set beside it.
+    pub loaded_nodes: Vec<LoadedNode>,
+    loaded_ids: HashSet<Uuid>,
+    /// `m_itemIDs`: the archived item id to the new one.
+    pub item_ids: HashMap<Uuid, Uuid>,
+    /// `m_invLinks`, in load order.
+    inv_links: Vec<IarItem>,
+    /// `m_invLinksFolders`.
+    inv_links_folders: HashMap<Uuid, IarFolder>,
+    /// `m_creatorIdForAssetId`, kept for Q686's asset rewrite.
+    #[allow(dead_code)]
+    creator_id_for_asset: HashMap<Uuid, Uuid>,
+    /// `m_successfulAssetRestores` and `m_failedAssetRestores`.
+    pub assets_ok: u64,
+    pub assets_failed: u64,
+    /// `m_successfulItemRestores`.
+    pub items_ok: i32,
+    /// `m_assetsLoaded` and `m_inventoryNodesLoaded`.
+    pub assets_loaded: bool,
+    pub inventory_nodes_loaded: bool,
+    /// The placement caps' counters: `AddFolder` and `AddItem` attempts.
+    pub folder_adds: u64,
+    pub item_adds: u64,
+}
+
+impl State {
+    pub fn new(merge: bool, user: IarUser) -> State {
+        State {
+            merge,
+            user,
+            resolved: HashMap::new(),
+            loaded_nodes: Vec::new(),
+            loaded_ids: HashSet::new(),
+            item_ids: HashMap::new(),
+            inv_links: Vec::new(),
+            inv_links_folders: HashMap::new(),
+            creator_id_for_asset: HashMap::new(),
+            assets_ok: 0,
+            assets_failed: 0,
+            items_ok: 0,
+            assets_loaded: false,
+            inventory_nodes_loaded: false,
+            folder_adds: 0,
+            item_adds: 0,
+        }
+    }
+
+    fn push_loaded(&mut self, node: LoadedNode) {
+        if self.loaded_ids.insert(node.id) {
+            self.loaded_nodes.push(node);
+        }
+    }
+}
+
+/// What [`execute`] finished with.
+pub(super) enum ExecuteOutcome {
+    /// The walk, the link load and the success line all ran; the item count
+    /// the event carries.
+    Completed(i32),
+    /// The inventory path resolved to nothing: `Execute` returned before the
+    /// event, and no member was read.
+    Skipped,
+}
+
+/// `Execute`'s try block. `state` keeps the partial placement a throw leaves.
+pub(super) fn execute(
+    bytes: &[u8],
+    inv_path: &str,
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+    accounts: &mut impl IarAccounts,
+    notices: &mut Vec<Notice>,
+) -> Result<ExecuteOutcome, LoadError> {
+    let candidates = path::find_user_folders_by_path(inventory, state.user.id, inv_path);
+    let Some(root) = candidates.into_iter().next() else {
+        notices.push(Notice::new(
+            Level::Error,
+            format!("[INVENTORY ARCHIVER]: Inventory path {inv_path} does not exist"),
+        ));
+        return Ok(ExecuteOutcome::Skipped);
+    };
+
+    let reader = archive_reader(bytes)?;
+    let mut session = crate::oar::tar::Session::with_caps(reader, iar_caps());
+    loop {
+        let Some(member) = session.next_member().map_err(LoadError::new)? else {
+            break;
+        };
+        let p = member.path.clone();
+        let is_dir = member.kind == crate::oar::tar::TYPE_DIRECTORY;
+        // `ReadEntry` reads every member into memory, kept members and ignored
+        // ones alike, so every body is charged here.
+        let data = session.read_body().map_err(LoadError::new)?;
+        if p == CONTROL_FILE_PATH {
+            load_control_file(&data, notices)?;
+        } else if p.starts_with(ASSETS_PATH) {
+            load_asset_file(&p, notices, state)?;
+        } else if p.starts_with(INVENTORY_PATH) {
+            load_inventory_file(
+                &p, is_dir, &data, &root, state, inventory, accounts, notices,
+            )?;
+        }
+    }
+    load_inventory_links(state, inventory, notices)?;
+    notices.push(Notice::new(
+        Level::Debug,
+        format!(
+            "[INVENTORY ARCHIVER]: Successfully loaded {0} assets with {1} failures",
+            state.assets_ok, state.assets_failed
+        ),
+    ));
+    Ok(ExecuteOutcome::Completed(state.items_ok))
+}
+
+/// The gzip stream over the archive bytes. A magic that is not a gzip header
+/// is the pin's `InvalidDataException` at the first read; input shorter than
+/// two bytes is the end of the stream.
+fn archive_reader(bytes: &[u8]) -> Result<MultiGzDecoder<&[u8]>, LoadError> {
+    if bytes.len() > 1 && !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Err(LoadError::new(UNSUPPORTED_COMPRESSION));
+    }
+    if bytes.len() < 2 {
+        // The pin reads the empty and one-byte inputs as the end of the
+        // stream; a truncated header past two bytes fails in the decoder with
+        // Ferroan's own text, which the fixtures do not compare.
+        return Ok(MultiGzDecoder::new(&[][..]));
+    }
+    Ok(MultiGzDecoder::new(bytes))
+}
+
+/// `LoadControlFile`. The document parses over the pin's ASCII decode; a
+/// malformed document's message carries a line and a position this port cannot
+/// reproduce, so those cases fail the load without the pin's exact text.
+fn load_control_file(data: &[u8], notices: &mut Vec<Notice>) -> Result<(), LoadError> {
+    let text = ascii_decode(data);
+    let root = ferroan_llsd::xml::parse_document(&text)
+        .map_err(|error| LoadError::document(error.to_string()))?;
+    if root.name != "archive" {
+        return Err(LoadError::new(NULL_REFERENCE));
+    }
+    // The pin reads and parses the two attributes in turn: a missing major
+    // attribute or a bad major value fails before the minor is read.
+    let major_text = root
+        .attr("major_version")
+        .ok_or(LoadError::new(NULL_REFERENCE))?;
+    let major = parse_control_int(major_text)?;
+    let minor_text = root
+        .attr("minor_version")
+        .ok_or(LoadError::new(NULL_REFERENCE))?;
+    let minor = parse_control_int(minor_text)?;
+    if major > MAX_MAJOR {
+        return Err(LoadError::new(format!(
+            "The IAR you are trying to load has major version number of {major} but this version of OpenSim can only load IARs with major version number {MAX_MAJOR} and below"
+        )));
+    }
+    notices.push(Notice::new(
+        Level::Information,
+        format!("[INVENTORY ARCHIVER]: Loading IAR with version {major}.{minor}"),
+    ));
+    Ok(())
+}
+
+/// `int.Parse` with the default styles: trimmed, an optional sign, digits,
+/// and `Int32` range. The failure keeps the pin's exception message, with the
+/// original untrimmed text the pin's `FormatException` carries.
+fn parse_control_int(text: &str) -> Result<i32, LoadError> {
+    if let Some(value) = items::dot_net_int(text) {
+        return Ok(value);
+    }
+    let trimmed = text.trim();
+    let digits = trimmed
+        .strip_prefix('-')
+        .or_else(|| trimmed.strip_prefix('+'))
+        .unwrap_or(trimmed);
+    if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(LoadError::new(OVERFLOW));
+    }
+    Err(LoadError::new(format!(
+        "The input string '{text}' was not in a correct format."
+    )))
+}
+
+/// `LoadInventoryFile`.
+fn load_inventory_file(
+    p: &str,
+    is_dir: bool,
+    data: &[u8],
+    root: &IarFolder,
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+    accounts: &mut impl IarAccounts,
+    notices: &mut Vec<Notice>,
+) -> Result<(), LoadError> {
+    if state.assets_loaded {
+        return Err(LoadError::new(format!(
+            "The IAR you are trying to load does not list all {INVENTORY_PATH} before {ASSETS_PATH}.  Aborting load"
+        )));
+    }
+    let mut relative = &p[INVENTORY_PATH.len()..];
+    if !is_dir {
+        // `path.Remove(path.LastIndexOf('/') + 1)`: the directory part with
+        // its trailing slash, or the empty path when the member sits directly
+        // under `inventory/`.
+        relative = match relative.rfind('/') {
+            Some(index) => &relative[..=index],
+            None => "",
+        };
+    }
+    let found = replicate_archive_path(relative, root, state, inventory, notices)?;
+    if !is_dir {
+        let item = load_item(data, &found, state, inventory, accounts, notices)?;
+        if let Some(item) = item {
+            state.items_ok += 1;
+            if !state.loaded_ids.contains(&found.id) {
+                state.push_loaded(LoadedNode {
+                    id: found.id,
+                    kind: NodeKind::Item,
+                    name: item.name.clone(),
+                });
+            }
+        }
+    }
+    state.inventory_nodes_loaded = true;
+    Ok(())
+}
+
+/// `ReplicateArchivePathToUserInventory`. The returned folder is the resolved
+/// one, not the deepest created: an item whose directory member never came
+/// lands in the root while its chain is created empty, exactly as the pin's
+/// `return destFolder` does.
+fn replicate_archive_path(
+    iar_path: &str,
+    root: &IarFolder,
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+    notices: &mut Vec<Notice>,
+) -> Result<IarFolder, LoadError> {
+    let mut existing = iar_path.to_string();
+    let dest = resolve_destination_folder(&mut existing, root, state, inventory)?;
+    // `iarPath.Substring(iarPathExisting.Length)`. `existing` only ever
+    // shrinks or matches a cache key built from this path, so the strip always
+    // fits; the empty remainder is the reading of an impossible case.
+    let to_create = iar_path.strip_prefix(existing.as_str()).unwrap_or("");
+    create_folders_for_path(&dest, &existing, to_create, state, inventory, notices)?;
+    Ok(dest)
+}
+
+/// `ResolveDestinationFolder`.
+fn resolve_destination_folder(
+    archive_path: &mut String,
+    root: &IarFolder,
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+) -> Result<IarFolder, LoadError> {
+    while !archive_path.is_empty() {
+        if let Some(found) = state.resolved.get(archive_path) {
+            return Ok(found.clone());
+        }
+        if state.merge {
+            // The pin strips the `__uuid` suffixes and looks the plain path up
+            // in the user's inventory; a component without the suffix throws
+            // inside `ExtractPlainPathFromIarPath`.
+            let plain = path::extract_plain_path_from_iar_path(archive_path)?;
+            let candidates = path::find_user_folders_by_path(inventory, state.user.id, &plain);
+            if let Some(found) = candidates.into_iter().next() {
+                state.resolved.insert(archive_path.clone(), found.clone());
+                return Ok(found);
+            }
+        }
+        // Don't include the last slash so find the penultimate one.
+        let penultimate =
+            path::last_index_of_from(archive_path, '/', archive_path.chars().count() as isize - 2)?;
+        match penultimate {
+            Some(index) => {
+                let chars: Vec<char> = archive_path.chars().collect();
+                *archive_path = chars[..index + 1].iter().collect();
+            }
+            None => {
+                *archive_path = String::new();
+                return Ok(root.clone());
+            }
+        }
+    }
+    Ok(root.clone())
+}
+
+/// `CreateFoldersForPath`.
+fn create_folders_for_path(
+    parent: &IarFolder,
+    iar_path_existing: &str,
+    to_create: &str,
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+    notices: &mut Vec<Notice>,
+) -> Result<(), LoadError> {
+    let mut dest = parent.clone();
+    let mut existing = iar_path_existing.to_string();
+    for (index, part) in to_create
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .enumerate()
+    {
+        // A component without the separator is not a node name: it is skipped
+        // without being created or recorded.
+        let Some(separator) = part.rfind("__") else {
+            continue;
+        };
+        let name = path::unescape_archive_path(&part[..separator]);
+        let new_id = Uuid::new_v4();
+        let folder_type = if dest.folder_type == FOLDER_TYPE_MY_OUTFITS {
+            FOLDER_TYPE_OUTFIT
+        } else {
+            FOLDER_TYPE_NONE
+        };
+        let folder = IarFolder {
+            id: new_id,
+            name,
+            owner: state.user.id,
+            folder_type,
+            parent: dest.id,
+            version: 1,
+        };
+        if state.folder_adds >= MAX_LOAD_FOLDERS {
+            return Err(refuse_load(
+                IAR_LOAD_FOLDERS,
+                MAX_LOAD_FOLDERS,
+                state.folder_adds + 1,
+            ));
+        }
+        state.folder_adds += 1;
+        // The pin ignores what `AddFolder` returns here.
+        inventory.add_folder(&folder, notices);
+        existing.push_str(part);
+        existing.push('/');
+        notices.push(Notice::new(
+            Level::Debug,
+            format!("[INVENTORY ARCHIVER]: Created folder {existing} from IAR"),
+        ));
+        state.resolved.insert(existing.clone(), folder.clone());
+        if index == 0 {
+            state.push_loaded(LoadedNode {
+                id: folder.id,
+                kind: NodeKind::Folder,
+                name: folder.name.clone(),
+            });
+        }
+        dest = folder;
+    }
+    Ok(())
+}
+
+/// `LoadItem`. The `None` return is the deferred link.
+fn load_item(
+    data: &[u8],
+    load_folder: &IarFolder,
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+    accounts: &mut impl IarAccounts,
+    notices: &mut Vec<Notice>,
+) -> Result<Option<IarItem>, LoadError> {
+    let mut item = items::deserialize(data, notices)?;
+
+    // Don't use the item ID that's in the file.
+    let old_id = item.id;
+    item.id = Uuid::new_v4();
+    state.item_ids.insert(old_id, item.id);
+
+    let resolved = ospa::resolve_ospa(item.creator_id.as_deref(), accounts, notices)?;
+    if resolved != Uuid::nil() {
+        // Don't preserve the OSPA in the creator id; replace it with the UUID.
+        item.creator_id = Some(resolved.to_string());
+        item.creator_data = String::new();
+    } else if item.creator_data.is_empty() {
+        item.creator_id = Some(state.user.id.to_string());
+    }
+
+    item.owner = state.user.id;
+    item.folder = load_folder.id;
+
+    if item.asset_type == ASSET_TYPE_LINK {
+        let link_folder = item.folder;
+        state.inv_links.push(item);
+        if !state.loaded_ids.contains(&link_folder)
+            && !state.inv_links_folders.contains_key(&link_folder)
+        {
+            state
+                .inv_links_folders
+                .insert(link_folder, load_folder.clone());
+        }
+        return Ok(None);
+    }
+
+    state.creator_id_for_asset.insert(
+        item.asset_id,
+        crate::omv_uuid(item.creator_id.as_deref().unwrap_or("")),
+    );
+    if state.item_adds >= MAX_LOAD_ITEMS {
+        return Err(refuse_load(
+            IAR_LOAD_ITEMS,
+            MAX_LOAD_ITEMS,
+            state.item_adds + 1,
+        ));
+    }
+    state.item_adds += 1;
+    // The pin counts the item even when `AddItem` refuses it, warning instead.
+    if !inventory.add_item(&item, notices) {
+        notices.push(Notice::new(
+            Level::Warning,
+            format!(
+                "[INVENTORY ARCHIVER]: Unable to save item {0} in folder {1}",
+                item.name, item.folder
+            ),
+        ));
+    }
+    Ok(Some(item))
+}
+
+/// `LoadInventoryLinks`.
+fn load_inventory_links(
+    state: &mut State,
+    inventory: &mut impl IarInventory,
+    notices: &mut Vec<Notice>,
+) -> Result<(), LoadError> {
+    for link in std::mem::take(&mut state.inv_links) {
+        let target = link.asset_id;
+        let Some(new_id) = state.item_ids.get(&target).copied() else {
+            // A link whose target never loaded is skipped without a word.
+            continue;
+        };
+        let mut item = link;
+        item.asset_id = new_id;
+        if state.item_adds >= MAX_LOAD_ITEMS {
+            return Err(refuse_load(
+                IAR_LOAD_ITEMS,
+                MAX_LOAD_ITEMS,
+                state.item_adds + 1,
+            ));
+        }
+        state.item_adds += 1;
+        if inventory.add_item(&item, notices) {
+            state.items_ok += 1;
+            let folder = item.folder;
+            if !state.loaded_ids.contains(&folder)
+                && let Some(link_folder) = state.inv_links_folders.get(&folder)
+            {
+                state.push_loaded(LoadedNode {
+                    id: link_folder.id,
+                    kind: NodeKind::Folder,
+                    name: link_folder.name.clone(),
+                });
+            }
+        } else {
+            notices.push(Notice::new(
+                Level::Warning,
+                format!(
+                    "[INVENTORY ARCHIVER]: Unable to save item {0} in folder {1}",
+                    item.name, item.folder
+                ),
+            ));
+        }
+    }
+    state.item_ids.clear();
+    state.inv_links.clear();
+    state.inv_links_folders.clear();
+    Ok(())
+}
+
+/// `LoadAssetFile`. The counters run exactly as the pin's do, including the
+/// `successful % 50` line that fires on the first failure, and
+/// `assets_loaded` is set even when the analysis failed.
+fn load_asset_file(p: &str, notices: &mut Vec<Notice>, state: &mut State) -> Result<(), LoadError> {
+    if !state.inventory_nodes_loaded {
+        return Err(LoadError::new(format!(
+            "The IAR you are trying to load does not list all {INVENTORY_PATH} before {ASSETS_PATH}.  Aborting load"
+        )));
+    }
+    if analyze_asset(p, notices) {
+        state.assets_ok += 1;
+    } else {
+        state.assets_failed += 1;
+    }
+    if state.assets_ok % 50 == 0 {
+        notices.push(Notice::new(
+            Level::Debug,
+            format!(
+                "[INVENTORY ARCHIVER]: Loaded {0} assets...",
+                state.assets_ok
+            ),
+        ));
+    }
+    state.assets_loaded = true;
+    Ok(())
+}
+
+/// `LoadAsset` up to the store. The extension table decides the type; the pin
+/// never maps an extension to `AssetType.Unknown`, so its unknown-type warning
+/// is dead code and is not carried. The `AssetType.Object` creator rewrite is
+/// Q686's; the analysis counts a passing asset as a restore because the pin's
+/// `Store` returns nothing that can fail.
+fn analyze_asset(p: &str, notices: &mut Vec<Notice>) -> bool {
+    let filename = &p[ASSETS_PATH.len()..];
+    let separator = match filename.rfind('_') {
+        // `indx < 32` refuses a short uuid part, and no separator at all.
+        Some(index) if index >= 32 => index,
+        _ => {
+            notices.push(Notice::new(
+                Level::Error,
+                format!(
+                    "[INVENTORY ARCHIVER]: Could not find extension information in asset path {p} since it's missing the separator _.  Skipping"
+                ),
+            ));
+            return false;
+        }
+    };
+    let extension = &filename[separator..];
+    if !known_asset_extension(extension) {
+        notices.push(Notice::new(
+            Level::Error,
+            format!(
+                "[INVENTORY ARCHIVER]: Tried to dearchive data with path {p} with an unknown type extension {extension}"
+            ),
+        ));
+        return false;
+    }
+    items::uuid_parses(&filename[..separator])
+}
+
+/// `EXTENSION_TO_ASSET_TYPE`'s keys. The values decide the stored type, which
+/// Q682 never stores; Q686 carries them with the rewrite.
+fn known_asset_extension(extension: &str) -> bool {
+    matches!(
+        extension,
+        "_animation.bvh"
+            | "_bodypart.txt"
+            | "_callingcard.txt"
+            | "_clothing.txt"
+            | "_folder.txt"
+            | "_gesture.txt"
+            | "_image.jpg"
+            | "_image.tga"
+            | "_landmark.txt"
+            | "_bytecode.lso"
+            | "_script.lsl"
+            | "_mesh.llmesh"
+            | "_notecard.txt"
+            | "_object.xml"
+            | "_simstate.bin"
+            | "_sound.ogg"
+            | "_sound.wav"
+            | "_texture.jp2"
+            | "_texture.tga"
+            | "_material.xml"
+            | "_settings.bin"
+            | "_prmat.dat"
+    )
+}
+
+fn refuse_load(id: &'static str, configured: u64, observed: u64) -> LoadError {
+    refuse(id, Kind::Hard, configured, observed, "iar");
+    LoadError::new(format!("iar limit {id}"))
+}

@@ -99,6 +99,7 @@ mod estate;
 mod estate_store;
 mod frame;
 mod height;
+pub mod iar;
 mod initial;
 pub mod inventory_rez;
 mod link;
