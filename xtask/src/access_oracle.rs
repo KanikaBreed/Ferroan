@@ -51,16 +51,47 @@ pub fn run_oar_save_verify() -> ExitCode {
             "-p",
             "ferroan-scene",
             "--lib",
-            "pin_loads_the_member_ferroan_wrote",
+            "oar::save_bodies::tests::pin_loads_the_member_ferroan_wrote",
             "--",
+            "--exact",
             "--nocapture",
         ]);
-    println!("$ cargo test -p ferroan-scene --lib pin_loads_the_member_ferroan_wrote");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("oracle: the D180 load proof exited with {status}");
-            ExitCode::FAILURE
+    println!(
+        "$ cargo test -p ferroan-scene --lib oar::save_bodies::tests::pin_loads_the_member_ferroan_wrote"
+    );
+    match command.output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                eprintln!(
+                    "oracle: the D180 load proof exited with {}: {stderr}",
+                    output.status
+                );
+                return ExitCode::FAILURE;
+            }
+            // `cargo test` exits 0 when its filter matches no test, and the
+            // test's own env-gate skip path also passes, so the status alone
+            // proves nothing: require the exact test's line, the sentinel the
+            // test prints once the archive is written and before the oracle
+            // runs, and a one-test pass count.
+            let proof_ran = stdout.contains(
+                "test oar::save_bodies::tests::pin_loads_the_member_ferroan_wrote ... ok",
+            ) && stdout.contains("oar-save load proof:")
+                && stdout.contains("test result: ok. 1 passed");
+            if proof_ran {
+                // Show the captured run: the verify log carries the proof
+                // itself — the sentinel and the test's own line — not only
+                // the exit code.
+                print!("{stdout}");
+                ExitCode::SUCCESS
+            } else {
+                eprintln!(
+                    "oracle: the D180 load proof did not run — its output lacks the test's own line, the proof sentinel or a pass:"
+                );
+                eprint!("{stdout}");
+                ExitCode::FAILURE
+            }
         }
         Err(error) => {
             eprintln!("oracle: could not run the D180 load proof: {error}");

@@ -843,6 +843,12 @@ mod tests {
         )
         .unwrap();
 
+        // Sentinel for the xtask runner: this test passed the env gate and
+        // wrote the archive, so the proof below ran and not the skip path.
+        // `cargo test` exits 0 when its filter matches no test and the skip
+        // path also passes, so `oar-save verify` fails without this line.
+        println!("oar-save load proof: running the pin's RAW32.LoadStream");
+
         let output = std::process::Command::new("dotnet")
             .arg(&dll)
             .args([
