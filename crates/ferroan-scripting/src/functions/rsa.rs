@@ -861,8 +861,9 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
 
         // The layouts the scan reads. The canonical two-line fixture is the
         // control; the one-line body, the 76-column wrap and the indented body
-        // are the three the strict readers refused, and text around the block,
-        // CRLF endings and an indented begin line join them.
+        // are the three the strict readers refused, and text around the block -
+        // trailing text and no trailing newline at all - CRLF endings and an
+        // indented begin line join them.
         let canonical = WIDE_KEY_PEM;
         assert!(import_private(canonical.as_bytes()).is_some(), "canonical");
         let one_line = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
@@ -883,6 +884,15 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
         assert!(
             import_private(width76.as_bytes()).is_some(),
             "width-76 body"
+        );
+        // The review's table carries one more row the fixtures never covered:
+        // the key with no newline after the end marker, which the pin signs.
+        // The scan asks nothing of the text after the block, so it reads this
+        // one too.
+        let no_trailing = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----");
+        assert!(
+            import_private(no_trailing.as_bytes()).is_some(),
+            "no trailing newline"
         );
         let indented_body: String = lines[1..lines.len() - 1]
             .iter()
