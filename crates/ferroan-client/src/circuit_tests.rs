@@ -498,11 +498,21 @@ async fn an_agent_data_update_request_queues_the_scenes_active_group() {
         ));
         result.into()
     }));
+    let (tx, mut rx) = mpsc::channel(MAX_GROUP_UPDATES);
+    state.group = Some(GroupUpdates {
+        tx,
+        inflight: Arc::new(AtomicUsize::new(0)),
+    });
     let io = FakeIo::default();
     let mut request = AgentDataUpdateRequest::default();
     request.agent_data.agent_id = expect.agent_id;
     request.agent_data.session_id = expect.session_id;
     handle_packet(&mut state, &io, &expect, &wire(&request, 2, &[])).await;
+    // The bridge runs on a spawned task; its answer arrives on the channel the
+    // serve loop reads. Under a paused clock `recv` yields to the task, which
+    // resolves without touching time.
+    let data = rx.recv().await.expect("the bridge answered");
+    state.send_agent_data_update(&expect, data).unwrap();
     assert_eq!(state.pending_task.len(), 1);
     state.advance_throttle(Duration::from_secs(600));
     release_throttled(&mut state, &io).await;
@@ -551,10 +561,57 @@ async fn an_agent_data_update_request_for_another_agent_is_ignored() {
     let mut request = AgentDataUpdateRequest::default();
     request.agent_data.agent_id = Uuid::from_u128(3);
     request.agent_data.session_id = Uuid::from_u128(4);
-    state
-        .answer_agent_data_update(&expect, &request)
-        .await
-        .unwrap();
+    state.request_agent_data_update(&expect, &request).unwrap();
+    assert!(state.pending_task.is_empty());
+}
+
+/// Past `client.group-updates` bridges in flight a 386 is dropped with a
+/// readout: every bridge waits on a scene that never answers, and the ninth
+/// request finds the counter at the cap. C#'s async job queue drops past its
+/// own bound the same way (`JobEngine.cs` 182–215).
+#[tokio::test(start_paused = true)]
+async fn agent_data_update_requests_past_the_bound_are_dropped() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(Arc::new(|_agent, _call| {
+        SceneAnswer::wait(std::future::pending::<crate::circuit::SceneResult>())
+    }));
+    let (tx, mut rx) = mpsc::channel(MAX_GROUP_UPDATES);
+    state.group = Some(GroupUpdates {
+        tx,
+        inflight: Arc::new(AtomicUsize::new(0)),
+    });
+    let io = FakeIo::default();
+    let mut request = AgentDataUpdateRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    let before = limit_hits(ferroan_diag::CLIENT_GROUP_UPDATES, "drop");
+    for sequence in 2..=2 + MAX_GROUP_UPDATES as u32 {
+        // Each request carries a fresh sequence: the serve loop drops a
+        // repeated reliable sequence as a resend before dispatch, so a
+        // reused sequence would arm only the first bridge.
+        handle_packet(&mut state, &io, &expect, &wire(&request, sequence, &[])).await;
+    }
+    assert_eq!(
+        state
+            .group
+            .as_ref()
+            .expect("the test armed the bridge")
+            .inflight
+            .load(Ordering::Acquire),
+        MAX_GROUP_UPDATES,
+        "the request past the cap was not dropped"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_GROUP_UPDATES, "drop") - before,
+        1,
+        "the dropped request left no readout"
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     assert!(state.pending_task.is_empty());
 }
 
