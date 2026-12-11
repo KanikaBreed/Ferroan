@@ -553,13 +553,37 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // ban list and the staff gate use, and stay as they were; this one loads
     // the settings row and the lists the `RegionInfo` packet reads. A store
     // that cannot be read leaves the model on the C# fresh `EstateSettings`
-    // defaults and says so.
+    // defaults, so the region starts rather than refusing, and every arm below
+    // says which of the three cases it is and that the defaults are what a
+    // viewer is told. The log line is the only place that is visible: the
+    // counter carries the bound, not the consequence.
     let mut stored_full_estate = None;
     if let (Some(connection), Some(kind)) = (config.estate_store.as_deref(), config.estate_kind) {
         match ferroan_scene::open_stored_estate_on(connection, kind, config.id).await {
-            Ok(row) => stored_full_estate = row,
+            Ok(Some(row)) => stored_full_estate = Some(row),
+            // No row for this region. A fresh grid has no estate and the pin
+            // reads the same `EstateSettings` initialisers, so this is the
+            // expected case and not a warning.
+            Ok(None) => {}
+            // A row a bound refused. `load_estate` already reported it through
+            // ferroan-diag under its own limit id at the check that refused it
+            // (`estate.list-rows` or `estate.text-bytes`, both in LIMITS.md),
+            // so this line does not report the same bound twice; it names the
+            // bound and the fallback, which is the half the counter does not
+            // carry. The behaviour is unchanged: the region starts.
+            Err(ferroan_scene::EstateError::Limit(id)) => {
+                tracing::warn!(
+                    "ferroan-region: the estate row was refused by the {id} bound; the region \
+                     keeps the C# fresh EstateSettings defaults, EstateID 0 and AllowVoice, \
+                     AllowLandmark and AllowSetHome on"
+                );
+            }
             Err(error) => {
-                tracing::warn!("ferroan-region: the estate row was not read: {error}");
+                tracing::warn!(
+                    "ferroan-region: the estate row was not read: {error}; the region keeps the \
+                     C# fresh EstateSettings defaults, EstateID 0 and AllowVoice, AllowLandmark \
+                     and AllowSetHome on"
+                );
             }
         }
     }
