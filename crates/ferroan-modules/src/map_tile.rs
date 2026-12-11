@@ -152,6 +152,22 @@ impl MapColours {
     /// `Util.GetConfigVarFromSections` over `["Map", "Startup"]` with the
     /// default above. A key the pin's `byte.Parse` refuses is an error, because
     /// the pin throws there and `CreateMapTile` answers null.
+    ///
+    /// That justification holds for a key the renderer drawing the tile reads,
+    /// and the two renderers do not read the same number of them:
+    /// `ShadedMapTileRenderer.Initialise` 48-56 makes one read, at 54, for
+    /// `MapColorWater`, while `MapColor1` to `MapColor4` are read only by
+    /// `TexturedMapTileRenderer.Initialise` 159-163. This function is given no
+    /// profile, so it parses all five whichever renderer is selected, and a
+    /// region setting `MapColor1` to a value `byte.Parse` refuses gets a shaded
+    /// tile at the pin and an error here. The divergence is not closed here
+    /// because nothing outside `crates/ferroan-modules` can reach it — no other
+    /// `.rs` file in the workspace names `from_keys`, `create_map_tile`,
+    /// `TextureOnMapTile` or any of the five keys — and narrowing the parse to
+    /// the water key for a shaded tile would change a contract with no caller
+    /// to contract with. Resolving the six ini keys is P5.58 (Q674)'s, and this
+    /// paragraph is what that row inherits; the disposition is recorded in
+    /// `docs/found/Q672.md`.
     pub fn from_keys(water: &str, land: [&str; 4]) -> Result<MapColours, TileFailure> {
         let parse = |key: &str| {
             html_to_rgba(key).map_err(|error: ColourError| TileFailure::Colour { key: error.value })
@@ -287,6 +303,14 @@ mod tests {
         // "nope" is not `#` plus six characters, so the pin's own fallback
         // answers opaque black and there is nothing to report. "#A5897G" is
         // seven characters and its last pair is not hex, so `byte.Parse` throws.
+        //
+        // The second assertion is the one that diverges. A malformed *land* key
+        // is a key the shaded renderer never reads, so the pin draws a tile
+        // there and this errs; under the textured profile the pin throws too and
+        // the two agree. The test pins the divergence rather than endorsing it,
+        // which is why `from_keys`'s doc now says so, and why a fixture case
+        // cannot carry it: the fixture records the bitmap the pin answered, and
+        // the pin answers one here.
         assert_eq!(
             MapColours::from_keys("nope", ["#A58976", "#455931", "#A29A8D", "#C8C8C8"]).unwrap(),
             MapColours {
