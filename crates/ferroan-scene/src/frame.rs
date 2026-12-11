@@ -114,7 +114,7 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, StoredScene};
+use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -891,6 +891,11 @@ enum Request {
         source: Uuid,
         reply: Sender<Option<([f32; 3], String, Uuid)>>,
     },
+    /// The stored media of one part, for the `ObjectMedia` capability get.
+    ObjectMedia {
+        prim: Uuid,
+        reply: oneshot::Sender<Option<MediaFacts>>,
+    },
     Teleport {
         agent: Uuid,
         request: LocalTeleport,
@@ -1006,6 +1011,16 @@ enum Request {
     MoneyConfig {
         config: crate::money::MoneyModuleConfig,
         reply: oneshot::Sender<()>,
+    },
+    /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
+    RegionInfoModel {
+        model: crate::region_info::RegionInfoModel,
+        reply: oneshot::Sender<()>,
+    },
+    /// `SendRegionInfoPacketToAll` (Q616a): the `RegionInfo` packet to every
+    /// open client. The reply carries how many clients were queued.
+    SendRegionInfo {
+        reply: oneshot::Sender<usize>,
     },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
@@ -1367,6 +1382,10 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
+    /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
+    /// and replaced when a write lands.
+    region_info: crate::region_info::RegionInfoModel,
     /// The region's NPC module (`NPCModule`), installed from the resolved
     /// `[NPC]` section before logins (Q627). The default is the shipped
     /// region: the section exists with every key commented, so the module is
@@ -1822,6 +1841,7 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -2295,6 +2315,39 @@ impl TerrainFrame {
         self.push(Inbound::RequestPayPrice { agent, object_id })
     }
 
+    /// Install the region's live estate and region-settings state (Q616a).
+    /// The region calls this after the settings and the estate are loaded,
+    /// before logins, and again when a write replaces either row.
+    pub fn set_region_info_model(
+        &self,
+        model: crate::region_info::RegionInfoModel,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionInfoModel { model, reply })?;
+        Ok(answer)
+    }
+
+    /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
+    /// (Q616a): build the `RegionInfo` packet for every open client and queue
+    /// it. `Scene.ForEachClient` (`Scene.cs` 5952–5960, documented "all
+    /// clients connected to the region (root and child)") reaches every
+    /// connected client, so the only gate is the circuit `LLClientView` needs
+    /// before `m_clientManager` holds it; there is no hide check, because the
+    /// pin sends the same word to everyone.
+    ///
+    /// The answer counts the open clients the packet was **offered** to, and
+    /// is zero when no viewer has opened its circuit. It is not a delivery
+    /// count: `send_avatar_packet` drops a packet when the viewer's feed is
+    /// full, and that refusal reports `region.avatar-packets` itself, as it
+    /// does for every other queued packet. The pin's own fan-out counts
+    /// nothing, so this number exists for the test and the log, not for a
+    /// comparison.
+    pub fn send_region_info_to_all(&self) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SendRegionInfo { reply })?;
+        Ok(answer)
+    }
+
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
     pub fn parcel_request(
         &self,
@@ -2318,6 +2371,17 @@ impl TerrainFrame {
     /// The admitted groups retained by the simulation service.
     pub fn stored_groups(&self) -> Arc<Vec<ObjectGroup>> {
         Arc::clone(&self.objects.groups)
+    }
+
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10). `None` is the pin's missing part
+    /// (286–292), which the capability answers with its bad request. The read
+    /// runs on the frame thread, so it sees a runtime prim and every edit the
+    /// frame has applied (D6).
+    pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
     }
 
     /// A feed for one viewer, reading this frame's board.
@@ -3543,6 +3607,10 @@ fn answer(
         Request::ObjectSay { source, .. } => Some(scene.objects.speaker(*source)),
         _ => None,
     };
+    let media = match &request {
+        Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
@@ -3858,6 +3926,9 @@ fn answer(
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
         }
+        Request::ObjectMedia { reply, .. } => {
+            let _ = reply.send(media);
+        }
         Request::Teleport {
             agent,
             request,
@@ -3952,6 +4023,13 @@ fn answer(
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
             let _ = reply.send(());
+        }
+        Request::RegionInfoModel { model, reply } => {
+            scene.region_info = model;
+            let _ = reply.send(());
+        }
+        Request::SendRegionInfo { reply } => {
+            let _ = reply.send(scene.send_region_info_to_all());
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
@@ -5940,6 +6018,40 @@ impl Scene {
                 );
             }
         }
+    }
+
+    /// `SendRegionInfoPacketToAll`'s body (Q616a): the `RegionInfo` packet to
+    /// every open client, the sender included.
+    ///
+    /// `Scene.ForEachClient` (`Scene.cs` 5957–5960) reaches every client the
+    /// `ClientManager` holds, so the only gate is the circuit `LLClientView`
+    /// needs before it is one — `is_open`, which reads the same
+    /// `circuit_open` the terse fan-out reads. There is no hide check and no
+    /// child check: the pin sends the same word to everyone, and
+    /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
+    /// comments out the `ForEachRootClient` variant that would have dropped
+    /// children. The answer is the number of open clients the packet was
+    /// offered to; a viewer whose feed is full can refuse one, and that
+    /// refusal reports `region.avatar-packets` itself.
+    ///
+    /// `AgentData.SessionID` is left nil here. `LLClientView.SessionId` is the
+    /// circuit's own session, which the scene never holds; the circuit stamps
+    /// it from the `UseCircuitCode` expectation when it encodes
+    /// (`ferroan-client`'s `take_avatar_packets`). `AgentData.AgentID` is the
+    /// viewer key, the same agent that circuit serves.
+    fn send_region_info_to_all(&self) -> usize {
+        let mut sent = 0_usize;
+        for (agent, _) in self.viewer_order() {
+            if !self.is_open(&agent) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::RegionInfo(Box::new(self.region_info.packet(agent, Uuid::nil()))),
+            );
+            sent = sent.saturating_add(1);
+        }
+        sent
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
@@ -8649,6 +8761,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -11265,6 +11378,222 @@ mod tests {
         );
     }
 
+    /// Q138 (P3.51): a viewer's PRIM_PHYSICS_SHAPE_TYPE flag edit travels the
+    /// production path — `apply_flag_edit`, the stamp and `sync_prim_bodies`
+    /// — and the row's three closes on a real group: `NONE` on a child removes
+    /// its actor and rebuilds the weld without it; switching the child back to
+    /// prim re-creates the actor and re-welds it; `NONE` on the root stores the
+    /// default (prim — this part is not a mesh) and re-cooks the root's body
+    /// from the hull to the cells. The value rules are pinned by the
+    /// prim-flags fixtures (Pin10, C# compiled); this test pins the scene to
+    /// worker delivery those values drive, on the recording's own group — a
+    /// CONVEX cut-box root and a density-500 box child three metres east
+    /// (`fixtures/jolt-record/shape-type.txt`). The replay proves the numbers
+    /// bit for bit; this proves the frame delivers them. The parts fall — a
+    /// frame actor starts at buoyancy 0 and no config key zeroes the gravity —
+    /// so every assertion is pose-independent and the group starts high enough
+    /// that five heartbeats leave it airborne.
+    #[test]
+    fn shape_type_edits_deliver_the_rows_closes_to_the_worker() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+
+        // The recording's group: a CONVEX cut-box root and a prim box child
+        // three metres east of it, physical, densities 1000 and 500. The
+        // height is the frame's own — the recording's parts hold their place
+        // weightless, these do not.
+        let owner = Uuid::from_u128(0x5162);
+        let mut group = named_group(0x5163, "Q138 root", owner, [64.5, 96.5, 60.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        group.parts[0].physics_shape_type = 2; // PhysShapeType.convex
+        group.parts[0].density = 1000.0;
+        let shape = &mut group.parts[0].shape;
+        shape.scale = [2.0, 3.0, 4.0];
+        shape.profile_curve = 1;
+        shape.path_curve = 16;
+        shape.path_scale_x = 100;
+        shape.path_scale_y = 100;
+        shape.profile_begin = 9375; // The recording's cut
+        let mut child = group.parts[0].clone();
+        child.uuid = Uuid::from_u128(0x5164);
+        child.name = "Q138 child".to_owned();
+        child.physics_shape_type = 0; // PhysShapeType.prim
+        child.density = 500.0;
+        child.offset = [3.0, 0.0, 0.0];
+        let shape = &mut child.shape;
+        shape.scale = [1.0, 1.0, 1.0];
+        shape.profile_begin = 0;
+        group.parts.push(child);
+
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        let child = scene.objects.groups[0].parts[1].local_id;
+        let state = |local: u32| physics.scene_prim_state(local).expect("state");
+        // The first heartbeat drains the weld: the group is one compound body
+        // and the child has none of its own.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let welded = state(child).expect("the child has an actor");
+        assert!(
+            welded.welded && !welded.body,
+            "the child is welded into the root's compound"
+        );
+        assert!(
+            state(root).expect("the root").body,
+            "the root is its own body"
+        );
+        let before = physics.scene_counts().expect("counts");
+
+        // The child's NONE edit: the child stores none — a child stored as
+        // none stays none — and leaves the worker, and the weld rebuilds the
+        // root without it.
+        let child_part = scene.objects.view(child).expect("child").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the child's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(child)
+                .expect("child")
+                .part
+                .physics_shape_type,
+            1,
+            "a child stored as none stays none"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        assert!(state(child).is_none(), "the none child left the worker");
+        assert!(
+            state(root).expect("the root").body,
+            "the root's body survives the child's removal"
+        );
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            after.bodies, before.bodies,
+            "the weld was one body either way"
+        );
+        assert!(
+            after.shapes < before.shapes,
+            "the weld's shapes left with the child"
+        );
+
+        // The switch back: a new actor, re-welded to the group's shape count.
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 0, // PhysShapeType.prim
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the switch back is stored and takes the physics branch"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let re = state(child).expect("the switched-back child");
+        assert!(re.welded && !re.body, "the child is welded again");
+        assert_eq!(
+            physics.scene_counts().expect("counts"),
+            before,
+            "the group is back to its shape count"
+        );
+
+        // The root's NONE edit: the stored value becomes the default — prim,
+        // this part is not a mesh — and the root's body re-cooks from the hull
+        // to the cells, whose weight is not the hull's. The child stays
+        // welded through the root's re-cook.
+        let hull_root = state(root).expect("the root");
+        let root_part = scene.objects.view(root).expect("root").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: root_part.density,
+                friction: root_part.friction,
+                restitution: root_part.restitution,
+                gravity_multiplier: root_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the root's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(root)
+                .expect("root")
+                .part
+                .physics_shape_type,
+            0,
+            "none on the root stores the default, and this part is not a mesh"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let cells_root = state(root).expect("the root stays");
+        assert!(cells_root.body, "the root's body survives its re-cook");
+        assert_ne!(
+            cells_root.mass.to_bits(),
+            hull_root.mass.to_bits(),
+            "the hull root's mass is not the cells root's"
+        );
+        // The direction, not only the difference: the hull fills the wedge
+        // the cells leave open (the recording's hull volume 41C00008 against
+        // the mesher's 40338000C60002A6), so restoring the default lightens
+        // the root. An inverted convex mapping or an inverted cook selection
+        // keeps the masses different and fails only here.
+        assert!(
+            cells_root.mass < hull_root.mass,
+            "the hull root is the heavier of the two cooks"
+        );
+        let child_final = state(child).expect("the child");
+        assert!(
+            child_final.welded && !child_final.body,
+            "the child is still welded through the root's re-cook"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
@@ -12213,8 +12542,8 @@ mod tests {
         );
     }
 
-    /// The agent ids of the full updates, appearances, animations, kills and
-    /// create-update replies, in the order a feed holds them.
+    /// The agent ids of the full updates, appearances, animations, kills,
+    /// create-update and region-info replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -12225,6 +12554,9 @@ mod tests {
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
                 AvatarPacket::CreateUpdate(packet) => {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
+                }
+                AvatarPacket::RegionInfo(packet) => {
+                    Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
@@ -12241,6 +12573,146 @@ mod tests {
                 | AvatarPacket::PayPriceReply(_) => None,
             })
             .collect()
+    }
+
+    /// `SendRegionInfoPacketToAll` (Q616a), through the real feed the circuit
+    /// drains: the installed model reaches every open client and only them,
+    /// and each packet carries that client's agent id.
+    ///
+    /// The closed circuit is the gate `Scene.ForEachClient` does not have —
+    /// `m_clientManager` holds no client before `UseCircuitCode` — so a
+    /// fan-out that skipped the check would still send to the two open
+    /// viewers and this test would pass on the count alone. It also reads the
+    /// values back out of the queued packet, so a model that was installed
+    /// but never read, or read before the install landed, fails here.
+    #[test]
+    fn region_info_reaches_every_open_client_with_the_installed_model() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let open_one = Uuid::from_u128(71);
+        let open_two = Uuid::from_u128(72);
+        let closed = Uuid::from_u128(73);
+        let (_, feed_one, _) = attach(&frame, open_one);
+        let (_, feed_two, _) = attach(&frame, open_two);
+        let closed_feed = attach_closed(&frame, closed);
+
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q616a Test".to_owned(),
+            region_type: "Basic".to_owned(),
+            agent_capacity: 250,
+            object_capacity: 12_345,
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 77,
+                maturity: 2,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                allow_voice: false,
+                ..Default::default()
+            },
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let sent = frame
+            .send_region_info_to_all()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(sent, 2, "the two open circuits, not the closed one");
+
+        for (feed, agent) in [(&feed_one, open_one), (&feed_two, open_two)] {
+            let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::RegionInfo(info) => Some(*info),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(queued.len(), 1, "one RegionInfo per open client");
+            let info = &queued[0];
+            assert_eq!(info.agent_data.agent_id, agent, "the recipient's own id");
+            assert_eq!(info.region_info.sim_name, b"Q616a Test\0");
+            assert_eq!(info.region_info2.product_name, b"Basic\0");
+            assert_eq!(info.region_info2.hard_max_agents, 250);
+            assert_eq!(info.region_info2.hard_max_objects, 12_345);
+            assert_eq!(info.region_info.max_agents, 77);
+            assert_eq!(info.region_info.sim_access, 42);
+            assert_eq!(info.region_info.estate_id, 120);
+            assert_eq!(
+                info.region_info.region_flags & (1 << 28),
+                0,
+                "the installed estate row turned AllowVoice off"
+            );
+        }
+        assert!(
+            closed_feed
+                .take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::RegionInfo(_))),
+            "a circuit that has not opened gets nothing"
+        );
+    }
+
+    /// The model is read when the send runs, not when it is installed: a
+    /// second install before the send changes what every client gets. This is
+    /// the shape Q616's write will use.
+    #[test]
+    fn a_reinstalled_model_changes_the_next_send() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(74);
+        let (_, feed, _) = attach(&frame, agent);
+        let first = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let second = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 2,
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 88,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(second)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            1
+        );
+        let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].region_info.estate_id, 2, "the newer install");
+        assert_eq!(queued[0].region_info.max_agents, 88);
     }
 
     /// `CompleteMovement` sends the newcomer's full update, then its
@@ -12510,6 +12982,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
@@ -21657,6 +22130,102 @@ mod tests {
             refused_again
         );
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// A part the frame created is not in `StoredScene`'s uuid index, which is
+    /// built once from the admitted groups, so `media_facts` finds it by
+    /// scanning the runtime layer instead. Every recorded get replays an
+    /// admitted part, so this is the only test of that branch — and the read
+    /// answers the same facts through both, which is what makes the branch a
+    /// lookup and not a second behaviour.
+    ///
+    /// The duplicate also carries the source's stored list and URL onto the
+    /// copy: `link.rs`'s `copy_part` starts from `let mut dupe = part.clone();`
+    /// (919) and never touches `shape` or `media_url`, which is why the pin's
+    /// `OnSceneObjectPartCopy` rewrite has no Ferroan counterpart.
+    #[test]
+    fn a_duplicate_answers_the_media_get_through_the_runtime_layer() {
+        fn stored_face() -> crate::payloads::MediaFace {
+            crate::payloads::MediaFace {
+                alt_image_enable: false,
+                auto_loop: false,
+                auto_play: false,
+                auto_scale: false,
+                auto_zoom: false,
+                controls: 0,
+                current_url: Some("https://one.example/a".to_owned()),
+                first_click_interact: false,
+                height_pixels: 0,
+                home_url: None,
+                perms_control: 0,
+                perms_interact: 0,
+                whitelist: None,
+                whitelist_enable: false,
+                width_pixels: 0,
+            }
+        }
+
+        let owner = Uuid::from_u128(95);
+        let mut source = link_part(41, owner, [120.0, 128.0, 30.0]);
+        source.media_url = "https://stored.example/v".to_owned();
+        source.shape.media_entries = Some(vec![stored_face()]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let source_uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, source_uuid);
+        assert_eq!(copy.media_url, "https://stored.example/v");
+        // `StoredScene`'s uuid index is built once from the groups it was
+        // constructed with and never written again, so the copy is not in it
+        // and the read below can only have found it by scanning the runtime
+        // layer. The admitted set is the observable half of that claim.
+        let admitted: Vec<u32> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|part| part.local_id))
+            .collect();
+        assert_eq!(admitted, vec![source_id]);
+        assert!(!admitted.contains(&copy.local_id));
+
+        // The same facts through the admitted index and through the scan.
+        for uuid in [source_uuid, copy.uuid] {
+            let facts = frame
+                .object_media(uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_eq!(facts.sides, 6, "{uuid}");
+            assert_eq!(facts.media_url, "https://stored.example/v", "{uuid}");
+            assert_eq!(
+                facts.entries,
+                Some(vec![stored_face()]),
+                "{uuid}: the stored list"
+            );
+            assert_eq!(facts.flags, vec![false; 6], "{uuid}");
+        }
     }
 
     /// One packet naming two groups counts each copy against the updated
