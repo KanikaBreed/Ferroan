@@ -77,8 +77,9 @@ fn every_recording_set_matches_its_digest() {
     // This requires the sibling, which is what the recipe already tells every row
     // to write. The files that are inputs and not recordings end in
     // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`,
-    // `ossl-cases.txt` and `hash-cases.txt`), the convention the tool's own
-    // `Inputs` lists follow, so the rule needs no list a row has to keep.
+    // `ossl-cases.txt`, `hash-cases.txt` and `hash-lone-surrogate-cases.txt`),
+    // the convention the tool's own `Inputs` lists follow, so the rule needs
+    // no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
