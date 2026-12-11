@@ -6220,10 +6220,6 @@ mod link_runtime_tests {
         assert_eq!(scene.live_prim_count(), 3);
     }
 
-    /// The runtime branch of `describe` reads the same registry the admitted
-    /// branch does (Q571a). A group seated once it is a runtime prim reports
-    /// `IsAttachment` through the facts the deletor refusal and the backup
-    /// suppression read, and a member reports its root's.
     /// The point byte a seated runtime root carries, and the lift that clears
     /// it. `AttachmentPoint`'s setter writes `IsAttachment` and `Shape.State`
     /// together (`SceneObjectGroup.cs` 453–457), and `attachment_point` reads
@@ -6271,6 +6267,10 @@ mod link_runtime_tests {
         );
     }
 
+    /// The runtime branch of `describe` reads the same registry the admitted
+    /// branch does (Q571a). A group seated once it is a runtime prim reports
+    /// `IsAttachment` through the facts the deletor refusal and the backup
+    /// suppression read, and a member reports its root's.
     #[test]
     fn the_runtime_branch_of_describe_reports_an_injected_attachment() {
         let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
