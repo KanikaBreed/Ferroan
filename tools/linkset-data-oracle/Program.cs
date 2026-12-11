@@ -15,14 +15,14 @@ using System.Text.Json.Serialization;
 using OpenSim.Region.Framework.Scenes;
 
 /// <summary>
-/// The pinned <c>LinksetData</c> store: <c>AddOrUpdateLinksetDataKey</c> 127–157,
-/// <c>LinksetDataOverLimit</c> 307–312, <c>ReadLinksetData</c> 364–377,
-/// <c>LinksetDataAccountingDelta</c> 385–391, <c>CheckPassword</c> 417–421 and
-/// <c>GetCost</c> 440–457 at Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9
+/// The pinned <c>LinksetData</c> store: <c>AddOrUpdateLinksetDataKey</c> 127–158,
+/// <c>LinksetDataOverLimit</c> 307–313, <c>ReadLinksetData</c> 364–378,
+/// <c>LinksetDataAccountingDelta</c> 385–392, <c>CheckPassword</c> 417–422 and
+/// <c>GetCost</c> 440–461 at Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9
 /// <c>41f18f983b</c>, git blob <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c> —
-/// and, since Q601, <c>Clear</c> 42–50, <c>DeleteLinksetDataKey</c> 170–194,
+/// and, since Q601, <c>Clear</c> 42–50, <c>DeleteLinksetDataKey</c> 170–195,
 /// <c>FindLinksetDataKeys</c> 205–221, <c>GetLinksetDataSubList</c> 229–243,
-/// <c>LinksetDataCountMatches</c> 250–267 and <c>LinksetDataMultiDelete</c>
+/// <c>LinksetDataCountMatches</c> 250–268 and <c>LinksetDataMultiDelete</c>
 /// 270–305.
 /// </summary>
 /// <remarks>
@@ -408,11 +408,11 @@ static class Program
             S("over-limit"),
         ]);
 
-        // Q601: DeleteLinksetDataKey 170–194. The blank-key test runs before the
+        // Q601: DeleteLinksetDataKey 170–195. The blank-key test runs before the
         // lock and before the empty-store test, so it answers -1 either way; the
         // password is tested after the lookup, so a missing key answers -1 and a
         // present one answers 1. An unprotected key is deleted by any pass,
-        // because CheckPassword 417–421 is true whenever the stored password is
+        // because CheckPassword 417–422 is true whenever the stored password is
         // empty.
         yield return ("delete-key",
         [
@@ -439,7 +439,7 @@ static class Program
         ]);
 
         // Q601: GetLinksetDataSubList 229–243, FindLinksetDataKeys 205–221 and
-        // LinksetDataCountMatches 250–267 over the same eight keys as
+        // LinksetDataCountMatches 250–268 over the same eight keys as
         // key-order, whose cultural and ordinal orders differ, so the recorded
         // arrays are the pin's and not an assumption. Only whole-list steps are
         // here: a window picks keys by position, and the two orders put a
@@ -527,7 +527,7 @@ static class Program
             S("json"),
         ]);
 
-        // Q601: LinksetDataMultiDelete 270–280. A matching key whose stored
+        // Q601: LinksetDataMultiDelete 270–305. A matching key whose stored
         // password does not match the supplied one stays and is counted in
         // not_deleted; a matching key with an empty stored password is deleted by
         // any pass. The account gives each deleted key's cost back.

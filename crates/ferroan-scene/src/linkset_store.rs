@@ -42,12 +42,12 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/LinksetData.cs
 //     (`LINKSETDATA_MAX` 15, the constructor 30–35, `AddOrUpdateLinksetDataKey`
-//      127–157, `Clear` 42–50, `DeleteLinksetDataKey` 170–194,
+//      127–158, `Clear` 42–50, `DeleteLinksetDataKey` 170–195,
 //      `FindLinksetDataKeys` 205–221, `GetLinksetDataSubList` 229–243,
-//      `LinksetDataCountMatches` 250–267, `LinksetDataMultiDelete` 270–305,
-//      `LinksetDataOverLimit` 307–312, `ReadLinksetData` 364–377,
-//      `LinksetDataAccountingDelta` 385–391, `CheckPassword` 417–421,
-//      `CheckPasswordAndGetValue` 424–427 and `GetCost` 440–457)
+//      `LinksetDataCountMatches` 250–268, `LinksetDataMultiDelete` 270–305,
+//      `LinksetDataOverLimit` 307–313, `ReadLinksetData` 364–378,
+//      `LinksetDataAccountingDelta` 385–392, `CheckPassword` 417–422,
+//      `CheckPasswordAndGetValue` 424–427 and `GetCost` 440–461)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // That file is byte-identical at Pin9 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // (git blob bedc85c3254ec682bd6e33be4df4ac9dd3a53da3 at both revisions), so the
@@ -200,7 +200,7 @@ pub struct LinksetStoreEntry {
 }
 
 impl LinksetStoreEntry {
-    /// `LinksetDataEntry.CheckPassword` (417–421). A comment above that line
+    /// `LinksetDataEntry.CheckPassword` (417–422). A comment above that line
     /// in the pin says an unprotected value is still protected when a pass is
     /// supplied; the code returns true whenever the stored password is empty,
     /// whatever the supplied pass is, and this port keeps the code.
@@ -208,7 +208,7 @@ impl LinksetStoreEntry {
         password.is_empty() || password == pass
     }
 
-    /// `LinksetDataEntry.GetCost` (440–457): the UTF-8 length of `key`, plus
+    /// `LinksetDataEntry.GetCost` (440–461): the UTF-8 length of `key`, plus
     /// the UTF-8 length of `value` when the value is not whitespace, plus
     /// `max(password length, 32)` when a password is set. A blank key costs 0.
     pub fn cost(key: &str, value: &str, password: &str) -> i32 {
@@ -262,7 +262,7 @@ impl LinksetStore {
         }
     }
 
-    /// `AddOrUpdateLinksetDataKey` (127–157). The order of the four tests is
+    /// `AddOrUpdateLinksetDataKey` (127–158). The order of the four tests is
     /// the pin's and is observable: the full-store test first, then the blank
     /// key, then the stored password, then the unchanged value, and only then
     /// the old cost is removed and the new one charged.
@@ -298,7 +298,7 @@ impl LinksetStore {
         code::OK
     }
 
-    /// `ReadLinksetData` (364–377) with `CheckPasswordAndGetValue` (424–427).
+    /// `ReadLinksetData` (364–378) with `CheckPasswordAndGetValue` (424–427).
     /// An empty store, an absent key and a password that does not match all
     /// answer the empty string, as the pin's `string.Empty` does.
     pub fn read_key(&self, key: &str, pass: &str) -> &str {
@@ -323,7 +323,7 @@ impl LinksetStore {
         self.bytes_free = LINKSETDATA_MAX;
     }
 
-    /// `DeleteLinksetDataKey` (170–194). The blank-key test runs before the
+    /// `DeleteLinksetDataKey` (170–195). The blank-key test runs before the
     /// store is looked at, so it answers [`delete::NO_KEY`] whether the store is
     /// empty or not; the empty-store test then answers [`delete::NO_KEY`]; then
     /// an absent key answers [`delete::NO_KEY`]; then a stored password that does
@@ -411,7 +411,7 @@ impl LinksetStore {
         Ok(skip_take(matched.into_iter(), start, take))
     }
 
-    /// `LinksetDataCountMatches` (250–267): how many keys match `pattern`.
+    /// `LinksetDataCountMatches` (250–268): how many keys match `pattern`.
     ///
     /// An empty store answers 0 before the `Regex` is built at 257, so a pattern
     /// the pin refuses answers 0 from an empty store and throws from a full one.
@@ -484,7 +484,7 @@ impl LinksetStore {
         Ok(out)
     }
 
-    /// `LinksetDataOverLimit` (307–312): `BytesFree` at or below 0. The test
+    /// `LinksetDataOverLimit` (307–313): `BytesFree` at or below 0. The test
     /// is `<=`, so a store with exactly one byte free still admits a write.
     pub fn over_limit(&self) -> bool {
         self.bytes_free <= 0
@@ -533,7 +533,7 @@ impl LinksetStore {
         }
     }
 
-    /// `LinksetDataAccountingDelta` (385–391): add the delta, recompute
+    /// `LinksetDataAccountingDelta` (385–392): add the delta, recompute
     /// `BytesFree` from it, and clamp that at 0. `BytesUsed` itself is not
     /// clamped, which is how one write passes [`LINKSETDATA_MAX`].
     ///

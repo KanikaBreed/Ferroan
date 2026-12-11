@@ -1354,7 +1354,7 @@ fn the_arrays_this_store_answers_are_in_its_own_key_order() {
     assert!(store.keys().next().is_none(), "every key was deleted");
 }
 
-/// `DeleteLinksetDataKey` 170–194's three answers and its order of tests.
+/// `DeleteLinksetDataKey` 170–195's three answers and its order of tests.
 ///
 /// The blank-key test is before the lock and before the empty-store test, so it
 /// answers −1 either way; the empty-store test then answers −1; then an absent
@@ -1523,8 +1523,8 @@ fn a_multi_delete_counts_what_it_deleted_and_what_it_refused() {
 ///
 /// `FindLinksetDataKeys` 205–221 builds its key list at 207 and its `Regex` at
 /// 208 whatever that list holds, so a refused pattern throws from an empty store
-/// too. `LinksetDataCountMatches` 250–267 answers 0 at 254–255 before it builds
-/// one at 257, and `LinksetDataMultiDelete` 270–280 returns at 277–278 before
+/// too. `LinksetDataCountMatches` 250–268 answers 0 at 254–255 before it builds
+/// one at 257, and `LinksetDataMultiDelete` 270–305 returns at 277–278 before
 /// 280. The recording holds all four verdicts; this holds the rule.
 #[test]
 fn a_refused_pattern_throws_where_the_pin_builds_its_regex() {
