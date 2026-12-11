@@ -21,6 +21,9 @@
 //! and reads the pose after the reply. P3.3c steps the harness drop on a
 //! region scene: both stored drop fixtures match bit for bit. P3.3d casts the
 //! off-grid rest ray and the three analytic rays on that scene, bit for bit.
+//! P3.3h steps a `CharacterVirtual` avatar outside the solve on that scene:
+//! the stand, walk and stand-up-inside recordings close bit for bit on
+//! linux-x64, and the pushes recording closes `ApplyPushes` directly.
 //! P3.3b replays
 //! the dilation window and
 //! the stats
@@ -128,6 +131,7 @@ mod ray_casts;
 mod rez_ray;
 mod sculpt;
 mod sensor_query;
+mod sit_ray;
 mod substep;
 mod target_body;
 mod targets;
@@ -209,9 +213,9 @@ pub use mesh_cache::{
 };
 pub use native::{
     AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
-    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneContactPhase,
-    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
-    ShapeId, ShapeStore,
+    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneCharacterState,
+    SceneContactPhase, SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState,
+    SceneRayHit, ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{
@@ -241,6 +245,10 @@ pub use sensor_query::{
     AVATAR_QUERY_FILTER, AvatarOverlap, FAR_OFFSET, MAX_QUERY_HITS, QUERY_RADIUS, ScenePresence,
     SensorAvatar, SensorWindow, far_center, first_root_avatar, near_center, sensor_test,
 };
+pub use sit_ray::{
+    RAY_SIT_FLAGS, STATUS_IGNORE, STATUS_NO_SURFACE, STATUS_SEATED, STATUS_WIDE_TOP, SitCast,
+    SitPart, SitResponse, sit,
+};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{
     TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,
@@ -256,8 +264,8 @@ pub use terrain_probe::{
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
-    Step, StockBox,
+    BodyEdit, BodyReply, HeldWork, InertiaData, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal,
+    SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,

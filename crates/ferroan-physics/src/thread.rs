@@ -329,6 +329,15 @@ enum Job {
         flags: u32,
         reply: Sender<Result<crate::ray_casts::WorldCast, Refusal>>,
     },
+    /// `SitAvatar` (`JoltScene.cs` 2345–2354): the untargeted sit ray against
+    /// one part and the callback's answer (P3.25).
+    SitRay {
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+        reply: Sender<Result<crate::sit_ray::SitResponse, Refusal>>,
+    },
     /// Both budgets' counters, as the capacity report reads them.
     RayBudgetReport {
         reply: Sender<Result<crate::ray_budget::RayBudgetReport, Refusal>>,
@@ -515,6 +524,23 @@ struct Engine {
     stock_cache: Option<StockBox>,
     /// The drop box was placed and then removed. Later heartbeats do not place another.
     stock_gone: bool,
+}
+
+/// The data `PhysicsActor.SetInertiaData` receives: the counterpart of
+/// `PhysicsInertiaData` (`PhysicsInertia.cs`) — the linkset's total mass, its
+/// centre of mass relative to the root part, the diagonal moments of inertia
+/// relative to the centre of mass and the principal axes, and the principal
+/// axis rotation (or the upper triangle of the inertia tensor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InertiaData {
+    /// `TotalMass`.
+    pub mass: f32,
+    /// `CenterOfMass`, relative to the root part.
+    pub center: [f32; 3],
+    /// `Inertia`: Ixx, Iyy and Izz.
+    pub inertia: [f32; 3],
+    /// `InertiaRotation`: the principal axis rotation, XYZW.
+    pub rotation: [f32; 4],
 }
 
 /// One region's physics thread.
@@ -790,9 +816,10 @@ impl Physics {
     /// `RaycastActor` (P3.17b): a ray against one part only, as ubODE's is. The
     /// part's kind must be in `flags`, back faces count unless
     /// `FILTER_BACK_FACE_CULL` is set, and the depth is from the caller's start
-    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is not answered,
-    /// nor is the root whose body holds the weld's compound; the sit rays that
-    /// use this, welded child and root alike, are P3.25.
+    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is answered on
+    /// its root's compound and keeps the hits on its own sub-shape alone, and
+    /// the root on sub-shape 0 alone (P3.25; the recording is
+    /// `fixtures/jolt-record/sit-ray.txt`).
     pub fn raycast_actor(
         &self,
         local: u32,
@@ -804,6 +831,27 @@ impl Physics {
     ) -> Result<crate::ray_casts::WorldCast, Refusal> {
         self.share
             .actor_ray(local, origin, direction, length, count, flags)
+    }
+
+    /// `SitAvatar` (P3.25): where an avatar sits on a part with no sit target —
+    /// the untargeted actor ray and the callback's statuses, run through the
+    /// queue as the pin runs it off the caller's thread
+    /// (`JoltScene.cs` 2345–2354, `JoltSitAvatar.cs` 68–348). `local` is the
+    /// part's local id and 0 for no actor; `camera` the avatar's camera
+    /// position; `offset` the clicked point relative to the part's position;
+    /// `av_offset` the avatar's sit offset, core's `(0.35, 0, 0.65)`
+    /// (`ScenePresence.cs` 3695 at Pin10). The answer is what
+    /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
+    /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
+    /// gate and core's own seating are the sit rows' (P3.78, P3.79).
+    pub fn sit_ray(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Result<crate::sit_ray::SitResponse, Refusal> {
+        self.share.sit_ray(local, camera, offset, av_offset)
     }
 
     /// Both ray-cast budgets' counters, as `GetCapacityStats`' ray fields answer
@@ -948,6 +996,67 @@ impl Physics {
         gravity_factor: f32,
     ) -> Result<usize, NativeError> {
         self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
+    }
+
+    /// Add a character controller (an avatar) to the same native scene, and
+    /// return its handle. `CreateCharacter`
+    /// (`JoltPhysicsBackend.cs` 3024); a non-finite position or an unusable
+    /// orientation is refused. A character past 256 live characters is
+    /// refused before any allocation and reported as
+    /// `physics.scene-characters`; removal frees the slot.
+    pub fn add_scene_character(&self, desc: crate::MarkerDesc) -> Result<u32, NativeError> {
+        self.with_scene(move |scene| scene.add_character(&desc))
+    }
+
+    /// `SetCharacterMovement` (3954): the intent the character's next step
+    /// reads. C# drops a non-finite desired velocity; the thread API refuses
+    /// it.
+    pub fn set_scene_character_movement(
+        &self,
+        handle: u32,
+        desired: [f32; 3],
+        jump: bool,
+        flying: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
+    }
+
+    /// `SetCharacterBuoyancy` (4428): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1 - buoyancy)`, 4118). C# counts a non-finite value and
+    /// leaves the stored one; the thread API refuses it and leaves the scene
+    /// unchanged.
+    pub fn set_scene_character_buoyancy(
+        &self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
+    }
+
+    /// The drain's character readout (`BuildCharacterState`, 4079) in step
+    /// order after any preceding heartbeat.
+    pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
+        self.with_scene(|scene| scene.character_states())
+    }
+
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` before its first step. The pin stores no copy of them, so the
+    /// avatar recordings compare their `ext_*` fields against this read-out
+    /// instead of against a second derivation of 4249 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Result<Option<oxijolt_sys::JPH_ExtendedUpdateSettings>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
+    }
+
+    /// `RemoveCharacter` (3760): the query marker, the controller and the
+    /// two shapes leave the scene.
+    pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.remove_character(handle))
     }
 
     /// Put the frame's restored prims in the region scene the camera ray
@@ -1135,6 +1244,31 @@ impl Physics {
     /// zero. None for a local the scene does not hold.
     pub fn scene_shape_density(&self, local: u32) -> Result<Option<f32>, NativeError> {
         self.with_scene(move |scene| Ok(scene.shape_density(local)))
+    }
+
+    /// Several placed parts' actor readouts in one worker round trip, the
+    /// results in `locals` order. The computed branch of
+    /// `SceneObjectGroup.GetInertiaData` reads every part's mass and centre of
+    /// mass, so a linkset read must not cost one round trip per part. A local
+    /// the scene does not hold is `None`, as in the single read above.
+    pub fn scene_prim_states(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::ScenePrimState>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_state(*l)).collect()))
+    }
+
+    /// `PhysicsActor.SetInertiaData` (`PhysicsActor.cs` 643–645), which the
+    /// Jolt module does not override: the base virtual is empty, so the call
+    /// is accepted and writes nothing. A stored override never reaches the
+    /// body — its mass, centre of mass and inertia tensor stay the ones it was
+    /// created with. The machinery a module that applied the override would
+    /// reach for is `SetBodyMass` (`JoltPhysicsBackend.cs` 2372–2396), and
+    /// nothing on this path calls it. An unknown local is accepted the way
+    /// C#'s `pa?.SetInertiaData` skips a part with no actor.
+    pub fn set_inertia_data(&self, _local: u32, _data: &InertiaData) -> Result<(), NativeError> {
+        Ok(())
     }
 
     /// The two live counts `Run.Capacity` reports
@@ -1331,6 +1465,11 @@ impl Engine {
                     settings
                         .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                         .with_basic_forces(loaded.config.basic_forces_behaviour)
+                        .with_avatar(
+                            loaded.config.avatar_enhanced_edge_removal,
+                            loaded.config.avatar_push_max_speed,
+                            loaded.config.avatar_push_recovery,
+                        )
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
@@ -1647,6 +1786,22 @@ impl Share {
             length,
             count,
             flags,
+            reply,
+        })
+    }
+
+    fn sit_ray(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Result<crate::sit_ray::SitResponse, Refusal> {
+        self.call(|reply| Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
             reply,
         })
     }
@@ -2040,6 +2195,26 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 &mut account,
             );
             let _ = reply.send(Ok(cast));
+        }
+        Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let (scene, limits, mut account) = worker_cast(engine);
+            let answer = crate::sit_ray::sit_scene(
+                scene,
+                local,
+                camera,
+                offset,
+                av_offset,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(answer));
         }
         Job::RayBudgetReport { reply } => {
             debug_assert!(on_physics_thread());

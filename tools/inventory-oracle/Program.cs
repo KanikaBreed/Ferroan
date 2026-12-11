@@ -9,9 +9,10 @@
 // XInventoryStore column names, so a reply reads like the row it came from.
 //
 // FERROAN_INVENTORY_BACKEND names the plugin: sqlite (SQLiteXInventoryData, the
-// default) or postgres (PGSQLXInventoryData). A request whose "guard" is true
-// answers the exception a plugin call throws instead of exiting 1, so the
-// statements PostgreSQL refuses are recorded as data (TB274).
+// default), mysql (MySQLXInventoryData) or postgres (PGSQLXInventoryData). A
+// request whose "guard" is true answers the exception a plugin call throws
+// instead of exiting 1, so the statements PostgreSQL refuses are recorded as
+// data (TB274).
 
 using System.Text;
 using System.Text.Json;
@@ -19,6 +20,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using OpenMetaverse;
 using OpenSim.Data;
+using OpenSim.Data.MySQL;
 using OpenSim.Data.SQLite;
 using OpenSim.Framework;
 
@@ -30,10 +32,12 @@ const string Operations = "get-folder|get-folders|get-items|store-folder|store-i
 
 // The suite mode: `service generate|verify <pin> <port> <fixture>`, which runs
 // the pinned XInventoryService and XInventoryConnectorPostHandler on a
-// loopback server and records or checks every reply.
+// loopback server and records or checks every reply, or `service probe <pin>
+// <port> <fixture>`, which records nothing and prints what the store and the
+// service answer to reads followed by writes at a growing number of reads.
 if (args.Length == 5
     && args[0] == "service"
-    && args[1] is ("generate" or "verify")
+    && args[1] is ("generate" or "verify" or "probe")
     && ushort.TryParse(args[3], out var servicePort)
     && servicePort != 0)
 {
@@ -50,7 +54,7 @@ if (args.Length == 5
 
 if (args.Length != 1 || !IsOperation(args[0]))
 {
-    Console.Error.WriteLine($"usage: InventoryOracle <{Operations}>|service generate|verify <pin> <port> <fixture>");
+    Console.Error.WriteLine($"usage: InventoryOracle <{Operations}>|service generate|verify|probe <pin> <port> <fixture>");
     return 2;
 }
 
@@ -100,17 +104,22 @@ static bool IsOperation(string name)
         or "cut" or "parse";
 }
 
-/// The plugin `FERROAN_INVENTORY_BACKEND` names. Both pinned plugins ignore the
+/// The plugin `FERROAN_INVENTORY_BACKEND` names. The pinned plugins ignore the
 /// realm they are given and name `inventoryfolders` and `inventoryitems`
-/// themselves (`SQLiteXInventoryData.cs` 47-55, `PGSQLXInventoryData.cs` 44-48),
-/// so the value passed here only reads as the store.
+/// themselves (`SQLiteXInventoryData.cs` 47-55, `PGSQLXInventoryData.cs`
+/// 44-48), so the value passed here only reads as the store. MySQL is built
+/// with the empty realm `XInventoryService.cs` 99 gives it, and its folder
+/// handler runs the `InventoryStore` migration when it is built
+/// (`MySQLGenericTableHandler.cs` 70-81), so a MySQL database that has no
+/// inventory tables gets them there.
 static IXInventoryData Open(string ado)
 {
     return Backend() switch
     {
         "sqlite" => new SQLiteXInventoryData(ado, "XInventoryStore"),
+        "mysql" => new MySQLXInventoryData(ado, string.Empty),
         "postgres" => new OpenSim.Data.PGSQL.PGSQLXInventoryData(ado, "InventoryStore"),
-        _ => throw new InvalidOperationException("backend must be sqlite or postgres"),
+        _ => throw new InvalidOperationException("backend must be sqlite, mysql or postgres"),
     };
 }
 
