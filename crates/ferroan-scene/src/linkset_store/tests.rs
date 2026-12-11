@@ -462,7 +462,7 @@ fn the_pinned_escaping_is_the_escaping_ferroan_writes() {
 /// the divergence on every write of every case rather than on one. The two
 /// lists have to hold the same keys — the difference is the order, and only
 /// the order — and at least one step has to differ, or
-/// [the plan's finding](../../../docs/found/Q600.md) would no longer be
+/// the finding `docs/found/Q600.md` records would no longer be
 /// measured by anything.
 #[test]
 fn the_recorded_key_order_is_the_pins_and_not_ordinals() {

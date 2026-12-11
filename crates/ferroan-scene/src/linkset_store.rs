@@ -80,6 +80,13 @@
 //! empty accepts *any* supplied pass, including one that is not empty, while
 //! the comment above that line in the pin describes the opposite.
 //!
+//! Nothing in this crate holds a store yet. The rows that wire it are the
+//! LLS functions, which call [`LinksetStore::add_or_update_key`] and
+//! [`LinksetStore::read_key`] and post `linkset_data` on a 0 (P4.G4.1, Q440,
+//! and P4.G4.2, Q441), and the stored column, which persists
+//! [`LinksetStore::to_payload`] and loads a blob back (P5.50, Q667). This row
+//! is the store and its recording.
+//!
 //! The keys are held in a [`BTreeMap`], so they are ordered ordinally. The
 //! pin's `SortedList<string, LinksetDataEntry>` orders them with
 //! `Comparer<string>.Default`, which is `String.CompareTo` and therefore
