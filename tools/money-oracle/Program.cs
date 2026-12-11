@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// Money oracle for Q614 and Q615: which money module, the economy data, the
-// balance, and the pay price reply.
+// Money oracle for Q614, Q615 and Q708: which money module, the economy
+// data, the balance, and the pay price reply.
+// Q708 extends it with the upload cap's money path: the charge the offer
+// reads, the covered answers both upload stages run, and the charge the
+// inventory applies once the bytes are stored.
 //
 // Compiles the pinned SampleMoneyModule as a single file and runs it against
 // the pin's own LLClientView, LLUDPServer and LLUDPClient on .NET 10.0.14.
@@ -13,6 +16,11 @@
 // the same Nini reads the Rust [Economy] resolver reproduces, the packet
 // identities and id-validation the UDP gate enforces, and the charge guards
 // of the upload and group-create call sites it cross-reads.
+// The upload cap's flow
+// (BunchOfCaps.cs and Scene.Inventory.cs) is asserted line by line rather
+// than driven: the cap needs the whole listener, scene and asset stack, so
+// the oracle reads those two files' money lines ordinally and records the
+// module's own answers to the calls the cap makes through them.
 //
 // It writes fixtures/money/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
@@ -104,6 +112,10 @@ static class MoneyOracle
             checkout, "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs"));
         string uploadText = File.ReadAllText(Path.Combine(
             checkout, "Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AssetTransactionModule.cs"));
+        string bunchText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs"));
+        string inventoryText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs"));
         string groupsText = File.ReadAllText(Path.Combine(
             checkout, "Addons/OpenSim.Addons.Groups/GroupsModule.cs"));
         string iniText = File.ReadAllText(Path.Combine(
@@ -190,6 +202,47 @@ static class MoneyOracle
 
         Require(uploadText, "if (!mm.UploadCovered(remoteClient.AgentId, mm.UploadCharge))", 0, null);
         Require(groupsText, "if (!money.AmountCovered(remoteClient.AgentId, money.GroupCreationCharge)) {", 0, null);
+
+        // Q708: the upload cap's money path, line by line. The offer reads
+        // the registered module's charge (510–514), prices every non-mesh
+        // type at it (543) and writes it to the response (634); a priced
+        // upload the module does not cover is refused at the offer (570,
+        // with 573's spelling) and again at the completion (692, with
+        // 694's); the completion's call into the inventory is
+        // `AddUploadedInventoryItem`, whose first act is `ApplyUploadCharge`
+        // with the upload's cost and the text "Asset upload"
+        // (Scene.Inventory.cs 591), before the item is added (593).
+        Require(bunchText, "AddNewInventoryItem = m_Scene.AddUploadedInventoryItem;", 0, null);
+        Require(bunchText, "int baseCost = 0;", 0, null);
+        Require(bunchText, "baseCost = mm.UploadCharge;", 0, null);
+        Require(bunchText, "cost = baseCost;", 0, null);
+        Require(bunchText, "if (cost > 0 && mm != null)", 0, null);
+        Require(bunchText, "if (!mm.UploadCovered(client.AgentId, (int)cost))", 0, null);
+        Require(bunchText, "resperror.message = \"Insuficient funds\";", 0, null);
+        Require(bunchText, "uploadResponse.upload_price = (int)cost;", 0, null);
+        Require(bunchText, "if (!mm.UploadCovered(m_HostCapsObj.AgentID, (int)cost))", 0, null);
+        Require(bunchText, "error = \"Insufficient funds.\";", 0, null);
+        Require(bunchText, "AddNewInventoryItem(m_HostCapsObj.AgentID, item, (uint)cost);", 0, null);
+        Require(
+            Member(inventoryText,
+                "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)"),
+            "money?.ApplyUploadCharge(agentID, (int)cost, \"Asset upload\");", 0, null);
+        Require(
+            Member(inventoryText,
+                "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)"),
+            "AddInventoryItem(item);", 0, null);
+        // The shipped module's `ApplyUploadCharge` (208–210) is empty: the
+        // charge the cap applies moves nothing. The variant loop below
+        // calls it and records that it returned and left the balance.
+        string applyMember = Member(moduleText,
+            "public void ApplyUploadCharge(UUID agentID, int amount, string text)");
+        int applyOpen = applyMember.IndexOf('{');
+        string applyBody = applyMember.Substring(applyOpen + 1, applyMember.Length - applyOpen - 2).Trim();
+        if (applyBody.Length != 0)
+        {
+            Console.Error.WriteLine("ApplyUploadCharge is no longer empty");
+            return 1;
+        }
 
         // The shipped `[Economy]` section, verbatim: every key commented out,
         // so the module's own defaults are what a stock region advertises.
@@ -304,7 +357,9 @@ PriceGroupCreate = -2
         table.Append("nini ").Append(nini).Append('\n');
         table.Append("openmetaverse ").Append(openmetaverse).Append('\n');
         table.Append("source Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs\n");
-        table.Append("sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler\n");
+        table.Append("source Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs\n");
+        table.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs\n");
+        table.Append("sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler ApplyUploadCharge\n");
         table.Append("sender LLClientView.SendEconomyData LLClientView.SendMoneyBalance LLClientView.SendAlertMessage\n");
         table.Append("sender SampleMoneyModule.requestPayPrice LocateSceneClientIn\n");
         table.Append("sender LLClientView.HandleRequestPayPrice LLClientView.SendPayPrice\n");
@@ -475,6 +530,15 @@ PriceGroupCreate = -2
             table.Append("group_creation_charge ").Append(module.GroupCreationCharge).Append('\n');
             table.Append("get_balance ").Append(module.GetBalance(agent)).Append('\n');
             table.Append("upload_covered ").Append(Bool(module.UploadCovered(agent, 100))).Append('\n');
+            // Q708: the charge the upload cap applies runs through this
+            // method. The shipped module's is empty, so the call returns
+            // and leaves the balance where it was; a throw would stop the
+            // oracle here.
+            int balanceBefore = module.GetBalance(agent);
+            module.ApplyUploadCharge(agent, 100, "Asset upload");
+            int balanceAfter = module.GetBalance(agent);
+            table.Append("apply_upload_charge silent ")
+                .Append(Bool(balanceBefore == balanceAfter)).Append('\n');
             table.Append("amount_covered ").Append(Bool(module.AmountCovered(agent, 100))).Append('\n');
             MethodInfo transfer = typeof(SampleMoneyModule).GetMethod(
                 "doMoneyTransfer", BindingFlags.Instance | BindingFlags.NonPublic);

@@ -38,6 +38,13 @@
 //   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs
 //   Source/OpenSim.Region.ClientStack.LindenCaps/FetchInventory2Module.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The upload cap's money path follows
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//     (`NewAgentInventoryRequest` 510–514, 543, 546–585 and 634,
+//      `UploadCompleteHandler` 688–697 and 1158–1171)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//     (`AddUploadedInventoryItem` 588–593)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -51,6 +58,15 @@
 //! nothing. The name is shortened to 64 characters and the description to
 //! 128, which is what the inventory columns keep. The stored asset's
 //! description is empty. The capability body stays on the 8 MiB bound.
+//!
+//! An upload's price is the money module's `UploadCharge` (Q708): 0 on the
+//! shipped module, and 0 with no module registered at all, the two null
+//! paths the pin takes. A priced upload whose module answers not-covered is
+//! refused at the offer (`BunchOfCaps.cs` 570) and again when the bytes
+//! arrive (692), and the module's `ApplyUploadCharge` runs after the asset
+//! stores and before the inventory item is added
+//! (`Scene.Inventory.cs` 591). The mesh fee keeps its zero price: the pin
+//! prices a mesh through `MeshModelCost`, which this stub does not compute.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -61,6 +77,7 @@ use ferroan_diag::{
     self, INVENTORY_FETCH_FOLDERS, INVENTORY_FETCH_ITEMS, INVENTORY_FETCH_LLSD, Kind,
 };
 use ferroan_llsd::{Llsd, from_xml, to_xml};
+use ferroan_scene::money::{MoneyModule, UploadMoney};
 use ferroan_services::{Asset, content_type};
 use uuid::Uuid;
 
@@ -144,6 +161,11 @@ struct PendingUpload {
     storing: bool,
     /// The fee request. The later POST answers an error and stores nothing.
     mesh: bool,
+    /// The price the offer read from the money module and the POST carries:
+    /// the `AssetUploader`'s `m_cost` (`BunchOfCaps.cs` 2412), which the
+    /// completion's covered recheck (692) and `ApplyUploadCharge`
+    /// (`Scene.Inventory.cs` 591) take. A mesh stub prices 0.
+    cost: i32,
 }
 
 pub struct FetchCaps {
@@ -156,6 +178,11 @@ pub struct FetchCaps {
     /// Temporary local bakes. `RegionAssetConnector.Get` reads its cache
     /// before the asset service, so a bake fetch never leaves the region.
     local: std::sync::OnceLock<Arc<crate::viewer_bakes::BakeUploads>>,
+    /// The region's money module, when `[Economy]` registered one
+    /// (`AddRegion`'s guard, `SampleMoneyModule.cs` 132): the upload cap's
+    /// `IMoneyModule` (`BunchOfCaps.cs` 510 and 688). `None` is the pin's
+    /// null module: the price stays 0 and neither covered check runs.
+    money: Option<Arc<dyn UploadMoney>>,
     public_base: String,
 }
 
@@ -187,6 +214,15 @@ impl FetchCaps {
             ),
             None => (None, None),
         };
+        // The module the `[Economy]` section registered (Q614): `AddRegion`'s
+        // guard (`SampleMoneyModule.cs` 132) registers `IMoneyModule` only
+        // when the module is enabled, and `BunchOfCaps` reads the registered
+        // module or none (`BunchOfCaps.cs` 510).
+        let money: Option<Arc<dyn UploadMoney>> = if config.money.enabled {
+            Some(Arc::new(MoneyModule::new(config.money.clone())))
+        } else {
+            None
+        };
         Self {
             inventory,
             assets,
@@ -195,6 +231,7 @@ impl FetchCaps {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money,
             public_base: config.server_uri.trim_end_matches('/').to_owned(),
         }
     }
@@ -650,6 +687,27 @@ impl FetchCaps {
         let Some((asset_code, inv_code)) = kind else {
             return upload_error("this upload type is not served by this capability");
         };
+        // The pin's money block (508–595) runs for these asset types only
+        // (481–485); any other type leaves its `cost` at 0 (470) and never
+        // consults the module. Ferroan serves no other type past the refusal
+        // above, but an empty `asset_type` served through an
+        // `inventory_type` is one such request.
+        let priced = matches!(
+            asset_type,
+            "texture" | "animation" | "animatn" | "mesh" | "sound"
+        );
+        // 510–514: the module the scene registered and its charge; a null
+        // module leaves the base cost 0. 518–544: mesh prices through
+        // `MeshModelCost`, which this stub does not compute, so a mesh stub
+        // prices 0; every other priced type is the base cost.
+        let cost = if priced && !mesh_fee {
+            match self.money.as_ref() {
+                Some(mm) => mm.upload_charge(),
+                None => 0,
+            }
+        } else {
+            0
+        };
         let path = format!("/{}", Uuid::new_v4());
         let asset_id = Uuid::new_v4();
         let item_id = Uuid::new_v4();
@@ -672,6 +730,7 @@ impl FetchCaps {
             expires: Instant::now() + UPLOAD_TTL,
             storing: false,
             mesh: mesh_fee,
+            cost,
         };
         let mut slots = self
             .upload
@@ -683,6 +742,19 @@ impl FetchCaps {
             .any(|slot| slot.agent_id == exchange.agent_id && slot.storing)
         {
             return upload_error("Uploader busy processing previous request");
+        }
+        // 546–585: a priced upload checks the module's covered answer after
+        // the busy state (441–467 runs first) and before the uploader path
+        // exists (605), so a refusal leaves no slot behind. The pin's
+        // test-upload branches inside (550–565) read `ForceFreeTestUpload`
+        // and `AllowFreeTestUpload`, both false on the shipped config, and
+        // are not ported; with them off the covered check (567–584) is the
+        // block's whole behaviour. 573's spelling is the pin's own.
+        if cost > 0
+            && let Some(mm) = self.money.as_ref()
+            && !mm.upload_covered(exchange.agent_id, cost)
+        {
+            return upload_error("Insuficient funds");
         }
         if mesh_fee {
             self.drop_waiting_mesh_fees(&mut slots, exchange.agent_id);
@@ -725,7 +797,8 @@ impl FetchCaps {
         let mut map = Llsd::new_map();
         map.insert("uploader", format!("{}{path}", self.public_base));
         map.insert("state", "upload");
-        map.insert("upload_price", 0);
+        // 634: `uploadResponse.upload_price = (int)cost;`
+        map.insert("upload_price", cost);
         if mesh_fee {
             map.insert("data", mesh_fee_data());
         }
@@ -766,6 +839,17 @@ impl FetchCaps {
             caps: self,
             path: pending.path.clone(),
         };
+        // 688–697: the completion rechecks the module's covered answer
+        // before anything stores, and the path is already consumed, as the
+        // pin's uploader removes its handler before it calls the upload
+        // handler (2483–2484, then 2497). The recheck runs for every type,
+        // priced or not, on the cost the offer carried; 694's spelling is
+        // the pin's own, and the refusal stores nothing.
+        if let Some(mm) = self.money.as_ref()
+            && !mm.upload_covered(pending.agent_id, pending.cost)
+        {
+            return upload_failed(&pending, "Insufficient funds.");
+        }
         if pending.mesh {
             return upload_error("mesh upload is not stored");
         }
@@ -823,6 +907,14 @@ impl FetchCaps {
             sale_type: 0,
             creation_date: created,
         };
+        // `AddUploadedInventoryItem` (Scene.Inventory.cs 588–593): the
+        // charge is the call that follows the stored bytes and precedes the
+        // item add — 591 then 593 — so a module that debits has charged
+        // before the add can fail, as the pin's does. The shipped module's
+        // `ApplyUploadCharge` (208–210) is empty and moves nothing.
+        if let Some(mm) = self.money.as_ref() {
+            mm.apply_upload_charge(pending.agent_id, pending.cost, "Asset upload");
+        }
         let added = match &self.inventory {
             Some(client) => client.add_item(&item).await.unwrap_or(false),
             None => false,
@@ -919,6 +1011,7 @@ fn clone_pending(pending: &PendingUpload) -> PendingUpload {
         expires: pending.expires,
         storing: pending.storing,
         mesh: pending.mesh,
+        cost: pending.cost,
     }
 }
 
@@ -1329,6 +1422,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
         let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
@@ -1383,6 +1477,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
         let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
@@ -1493,6 +1588,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
         let root = Uuid::parse_str("00000112-000f-0000-0000-000100bba000").unwrap();
@@ -1564,6 +1660,16 @@ mod tests {
     }
 
     fn offer_harness(agent: Uuid, seed: &str) -> Arc<FetchCaps> {
+        offer_harness_with(agent, seed, None)
+    }
+
+    /// `offer_harness` over a money module: `None` is the pin's null module
+    /// (no module registered), `Some` the registered one (Q708).
+    fn offer_harness_with(
+        agent: Uuid,
+        seed: &str,
+        money: Option<Arc<dyn UploadMoney>>,
+    ) -> Arc<FetchCaps> {
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -1572,12 +1678,39 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money,
             public_base: "http://127.0.0.1:9".into(),
         });
         let registry = ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
         registry.register_agent(seed, agent).unwrap();
         caps
+    }
+
+    /// A money module the test drives: the charge and the covered answer it
+    /// gives, and every call the upload cap makes through it, recorded with
+    /// its arguments (Q708).
+    struct UploadDouble {
+        charge: i32,
+        covered: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl UploadMoney for UploadDouble {
+        fn upload_charge(&self) -> i32 {
+            self.charge
+        }
+
+        fn upload_covered(&self, _agent: Uuid, _amount: i32) -> bool {
+            self.covered.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn apply_upload_charge(&self, agent: Uuid, amount: i32, text: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("charge {agent} {amount} {text}"));
+        }
     }
 
     /// `FetchInventory2` is a `SimpleOSDMapHandler("POST")` that stays
@@ -1598,6 +1731,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1715,6 +1849,416 @@ mod tests {
         }
     }
 
+    /// The offer prices the upload from the module's `UploadCharge`
+    /// (`BunchOfCaps.cs` 510–514, 543, 634), and only for the asset types
+    /// the pin's money block runs over (481–485): a mesh keeps the stub's
+    /// zero price, and an unpriced type never consults the module. The null
+    /// module and the shipped module both price 0.
+    #[test]
+    fn an_offer_prices_the_upload_from_the_money_module() {
+        let agent = Uuid::from_u128(0x708);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let covered = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let money: Arc<dyn UploadMoney> = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        });
+        let caps = offer_harness_with(agent, "/CAPS/00000007080000/", Some(money));
+        let priced = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("priced"),
+        ));
+        let map = from_xml(&priced.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "upload");
+        assert_eq!(map.get("upload_price").as_i32(), 7);
+
+        // 481–485: the money block runs for these asset types only. An
+        // empty `asset_type` served through an `inventory_type` leaves the
+        // pin's cost at 0.
+        let mut unpriced_request = Llsd::new_map();
+        unpriced_request.insert("asset_type", "");
+        unpriced_request.insert("inventory_type", "texture");
+        unpriced_request.insert("name", "unpriced");
+        let unpriced = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            to_xml(&unpriced_request),
+        ));
+        assert_eq!(
+            from_xml(&unpriced.body)
+                .unwrap()
+                .get("upload_price")
+                .as_i32(),
+            0
+        );
+
+        // The mesh keeps the stub's zero price and zero breakdown: the pin
+        // prices a mesh through `MeshModelCost` (519–541), which this stub
+        // does not compute.
+        let mesh = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            mesh_fee_body("model"),
+        ));
+        let mesh_map = from_xml(&mesh.body).unwrap();
+        assert_eq!(mesh_map.get("upload_price").as_i32(), 0);
+        assert!(mesh_map.get("data").as_map().is_some());
+
+        // The null module prices 0: `baseCost` stays 0 with no module
+        // (512–514), as the shipped module's `UploadCharge` does.
+        let none = offer_harness_with(agent, "/CAPS/00000070800000/", None);
+        let null_module = none.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("null-module"),
+        ));
+        assert_eq!(
+            from_xml(&null_module.body)
+                .unwrap()
+                .get("upload_price")
+                .as_i32(),
+            0
+        );
+        let shipped = offer_harness_with(
+            agent,
+            "/CAPS/00000708000000/",
+            Some(Arc::new(MoneyModule::default())),
+        );
+        let shipped_offer = shipped.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("shipped"),
+        ));
+        assert_eq!(
+            from_xml(&shipped_offer.body)
+                .unwrap()
+                .get("upload_price")
+                .as_i32(),
+            0
+        );
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "the offer records no charge calls"
+        );
+    }
+
+    /// 546–585: a priced upload the module does not cover is refused at the
+    /// offer in the pin's own spelling (573), and the refusal leaves no slot
+    /// behind — the same offer passes once the module covers it. An
+    /// unpriced upload and a zero-charge upload never reach the check.
+    #[test]
+    fn an_uncovered_upload_is_refused_at_the_offer() {
+        let agent = Uuid::from_u128(0x709);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let covered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let double = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        });
+        let caps = offer_harness_with(agent, "/CAPS/00000007090000/", Some(double));
+        let refused = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("poor"),
+        ));
+        let map = from_xml(&refused.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "error");
+        assert_eq!(map.get("uploader").as_str(), "");
+        assert_eq!(
+            map.get("error").get("message").as_str(),
+            "Insuficient funds"
+        );
+        assert_eq!(map.get("error").get("identifier").as_uuid(), Uuid::nil());
+
+        // The refusal leaves no slot behind: the same offer passes once the
+        // module covers it.
+        covered.store(true, std::sync::atomic::Ordering::Relaxed);
+        let passed = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("poor-again"),
+        ));
+        assert_eq!(
+            from_xml(&passed.body).unwrap().get("state").as_str(),
+            "upload"
+        );
+
+        // An unpriced upload never reaches the check: covered false, the
+        // empty `asset_type` still offers.
+        covered.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut unpriced_request = Llsd::new_map();
+        unpriced_request.insert("asset_type", "");
+        unpriced_request.insert("inventory_type", "texture");
+        unpriced_request.insert("name", "unpriced");
+        let unpriced = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            to_xml(&unpriced_request),
+        ));
+        assert_eq!(
+            from_xml(&unpriced.body).unwrap().get("state").as_str(),
+            "upload"
+        );
+
+        // A zero charge never reaches the check either: 546 gates on
+        // `cost > 0`.
+        let free_agent = Uuid::from_u128(0x710);
+        let free = UploadDouble {
+            charge: 0,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        };
+        let free_caps =
+            offer_harness_with(free_agent, "/CAPS/00000007100000/", Some(Arc::new(free)));
+        let offered = free_caps.upload_offer(&exchange(
+            free_agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("free"),
+        ));
+        let map = from_xml(&offered.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "upload");
+        assert_eq!(map.get("upload_price").as_i32(), 0);
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    /// 688–697: the completion rechecks the module's covered answer on the
+    /// cost the offer carried, before anything stores, in the pin's own
+    /// spelling (694). The recheck runs for every type: a mesh POST whose
+    /// module does not cover is a funds refusal, not the stub's refusal.
+    #[tokio::test]
+    async fn the_completion_rechecks_covered_before_storing() {
+        let agent = Uuid::from_u128(0x70b);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let covered = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let double = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        });
+        // No asset or inventory client: a refusal before the store answers
+        // with the funds message, and a store attempt would answer with
+        // "asset store failed" instead.
+        let caps = offer_harness_with(agent, "/CAPS/000000070b0000/", Some(double));
+        let offer = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("priced"),
+        ));
+        assert_eq!(
+            from_xml(&offer.body).unwrap().get("upload_price").as_i32(),
+            7
+        );
+        let path = {
+            let slots = caps
+                .upload
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(slots.len(), 1);
+            slots[0].path.clone()
+        };
+        covered.store(false, std::sync::atomic::Ordering::Relaxed);
+        let refused = caps
+            .upload_complete(&exchange(agent, "", &path, b"priced".to_vec()))
+            .await;
+        let map = from_xml(&refused.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "failed");
+        assert_eq!(
+            map.get("error").get("message").as_str(),
+            "Insufficient funds."
+        );
+        assert!(calls.lock().unwrap().is_empty(), "nothing charged");
+
+        // The refusal consumed the path: the pin's uploader removed its
+        // handler before calling the upload handler (2483–2484), and the
+        // slot is gone.
+        let missed = caps
+            .upload_complete(&exchange(agent, "", &path, b"again".to_vec()))
+            .await;
+        assert!(!missed.handled);
+
+        // A mesh POST rechecks too, before the stub's refusal. The mesh
+        // offer still succeeds while uncovered: the stub's mesh cost is 0,
+        // and the offer's check runs only for `cost > 0` (546).
+        let mesh_offer = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            mesh_fee_body("model"),
+        ));
+        let map = from_xml(&mesh_offer.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "upload");
+        let mesh_path = {
+            let slots = caps
+                .upload
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            slots
+                .iter()
+                .find(|slot| slot.mesh)
+                .map(|slot| slot.path.clone())
+                .expect("the mesh slot")
+        };
+        let mesh_refused = caps
+            .upload_complete(&exchange(agent, "", &mesh_path, b"model".to_vec()))
+            .await;
+        let map = from_xml(&mesh_refused.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "failed");
+        assert_eq!(
+            map.get("error").get("message").as_str(),
+            "Insufficient funds."
+        );
+    }
+
+    /// The whole path over the wire: the offer carries the module's price,
+    /// the bytes store, and the charge is the call that follows the stored
+    /// bytes and precedes the item add (`Scene.Inventory.cs` 591, then
+    /// 593) — the order the pin's `AddUploadedInventoryItem` runs.
+    #[tokio::test]
+    async fn the_charge_is_the_call_that_follows_the_stored_bytes() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log_assets = Arc::clone(&log);
+        let log_item = Arc::clone(&log);
+        let assets = axum::Router::new()
+            .route(
+                "/assets/",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let log_assets = Arc::clone(&log_assets);
+                    async move {
+                        let text = String::from_utf8_lossy(&body);
+                        let id = text
+                            .split("<ID>")
+                            .nth(1)
+                            .and_then(|rest| rest.split("</ID>").next())
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        log_assets.lock().unwrap().push("asset".to_owned());
+                        (
+                            StatusCode::OK,
+                            format!(
+                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
+                            ),
+                        )
+                    }
+                }),
+            )
+            .route("/xinventory", axum::routing::post(move || {
+                let log_item = Arc::clone(&log_item);
+                async move {
+                    log_item.lock().unwrap().push("item".to_owned());
+                    r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"#
+                }
+            }));
+        let asset_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let asset_base = format!("http://{}", asset_listener.local_addr().unwrap());
+        let assets_task = tokio::spawn(async move {
+            axum::serve(asset_listener, assets).await.unwrap();
+        });
+        let caps_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let agent = Uuid::from_u128(0x70c);
+        // The double records its charge call into the same log the two
+        // service endpoints write, so the assertion reads one order.
+        let double = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            calls: Arc::clone(&log),
+        });
+        let caps = Arc::new(FetchCaps {
+            inventory: crate::inventory::InventoryClient::new(&asset_base, http.clone()),
+            assets: crate::remote_asset::AssetClient::new(&asset_base, http.clone()),
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            money: Some(Arc::clone(&double) as Arc<dyn UploadMoney>),
+            public_base: caps_base.clone(),
+        });
+        let mut grants = ferroan_client::CapGrantSet::default();
+        grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
+        let registry = ferroan_client::CapsRegistry::with_grants(
+            &format!("{caps_base}/"),
+            grants,
+            Some(caps.service()),
+        )
+        .unwrap();
+        caps.bind_uploader_routes(registry.uploader_routes());
+        let seed = "/CAPS/000000070c0000/";
+        registry.register_agent(seed, agent).unwrap();
+        let app = registry.router();
+        let caps_task = tokio::spawn(async move { axum::serve(caps_listener, app).await.unwrap() });
+
+        let cap = seed_cap(&http, &caps_base, seed).await;
+        let offer = post_llsd(&http, &cap, &offer_body("priced")).await;
+        assert_eq!(offer.get("state").as_str(), "upload");
+        assert_eq!(offer.get("upload_price").as_i32(), 7);
+        let uploader = offer.get("uploader").as_str().to_owned();
+        let (status, bytes) = post_bytes(&http, &uploader, b"priced-bytes").await;
+        assert_eq!(status, 200);
+        let complete = from_xml(&bytes).unwrap();
+        assert_eq!(complete.get("state").as_str(), "complete");
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "asset".to_owned(),
+                format!("charge {agent} 7 Asset upload"),
+                "item".to_owned(),
+            ],
+            "the charge follows the stored bytes and precedes the item add"
+        );
+        caps_task.abort();
+        assets_task.abort();
+    }
+
+    /// `FetchCaps::new` holds the module `[Economy]` registered and none
+    /// when the section names another module: `AddRegion`'s guard
+    /// (`SampleMoneyModule.cs` 132), which `BunchOfCaps` reads per request
+    /// (510, 688).
+    #[test]
+    fn the_caps_hold_the_registered_module_and_none_when_disabled() {
+        let server = |economy: &str| {
+            ferroan_config::Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n{economy}"
+            ))
+            .unwrap()
+        };
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server(""), &regions).unwrap();
+        assert!(config.money.enabled);
+        assert!(FetchCaps::new(&config).money.is_some());
+        let disabled =
+            RegionConfig::from_configs(&server("[Economy]\nEconomyModule = None\n"), &regions)
+                .unwrap();
+        assert!(!disabled.money.enabled);
+        assert!(FetchCaps::new(&disabled).money.is_none());
+    }
+
     #[tokio::test]
     async fn two_agents_keep_their_own_uploads() {
         let stored = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1780,6 +2324,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1932,6 +2477,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -2000,6 +2546,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2073,6 +2620,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2139,6 +2687,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2243,6 +2792,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2323,6 +2873,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2395,6 +2946,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2554,6 +3106,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -3258,6 +3811,7 @@ mod caps_fuzz {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         });
         let registry =
@@ -3330,6 +3884,7 @@ mod caps_fuzz {
                 upload: Mutex::new(Vec::new()),
                 routes: std::sync::OnceLock::new(),
                 local: std::sync::OnceLock::new(),
+                money: None,
                 public_base: "http://127.0.0.1:9".into(),
             });
             let corpus_registry =

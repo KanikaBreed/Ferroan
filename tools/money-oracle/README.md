@@ -54,4 +54,24 @@ for an enabled module, and a disabled module's `AddRegion` guard leaves both
 the subscription and `m_scenes` unwired, which is what its silence verdict
 records. The findings are recorded in
 [docs/found/Q614.md](../../docs/found/Q614.md) and
-[docs/found/Q615.md](../../docs/found/Q615.md).
+[docs/found/Q615.md](../../docs/found/Q615.md); Q708's are
+[docs/found/Q708.md](../../docs/found/Q708.md).
+
+Q708 extends the recording with the upload cap's money path: every variant
+block carries `apply_upload_charge` (the shipped module's `ApplyUploadCharge`
+is empty — the call returns and leaves the balance), beside the `upload_charge`
+and `upload_covered` rows Q614 already recorded, and the oracle asserts the
+upload cap's flow line by line — `BunchOfCaps.cs`'s offer read (510–514),
+price (543), offer covered check (570, 573) and response write (634), the
+completion recheck (692, 694) and the call into the inventory (1171), and
+`Scene.Inventory.cs`'s `AddUploadedInventoryItem` (588–593). The cap itself
+is not driven: it needs the whole listener, scene and asset stack, so the
+fixture carries the module's answers to the calls the cap makes through it
+and the source assertions pin the flow; the Rust side proves the cap reads
+those members through `crates/ferroan-region/src/fetch_caps.rs`'s tests.
+
+Build from the canonical path of the reference checkout. A root whose
+`OpenSim-Tranquillity` resolves through a symlink breaks the oracle's own
+compilation: the pin's transitive project references drop out of the
+reference set (CS0234, "OpenSim.Framework does not exist"), after the pin's
+chain has built. `readlink -f` the checkout and pass that root.
