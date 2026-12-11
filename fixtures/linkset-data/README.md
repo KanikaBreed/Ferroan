@@ -16,11 +16,12 @@ recorded steps against the port and compares the whole log, the parsed
 documents and the escapes, and checks the fixture's own `revision` against
 `docs/REFERENCES.md` before it believes any of it.
 
-The header carries the pin, the culture the run was in (an empty name is the
-invariant culture), whether that host had full globalization, and the pin's
-`LINKSETDATA_MAX`. Each of the fourteen cases is a `name`, the `steps` that
-were run and the `log` the pin answered for them, so the steps are the input
-both sides replay and the log is the evidence.
+The header carries the pin, the culture the run was in — the invariant
+culture, whose empty name is what the oracle pins rather than inherits, so
+the key orders and the name are the same on any host — whether that runtime
+had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the fourteen
+cases is a `name`, the `steps` that were run and the `log` the pin answered for
+them, so the steps are the input both sides replay and the log is the evidence.
 
 `LinksetData.cs` keeps the byte account, so every step that can move it
 records `bytes_used` and `bytes_free` beside its return code, and every step
@@ -28,5 +29,8 @@ that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
 Ferroan's is ordinal, so the two differ on seven of the 42 key-listing steps
 while holding the same keys. [docs/found/Q600.md](../../docs/found/Q600.md)
-records the measurement; the document of a full store runs to 135387 bytes, so
-its `json-length` step records the length, which the key order does not change.
+records the measurement; the two full stores' documents run to 131176 and
+135387 bytes, so their `json-length` steps record the lengths, which the key
+order does not change, and their `json-reload` steps record the pin's own
+`DeserializeLinksetData` verdict on each: `bytes_used` 131073 and 131414
+with `bytes_free` clamped at 0, and 2 and 131 entries.

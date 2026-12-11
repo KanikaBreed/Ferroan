@@ -64,17 +64,30 @@ of the C#. The cases that carry the row's evidence:
 | `cost` | `GetCost` counts UTF-8 bytes, skips a whitespace-only value, charges a blank key nothing, and applies the 32-byte password floor on both sides of it |
 | `read-missing`, `empty-value` | the three ways a read answers the empty string, and an empty value is storable and costs nothing |
 | `escaping`, `escaping-key` | the serializer's escapes, character for character, in a single-key document that is byte-identical to what Ferroan writes |
-| `one-byte-free`, `full-store` | TB224 and section 5 item 6: one write carries `BytesUsed` past 131072 and answers 0, and every later write answers 1 |
+| `one-byte-free`, `full-store` | TB224 and section 5 item 6: one write carries `BytesUsed` past 131072 and answers 0, every later write answers 1, and `json-reload` records what the pin's own `DeserializeLinksetData` makes of the over-cap document — the account and the entry count, not the 131 KiB text |
 | `key-order` | the pin's cultural key order, recorded beside the culture it came from |
+
+The oracle pins `CultureInfo.CurrentCulture`, `CurrentUICulture` and both
+`DefaultThreadCurrent…` properties to the invariant culture before it runs
+anything, as `tools/estate-oracle` 23–24 and
+`tools/avatar-oracle/ConnectorCases.cs` 84 do. The fixture names the
+culture and records the key orders it produced, so an unpinned oracle would
+write different bytes on a runner whose locale is not this host's and
+`verify` — which compares the whole file — would fail there for a reason
+with nothing to do with the store. Pinning changes no byte here, and
+`globalization` stays a measurement of the runtime rather than a choice:
+it answers `full` when `new CultureInfo("en-US")` succeeds.
 
 Two things the recording states rather than decides. The key order of a
 document is the order of the pin's `SortedList<string, LinksetDataEntry>`,
 whose comparer is `Comparer<string>.Default` and therefore culture-sensitive,
 so the fixture names the culture at the top and the `key-order` case records
 the order it produced; Ferroan orders ordinally and
-`docs/found/Q600.md` records the measurement. And the document of a full store
-runs to 135387 bytes, so `json-length` records its length — which does not
-depend on the key order — instead of its text.
+`docs/found/Q600.md` records the measurement. And the two full stores' documents
+run to 131176 and 135387 bytes, so `json-length` records their length — which
+does not depend on the key order — and `json-reload` records the pin's own
+`DeserializeLinksetData` verdict on each, the account and the entry count
+rather than the text.
 
 `Clear`, `Count`, `DeleteLinksetDataKey`, `FindLinksetDataKeys`,
 `GetLinksetDataSubList`, `LinksetDataCountMatches`, `LinksetDataMultiDelete`

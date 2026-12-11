@@ -74,6 +74,17 @@ static class Program
 
     static int Main(string[] args)
     {
+        // The pin's SortedList orders its keys with Comparer<string>.Default,
+        // which is the process culture, and the fixture records both that order
+        // and the culture's name. Pinned to the invariant culture, as
+        // tools/estate-oracle and tools/avatar-oracle pin it, so a runner on
+        // another locale verifies the same bytes this file was recorded with
+        // instead of failing on a culture it never saw.
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+
         if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
             || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
         {
@@ -328,6 +339,7 @@ static class Program
             L("b0", ""),
             W("", "v", ""),
             S("json-length"),
+            S("json-reload"),
         ]);
 
         // The whole store, filled past the maximum: TB224, section 5 item 6.
@@ -340,6 +352,7 @@ static class Program
             W("", "v", ""),
             R("k139", ""),
             S("json-length"),
+            S("json-reload"),
         ]);
 
         // Keys whose ordinal and cultural orders differ, so the recorded order
@@ -487,6 +500,17 @@ static class Program
                     });
                     break;
                 }
+                case "json-reload":
+                {
+                    string text = store.SerializeLinksetData();
+                    log.Add(new SortedDictionary<string, object>
+                    {
+                        ["op"] = "json-reload",
+                        ["length"] = text?.Length ?? -1,
+                        ["reload"] = ReloadAccount(text),
+                    });
+                    break;
+                }
                 case "order":
                     log.Add(new SortedDictionary<string, object>
                     {
@@ -554,6 +578,31 @@ static class Program
             ["bytes_used"] = back.BytesUsed,
             ["bytes_free"] = back.BytesFree,
             ["entries"] = entries,
+        };
+    }
+
+    /// <summary>
+    /// What the pin's own later read sees of a serialized document, without the
+    /// document: <c>DeserializeLinksetData</c> 69–115 answers the account and
+    /// the entry count. A store that ran past <c>LINKSETDATA_MAX</c> serialises
+    /// a blob over 131 KiB, which the <c>json</c> step would record whole.
+    /// </summary>
+    static SortedDictionary<string, object> ReloadAccount(string text)
+    {
+        if (text == null)
+        {
+            return null;
+        }
+        LinksetData back = LinksetData.DeserializeLinksetData(text);
+        if (back?.Data == null)
+        {
+            return new SortedDictionary<string, object> { ["failed"] = true };
+        }
+        return new SortedDictionary<string, object>
+        {
+            ["bytes_used"] = back.BytesUsed,
+            ["bytes_free"] = back.BytesFree,
+            ["count"] = back.Data.Count,
         };
     }
 

@@ -1279,6 +1279,15 @@
         {
           "length": 131176,
           "op": "json-length"
+        },
+        {
+          "length": 131176,
+          "op": "json-reload",
+          "reload": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2
+          }
         }
       ],
       "name": "one-byte-free",
@@ -1322,6 +1331,9 @@
         },
         {
           "op": "json-length"
+        },
+        {
+          "op": "json-reload"
         }
       ]
     },
@@ -1628,6 +1640,15 @@
         {
           "length": 135387,
           "op": "json-length"
+        },
+        {
+          "length": 135387,
+          "op": "json-reload",
+          "reload": {
+            "bytes_free": 0,
+            "bytes_used": 131414,
+            "count": 131
+          }
         }
       ],
       "name": "full-store",
@@ -1667,6 +1688,9 @@
         },
         {
           "op": "json-length"
+        },
+        {
+          "op": "json-reload"
         }
       ]
     },

@@ -184,6 +184,14 @@ fn replay(store: &mut LinksetStore, step: &Value) -> Value {
                 "length": blob.as_deref().map_or(-1, utf16_units),
             })
         }
+        "json-reload" => {
+            let blob = linkset_json(&store.to_payload());
+            json!({
+                "op": "json-reload",
+                "length": blob.as_deref().map_or(-1, utf16_units),
+                "reload": blob.as_deref().map(reload_account),
+            })
+        }
         "order" => json!({ "op": "order", "keys": store.keys().collect::<Vec<_>>() }),
         "fill" => fill(store, step),
         other => panic!("the recording holds a step this store does not answer: {other}"),
@@ -246,6 +254,24 @@ fn reload(blob: &str) -> Value {
         "bytes_used": parsed.bytes_used,
         "bytes_free": parsed.bytes_free,
         "entries": entries,
+    })
+}
+
+/// The same verdict for the two stores that ran past `LINKSETDATA_MAX`, whose
+/// document is over 131 KiB and is recorded as its length and its account
+/// rather than whole. The pin's own later read answers `failed` for a document
+/// whose `Data` is null, which no store this row builds can produce.
+fn reload_account(blob: &str) -> Value {
+    let Some(parsed) = parse_linkset(blob) else {
+        return json!({ "failed": true });
+    };
+    let Some(entries) = parsed.entries.as_ref() else {
+        return json!({ "failed": true });
+    };
+    json!({
+        "bytes_used": parsed.bytes_used,
+        "bytes_free": parsed.bytes_free,
+        "count": entries.len(),
     })
 }
 
