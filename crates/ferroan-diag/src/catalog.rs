@@ -424,3 +424,6 @@ pub const IMAGE_FETCHED_BYTES: &str = "modules.image-fetched-bytes";
 
 /// The largest edge of one image a dynamic texture's `Image` command decodes.
 pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
+
+/// Bytes in the URL one image fetch is asked for.
+pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";

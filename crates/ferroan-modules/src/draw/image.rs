@@ -35,12 +35,23 @@
 
 use std::io::{Cursor, Read};
 
-use ferroan_diag::{IMAGE_DIMENSION, IMAGE_FETCHED_BYTES, Kind, refuse};
+use ferroan_diag::{IMAGE_DIMENSION, IMAGE_FETCHED_BYTES, IMAGE_URL_BYTES, Kind, refuse};
 use ferroan_outbound::{Dns, Filter, allowed_absolute};
 use image::{DynamicImage, ImageReader, Limits};
 
 /// The route name an image refusal readout carries.
 const ROUTE: &str = "vector-render.image";
+
+/// The most bytes one image URL may hold (`modules.image-url-bytes`).
+///
+/// The pin caps nothing: `ImageHttpRequest` (994–1028) builds a `Uri` over
+/// whatever the draw list names at 999 and fetches it at 1015 at any length.
+/// Ferroan's bound is the 8,192 bytes [docs/LIMITS.md](../../../../docs/LIMITS.md)
+/// gives `script-http.url-bytes` and `lsl-http.url-bytes`, the two other
+/// script-supplied URLs in this repository, and it runs **before** the filter:
+/// `parse_absolute_url` copies the userinfo and builds the absolute form over
+/// the whole string, so a URL past the bound is refused rather than copied.
+pub const URL_BYTES: usize = 8_192;
 
 /// The most bytes one fetched image body may hold
 /// (`modules.image-fetched-bytes`).
@@ -67,6 +78,11 @@ pub const MAX_EDGE: u32 = 4096;
 /// Why an image could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImageError {
+    /// The URL is longer than [`URL_BYTES`]. The pin builds a `Uri` over any
+    /// length; Ferroan refuses before the filter copies it and reports
+    /// `modules.image-url-bytes`.
+    #[error("the image URL is {observed} bytes, past the {configured} byte limit")]
+    UrlTooLong { configured: usize, observed: usize },
     /// The body is longer than [`FETCHED_BYTES`]. The pin reads any length;
     /// Ferroan stops reading at the bound and reports
     /// `modules.image-fetched-bytes`.
@@ -127,7 +143,9 @@ impl Decoded {
 /// `Ok(None)` is the pin's `null` for a URL that is not an absolute URI and
 /// for a URL the filter refused; both draw the error box at 684–703 and neither
 /// reaches the fetch. An `Err` is a Ferroan bound or a body that did not
-/// decode, which the pin also answers `null` for.
+/// decode, which the pin also answers `null` for. The URL itself is bounded by
+/// [`URL_BYTES`] before any of it is parsed, so a caller cannot make this
+/// function allocate over a string it was handed.
 pub fn from_url<R>(
     url: &str,
     filter: &mut Filter,
@@ -138,6 +156,20 @@ pub fn from_url<R>(
 where
     R: Read,
 {
+    // The bound runs first, because the filter is what copies the URL.
+    if url.len() > URL_BYTES {
+        refuse(
+            IMAGE_URL_BYTES,
+            Kind::Hard,
+            URL_BYTES as u64,
+            url.len() as u64,
+            ROUTE,
+        );
+        return Err(ImageError::UrlTooLong {
+            configured: URL_BYTES,
+            observed: url.len(),
+        });
+    }
     // 999–1003. A refused URL is logged and drawn as the error box; the
     // handler at 1011 is never built, so the fetch is never reached.
     if !matches!(allowed_absolute(filter, url, now_seconds, dns), Some(true)) {
@@ -522,6 +554,39 @@ mod tests {
         .expect("the pin does not filter this text");
         assert_eq!(answer, None);
         assert_eq!(fetched, 0);
+    }
+
+    /// A URL past the bound is refused before the filter parses it, so nothing
+    /// copies it and nothing fetches it; one byte under the bound is fetched, so
+    /// the bound is not off by one in the other direction.
+    #[test]
+    fn a_url_past_the_bound_is_refused_before_it_is_parsed_or_fetched() {
+        let dns = Dns::default();
+        let prefix = "http://127.0.0.1/";
+        let mut fetched = 0;
+        let mut open_filter = filter("", &dns);
+        let long = format!("{prefix}{}", "a".repeat(URL_BYTES));
+        let answer = from_url(&long, &mut open_filter, 0, &dns, |_url| {
+            fetched += 1;
+            Ok(red())
+        });
+        assert_eq!(
+            answer,
+            Err(ImageError::UrlTooLong {
+                configured: URL_BYTES,
+                observed: URL_BYTES + prefix.len()
+            })
+        );
+        assert_eq!(fetched, 0, "a URL past the bound must not reach the fetch");
+
+        let exact = format!("{prefix}{}", "a".repeat(URL_BYTES - prefix.len()));
+        assert_eq!(exact.len(), URL_BYTES, "the URL is exactly at the bound");
+        let mut open_filter = filter("", &dns);
+        let answer = from_url(&exact, &mut open_filter, 0, &dns, |_url| Ok(red()));
+        assert!(
+            matches!(answer, Ok(Some(_))),
+            "a URL of exactly the bound is parsed and fetched"
+        );
     }
 
     #[test]
