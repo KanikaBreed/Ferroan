@@ -17,16 +17,19 @@
 //! `detect.lsl`, one touch carries one detect record and the link message the
 //! empty array — told apart from a post that carried none at all, as `link.txt`
 //! records it — the record's face, ST and UV are the surface data the run
-//! injected and its key and owner the toucher's agent id, the script's touch
-//! reads are the record's keys and link numbers exactly, and the out-of-range
-//! reads of the empty array are the pin's own: face −1, touch ST and UV
-//! (−1, −1, 0), `NULL_KEY` for both keys and 0 for the link number. The
-//! revision, the surface data and the toucher are inputs `Sets/Detect.cs`
-//! writes, and the four out-of-range reads are constants the pin's compiler
-//! table and `InvalidDetect()` hold, so no expectation here is read back out
-//! of the recording: a run that stopped injecting the first three, or recorded
-//! anything else for the last, fails here rather than regenerating a
-//! consistent file.
+//! injected, its key and owner the toucher's agent id, its link number the
+//! one-part group's and its group the harness client's active group, the
+//! script's touch reads are the record's keys and link numbers exactly, and
+//! the out-of-range reads of the empty array are the pin's own: face −1, touch
+//! ST and UV (−1, −1, 0), `NULL_KEY` for both keys and 0 for the link number.
+//! None of those is read back out of the recording: the revision, the surface
+//! data and the toucher are inputs `Sets/Detect.cs` writes, the record's link
+//! number and group follow from the one-part group the run builds and the mock
+//! client it touches with, and the four out-of-range reads are constants the
+//! pin's compiler table and `InvalidDetect()` hold. A run that stopped
+//! injecting the first, or recorded anything else for the rest, fails here
+//! rather than regenerating a consistent file — which the digest cannot catch,
+//! because `generate` rewrites `detect.txt` and `detect.sha256` together.
 //! Ferroan's own detect records come with P4.5; until then this is the
 //! recording side of the match.
 
@@ -43,15 +46,23 @@ mod tests {
             .collect()
     }
 
-    /// The key the pin answers for an out-of-range detect index: `NULL_KEY`,
-    /// exactly as the compiler's own constant table holds it
+    /// The all-zeros key, which two different places in this recording hold for
+    /// two different reasons, and which the pin writes the same way both times.
+    ///
+    /// On the link message's side it is `NULL_KEY`: `InvalidDetect()`
+    /// (`LSLSystemAPI.cs` 5207–5212) sets the touch surface and nothing else,
+    /// so `DetectVariables`' `Key` and `Owner` stay null (`DetectVariables.cs`
+    /// 50 and 59, `string` fields with no initializer) and `llDetectedKey` and
+    /// `llDetectedOwner` fall back to `UUID.Zero.ToString()` (5215 and 5216),
+    /// which the compiler's own constant table renders as `NULL_KEY`
     /// (`Source/InWorldz.Phlox/Compiler/DefaultConstants.cs` 22).
-    /// `InvalidDetect()` (`LSLSystemAPI.cs` 5207–5212) sets the touch surface
-    /// and nothing else, so `DetectVariables`' `Key` and `Owner` stay null
-    /// (`DetectVariables.cs` 50 and 59, `string` fields with no initializer)
-    /// and `llDetectedKey` and `llDetectedOwner` fall back to
-    /// `UUID.Zero.ToString()` (5215 and 5216).
-    const NULL_KEY: &str = "00000000-0000-0000-0000-000000000000";
+    ///
+    /// On the touch record's side it is the toucher's active group:
+    /// `DetectParams.Populate` assigns `Group = presence.ControllingClient
+    /// .ActiveGroupId` (`Helpers.cs` 221), and the harness's mock client
+    /// answers `UUID.Zero` unconditionally, its setter being empty
+    /// (`Tests/OpenSim.Tests.Common/Mock/TestClient.cs` 409–413).
+    const ZERO_KEY: &str = "00000000-0000-0000-0000-000000000000";
 
     /// A canonical UUID string: the shape a key has in the recording.
     fn looks_like_key(text: &str) -> bool {
@@ -265,6 +276,41 @@ mod tests {
             "the record's UV is not the grab's"
         );
 
+        // The record's link number and its group are what the run's own
+        // construction gives, for the same reason the three above are: each has
+        // a source outside this file, and the digest pins neither.
+        //
+        // The link number is the touched prim's. `BuildTouchDetectParams`
+        // copies it across (`dp.LinkNum = touched.LinkNum`,
+        // `PhloxEngine.cs` 1182, under a summary at 1165 that says
+        // `llDetectedLinkNumber` is the touched prim's), and the run builds a
+        // one-part group: `new SceneObjectGroup(part)` calls `SetRootPart`
+        // (`SceneObjectGroup.cs` 2251–2254), which sets `part.LinkNum = 0`
+        // (2898). That zero is the pin's rule and not an accident of the
+        // construction: "If there is only one SOP in a SOG, the LinkNum is
+        // zero. I.e., not a linkset." (4394), and the root is renumbered to 1
+        // only once a second part joins (2912–2915 and 4397–4398).
+        // `RezScriptInto` scripts the part already there and adds none. A
+        // harness that rez'd a fresh prim, or linkset the group, would
+        // regenerate a consistent file and fail here.
+        //
+        // The group is the presence's active group
+        // (`Group = presence.ControllingClient.ActiveGroupId`, `Helpers.cs`
+        // 221), and the harness's mock client answers `UUID.Zero`
+        // unconditionally with an empty setter
+        // (`Tests/OpenSim.Tests.Common/Mock/TestClient.cs` 409–413). A run
+        // that gave the presence a group, or read the object's own
+        // `GroupID` the way `Populate` does for a detected object (230),
+        // would regenerate a consistent file and fail here.
+        assert_eq!(
+            touch.linknum, 0,
+            "the touch record's link number is not the one-part group's"
+        );
+        assert_eq!(
+            touch.group, ZERO_KEY,
+            "the touch record's group is not the harness client's active group"
+        );
+
         // The record's key and owner are the toucher's agent id: the scene knows
         // the toucher as a presence, so BuildTouchDetectParams takes them from it
         // and not from the object touched (Helpers.cs Populate). The prim line
@@ -346,18 +392,18 @@ mod tests {
         assert_eq!(triple(&read("link uv")), [-1.0, -1.0, 0.0]);
         assert_eq!(
             read("link key"),
-            NULL_KEY,
+            ZERO_KEY,
             "the link message's key is not the pin's NULL_KEY"
         );
         assert_eq!(
             read("link owner"),
-            NULL_KEY,
+            ZERO_KEY,
             "the link message's owner is not the pin's NULL_KEY"
         );
         assert_eq!(
             read("link linknum"),
             "0",
-            "the link message's link number is not the root part's"
+            "the link message's link number is not the pin's default"
         );
     }
 }
