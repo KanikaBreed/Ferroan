@@ -517,9 +517,12 @@ fn binary_element(name: &str, value: u32) -> String {
 /// `SalePrice`, `byte` for `SaleType`, `sbyte` for `InvType` and `Type`): zero
 /// writes an empty element and any other value its decimal text. The recording
 /// carries both — `SalePrice` and `SaleType` as `<integer />` and `Type` as
-/// `<integer>6</integer>`. A negative value is unreachable on this path, the
-/// two type bytes being asset and inventory types, and is written as C# writes
-/// it: the digits of the negative number.
+/// `<integer>6</integer>`. A negative `Type` or `InvType` is reachable and is
+/// written as C# writes it: the digits of the negative number. The item's type
+/// arrives as an `int` nothing validates and the element narrows it with an
+/// `as i8` cast, so a type whose low byte has its high bit set narrows to a
+/// negative sbyte; `given-negative-type` offers 255 and the pin's own element
+/// records `<integer>-1</integer>`, which is the case that keeps this honest.
 fn integer_element(name: &str, value: i64) -> String {
     if value == 0 {
         format!("<key>{name}</key><integer />")
@@ -1887,7 +1890,7 @@ mod replay {
                     // The pin stores before any hand-off, so a recording that
                     // shows one of these without an `addItem` ahead of it is not
                     // something the ordering guard can bless; `is_none_or` would
-                    // have. Ten of the 35 cases carry no `addItem` at all: eight
+                    // have. Ten of the 36 cases carry no `addItem` at all: eight
                     // are refusals recording an agent alert, with or without the
                     // reads beside it, and the two whose bucket is shorter than
                     // 17 bytes or empty record nothing at all, 163-164 returning

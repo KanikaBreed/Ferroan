@@ -111,6 +111,15 @@ static class Program
         // int to a sbyte before comparing would have refused; the element's Type
         // at 501 and the folder type at 1401 still carry the cast.
         new("given-out-of-range-type") { ItemType = 280 },
+        // 255 is outside AssetType's -2..59 like 280, but its low byte has the
+        // high bit set, so narrowing the service's unvalidated int to a sbyte
+        // before the element writes it gives -1 and not 24. 280's low byte is
+        // 24, which is why it cannot show the difference: a port that wrote the
+        // element's Type unsigned, or that skipped the cast, answers the same
+        // bytes for 280 and different ones for nothing else in the recording.
+        // The comment over integer_element used to claim a negative was
+        // unreachable on this path; this case is what makes that claim checkable.
+        new("given-negative-type") { ItemType = 255 },
         new("given-owner-mismatch") { OwnedByOther = true },
         new("given-zero-item-id") { ZeroItemId = true },
         new("given-no-folder") { NoFolderForType = true, NoRootFolder = true },
