@@ -615,7 +615,8 @@ pub struct GiveJob {
     /// 251 writes back into the rewritten bucket. The frame reads it where
     /// [`plan_offer`] has admitted the bucket, so it is always at least
     /// [`BUCKET_REWRITTEN`] bytes long there, and [`instant_message`] takes the
-    /// byte from here rather than indexing the offer's bucket itself.
+    /// byte from here rather than from the bucket, which the offer does not
+    /// carry.
     pub asset_type: u8,
     /// The id the bucket names, which the worker reads from the service.
     pub item_id: Uuid,
@@ -645,9 +646,12 @@ pub enum GiveOutcome {
 /// are not here either.
 ///
 /// `bucket` is the packet's `BinaryBucket` as decoded. Its size is bounded by
-/// the datagram bound the circuit applies before it decodes anything, and this
-/// row reads at most [`BUCKET_MIN`] bytes of it; the folder branch of the same
-/// arm (P5.33, Q626) walks the rest, so nothing here cuts it shorter.
+/// `MAX_ZERO_EXPANSION`, the 256 KiB cap `ferroan-protocol` puts on a decoded
+/// packet, and not by the 4096-byte datagram bound: `parse_packet` checks the
+/// datagram's own length and then expands zero runs, so one 4096-byte packet can
+/// decode to sixty-four times that and any field inside it can be that large.
+/// This row reads at most [`BUCKET_MIN`] bytes of it; the folder branch of the
+/// same arm (P5.33, Q626) walks the rest, so nothing here cuts it shorter.
 #[derive(Clone, Debug)]
 pub struct OfferPacket {
     pub recipient: Uuid,
@@ -669,6 +673,16 @@ pub struct OfferPacket {
 /// `addTimestamp` true (`LLClientView.cs` 9135-9148), so
 /// `GridInstantMessage.cs` 101-102 stamps it with the current second —
 /// [`GiveJob::timestamp`], which the frame takes when it admits the offer.
+///
+/// A fourth, the packet's `BinaryBucket`, is dropped for a different reason:
+/// the frame reads it on the frame thread and nowhere else. `plan_offer`
+/// decides from it there, and [`GiveJob::asset_type`] and [`GiveJob::item_id`]
+/// record what the decision was, so nothing downstream reads the bucket —
+/// `instant_message` rebuilds it from the copy's id and the asset type at
+/// 251-252. An offer then waits in a queue bounded by `crate::frame::GIVE_JOBS`,
+/// sixteen jobs, and a decoded packet can carry up to 256 KiB, so keeping a
+/// field no reader has would keep up to a whole packet per queued offer for
+/// nothing. [`OfferPacket`] holds the bucket for the frame thread's own use.
 #[derive(Clone, Debug)]
 pub struct InventoryOffer {
     /// The circuit's authenticated agent. `HandlerImprovedInstantMessage`
@@ -682,9 +696,6 @@ pub struct InventoryOffer {
     pub message: String,
     pub position: [f32; 3],
     pub from_group: bool,
-    /// The packet's `BinaryBucket`, bounded by the circuit before it is
-    /// copied.
-    pub bucket: Vec<u8>,
 }
 
 /// `SendInstantMessage` (1167-1256) for the recipient: the message the module
@@ -2273,7 +2284,6 @@ mod replay {
             message: "here you go".to_owned(),
             position: [120.0, 130.0, 25.0],
             from_group: false,
-            bucket: built,
         };
         let job = GiveJob {
             asset_type,

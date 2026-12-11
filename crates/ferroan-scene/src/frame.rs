@@ -2931,9 +2931,11 @@ impl TerrainFrame {
             message,
             position,
             from_group,
-            bucket,
         };
-        match crate::inventory_transfer::plan_offer(&offer.bucket) {
+        // The bucket is read here and not carried in the offer: `plan_offer`
+        // decides from it and `asset_type` and `item_id` record what it decided,
+        // and nothing downstream of this function reads it again.
+        match crate::inventory_transfer::plan_offer(&bucket) {
             inventory_transfer::Offer::Short | inventory_transfer::Offer::Folder => {}
             inventory_transfer::Offer::Link => {
                 self.request(Request::GiveAlert {
@@ -2961,7 +2963,7 @@ impl TerrainFrame {
                 // admits `Offer::Item` only for a bucket of at least
                 // `BUCKET_REWRITTEN` bytes and this is the one place that
                 // guarantee holds.
-                let asset_type = offer.bucket[0];
+                let asset_type = bucket[0];
                 let job = inventory_transfer::GiveJob {
                     asset_type,
                     offer,
