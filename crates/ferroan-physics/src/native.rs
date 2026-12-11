@@ -20267,15 +20267,25 @@ mod tests {
         // assertion states the intent independently of those.
         assert!(vz < 0.0, "the press did not launch it: vz {vz}");
         // And the landing did not re-jump: the run ends supported and at
-        // rest, at the seat the fall gives, not above it.
+        // rest, at the seat the fall gives, not above it. The seat is the
+        // recording's own landing height — its first supported state — so
+        // the bound stays on the capture instead of a law the crate under
+        // test computes; the port's half closes in the replay's bit-for-bit
+        // state compare.
         let last = rec.states.len() - 1;
         assert!(rec.states[last].supported, "it lands");
         let rest = f32::from_bits(rec.states[last].velocity[2]);
         assert!(rest.abs() < 0.5, "it rests: vz {rest}");
+        let landing = rec
+            .states
+            .iter()
+            .position(|s| s.supported)
+            .expect("the recording lands");
         let seat_z = f32::from_bits(rec.states[last].position[2]);
+        let landing_z = f32::from_bits(rec.states[landing].position[2]);
         assert!(
-            seat_z < 25.0 + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE) + 0.1,
-            "it rests at its seat, not above it: z {seat_z}"
+            (seat_z - landing_z).abs() < 1e-3,
+            "it rests at its seat, not above it: z {seat_z} against the landing's {landing_z}"
         );
     }
 
