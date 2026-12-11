@@ -31,6 +31,7 @@ cbc = { version = "0.2.1", features = ["alloc"] }
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 getrandom = "0.4"
 md-5 = "0.10.6"
 sha2 = "0.10.9"

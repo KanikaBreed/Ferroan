@@ -92,6 +92,7 @@
 
 mod dotnet_tables;
 mod lists;
+mod local_time;
 mod net;
 mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
@@ -113,15 +114,21 @@ pub(crate) use ossl_aes::{
     ossl_aes_encrypt_to_entry,
 };
 pub(crate) use strings::{
-    char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
-    int_to_char, ordinal_at, replace_sub_string_entry, reverse_string, string_length, string_trim,
-    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper,
+    base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
+    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
+    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
+    xor_base64_strings_correct_entry, xor_base64_strings_entry,
 };
 
 pub use lists::{
     IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
     iw_list_remove_elements, iw_match_list, iw_reverse_list,
 };
+
+// The three local-time bodies of P4.G27.11 (Q567), re-exported for the
+// generated dispatch as every binding row's body is.
+pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 
 use std::collections::HashSet;
 
