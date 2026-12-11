@@ -152,11 +152,60 @@ already serialises and the region-store reader already parses, so the JSON a
 later read sees is the blob that parser accepts; the pin orders its keys
 culturally and this one ordinally, which changes the key sequence inside the
 document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
-`Clear`, `Count`, the delete, find, list and count-matches methods and the
-merge are P5.49 and P5.50, and the `llLinksetData*` functions and the
-`linkset_data` event are P4.G4.1 and P4.G4.2. The
+`merge` is `MergeLinksetData` 321–355 (Q667), and it keeps four things that
+are easy to lose: the copy `break`s at the cap rather than continuing, so a
+source holding keys past the first that does not fit loses all of them; the
+blank-key and already-present tests run *before* the cap test, so a source of
+nothing but those two never stops the copy; the incoming store is then cleared
+whole, merged entries or not, and its account is reset to a fresh store's
+figures rather than recomputed — section 5 item 17's loss, decided by the
+maintainer on 10 December 2026; and the entry is cloned, so the two stores
+share nothing. The pin's null guard at 324–325 has no counterpart here, because
+a Rust reference is never null and the figure that decides whether there is a
+store to merge is the caller's: `payloads::merge_linkset_data` ports
+`SceneObjectGroup.LinkPartsToGroup` 4335–4350 around it, and that call posts no
+`linkset_data` event either — the only post in the file is the LLS layer's, on a
+write that answers 0.
+
+`to_column` and `from_column` are the `prims.linksetdata` cell both ways
+(`SQLiteSimulationData.cs` 2391–2394 and 1952–1958), and the document is the one
+`to_payload` feeds the object XML writer, so the column and the `LinksetData`
+element carry one text and the pin's `SceneObjectSerializer.cs` 1828–1830 writes
+it under the same `IsNullOrWhiteSpace` guard `xml.rs` does. A load reads the
+account the document carried verbatim, keeps a blank key, reaches the old-format
+fallback a document with no `BytesUsed` takes, and maps a null `Value` or
+`Password` to the empty string, which changes no cost and no password verdict.
+A column is a cell another server wrote, and the pin's own deserialiser bounds
+nothing, so `from_column` measures the cell's bytes before it parses them and
+a cell past [`region.linkset-column-bytes`](../../docs/LIMITS.md) 8 MiB
+reports through that id and loads as no store. The bound is sized above the
+largest document the pinned writer can produce: the account is 131072
+accounted bytes plus the cost of the write that crossed the cap, and `GetCost`
+charges that cost in UTF-8 bytes whose length nothing bounds; the serializer
+turns a one-byte character into `\u00XX`, so an accounted byte becomes at most
+six serialised bytes; the syntax around an entry is 30 bytes as the writer
+spells it and 34 with two null members; and every entry needs a non-blank key,
+so the account bounds the entry count too. A cell is therefore at most forty
+times the account, the document frame's under-sixty bytes aside, and 8 MiB is
+exactly sixty-four times 131072 — forty of them carry the account at the worst
+ratio and the other twenty-four, exactly 3 MiB, absorb an overshoot of up to
+about 78,000 accounted bytes. The reader the cell already goes through in
+`objects.rs` puts no cap on it, so the bound is Ferroan's own. A document
+carrying `BytesUsed` but no `BytesFree` reads here as the whole account free,
+and the compiled pin answers the same 131072: `LinksetData`'s parameterless
+constructor sets `BytesFree = LINKSETDATA_MAX` and its deserialiser leaves a
+property the document does not carry alone, so `LinksetDataOverLimit` answers
+false on both sides and the fixture's `load-bytes-used-only` case records the
+pin's figure. [D195](../../docs/DECISIONS.md) claimed the opposite and was
+withdrawn when the compiled pin measured it.
+
+`Clear`, `Count`, the delete, find, list and count-matches methods are P5.49,
+and the `llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and
+P4.G4.2, which are also the rows that put a store on a part: nothing in this
+crate holds one yet, so `merge`, `to_column` and `from_column` have no caller
+outside the recording. The
 [linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-fifteen cases under `fixtures/linkset-data`, and
+twenty-three cases under `fixtures/linkset-data`, and
 `cargo xtask linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC
