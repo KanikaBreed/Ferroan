@@ -432,7 +432,7 @@ internal static partial class Program
     {
         foreach (XQueued queued in RestoredQueueEvents)
         {
-            bool declared = RestoredQueueScript.Contains(queued.Name + "(");
+            bool declared = DeclaresHandler(queued.Name);
             RequireQueue(declared == queued.ScriptHasHandler,
                 "the script " + (declared ? "has" : "has no") + " a " + queued.Name
                 + "() handler and the document says it "
@@ -441,6 +441,27 @@ internal static partial class Program
                 RequireQueue(detect.Name.Length > 0,
                     "the " + queued.Name + " detect record the script probes on has no name to probe on");
         }
+    }
+
+    /// <summary>
+    /// Whether the script declares a handler for an event. The match is at the start of a line and
+    /// not anywhere in it: <c>sensor(</c> is a substring of <c>no_sensor()</c>, so a plain
+    /// <c>Contains</c> would read the no-sensor handler as declaring both and the row's filter case
+    /// would rest on a string that cannot tell the two apart. The replay test asks the same
+    /// question of the same source independently, and both answers have to agree with the
+    /// document's own claim.
+    /// </summary>
+    private static bool DeclaresHandler(string name)
+    {
+        foreach (string line in RestoredQueueScript.Split('\n'))
+        {
+            string trimmed = line.TrimStart();
+            if (trimmed.Length > name.Length
+                && trimmed.StartsWith(name, StringComparison.Ordinal)
+                && trimmed[name.Length] == '(')
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -473,7 +494,8 @@ internal static partial class Program
 
         var sb = new StringBuilder();
         Line(sb, "section stopped");
-        SectionHead(sb, StoppedItem, StoppedAsset, document, engine, running);
+        SectionHead(sb, StoppedItem, StoppedAsset, document, engine,
+            QueueStateName(instance), running);
         Line(sb, "state-entry\tnone");
         Line(sb, "dequeued\t" + instance.m_InstEHEvent.ToString(CultureInfo.InvariantCulture));
         Line(sb, "queue\t" + queue.Count.ToString(CultureInfo.InvariantCulture));
@@ -523,7 +545,8 @@ internal static partial class Program
 
         var sb = new StringBuilder();
         Line(sb, "section running");
-        SectionHead(sb, RunningItem, RunningAsset, document, engine, running);
+        SectionHead(sb, RunningItem, RunningAsset, document, engine,
+            QueueStateName(instance), running);
         Line(sb, "state-entry\tnone");
         Line(sb, "dequeued\t" + instance.m_InstEHEvent.ToString(CultureInfo.InvariantCulture));
         Line(sb, "queue\t" + left.Count.ToString(CultureInfo.InvariantCulture));
@@ -543,14 +566,20 @@ internal static partial class Program
     /// the reader took.
     /// </summary>
     private static void SectionHead(
-        StringBuilder sb, UUID item, UUID asset, string document, string engine, bool running)
+        StringBuilder sb,
+        UUID item,
+        UUID asset,
+        string document,
+        string engine,
+        string state,
+        bool running)
     {
         Line(sb, "item\t" + item);
         Line(sb, "asset\t" + asset);
         Line(sb, "requested\t" + QueuePhloxEngineName);
         Line(sb, "held\t" + engine);
         Line(sb, "document\t" + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(document))));
-        Line(sb, "state\tdefault");
+        Line(sb, "state\t" + state);
         Line(sb, "running\t" + (running ? "true" : "false"));
     }
 
@@ -700,7 +729,7 @@ internal static partial class Program
             }
         }
 
-        if (queue.Count > 0) Line(sb, TouchLine(queue[0].DetectParams));
+        if (queue.Count > 0) Line(sb, TouchLine(queue));
     }
 
     /// <summary>
@@ -736,21 +765,41 @@ internal static partial class Program
             + "\t" + Vec(detect.Velocity);
 
     /// <summary>
-    /// The six surface-touch fields one restored record carries. This reader never assigns them
+    /// The six surface-touch fields every restored record carries. This reader never assigns them
     /// (XMRInstCtor.cs 1028-1038 assigns the ten above and nothing else), so they are the
-    /// constructor's own defaults (Helpers.cs 156-164). P4.5's detect shape names them and
-    /// P4.13b takes its detect shape from P4.5, so the recording carries them beside the ten.
+    /// constructor's own defaults (Helpers.cs 156-164) for every record. The line is read from the
+    /// first record and then proved equal across all of them, because the recording states it as a
+    /// property of the queue and not of one record: a reader that began to fill any of the six from
+    /// the document would stop the run here rather than leave the first record's values standing in
+    /// for the rest. P4.5's detect shape names them and P4.13b takes its detect shape from P4.5, so
+    /// the recording carries them beside the ten.
     /// </summary>
-    private static string TouchLine(Detect[] detects)
+    private static string TouchLine(List<Queued> queue)
     {
-        RequireQueue(detects is not null && detects.Length > 0,
+        Detect[] first = queue[0].DetectParams;
+        RequireQueue(first is not null && first.Length > 0,
             "the first restored event carries no detect record to read the surface-touch fields from");
-        Detect first = detects[0];
-        return "qtouch\t" + Vec(first.TouchST) + "\t" + Vec(first.TouchNormal)
-            + "\t" + Vec(first.TouchBinormal) + "\t" + Vec(first.TouchPos)
-            + "\t" + Vec(first.TouchUV)
-            + "\t" + first.TouchFace.ToString(CultureInfo.InvariantCulture);
+        string want = TouchFields(first[0]);
+        for (int index = 0; index < queue.Count; index++)
+        {
+            Detect[] held = queue[index].DetectParams;
+            if (held is null) continue;
+            for (int d = 0; d < held.Length; d++)
+            {
+                RequireQueue(TouchFields(held[d]) == want,
+                    "event " + (index + 1) + " record " + (d + 1)
+                    + " carries different surface-touch fields from the first restored record's");
+            }
+        }
+        return "qtouch\t" + want;
     }
+
+    /// <summary>One record's six surface-touch fields, in the order the constructor sets them.</summary>
+    private static string TouchFields(Detect detect)
+        => Vec(detect.TouchST) + "\t" + Vec(detect.TouchNormal)
+            + "\t" + Vec(detect.TouchBinormal) + "\t" + Vec(detect.TouchPos)
+            + "\t" + Vec(detect.TouchUV)
+            + "\t" + detect.TouchFace.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Whether one record the engine holds is the one the document asked for. The UUIDs are

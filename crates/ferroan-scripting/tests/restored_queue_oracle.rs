@@ -379,11 +379,16 @@ fn recording() -> (String, String, String, Vec<Section>) {
     )
 }
 
-/// Whether `restoredqueue.lsl` declares a handler for an event. The filter case rests on this,
-/// and the script is a fixture, so the question is answered off its source and not off the
-/// document or the recording agreeing about it.
+/// Whether `restoredqueue.lsl` declares a handler for an event. The match is at the start of a
+/// line and not anywhere in it: `sensor(` is a substring of `no_sensor()`, so a plain `contains`
+/// would read the no-sensor handler as declaring both and the row's filter case would rest on a
+/// string that cannot tell the two apart. The filter case rests on this, and the script is a
+/// fixture, so the question is answered off its source and not off the document or the recording
+/// agreeing about it.
 fn script_declares(script: &str, event: &str) -> bool {
-    script.contains(&format!("{event}("))
+    script
+        .lines()
+        .any(|line| line.trim_start().strip_prefix(event).is_some_and(|rest| rest.starts_with('(')))
 }
 
 /// The P4.19j recording against the row: the restored events in the document's order, their
