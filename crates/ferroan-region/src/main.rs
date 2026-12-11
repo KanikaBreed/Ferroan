@@ -59,7 +59,7 @@ use ferroan_client::{
     SceneReply, ShapeUpdate,
 };
 use ferroan_config::{Config, RegionLoad};
-use ferroan_region::config::{RegionConfig, RegionConfigError};
+use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::inventory::InventoryClient;
@@ -337,7 +337,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut appearance_save = None;
     let mut cross_drive = None;
+    let mut rez_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -399,6 +401,26 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the take queue was already taken");
             }
         }
+        // The appearance save worker (Q52). The frame's appearance timer fills
+        // the channel; an empty avatar service URI writes no row, as the login
+        // `getavatar` is skipped then too. The receiver is taken either way: with
+        // no worker it is dropped, which closes the queue, so the frame takes the
+        // silent closed path instead of filling the channel and reporting a
+        // full-queue refusal for a write nothing would perform.
+        match frame.appearance_inbox() {
+            Some(inbox) if !config.avatar_server_uri.is_empty() => {
+                appearance_save = Some(ferroan_region::appearance_save::spawn(
+                    inbox,
+                    config.avatar_server_uri.clone(),
+                ));
+            }
+            Some(_inbox) => {
+                // No avatar service: dropping the receiver closes the queue.
+            }
+            None => {
+                tracing::warn!("ferroan-region: the appearance save queue was already taken");
+            }
+        }
         // The object crossing worker (Q77). A missing worker leaves the
         // channel closed, so a crossing keeps its object.
         match (
@@ -415,6 +437,51 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             (None, _) => tracing::warn!("ferroan-region: the crossing queue was already taken"),
             (_, Err(error)) => {
                 tracing::warn!("ferroan-region: objects will not cross: {error}");
+            }
+        }
+        // The rez worker (Q73). The frame holds the sender; the worker is the
+        // queue's one receiver. A closed queue — no rez worker holds the
+        // receiver, a missing inventory or asset URI, or an inbox already
+        // taken — is not the bound: the request drops with its own log line
+        // instead. Only a full queue reports `region.inventory-rez-jobs`
+        // (docs/LIMITS.md).
+        // `BypassPermissions` is the module's `m_bypassPermissions`
+        // (`PermissionsModule.cs` 158): true while server-side object
+        // permissions are off, and true with no module at all, where
+        // `Scene.Permissions.BypassPermissions` finds no handler and answers
+        // true (`Scene.Permissions.cs` 221–233).
+        match frame.inventory_rez_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        rez_drive = Some(ferroan_region::rez_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                            assets,
+                            fetch.library().clone(),
+                            config.propagate_permissions,
+                            bypass,
+                            config.name.clone(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: inventory rezzes will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the rez queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -539,7 +606,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = appearance_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = cross_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(task) = rez_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -623,8 +698,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
     }
     // The copy worker goes with it: a copy in flight is abandoned the way the
-    // pin's worker thread dies with the process.
+    // pin's worker thread dies with the process. The rez worker too.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The appearance save worker goes with it: a row write in flight is
+    // abandoned the same way.
+    if let Some(task) = appearance_save.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -632,6 +713,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // cancelled before it answers, so the frame never hears and the object
     // stays, as the pin's crossing thread dies with the process.
     if let Some(task) = cross_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = rez_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -983,6 +1068,8 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame.set_physical_prims(config.physical_prims);
+    frame.set_linkset_capacity(config.linkset_prims);
+    frame.set_propagate_permissions(config.propagate_permissions);
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -991,6 +1078,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_use_trash_on_delete(config.use_trash_on_delete)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Economy]` money module (Q614): installed before logins, as the
+    // pin's `Initialise` runs before the first client.
+    frame
+        .set_money_config(config.money.clone())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1366,6 +1461,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
+        SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(
@@ -1396,9 +1492,34 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             local_ids,
         } => queued(frame.derez_take(agent, take_copy, destination_id, local_ids)),
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
+        SceneCall::RezObject(rez) => queued(frame.rez_object(
+            ferroan_scene::inventory_rez::RezObjectRequest {
+                agent,
+                item_id: rez.item_id,
+                group: rez.group,
+                ray_start: rez.ray_start,
+                ray_end: rez.ray_end,
+                ray_target: rez.ray_target,
+                ray_end_is_intersection: rez.ray_end_is_intersection,
+                rez_selected: rez.rez_selected,
+            },
+        )),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
+        SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
+        SceneCall::MoneyBalance {
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        } => queued(frame.money_balance_request(
+            agent,
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        )),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -1412,6 +1533,16 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::PrimPermissions(edits) => {
             queued(frame.prim_permissions(agent, permissions_of(edits)))
         }
+        SceneCall::ObjectLink { parent, children } => {
+            queued(frame.object_link(agent, parent, children))
+        }
+        SceneCall::ObjectDelink(local_ids) => queued(frame.object_delink(agent, local_ids)),
+        SceneCall::ObjectDuplicate {
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
     }
 }
 
@@ -2237,11 +2368,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::alert_message(&text),
                     ));
                 }
+                ferroan_scene::AvatarPacket::AgentAlert(text) => {
+                    out.push(ferroan_client::AvatarPacket::AgentAlert(
+                        ferroan_client::agent_alert_message(self.viewer, &text),
+                    ));
+                }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
                 ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
                     out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::EconomyData(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EconomyData(packet));
+                }
+                ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
                 }
             }
         }
@@ -6983,5 +7125,217 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), &[agent]);
+    }
+
+    /// Q614 (P5.36a), end to end through the real circuit: an
+    /// `EconomyDataRequest` on an open circuit answers the shipped
+    /// `EconomyData` packet (Low(25), reliable, zero-coded), and a matching
+    /// `MoneyBalanceRequest` answers the zero-balance `MoneyBalanceReply`
+    /// (Low(314), reliable, zero-coded).
+    #[tokio::test]
+    async fn the_money_module_answers_on_an_open_circuit() {
+        use ferroan_protocol::PacketFlags;
+        use ferroan_protocol::msgs::{
+            EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        send(&socket, &EconomyDataRequest::default(), 3).await;
+        let data = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EconomyData::ID {
+                    assert_ne!(
+                        packet.flags & PacketFlags::RELIABLE,
+                        0,
+                        "SendEconomyData sets the packet reliable (LLClientView.cs 3062-3088)"
+                    );
+                    return packet.decode::<EconomyData>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the economy packet");
+        assert_eq!(data.info.object_capacity, 15_000);
+        assert_eq!(data.info.object_count, 0);
+        assert_eq!(data.info.price_upload, 0);
+        assert_eq!(data.info.price_group_create, -1);
+        assert_eq!(data.info.price_public_object_decay, 4);
+
+        let transaction = Uuid::from_u128(0xF709);
+        let mut request = MoneyBalanceRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.money_data.transaction_id = transaction;
+        send(&socket, &request, 4).await;
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == MoneyBalanceReply::ID {
+                    assert_ne!(
+                        packet.flags & PacketFlags::RELIABLE,
+                        0,
+                        "SendMoneyBalance sets the packet reliable (LLClientView.cs 2320-2338)"
+                    );
+                    return packet.decode::<MoneyBalanceReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the balance reply");
+        assert_eq!(reply.money_data.agent_id, expect.agent_id);
+        assert_eq!(reply.money_data.transaction_id, transaction);
+        assert!(reply.money_data.transaction_success);
+        assert_eq!(reply.money_data.money_balance, 0);
+        assert!(reply.money_data.description.is_empty());
+        harness.finish().await.unwrap();
+    }
+
+    /// `LLUDPServer` drops a `MoneyBalanceRequest` whose `AgentData` ids
+    /// disagree with the circuit's before the module sees it (1327-1330,
+    /// `NeedValidateIDs`): the mismatch produces neither the module's alert
+    /// nor a reply, and the matching request sent after it still answers.
+    #[tokio::test]
+    async fn a_mismatched_money_balance_request_never_reaches_the_module() {
+        use ferroan_protocol::msgs::{AlertMessage, MoneyBalanceReply, MoneyBalanceRequest};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let transaction = Uuid::from_u128(0xF70A);
+        let mut mismatched = MoneyBalanceRequest::default();
+        mismatched.agent_data.agent_id = Uuid::from_u128(0xDEAD);
+        mismatched.agent_data.session_id = expect.session_id;
+        mismatched.money_data.transaction_id = transaction;
+        send(&socket, &mismatched, 3).await;
+        let mut matching = MoneyBalanceRequest::default();
+        matching.agent_data.agent_id = expect.agent_id;
+        matching.agent_data.session_id = expect.session_id;
+        matching.money_data.transaction_id = transaction;
+        send(&socket, &matching, 4).await;
+
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            let mut alerts = 0;
+            let mut strangers = 0;
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    alerts += 1;
+                } else if packet.id == MoneyBalanceReply::ID {
+                    let decoded = packet.decode::<MoneyBalanceReply>().unwrap();
+                    if decoded.money_data.transaction_id == transaction {
+                        assert_eq!(alerts, 0, "the dropped request produced no alert");
+                        assert_eq!(strangers, 0, "the dropped request produced no reply");
+                        return decoded;
+                    }
+                    strangers += 1;
+                }
+            }
+        })
+        .await
+        .expect("the matching reply");
+        assert_eq!(reply.money_data.money_balance, 0);
+        harness.finish().await.unwrap();
+    }
+
+    /// A module the `[Economy]` section does not name registers nothing:
+    /// both requests travel the real circuit and answer no economy packet,
+    /// no balance reply and no alert. The ini half is `config.rs`'s; the
+    /// region installs the resolved section at load (`load_terrain`), and
+    /// this test swaps the frame's module for the disabled one the same way
+    /// the load would have.
+    #[tokio::test]
+    async fn a_disabled_money_module_sends_nothing_on_an_open_circuit() {
+        use ferroan_protocol::msgs::{
+            AlertMessage, EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        frame
+            .set_money_config(ferroan_scene::money::MoneyModuleConfig {
+                enabled: false,
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        send(&socket, &EconomyDataRequest::default(), 3).await;
+        let mut request = MoneyBalanceRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.money_data.transaction_id = Uuid::from_u128(0xF70B);
+        send(&socket, &request, 4).await;
+
+        let mut money = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EconomyData::ID
+                    || packet.id == MoneyBalanceReply::ID
+                    || packet.id == AlertMessage::ID
+                {
+                    money.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            money.is_empty(),
+            "a disabled module answered with {money:?}"
+        );
+        harness.finish().await.unwrap();
     }
 }

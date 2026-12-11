@@ -31,7 +31,9 @@ internal sealed class EventTap
     private readonly MethodInfo m_exeWork;
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
-    private readonly List<(SupportedEventList.Events Type, bool Ran)> m_done = new();
+    private readonly List<(SupportedEventList.Events Type, bool Ran, DetectVariables[] Detects)> m_done = new();
+    private readonly List<string> m_sawLog = new();
+    private int m_hookCalls;
     private readonly List<int> m_changedMasks = new();
 
     public EventTap(SchedulerHarness h, UUID item)
@@ -60,10 +62,43 @@ internal sealed class EventTap
         WorkArrivedDelegate original = (WorkArrivedDelegate)field.GetValue(m_exe) ?? (() => { });
         WorkArrivedDelegate hooked = () =>
         {
+            Interlocked.Increment(ref m_hookCalls);
             original();
             Tap();
         };
         field.SetValue(m_exe, hooked);
+    }
+
+    /// <summary>How many times the scheduler called the hooked work-arrived callback: a post the
+    /// hook never saw did not go through it, and a sensor failure quotes this number.</summary>
+    public int HookCalls => Volatile.Read(ref m_hookCalls);
+
+    /// <summary>Every event the tap first saw in the pending list, in order, with the thread that saw it.</summary>
+    public IReadOnlyList<string> Saw
+    {
+        get { lock (m_sawLog) return m_sawLog.ToArray(); }
+    }
+
+    /// <summary>The pending list as it stands: each post's item, event type, whether its Completed is
+    /// set, and whether the tap has seen it. A sweep's event missing from here and from the done log
+    /// left the list without ever being scanned.</summary>
+    public string PendingDump()
+    {
+        object queue = m_pending.GetValue(m_exe)!;
+        lock (queue)
+        {
+            var sb = new StringBuilder();
+            foreach (object pe in (IEnumerable)queue)
+            {
+                var itemId = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
+                var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
+                sb.Append(" pe ").Append(itemId == m_item ? "item" : itemId.ToString())
+                  .Append(' ').Append(evt.EventType)
+                  .Append(evt.Completed == null ? " unwrapped" : " wrapped")
+                  .Append(m_seen.Contains(evt) ? " seen" : " unseen");
+            }
+            return sb.Length == 0 ? " pe none" : sb.ToString();
+        }
     }
 
     /// <summary>Completed events in order: the type, and "ran" or "dropped".</summary>
@@ -77,6 +112,17 @@ internal sealed class EventTap
     public List<int> ChangedMasks
     {
         get { lock (m_changedMasks) return m_changedMasks.ToList(); }
+    }
+
+    /// <summary>
+    /// The detect records the completed events of one type carried, in completion
+    /// order. The snapshot is the posted event's own <c>DetectVars</c>, taken when
+    /// the tap first saw the event in the pending list: the scheduler does not
+    /// change them, and a sweep's records are what the sensor run records.
+    /// </summary>
+    public IReadOnlyList<DetectVariables[]> DetectsOf(SupportedEventList.Events type)
+    {
+        lock (m_done) return m_done.Where(d => d.Type == type).Select(d => d.Detects ?? Array.Empty<DetectVariables>()).ToArray();
     }
 
     public bool Finished(SupportedEventList.Events type)
@@ -133,16 +179,21 @@ internal sealed class EventTap
                     int mask = Convert.ToInt32(evt.Args[0], CultureInfo.InvariantCulture);
                     lock (m_changedMasks) m_changedMasks.Add(mask);
                 }
+                lock (m_sawLog) m_sawLog.Add(evt.EventType + " @ " + ThreadName());
+                DetectVariables[] detects = evt.DetectVars;
                 Action earlier = evt.Completed;
                 evt.Completed = () =>
                 {
                     bool ran = ReferenceEquals(RunningEvent(), evt);
-                    lock (m_done) m_done.Add((evt.EventType, ran));
+                    lock (m_done) m_done.Add((evt.EventType, ran, detects));
                     earlier?.Invoke();
                 };
             }
         }
     }
+
+    private static string ThreadName()
+        => Thread.CurrentThread.Name ?? ("tid" + Thread.CurrentThread.ManagedThreadId);
 
     private void CheckRunning()
     {
