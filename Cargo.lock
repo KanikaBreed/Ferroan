@@ -541,6 +541,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroan-outbound"
+version = "0.1.0"
+dependencies = [
+ "ferroan-diag",
+]
+
+[[package]]
 name = "ferroan-physics"
 version = "0.1.0"
 dependencies = [
@@ -589,6 +596,7 @@ dependencies = [
  "ferroan-http",
  "ferroan-llsd",
  "ferroan-log",
+ "ferroan-outbound",
  "ferroan-protocol",
  "ferroan-scene",
  "ferroan-services",
