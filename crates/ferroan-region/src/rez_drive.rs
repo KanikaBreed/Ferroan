@@ -563,6 +563,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             config,
         )
         .unwrap()
