@@ -7,7 +7,7 @@
 //   src/libraries/System.Text.RegularExpressions/src/System/Text/RegularExpressions/RegexCharClass.cs
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /// Block and XML property range strings from `s_propTable`, ordinal order.
 pub(crate) struct PropRange {

@@ -1,0 +1,68 @@
+{
+  "bot": {
+    "child_reused": true,
+    "home_reused": true,
+    "away_seed": "child seed",
+    "back_seed": "login seed"
+  },
+  "versions": {
+    "home": [
+      {
+        "version": "SIMULATION/0",
+        "negotiated_inbound_version": "0.800000011920929",
+        "negotiated_outbound_version": "0.800000011920929",
+        "success": true
+      }
+    ],
+    "neighbour": [
+      {
+        "version": "SIMULATION/0",
+        "negotiated_inbound_version": "0.800000011920929",
+        "negotiated_outbound_version": "0.800000011920929",
+        "success": true
+      }
+    ]
+  },
+  "home": {
+    "http": [
+      "QueryAccess my_version SIMULATION/0.3",
+      "CreateAgent child false flags 4224 caps login seed source other",
+      "QueryAccess my_version SIMULATION/0.3",
+      "CreateAgent child true flags 16 caps login seed source neighbour seeds [1099511628032000=login seed, 1100611139659776=child seed]",
+      "UpdateAgent AgentData"
+    ],
+    "events": [
+      "EnableSimulator seed none",
+      "EstablishAgentCommunication seed child seed",
+      "TeleportFinish seed child seed"
+    ],
+    "udp": [
+      "UseCircuitCode",
+      "CompleteAgentMovement",
+      "AgentMovementComplete",
+      "TeleportStart",
+      "CompleteAgentMovement",
+      "AgentMovementComplete",
+      "LogoutReply"
+    ]
+  },
+  "neighbour": {
+    "http": [
+      "CreateAgent child true flags 0 caps child seed source neighbour",
+      "QueryAccess my_version SIMULATION/0.3",
+      "CreateAgent child true flags 16 caps child seed source home seeds [1099511628032000=login seed, 1100611139659776=child seed]",
+      "UpdateAgent AgentData",
+      "CloseAgent"
+    ],
+    "events": [
+      "TeleportFinish seed login seed"
+    ],
+    "udp": [
+      "UseCircuitCode",
+      "CompleteAgentMovement",
+      "AgentMovementComplete",
+      "TeleportStart",
+      "DisableSimulator"
+    ]
+  }
+}

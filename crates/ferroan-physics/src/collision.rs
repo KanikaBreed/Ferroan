@@ -46,7 +46,7 @@
 //   (lines 170-179 and 219-228)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // The actor set remains available under MPL-2.0. The sound gate remains
-// available under BSD-3-Clause. Both form part of Ferroan's GPL-3.0-or-later
+// available under BSD-3-Clause. Both form part of Ferroan's MIT-licensed
 // work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
@@ -833,9 +833,11 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The crate's shared limit lock: this module's `physics.contacts` drop
+    /// id is counted by the contact-log and scene-ring tests in `native.rs`,
+    /// and their deltas are exact only while one lock serializes all three.
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::terrain::test_refusal_lock()
     }
 
     fn score(output: &FrameOutput, id: u32) -> i32 {

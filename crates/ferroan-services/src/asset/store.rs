@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Asset rows on SQLite, MySQL and PostgreSQL.
 //!
@@ -57,6 +57,10 @@ pub struct AssetStore {
 impl AssetStore {
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.pool.occupancy()
+    }
+
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
     }
 
     pub const fn backend(&self) -> Backend {

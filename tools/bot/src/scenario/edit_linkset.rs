@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The estate owner edits the stored two-part linkset. An observer sees each
 //! result. The child position and rotation, and the group move and rotation,

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compare a Pin9 SQLite store with the Ferroan writer.
 //!
@@ -688,22 +688,13 @@ mod tests {
 
     #[test]
     fn a_changed_column_dump_fails_without_replacing_it() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-persist-compare-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("edited-columns.txt");
+        let dir = ferroan_testkit::TempDir::new("ferroan-persist-compare");
+        let path = dir.path().join("edited-columns.txt");
         fs::write(&path, b"expected\n").unwrap();
-        assert!(compare_named(&dir, "edited-columns.txt", b"expected\n").is_ok());
+        assert!(compare_named(dir.path(), "edited-columns.txt", b"expected\n").is_ok());
         fs::write(&path, b"corrupt\n").unwrap();
-        let error = compare_named(&dir, "edited-columns.txt", b"expected\n").unwrap_err();
+        let error = compare_named(dir.path(), "edited-columns.txt", b"expected\n").unwrap_err();
         assert!(error.contains("edited-columns"), "{error}");
         assert_eq!(fs::read(&path).unwrap(), b"corrupt\n");
-        let _ = fs::remove_dir_all(dir);
     }
 }

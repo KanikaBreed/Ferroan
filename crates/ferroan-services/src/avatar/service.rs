@@ -26,7 +26,7 @@
 // Ported from OpenSim.Services.AvatarService/AvatarService.cs and OpenSim.Services.Interfaces/IAvatarService.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use std::collections::HashSet;
 
@@ -60,6 +60,10 @@ impl AvatarService {
 
     pub(super) fn pool_occupancy(&self) -> (u32, u32) {
         self.store.pool_occupancy()
+    }
+
+    pub(super) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.store.closer()
     }
 
     fn lock(&self, id: Uuid) -> &Mutex<()> {

@@ -1,0 +1,1281 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "steps": [
+    {
+      "instance": 0,
+      "op": "flags-before-instance",
+      "input": {
+        "flag": "DefaultRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "NullReferenceException"
+      }
+    },
+    {
+      "instance": 0,
+      "op": "store",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000003",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Local Only",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-local"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 0,
+      "op": "get-id",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000003",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000003",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Local Only",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-local"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "get-id",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000003",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": null
+    },
+    {
+      "instance": 0,
+      "op": "flags-after-instance",
+      "input": {
+        "flag": "DefaultRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": []
+    },
+    {
+      "instance": 0,
+      "op": "get-id-after-instance",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000003",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000003",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Local Only",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-local"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "store",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8002"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 2,
+      "op": "get-id",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8002"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "get-id-other-scope",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "bbbbbbbb-bbbb-4000-8000-000000000004"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8002"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "change-held",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "pos_x": 4300,
+        "server_port": "8003"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "get-id-held",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4300,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8003"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "change-held",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "pos_x": 4200,
+        "server_port": "8002"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "store-long",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000002",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "x": 4600,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 17,
+        "coordY": 16,
+        "data": {
+          "Token": "token-beta",
+          "flags": "2"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "get-long",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000002",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000002",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "x": 4600,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 17,
+        "coordY": 16,
+        "data": {
+          "Token": "token-beta",
+          "flags": "2"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "store-percent",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha%Zone",
+        "x": 8000,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 16,
+        "data": {
+          "Token": "token-pct",
+          "flags": "1536"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "get-at-inside",
+      "input": {
+        "x": 4250,
+        "y": 4250,
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8002"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "get-at-other-scope",
+      "input": {
+        "x": 4250,
+        "y": 4250,
+        "scope": "bbbbbbbb-bbbb-4000-8000-000000000004"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8002"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "get-at-outside",
+      "input": {
+        "x": 9000,
+        "y": 9000,
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "get-range-hit",
+      "input": {
+        "x0": 4100,
+        "y0": 4100,
+        "x1": 4300,
+        "y1": 4300,
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-range-miss",
+      "input": {
+        "x0": 9000,
+        "y0": 9000,
+        "x1": 9100,
+        "y1": 9100,
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": []
+    },
+    {
+      "instance": 1,
+      "op": "get-name-exact",
+      "input": {
+        "pattern": "Alpha Region",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-name-folded",
+      "input": {
+        "pattern": "alpha REGION",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-name-contains",
+      "input": {
+        "pattern": "%pha Reg%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-name-prefix",
+      "input": {
+        "pattern": "Alpha%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha%Zone",
+          "x": 8000,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 16,
+          "data": {
+            "Token": "token-pct",
+            "flags": "1536"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-name-suffix",
+      "input": {
+        "pattern": "%Region",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-name-percent",
+      "input": {
+        "pattern": "alpha%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha%Zone",
+          "x": 8000,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 16,
+          "data": {
+            "Token": "token-pct",
+            "flags": "1536"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-name-escaped",
+      "input": {
+        "pattern": "alpha\\%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "get-name-miss",
+      "input": {
+        "pattern": "%nothing%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "get-name-scoped",
+      "input": {
+        "pattern": "%Region",
+        "scope": "bbbbbbbb-bbbb-4000-8000-000000000004"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "get-specific-folded",
+      "input": {
+        "name": "ALPHA REGION",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Alpha Region",
+        "x": 4200,
+        "y": 4200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 16,
+        "coordY": 16,
+        "data": {
+          "Token": "token-alpha",
+          "flags": "5",
+          "serverIP": "10.0.0.1",
+          "serverPort": "8002"
+        }
+      }
+    },
+    {
+      "instance": 1,
+      "op": "get-specific-miss",
+      "input": {
+        "name": "No Such Region",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "default-regions",
+      "input": {
+        "flag": "DefaultRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "default-hypergrid-regions",
+      "input": {
+        "flag": "DefaultHgRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha%Zone",
+          "x": 8000,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 16,
+          "data": {
+            "Token": "token-pct",
+            "flags": "1536"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "fallback-regions",
+      "input": {
+        "flag": "FallbackRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000002",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+          "x": 4600,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 17,
+          "coordY": 16,
+          "data": {
+            "Token": "token-beta",
+            "flags": "2"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "hyperlinks",
+      "input": {
+        "flag": "Hyperlink",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha%Zone",
+          "x": 8000,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 16,
+          "data": {
+            "Token": "token-pct",
+            "flags": "1536"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "online-regions",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "store-scoped",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000005",
+        "scope": "bbbbbbbb-bbbb-4000-8000-000000000004",
+        "name": "Far Region",
+        "x": 8000,
+        "y": 8000,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 31,
+        "data": {
+          "Token": "token-far",
+          "flags": "1"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "default-regions-scoped",
+      "input": {
+        "flag": "DefaultRegion",
+        "scope": "bbbbbbbb-bbbb-4000-8000-000000000004"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000005",
+          "scope": "bbbbbbbb-bbbb-4000-8000-000000000004",
+          "name": "Far Region",
+          "x": 8000,
+          "y": 8000,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 31,
+          "data": {
+            "Token": "token-far",
+            "flags": "1"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "delete-miss",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000009"
+      },
+      "result": false
+    },
+    {
+      "instance": 1,
+      "op": "delete-hit",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000005"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "get-after-delete",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000005",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": null
+    },
+    {
+      "instance": 1,
+      "op": "store-noflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000d",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "No Flags",
+        "x": 8000,
+        "y": 4600,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 17,
+        "data": {
+          "Token": "token-noflags"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-without-cell",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "KeyNotFoundException"
+      }
+    },
+    {
+      "instance": 1,
+      "op": "delete-middle",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000002"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-after-delete",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000e",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Delta",
+        "x": 8000,
+        "y": 5000,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 19,
+        "data": {
+          "Token": "token-delta",
+          "flags": "0"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "get-name-after-reuse",
+      "input": {
+        "pattern": "%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-00000000000e",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Delta",
+          "x": 8000,
+          "y": 5000,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 19,
+          "data": {
+            "Token": "token-delta",
+            "flags": "0"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha%Zone",
+          "x": 8000,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 16,
+          "data": {
+            "Token": "token-pct",
+            "flags": "1536"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-00000000000d",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "No Flags",
+          "x": 8000,
+          "y": 4600,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 17,
+          "data": {
+            "Token": "token-noflags"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "delete-noflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000d"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-badflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000f",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Bad Flags",
+        "x": 8000,
+        "y": 5400,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 21,
+        "data": {
+          "Token": "token-badflags",
+          "flags": "abc"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-bad-value",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "FormatException"
+      }
+    },
+    {
+      "instance": 1,
+      "op": "delete-badflags",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000f"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-pad",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000010",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Pad Flags",
+        "x": 8000,
+        "y": 5600,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 21,
+        "data": {
+          "Token": "token-pad",
+          "flags": " 5 "
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-neg",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000011",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Neg Flags",
+        "x": 8000,
+        "y": 5800,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 22,
+        "data": {
+          "Token": "token-neg",
+          "flags": "-5"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-null",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000012",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Null Flags",
+        "x": 8000,
+        "y": 6000,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 23,
+        "data": {
+          "Token": "token-null",
+          "flags": null
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "default-regions-mixed",
+      "input": {
+        "flag": "DefaultRegion",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000010",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Pad Flags",
+          "x": 8000,
+          "y": 5600,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 21,
+          "data": {
+            "Token": "token-pad",
+            "flags": " 5 "
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000011",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Neg Flags",
+          "x": 8000,
+          "y": 5800,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 22,
+          "data": {
+            "Token": "token-neg",
+            "flags": "-5"
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-mixed",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000010",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Pad Flags",
+          "x": 8000,
+          "y": 5600,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 21,
+          "data": {
+            "Token": "token-pad",
+            "flags": " 5 "
+          }
+        }
+      ]
+    },
+    {
+      "instance": 1,
+      "op": "store-big",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000013",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Big Flags",
+        "x": 8000,
+        "y": 6200,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 24,
+        "data": {
+          "Token": "token-big",
+          "flags": "4294967300"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-big",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "OverflowException"
+      }
+    },
+    {
+      "instance": 1,
+      "op": "delete-big",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000013"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-huge",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000014",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Huge Flags",
+        "x": 8000,
+        "y": 6400,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 25,
+        "data": {
+          "Token": "token-huge",
+          "flags": "99999999999999999999999"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "online-regions-huge",
+      "input": {
+        "flag": "RegionOnline",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": {
+        "error": "OverflowException"
+      }
+    },
+    {
+      "instance": 1,
+      "op": "delete-huge",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000014"
+      },
+      "result": true
+    }
+  ]
+}

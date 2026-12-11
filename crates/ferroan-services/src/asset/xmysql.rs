@@ -29,7 +29,7 @@
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 //   Store race fix follows OpenSim-NGC/OpenSim-Tranquillity #542 @ 637611550d1db5bf6d3f036665031b71f214e66e
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `MySQLXAssetData` at the pin.
 //!

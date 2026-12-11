@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One plugin call against a database Tranquillity already migrated.
 // stdout is one JSON object. The connection string stays in the environment.

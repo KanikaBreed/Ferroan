@@ -27,7 +27,7 @@
 // and Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs.
 // KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::{GridClient, RegionConfig, endpoint_for, located_host, parse_located, service_form};
 use crate::simulation_client::RegionEnd;

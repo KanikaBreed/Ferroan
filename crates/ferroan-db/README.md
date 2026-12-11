@@ -10,6 +10,10 @@ The versions come from `Source/OpenSim.Data/Migration.cs` and the `Resources/*.m
 
 sqlx pools for SQLite, MySQL and PostgreSQL. Checks Tranquillity's `migrations` versions and refuses to start when they differ. Does not migrate. Sessions use the server zone or Npgsql's `Timezone=` (D104).
 
+## Reading a resource directory
+
+`store_versions_in_dir` re-reads a directory of `*.migrations` resources, which is how the catalog test above checks the committed table against the pin. Tranquillity itself reads these out of its own assembly as embedded resources (`Migration.cs` 358), so at Pin10 they are the sizes it ships: the largest is `RegionStore.migrations` at 46,961 bytes and the three backends' directories hold 60 files totalling 195,639 bytes. A directory on disk is not, so the read is bounded before the buffer grows, on the declared length and again on the bytes read: 1 MiB per resource (`db.migration-file-bytes`) and 8 MiB per directory (`db.migration-total-bytes`). An invalid `:VERSION` marker names the line's number and never its text, as `Migration.cs` 389 does; a resource with no newline is one line, and embedding it returned a 67,109,058-byte error for a 64 MiB file.
+
 ## Connection strings
 
 The parser accepts the forms in Tranquillity's shipped INI examples.
@@ -19,6 +23,10 @@ The parser accepts the forms in Tranquillity's shipped INI examples.
 - PostgreSQL: `Server=localhost;Database=opensim;User Id=opensim;Password=...;SSL Mode=Disable`. With no SSL mode, the mode is `Prefer`, which is Npgsql 10's default.
 
 `Maximum Pool Size` is rejected. Every pool is capped at 8 connections.
+
+## Closing a pool
+
+`Pool::close`, `PoolCloser::close` (from `Pool::closer`, for a pool that has moved into a store or service) and `close_sqlx_pool` (for a raw sqlx pool) all wait until the pool holds no connection. sqlx 0.8's own `Pool::close` can return with one still open, in two ways. A connection whose return to the pool started before the close lands on the idle queue after the close's last pass over it. And the close releases a permit for each idle connection it closes that the connection never held, so its final wait can end while a returned connection is still in the task that closes it. These helpers close again until the pool's count is zero, for at most `CLOSE_WAIT` (5 seconds) after sqlx's close has returned, and warn if a connection is still open after that. The first `CLOSE_YIELDS` (64) passes only yield to the runtime; later passes wait `CLOSE_STEP` (1 ms) on the blocking pool, not a timer, because the runtime may have no time driver. The bound does not cover a connection a caller still holds: sqlx's close waits for that one without a deadline before it returns. On Windows an open SQLite file cannot be removed, so tests that delete their database use these helpers.
 
 ## What is not checked here
 

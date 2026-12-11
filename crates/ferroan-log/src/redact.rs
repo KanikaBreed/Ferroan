@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replace secrets before any line is written. Short values are ignored so a
 //! circuit code cannot wipe a timestamp, and a general secret must be at least

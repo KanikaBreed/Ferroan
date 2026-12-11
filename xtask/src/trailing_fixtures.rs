@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Select a real C# IM, retaining its exact framing and trailing block bytes.
 
@@ -39,7 +39,7 @@ pub fn generate(path: &Path) -> Result<String, String> {
         ),
     )
     .map_err(|error| error.to_string())?;
-    Ok("trailing fixtures: captured C# ImprovedInstantMessage; EstateBlock present, MetaData count absent".into())
+    Ok("trailing fixtures: captured C# ImprovedInstantMessage; EstateBlock present, nothing after it".into())
 }
 
 fn select(records: &[Record]) -> Result<(Vec<u8>, Value), String> {

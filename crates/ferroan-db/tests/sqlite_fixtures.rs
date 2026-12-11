@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Open SQLite databases created by Tranquillity's `Migration.Update`.
 
@@ -9,7 +9,6 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferroan_db::{Backend, Pool, TRANQUILLITY_REVISION, expected_stores, open_sqlite_file};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -56,7 +55,7 @@ async fn committed_sqlite_stores_match_tranquillity() {
 #[tokio::test]
 async fn a_changed_version_is_refused() {
     let source = fixture_dir().join("AssetStore.db");
-    let dir = scratch_dir();
+    let (dir, _dir) = scratch_dir();
     let path = dir.join("AssetStore.db");
     fs::copy(&source, &path).unwrap();
     let options = SqliteConnectOptions::new()
@@ -82,7 +81,7 @@ async fn a_changed_version_is_refused() {
 
 #[tokio::test]
 async fn a_database_without_the_migrations_table_is_refused() {
-    let dir = scratch_dir();
+    let (dir, _dir) = scratch_dir();
     let path = dir.join("empty.db");
     let options = SqliteConnectOptions::new()
         .filename(&path)
@@ -149,18 +148,102 @@ async fn postgres_url_is_checked_when_a_server_is_configured() {
         .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Hand a connection back to the pool and let its return start: the return
+/// task passes the pool's `is_closed` check and parks on its release ping, so
+/// a close that starts now sees it still checked out. This is the order in
+/// which sqlx 0.8's own `close` leaves the connection on the idle queue, open.
+///
+/// Returns still running from earlier queries (the open's version check) are
+/// let finish first, so the one staged here is the only one in flight.
+async fn start_a_return(pool: &sqlx::SqlitePool) {
+    for _ in 0..200 {
+        if usize::try_from(pool.size()).unwrap() == pool.num_idle() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(usize::try_from(pool.size()).unwrap(), pool.num_idle());
+    let connection = pool.acquire().await.unwrap();
+    drop(connection);
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test]
+async fn closing_a_pool_closes_a_connection_returned_during_the_close() {
+    let (dir, guard) = scratch_dir();
+    let path = dir.join("AuthStore.db");
+    fs::copy(fixture_dir().join("AuthStore.db"), &path).unwrap();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(ferroan_db::MAX_POOL_CONNECTIONS)
+        .connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    start_a_return(&pool).await;
+    ferroan_db::close_sqlx_pool(&pool).await;
+    assert_eq!(pool.size(), 0, "a connection is still open after the close");
+    drop(pool);
+    guard.assert_removed();
+}
+
+#[tokio::test]
+async fn closing_a_ferroan_pool_closes_a_connection_returned_during_the_close() {
+    let (dir, guard) = scratch_dir();
+    let path = dir.join("AuthStore.db");
+    fs::copy(fixture_dir().join("AuthStore.db"), &path).unwrap();
+    // `connect` skips the version check, so the pool holds one connection:
+    // a second idle connection would be closed first, and that close's wait
+    // would let the staged return land before the last pass over the queue.
+    let source = format!("Data Source={};Version=3", path.to_str().unwrap());
+    let pool = Pool::connect(Backend::Sqlite, &source).await.unwrap();
+    let handle = pool.sqlite().unwrap().clone();
+    start_a_return(&handle).await;
+    pool.close().await;
+    assert_eq!(
+        handle.size(),
+        0,
+        "a connection is still open after the close"
+    );
+    drop(handle);
+    guard.assert_removed();
+}
+
+#[tokio::test]
+async fn closing_a_pool_waits_for_a_connection_closing_in_its_return_task() {
+    let (dir, guard) = scratch_dir();
+    let path = dir.join("AuthStore.db");
+    fs::copy(fixture_dir().join("AuthStore.db"), &path).unwrap();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(ferroan_db::MAX_POOL_CONNECTIONS)
+        .connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    // One connection idle, one checked out.
+    let held = pool.acquire().await.unwrap();
+    let idle = pool.acquire().await.unwrap();
+    drop(idle);
+    for _ in 0..200 {
+        if pool.num_idle() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(pool.num_idle(), 1);
+    // The checked-out one goes back through a task that has not run yet. The
+    // close closes the idle one first and, in doing so, releases a permit it
+    // never held, so its final wait ends while the returned connection is
+    // still in that task.
+    drop(held);
+    ferroan_db::close_sqlx_pool(&pool).await;
+    assert_eq!(pool.size(), 0, "a connection is still open after the close");
+    drop(pool);
+    guard.assert_removed();
+}
+
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite")
 }
 
-fn scratch_dir() -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let base = env::var_os("CARGO_TARGET_TMPDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    let dir = base.join(format!("ferroan-db-{n}"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir() -> (PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-db");
+    (dir.path().to_path_buf(), dir)
 }

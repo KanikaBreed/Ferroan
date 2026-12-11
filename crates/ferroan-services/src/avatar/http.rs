@@ -26,7 +26,7 @@
 // Ported from OpenSim.Server.Handlers/Avatar/AvatarServerPostHandler.cs and OpenSim.Services.Connectors/Avatar/AvatarServicesConnector.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::service::try_id;
 use axum::{
@@ -57,6 +57,12 @@ impl AvatarHttp {
     }
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.service.pool_occupancy()
+    }
+
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.service.closer()
     }
 
     pub(crate) fn service(&self) -> Arc<AvatarService> {

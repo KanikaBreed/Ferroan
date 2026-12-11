@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Serializes AssetBase, AssetMetadata and the small XML values the asset
 // handlers return, using Tranquillity's ServerUtils.SerializeResult.

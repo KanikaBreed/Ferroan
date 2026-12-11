@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replace identity fields before a capture is committed.
 //!
@@ -673,8 +673,8 @@ Content-Type: text/xml\r\n\
         assert!(error.contains("UseCircuitCode"), "{error}");
         assert!(error.contains("at 90 ms"), "{error}");
         assert!(error.contains("the encoded bytes differ"), "{error}");
-        let directory = std::env::temp_dir().join(format!("ferroan-reencode-{}", Uuid::new_v4()));
-        let path = write_udp_mismatch(&directory, &mismatch).unwrap();
+        let directory = ferroan_testkit::TempDir::new("ferroan-reencode");
+        let path = write_udp_mismatch(directory.path(), &mismatch).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("direction udp in"), "{text}");
         assert!(text.contains("message UseCircuitCode"), "{text}");
@@ -682,7 +682,6 @@ Content-Type: text/xml\r\n\
         assert!(text.contains("record 1\n"), "{text}");
         assert!(text.contains(&hex(&raw)), "{text}");
         assert!(text.contains(&hex(encoded)), "{text}");
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

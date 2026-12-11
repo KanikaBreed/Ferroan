@@ -15,7 +15,7 @@ endpoint restriction and does not port the reconnect.
 `csharp_pre_root_other_endpoint_keeps_watcher_and_online` requires
 `pre_root_endpoint_reconnect.after` to show those states kept.
 
-`trust.json` calls the actual `ControlPlaneAccess.HostOf` and trust evaluators. It supplies a deterministic DNS lookup and clock through the source's injectable constructor. The fixture covers host/address forms, both configuration sections and aliases, mapped and scoped IPv6, failed lookups, and lookup refresh timing. DNS observations describe the supplied test resolver, not public DNS availability. The Rust tests compare behavior with this trace.
+`trust.json` calls the actual `ControlPlaneAccess.HostOf` and trust evaluators. It supplies a deterministic DNS lookup and clock through the source's injectable constructor. The fixture covers host/address forms, both configuration sections and aliases, mapped and scoped IPv6, failed lookups, and lookup refresh timing. DNS observations describe the supplied test resolver, not public DNS availability. The Rust tests in `crates/ferroan-http/src/control_plane_tests.rs` compare behavior with this trace.
 
 Regenerate or verify using clean pinned references:
 

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Region [Jolt] Gravity and MaxBodies on the harness scene (JoltConfig.cs
 // 206, 212, 419, 424; JoltPhysicsBackend.cs 1007, 1499, 2131-2138). One 1 m

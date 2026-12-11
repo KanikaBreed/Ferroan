@@ -61,7 +61,7 @@
 // LLClientView.SendLocalTeleport at that Pin8 revision.
 // Socket-error behavior compared with OpenSimUDPBase.cs (no code copied).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Initial UseCircuitCode ACKs bypass the ordinary sequence counter.
 //! Established ACKs are queued. Reliable packets remain until acknowledgment or
@@ -89,15 +89,16 @@ use ferroan_diag::{
     UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect, ObjectExtraParams,
-    ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect,
-    ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentSetAppearance, AgentThrottle,
+    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
+    DeRezObject, DisableSimulator, EconomyDataRequest, KickUser, LayerData, LogoutReply,
+    LogoutRequest, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction,
+    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams,
+    ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
+    ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RezObject,
+    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -124,6 +125,10 @@ const MAX_PENDING_ACKS: usize = 4096;
 /// `LLUDPClient.DequeueOutgoing` sends only resends while more than this many
 /// reliable packets wait for an ack.
 const ACK_STALL: usize = 50;
+/// `DeRezAction.TakeCopy`.
+const DEREZ_TAKE_COPY: u8 = 1;
+/// `DeRezAction.Take`.
+const DEREZ_TAKE: u8 = 4;
 /// `DeRezAction.Delete`.
 const DEREZ_DELETE: u8 = 6;
 
@@ -360,6 +365,11 @@ pub enum SceneCall {
     /// no answer. A refused post waits on the circuit, behind any animation
     /// post already waiting, and is posted again.
     AgentAnimation(Vec<(Uuid, bool)>),
+    /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
+    /// (`Client_OnSetAppearance`). One inbound slot, no answer. A refused post
+    /// waits on the circuit (the latest only) and is posted again, because a
+    /// viewer sends its bake once and does not resend.
+    SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
     /// The `u32` is `RegionInfo.Flags`.
@@ -371,10 +381,28 @@ pub enum SceneCall {
     PropertiesFamily { object_id: Uuid, request_flags: u32 },
     /// `ObjectSelect`. One post, no answer. A full inbound queue drops it.
     ObjectSelect(Vec<u32>),
-    /// `DeRezObject` with destination Delete. One post, no answer.
-    DeRezDelete(Vec<u32>),
+    /// `DeRezObject` with destination Delete. `destination_id` is the packet's
+    /// `DestinationID`: `CreateItemForObject` reads it for a delete twice
+    /// (794–877), once as the guard on the second Trash lookup at 813–818 and
+    /// once as the folder itself at 869–871 when the type lookup finds nothing.
+    /// One post, no answer.
+    DeRezDelete {
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    },
+    /// `DeRezObject` with destination Take or TakeCopy. `take_copy` selects
+    /// the action and `destination_id` is the packet's `DestinationID`, the
+    /// folder a take uses when it is not zero. One post, no answer.
+    DeRezTake {
+        take_copy: bool,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    },
     /// `ObjectAdd`. One post, no answer. A mismatched agent or session is dropped.
     ObjectAdd(AddedPrim),
+    /// `RezObject` with `FromTaskID` zero: rez from the agent's own
+    /// inventory. One post, no answer.
+    RezObject(InventoryRez),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -389,10 +417,56 @@ pub enum SceneCall {
     PrimFlags(FlagUpdate),
     /// `ObjectPermissions`. One post carries every block. A mismatched agent or session is dropped.
     PrimPermissions(Vec<PermissionUpdate>),
+    /// `ObjectLink`. The first block is the parent and the rest the children,
+    /// as `HandleObjectLink` reads them; a packet with fewer than two blocks
+    /// posts nothing, its empty link being a no-op at the scene. One post, no
+    /// answer.
+    ObjectLink { parent: u32, children: Vec<u32> },
+    /// `ObjectDelink`. Every requested id; the frame decides which is the
+    /// root. One post, no answer.
+    ObjectDelink(Vec<u32>),
+    /// `ObjectDuplicate`. One post carries every block. `group_id` is the
+    /// packet's raw group; the frame folds it through the membership cache as
+    /// `IsGroupMember` does in the client. One post, no answer.
+    ObjectDuplicate {
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
+    },
+    /// `EconomyDataRequest`. The frame queues the money module's
+    /// `EconomyData` when the region registered it, and nothing when it did
+    /// not. One post, no answer.
+    EconomyDataRequest,
+    /// `MoneyBalanceRequest`: the circuit's client session and the ids the
+    /// packet claims. The frame answers with the module's reply or its
+    /// mismatch alert. One post, no answer.
+    MoneyBalance {
+        client_session: Uuid,
+        request_agent: Uuid,
+        request_session: Uuid,
+        transaction_id: Uuid,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
+}
+
+/// One `RezObject` from the agent's inventory, as `HandlerRezObject`
+/// (`LLClientView.cs` 9197–9208) passes it to `Scene.RezObject`. The group
+/// is the packet's; the frame zeroes it unless the agent is a member.
+/// `RemoveItem` and the masks in `RezData` and `InventoryData` are not read by
+/// the pin's rez.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InventoryRez {
+    pub item_id: Uuid,
+    pub group: Uuid,
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_target: Uuid,
+    pub ray_end_is_intersection: bool,
+    pub rez_selected: bool,
 }
 
 /// One `ObjectAdd`. The frame places it and checks the parcel.
@@ -863,6 +937,11 @@ struct State {
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
     /// a refused `SetAlwaysRun`, so it is never applied with the old value.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
+    /// sends it once per bake and does not resend, so a refused post would
+    /// lose the look until the next outfit change; only the newest is worth
+    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
+    pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
     pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
@@ -987,6 +1066,7 @@ impl State {
             login_scene: None,
             always_run: None,
             pending_update: None,
+            pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
@@ -1167,12 +1247,23 @@ impl State {
                 },
                 // `SendAlertMessage` is reliable and not zero-coded.
                 AvatarPacket::Alert(alert) => encode_payload(alert)?,
+                AvatarPacket::AgentAlert(alert) => encode_payload(alert)?,
                 // `SendSimStats` writes the buffer with `SendUDPPacket`, so
                 // the reliable flag stays off.
                 AvatarPacket::SimStats(stats) => Payload {
                     reliable: false,
                     ..encode_payload(stats.as_ref())?
                 },
+                // `UpdateCreateInventoryItemPacket`'s constructor sets both
+                // the reliable flag and zero coding, as the template says.
+                AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendEconomyData` sets the reliable flag and the packet is
+                // zero-coded (`LLClientView.cs` 3062–3088), as the template
+                // says.
+                AvatarPacket::EconomyData(packet) => encode_payload(packet)?,
+                // `SendMoneyBalance` writes a reliable zero-coded reply
+                // (2320–2338), as the template says.
+                AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -1380,6 +1471,41 @@ impl State {
                     .unwrap_or_else(crate::viewer_bakes::BakeSnapshot::constructor),
             );
         }
+    }
+
+    /// `HandlerAgentSetAppearance` (`LLClientView.cs` 9332): read the size, the
+    /// visual-parameter bytes and the texture entry, and post them to the frame
+    /// as `Client_OnSetAppearance`. `SerialNum` is not read (C# ignores it) and
+    /// `WearableData` is not read here (it feeds `UpdateBakedTextureCache`,
+    /// which is not ported — D171; see `docs/found/Q52.md`). The packet is bounded by
+    /// the datagram and zero-expansion limits, and the texture entry again by
+    /// `texture.bytes` when the frame applies it.
+    ///
+    /// A full inbound queue keeps the latest post instead of dropping it, as it
+    /// keeps [`Self::always_run`] and [`Self::pending_update`] (D39: a refused
+    /// no-answer post waits on its circuit, the latest only). C# never drops it:
+    /// `HandlerAgentSetAppearance` invokes `OnSetAppearance` from the packet
+    /// handler, and a viewer sends `AgentSetAppearance` once per bake and does
+    /// not resend, so a drop would leave the grey or Ruth avatar this row exists
+    /// to fix until the next outfit change.
+    fn forward_set_appearance(&mut self, expect: &CircuitExpect, appearance: &AgentSetAppearance) {
+        if self.login_scene.is_none() {
+            return;
+        }
+        let size = appearance.agent_data.size;
+        self.pending_set_appearance = Some((
+            expect.agent_id,
+            ferroan_scene::set_appearance::SetAppearanceInput {
+                size: [size.x, size.y, size.z],
+                visual_params: appearance
+                    .visual_param
+                    .iter()
+                    .map(|param| param.param_value)
+                    .collect(),
+                texture_entry: appearance.object_data.texture_entry.clone(),
+            },
+        ));
+        self.flush_motion();
     }
 
     /// `Client_OnRequestWearables` starts one delayed reply. Past eight waiting
@@ -1898,22 +2024,39 @@ impl State {
                 self.post_scene(expect.agent_id, SceneCall::ObjectSelect(ids));
             }
         } else if packet.id == DeRezObject::ID {
-            if let Ok(request) = packet.decode::<DeRezObject>()
-                && request.agent_block.destination == DEREZ_DELETE
-            {
-                let ids = request
-                    .object_data
-                    .iter()
-                    .map(|block| block.object_local_id)
-                    .collect();
-                if let Some(ids) = collect_derez(
-                    &mut self.derez,
-                    request.agent_block.transaction_id,
-                    request.agent_block.packet_count,
-                    request.agent_block.packet_number,
-                    ids,
-                ) {
-                    self.post_scene(expect.agent_id, SceneCall::DeRezDelete(ids));
+            if let Ok(request) = packet.decode::<DeRezObject>() {
+                // The other destinations (SaveToExisting 0, GodTakeCopy 5 and
+                // Return 9) have no Ferroan path yet and stay unhandled.
+                let action = request.agent_block.destination;
+                if action == DEREZ_DELETE || action == DEREZ_TAKE || action == DEREZ_TAKE_COPY {
+                    let ids = request
+                        .object_data
+                        .iter()
+                        .map(|block| block.object_local_id)
+                        .collect();
+                    // The completing packet carries the action and the folder,
+                    // as `HandlerDeRezObject` invokes with its own fields.
+                    if let Some(ids) = collect_derez(
+                        &mut self.derez,
+                        request.agent_block.transaction_id,
+                        request.agent_block.packet_count,
+                        request.agent_block.packet_number,
+                        ids,
+                    ) {
+                        let call = if action == DEREZ_DELETE {
+                            SceneCall::DeRezDelete {
+                                destination_id: request.agent_block.destination_id,
+                                local_ids: ids,
+                            }
+                        } else {
+                            SceneCall::DeRezTake {
+                                take_copy: action == DEREZ_TAKE_COPY,
+                                destination_id: request.agent_block.destination_id,
+                                local_ids: ids,
+                            }
+                        };
+                        self.post_scene(expect.agent_id, call);
+                    }
                 }
             }
         } else if packet.id == ObjectAdd::ID {
@@ -1925,6 +2068,27 @@ impl State {
                 )
             {
                 self.post_scene(expect.agent_id, SceneCall::ObjectAdd(rez_request(&request)));
+            }
+        } else if packet.id == RezObject::ID {
+            // `HandlerRezObject` reads no AgentData id; NeedValidateIDs already
+            // did. A non-zero `FromTaskID` rezzes from a prim's inventory,
+            // which has no Ferroan path yet and stays unhandled.
+            if let Ok(request) = packet.decode::<RezObject>()
+                && request.rez_data.from_task_id.is_nil()
+            {
+                let rez = &request.rez_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezObject(InventoryRez {
+                        item_id: request.inventory_data.item_id,
+                        group: request.agent_data.group_id,
+                        ray_start: rez.ray_start.to_array(),
+                        ray_end: rez.ray_end.to_array(),
+                        ray_target: rez.ray_target_id,
+                        ray_end_is_intersection: rez.ray_end_is_intersection,
+                        rez_selected: rez.rez_selected,
+                    }),
+                );
             }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
@@ -2107,12 +2271,87 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::PrimPermissions(edits));
             }
+        } else if packet.id == ObjectLink::ID {
+            // HandleObjectLink does not check AgentData. NeedValidateIDs
+            // already did.
+            if let Ok(request) = packet.decode::<ObjectLink>()
+                && request.object_data.len() > 1
+            {
+                let mut blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id);
+                // `blocks.next` cannot fail past the length guard above.
+                let parent = blocks.next().unwrap_or(0);
+                let children = blocks.collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectLink { parent, children });
+            }
+        } else if packet.id == ObjectDelink::ID {
+            // HandleObjectDelink passes every id, the first not necessarily
+            // the root. It does not check AgentData. NeedValidateIDs already
+            // did.
+            if let Ok(request) = packet.decode::<ObjectDelink>() {
+                let ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectDelink(ids));
+            }
+        } else if packet.id == ObjectDuplicate::ID {
+            // HandleObjectDuplicate folds the packet's group through the
+            // client's membership cache; the frame repeats the fold from its
+            // login membership map. It does not check AgentData.
+            // NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDuplicate>() {
+                let offset = request.shared_data.offset;
+                let local_ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectDuplicate {
+                        group_id: request.agent_data.group_id,
+                        offset: [offset.x, offset.y, offset.z],
+                        flags: request.shared_data.duplicate_flags,
+                        local_ids,
+                    },
+                );
+            }
         } else if packet.id == AgentWearablesRequest::ID {
             if packet.decode::<AgentWearablesRequest>().is_ok() {
                 self.note_wearables(expect);
             }
         } else if packet.id == AgentCachedTexture::ID {
             self.answer_cached_texture(expect, packet)?;
+        } else if packet.id == AgentSetAppearance::ID {
+            if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
+                self.forward_set_appearance(expect, &appearance);
+            }
+        } else if packet.id == EconomyDataRequest::ID {
+            // `HandleEconomyDataRequest` (LLClientView.cs 11432–11435) reads
+            // no field: the event carries the client alone. An unregistered
+            // money module left no subscriber, and the frame answers nothing.
+            self.post_scene(expect.agent_id, SceneCall::EconomyDataRequest);
+        } else if packet.id == MoneyBalanceRequest::ID {
+            if let Ok(request) = packet.decode::<MoneyBalanceRequest>() {
+                // `LLUDPServer` dropped a packet whose ids disagree with the
+                // circuit's before the event (1327–1330,
+                // `NeedValidateIDs`); `valid_packet_ids` above did the same.
+                // The module still compares the ids it is given
+                // (SampleMoneyModule.cs 329).
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::MoneyBalance {
+                        client_session: expect.session_id,
+                        request_agent: request.agent_data.agent_id,
+                        request_session: request.agent_data.session_id,
+                        transaction_id: request.money_data.transaction_id,
+                    },
+                );
+            }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
                 && code.circuit_code.code == expect.circuit_code
@@ -2360,10 +2599,12 @@ impl State {
     }
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
-    /// `RegionHandshakeReply`, the waiting `SetAlwaysRun`, and the waiting
-    /// `AgentUpdate`. The update stays while the always-run is still refused,
-    /// so it never applies with the old speed. An animation post does not
-    /// wait behind that always-run: a stop has to land.
+    /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
+    /// `SetAlwaysRun`, and the waiting `AgentUpdate`. The update stays while
+    /// the always-run is still refused, so it never applies with the old speed.
+    /// An animation post does not wait behind that always-run: a stop has to
+    /// land. Neither does the appearance: it goes before the always-run, whose
+    /// refusal returns early here, and it has no ordering relation to it.
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -2373,6 +2614,15 @@ impl State {
             && !scene(agent, SceneCall::HandshakeReply(flags)).refused()
         {
             self.handshake_reply = None;
+        }
+        // `SetAppearanceInput` is not `Copy`, unlike the two posts above, and a
+        // refused post has to keep the latest, so the attempt posts a clone and
+        // the field is cleared only once the frame took it. The clone is bounded
+        // by the datagram the packet arrived in.
+        if let Some((agent, input)) = self.pending_set_appearance.clone()
+            && !scene(agent, SceneCall::SetAppearance(input)).refused()
+        {
+            self.pending_set_appearance = None;
         }
         if let Some((agent, always_run)) = self.always_run {
             if scene(agent, SceneCall::AlwaysRun(always_run)).refused() {
@@ -4147,7 +4397,7 @@ mod regression_tests;
 #[cfg(test)]
 mod derez_collect_tests {
     use super::collect_derez;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use uuid::Uuid;
 
     #[test]
@@ -4210,6 +4460,145 @@ mod derez_collect_tests {
         );
         assert!(!pending.contains_key(&Uuid::from_u128(200)));
         assert_eq!(pending.len(), super::MAX_DEREZ_TRANSACTIONS);
+    }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same packet sequence and a finding names its
+    /// iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    /// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276 at Pin10) as a model:
+    /// a count above 1 collects by transaction, ignores a repeated packet
+    /// number, and answers only when the count has all arrived; a count of 0
+    /// or 1 answers at once. The one deliberate difference is Ferroan's
+    /// documented bound: a new transaction past `MAX_DEREZ_TRANSACTIONS` is
+    /// refused and not stored (`udp.derez-transactions`), while the pin keeps
+    /// every unfinished transaction for the life of the circuit.
+    struct PinModel {
+        entries: HashMap<Uuid, (HashSet<u8>, Vec<u32>)>,
+    }
+
+    impl PinModel {
+        fn step(
+            &mut self,
+            transaction: Uuid,
+            count: u8,
+            number: u8,
+            ids: Vec<u32>,
+        ) -> Option<Vec<u32>> {
+            if count <= 1 {
+                return Some(ids);
+            }
+            if !self.entries.contains_key(&transaction)
+                && self.entries.len() >= super::MAX_DEREZ_TRANSACTIONS
+            {
+                return None;
+            }
+            let entry = self.entries.entry(transaction).or_default();
+            if !entry.0.insert(number) {
+                return None;
+            }
+            entry.1.extend_from_slice(&ids);
+            if entry.0.len() >= usize::from(count) {
+                self.entries.remove(&transaction).map(|(_, done)| done)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Seeded fuzz (Q579): adversarial `DeRezObject` sequences through the
+    /// collector. Every packet draws a transaction from a twelve-id pool (so
+    /// transactions collide, complete and reopen), a `PacketCount` of 0..=255
+    /// and a `PacketNumber` of 0..=255 as the packet's own bytes carry, and a
+    /// list of at most 1024 ids — over what a 4096-byte datagram can hold
+    /// ((4096 − the 6-byte header, the 2-byte message number, the 32-byte
+    /// `AgentData` and the 51-byte `AgentBlock`) / 4 = 1001 `ObjectDataBlock`s,
+    /// rounded up), because the collector never sees the datagram bound itself
+    /// and the bound it lives under is compositional. The pin model receives
+    /// the same sequence and must agree at every step — the completion
+    /// answer, and, entry by entry, what the collector stores: which
+    /// transactions are held, their distinct packet numbers, and their
+    /// accumulated ids in arrival order; after every step the collector's
+    /// own bounds are asserted: at most
+    /// `MAX_DEREZ_TRANSACTIONS` entries, and at most
+    /// `MAX_DEREZ_TRANSACTIONS × 256 × 1024` ids held across them.
+    #[test]
+    fn the_collector_matches_the_pin_and_stays_bounded_on_fuzzed_sequences() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0003);
+        let transactions: Vec<Uuid> = (0..12u128).map(|n| Uuid::from_u128(n + 1)).collect();
+        let mut pending = HashMap::new();
+        let mut model = PinModel {
+            entries: HashMap::new(),
+        };
+        let held_ceiling = super::MAX_DEREZ_TRANSACTIONS * 256 * 1024;
+        for iteration in 0..10_000usize {
+            let transaction = *rng.pick(&transactions);
+            let count = rng.below(256) as u8;
+            let number = rng.below(256) as u8;
+            let id_count = rng.below(1025);
+            let ids: Vec<u32> = (0..id_count).map(|_| rng.next() as u32).collect();
+            let got = collect_derez(&mut pending, transaction, count, number, ids.clone());
+            let want = model.step(transaction, count, number, ids);
+            assert_eq!(got, want, "iteration {iteration}");
+            // The stored state agrees with the model entry by entry, as the
+            // doc above promises: the answer alone would not catch a stored
+            // divergence — a repeated packet's ids appended, a refused
+            // transaction kept, a completion that left the entry behind —
+            // that no later answer would reveal.
+            assert_eq!(
+                pending.len(),
+                model.entries.len(),
+                "iteration {iteration}: held transaction count"
+            );
+            for (id, held) in &pending {
+                let expected = model.entries.get(id).unwrap_or_else(|| {
+                    panic!("iteration {iteration}: the collector holds {id}, the model dropped it")
+                });
+                assert_eq!(
+                    &held.seen, &expected.0,
+                    "iteration {iteration}: {id} packet numbers"
+                );
+                assert_eq!(
+                    &held.ids, &expected.1,
+                    "iteration {iteration}: {id} accumulated ids"
+                );
+            }
+            for id in model.entries.keys() {
+                assert!(
+                    pending.contains_key(id),
+                    "iteration {iteration}: the model holds {id}, the collector dropped it"
+                );
+            }
+            assert!(
+                pending.len() <= super::MAX_DEREZ_TRANSACTIONS,
+                "iteration {iteration}: {} transactions held",
+                pending.len()
+            );
+            let held: usize = pending.values().map(|entry| entry.ids.len()).sum();
+            assert!(
+                held <= held_ceiling,
+                "iteration {iteration}: {held} ids held across the transactions"
+            );
+        }
     }
 }
 
@@ -4598,21 +4987,29 @@ mod tests {
                 SceneCall::AgentUpdate(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
+                | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)
                 | SceneCall::InitialLand
                 | SceneCall::ParcelRequest(_)
                 | SceneCall::PropertiesFamily { .. }
                 | SceneCall::ObjectSelect(_)
-                | SceneCall::DeRezDelete(_)
+                | SceneCall::DeRezDelete { .. }
+                | SceneCall::DeRezTake { .. }
                 | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)
+                | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
                 | SceneCall::PrimFlags(_)
-                | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
+                | SceneCall::PrimPermissions(_)
+                | SceneCall::ObjectLink { .. }
+                | SceneCall::ObjectDelink(_)
+                | SceneCall::EconomyDataRequest
+                | SceneCall::MoneyBalance { .. }
+                | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Nightly: the only automatic macOS run (see checks-macos).
+    - cron: "41 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -14,14 +17,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: checks (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  # GitHub runs about 20 jobs at once for this account, only 5 of them on macOS. The pull request is classified once
+  # here, so a documentation-only pull request starts no Windows or macOS runner (a job skipped by its condition
+  # reports success to its required check). macOS is a secondary platform: it runs nightly and on a manual run, not
+  # on pull requests or pushes to main, where a newer push would cancel it.
+  scope:
+    name: checks scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up Rust
+        run: rustup show
+      - name: Classify the pull request
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: cargo xtask ci scope
+
+  checks-windows:
+    name: checks (windows-latest)
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -38,18 +64,28 @@ jobs:
           rustup show
           rustc --version
           cargo clippy --version
-      - name: Classify the pull request
-        id: scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: cargo xtask ci scope
       - name: Check documentation and Rust workspace
-        if: steps.scope.outputs.docs_only != 'true'
         run: cargo xtask check
-      - name: Check documentation only
-        if: steps.scope.outputs.docs_only == 'true'
-        run: cargo xtask check --docs-only
+
+  checks-macos:
+    name: checks (macos-latest)
+    needs: scope
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up Rust
+        run: |
+          rustup show
+          rustc --version
+          cargo clippy --version
+      - name: Check documentation and Rust workspace
+        run: cargo xtask check
 
   checks-linux:
     name: checks (ubuntu-latest)

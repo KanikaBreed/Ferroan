@@ -41,7 +41,7 @@
 //   (Split with RemoveEmptyEntries)
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `OpenSim.Framework.Util.Glob` (Tranquillity Pin9 `41f18f983b`
 //! `Source/OpenSim.Framework/Util.cs:2733`, unchanged at Pin10 `7dbaf74d`),
@@ -855,8 +855,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn walk_matches_util_glob_on_linux() {
-        let dir = RemoveOnDrop(scratch_dir("walk"));
-        let root = dir.0.to_str().expect("utf8 temp path").to_owned();
+        let dir = ferroan_testkit::TempDir::new("ferroan-glob-walk");
+        let root = dir.path().to_str().expect("utf8 temp path").to_owned();
         let text = fixture("walk.txt");
         let mut walks = 0;
         for line in text.lines() {
@@ -864,7 +864,7 @@ mod tests {
                 .split('\t')
                 .map(|item| to_text(&decode(item)))
                 .collect();
-            let path = || dir.0.join(&fields[2]);
+            let path = || dir.path().join(&fields[2]);
             match (fields[0].as_str(), fields[1].as_str()) {
                 ("tree", "d") => std::fs::create_dir_all(path()).expect("dir"),
                 ("tree", "f") => std::fs::write(path(), b"[Startup]\n").expect("file"),
@@ -905,14 +905,14 @@ mod tests {
     #[test]
     fn raw_names_match_util_glob_on_linux() {
         use std::os::unix::ffi::OsStrExt;
-        let dir = RemoveOnDrop(scratch_dir("raw"));
-        let root = dir.0.to_str().expect("utf8 temp path").to_owned();
+        let dir = ferroan_testkit::TempDir::new("ferroan-glob-raw");
+        let root = dir.path().to_str().expect("utf8 temp path").to_owned();
         let text = fixture("raw-names.txt");
         let mut walks = 0;
         let mut errors = 0;
         for line in text.lines() {
             let fields: Vec<&str> = line.split('\t').collect();
-            let raw = |spec: &str| dir.0.join(OsStr::from_bytes(&raw_bytes(spec)));
+            let raw = |spec: &str| dir.path().join(OsStr::from_bytes(&raw_bytes(spec)));
             match (fields[0], fields[1]) {
                 ("tree", "d") => std::fs::create_dir(raw(fields[2])).expect("dir"),
                 ("tree", "f") => std::fs::write(raw(fields[2]), b"").expect("file"),
@@ -1010,8 +1010,8 @@ mod tests {
         let rooted: Vec<u16> = "c:x".encode_utf16().collect();
         assert_eq!(normalize_units(WINDOWS, &rooted), None);
         assert!(normalize_units(LINUX, &rooted).is_some());
-        let dir = RemoveOnDrop(scratch_dir("nul"));
-        let root = dir.0.to_str().expect("utf8 temp path");
+        let dir = ferroan_testkit::TempDir::new("ferroan-glob-nul");
+        let root = dir.path().to_str().expect("utf8 temp path");
         let error = walk(Rules::HOST, root, &["a\0b"], MAX_MATCHES).expect_err("nul");
         assert_eq!(error.code(), "include-path");
         // A component past a level with no directory is never listed.
@@ -1060,14 +1060,14 @@ mod tests {
     #[test]
     fn file_budget_refuses_before_the_next_path() {
         assert_eq!(MAX_MATCHES, 10_000);
-        let dir = RemoveOnDrop(scratch_dir("files"));
-        let root = dir.0.to_str().expect("utf8 temp path");
+        let dir = ferroan_testkit::TempDir::new("ferroan-glob-files");
+        let root = dir.path().to_str().expect("utf8 temp path");
         for index in 0..2 {
-            std::fs::write(dir.0.join(format!("{index}.ini")), b"x").expect("write");
+            std::fs::write(dir.path().join(format!("{index}.ini")), b"x").expect("write");
         }
         let kept = walk(Rules::HOST, root, &["*.ini"], 2).expect("two files");
         assert_eq!(kept.len(), 2);
-        std::fs::write(dir.0.join("extra.ini"), b"x").expect("write");
+        std::fs::write(dir.path().join("extra.ini"), b"x").expect("write");
         let error = walk(Rules::HOST, root, &["*.ini"], 2).expect_err("third file");
         assert_eq!(
             error,
@@ -1084,16 +1084,16 @@ mod tests {
 
     #[test]
     fn directory_budget_refuses_before_the_next_path() {
-        let dir = RemoveOnDrop(scratch_dir("dirs"));
-        let root = dir.0.to_str().expect("utf8 temp path");
+        let dir = ferroan_testkit::TempDir::new("ferroan-glob-dirs");
+        let root = dir.path().to_str().expect("utf8 temp path");
         for index in 0..2 {
-            let sub = dir.0.join(format!("d{index}"));
+            let sub = dir.path().join(format!("d{index}"));
             std::fs::create_dir(&sub).expect("dir");
             std::fs::write(sub.join("a.ini"), b"x").expect("write");
         }
         let kept = walk(Rules::HOST, root, &["*", "a.ini"], 2).expect("two directories");
         assert_eq!(kept.len(), 2);
-        let extra = dir.0.join("d-extra");
+        let extra = dir.path().join("d-extra");
         std::fs::create_dir(&extra).expect("dir");
         std::fs::write(extra.join("a.ini"), b"x").expect("write");
         let error = walk(Rules::HOST, root, &["*", "a.ini"], 2).expect_err("third directory");
@@ -1103,29 +1103,6 @@ mod tests {
                 what: "glob matches"
             }
         );
-    }
-
-    fn scratch_dir(label: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-glob-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        // `create_dir` fails on an existing path, so `RemoveOnDrop` only ever
-        // removes a directory this test made.
-        std::fs::create_dir(&path).expect("fresh temp dir");
-        path
-    }
-
-    struct RemoveOnDrop(std::path::PathBuf);
-
-    impl Drop for RemoveOnDrop {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     #[test]

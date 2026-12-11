@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Rebuild `tools/raw32-oracle` against a task-owned clone of the pin and
 //! diff a fresh run with `fixtures/oar-raw32`. The shared reference checkout

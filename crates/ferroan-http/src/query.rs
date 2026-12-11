@@ -30,11 +30,11 @@
 // The percent-encoding is what System.Web.HttpUtility does when those methods
 // call it (UTF-8, space as '+', lowercase hex). That .NET source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `ServerUtils.ParseQueryString` and `BuildQueryString`.
 
-use ferroan_diag::{self, HTTP_FIELDS, HTTP_LIST_ITEMS, HTTP_QUERY_BYTES, Kind};
+use ferroan_diag::{self, HTTP_BUILT_BYTES, HTTP_FIELDS, HTTP_LIST_ITEMS, HTTP_QUERY_BYTES, Kind};
 use indexmap::map::Entry;
 
 use crate::error::HttpError;
@@ -69,6 +69,26 @@ fn url_encode(text: &str) -> String {
     out
 }
 
+/// The length `url_encode` gives `text`, counted without building it.
+///
+/// A byte that is url-safe is written as itself, a space becomes `+`, and every
+/// other byte becomes three, so this is exact rather than a bound. That is what
+/// lets `build_query_string` charge a term against the cap before it allocates
+/// the encoded term. The charge is the length built so far plus the term, so a
+/// count that over-estimates a term does not merely widen the bound: it moves
+/// the boundary earlier by the over-estimate and refuses a term whose encoding
+/// would have fit. Bounding a term by three times its raw length, which is what
+/// encoding can expand to, over-estimates a url-safe item by twice its length
+/// and turns down a list that fits.
+fn encoded_len(text: &str) -> usize {
+    let expanded = text
+        .as_bytes()
+        .iter()
+        .filter(|byte| !is_url_safe(**byte) && **byte != b' ')
+        .count();
+    text.len() + 2 * expanded
+}
+
 fn hex_value(ch: char) -> Option<u32> {
     match ch {
         '0'..='9' => Some(u32::from(ch) - u32::from('0')),
@@ -80,11 +100,17 @@ fn hex_value(ch: char) -> Option<u32> {
 
 /// `HttpUtility.UrlDecode` on a string: `+` is a space, `%HH` is a UTF-8 byte,
 /// `%uXXXX` is a UTF-16 code unit. Invalid `%` sequences stay as text.
-fn url_decode(value: &str) -> String {
+///
+/// A unit above U+FFFF is kept. `push_unit` takes a `u32` because a character
+/// written in the input is already a complete one and is not a surrogate pair
+/// to assemble: narrowing it to a `u16` turned U+1F98A into U+F98A, where the
+/// pin's `ParseQueryString` returns U+1F98A. The probe that measured this is
+/// recorded in [docs/found/Q583.md](../../../docs/found/Q583.md).
+pub fn url_decode(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let mut bytes: Vec<u8> = Vec::new();
     let mut out = String::new();
-    let mut pending_high: Option<u16> = None;
+    let mut pending_high: Option<u32> = None;
     let mut pos = 0;
 
     let flush_bytes = |bytes: &mut Vec<u8>, out: &mut String| {
@@ -94,12 +120,11 @@ fn url_decode(value: &str) -> String {
         }
     };
     let push_unit =
-        |unit: u16, bytes: &mut Vec<u8>, out: &mut String, pending: &mut Option<u16>| {
+        |unit: u32, bytes: &mut Vec<u8>, out: &mut String, pending: &mut Option<u32>| {
             flush_bytes(bytes, out);
             if let Some(high) = pending.take() {
                 if (0xDC00..=0xDFFF).contains(&unit) {
-                    let scalar = 0x1_0000
-                        + (((u32::from(high) - 0xD800) << 10) | (u32::from(unit) - 0xDC00));
+                    let scalar = 0x1_0000 + (((high - 0xD800) << 10) | (unit - 0xDC00));
                     out.push(char::from_u32(scalar).unwrap_or('\u{FFFD}'));
                     return;
                 }
@@ -110,7 +135,7 @@ fn url_decode(value: &str) -> String {
             } else if (0xDC00..=0xDFFF).contains(&unit) {
                 out.push('\u{FFFD}');
             } else {
-                out.push(char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'));
+                out.push(char::from_u32(unit).unwrap_or('\u{FFFD}'));
             }
         };
 
@@ -130,7 +155,7 @@ fn url_decode(value: &str) -> String {
                     hex_value(chars[pos + 5]),
                 ];
                 if let [Some(a), Some(b), Some(c), Some(d)] = digits {
-                    let unit = ((a << 12) | (b << 8) | (c << 4) | d) as u16;
+                    let unit = (a << 12) | (b << 8) | (c << 4) | d;
                     pos += 6;
                     push_unit(unit, &mut bytes, &mut out, &mut pending_high);
                     continue;
@@ -146,7 +171,7 @@ fn url_decode(value: &str) -> String {
         if (ch as u32) < 0x80 {
             bytes.push(ch as u8);
         } else {
-            push_unit(ch as u32 as u16, &mut bytes, &mut out, &mut pending_high);
+            push_unit(ch as u32, &mut bytes, &mut out, &mut pending_high);
         }
         pos += 1;
     }
@@ -285,8 +310,35 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
     for (key, value) in fields {
         match value {
             Field::List(items) => {
+                // Charged per item, not per field: one list can hold every
+                // item `http.list-items` allows, and a field-level check
+                // would let the whole list past the cap before it ran. Charged
+                // before the term is encoded rather than after it is appended,
+                // because `url_encode` allocates the whole encoded term: a cap
+                // tested after the append bounds the result and not the work.
+                // `encoded_len` is exact, so nothing that fits is refused and
+                // the length reported is the one the append would reach. The
+                // key is encoded once for the whole list, so its own length is
+                // charged ahead of the first item's — the same number the first
+                // iteration charges, so the two cannot disagree — and an empty
+                // list writes nothing and is charged nothing.
+                if let Some(first) = items.first() {
+                    over_built_budget(
+                        out.len()
+                            + encoded_len(key)
+                            + "[]=".len()
+                            + encoded_len(first)
+                            + usize::from(!out.is_empty()),
+                    )?;
+                }
                 let encoded_key = url_encode(key);
                 for item in items {
+                    let projected = out.len()
+                        + encoded_key.len()
+                        + "[]=".len()
+                        + encoded_len(item)
+                        + usize::from(!out.is_empty());
+                    over_built_budget(projected)?;
                     if !out.is_empty() {
                         out.push('&');
                     }
@@ -296,7 +348,19 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 }
             }
             Field::Map(map) => {
+                // The JSON is built before its length can be charged, which is
+                // the residual the `http.built-bytes` row of `docs/LIMITS.md`
+                // records: its size is the map's own. `parse_query_string`
+                // builds no map at all, so the deepest one an outside input
+                // reaches here is a reply's, bounded by `http.xml-chars` and
+                // `http.xml-depth`. Both encodes of it are charged before they
+                // allocate.
                 let json = write_json_map(map);
+                let mut projected = out.len() + encoded_len(key) + "=".len() + encoded_len(&json);
+                if !out.is_empty() {
+                    projected += 1;
+                }
+                over_built_budget(projected)?;
                 if !out.is_empty() {
                     out.push('&');
                 }
@@ -309,6 +373,17 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 let text = other
                     .csharp_text()
                     .ok_or(HttpError::Query("unsupported value"))?;
+                // Charged before either term is encoded, and an empty value
+                // takes no `=` and no encoded value, so the projection leaves
+                // both out rather than charging for text that is not written.
+                let mut projected = out.len() + encoded_len(key);
+                if !out.is_empty() {
+                    projected += 1;
+                }
+                if !text.is_empty() {
+                    projected += "=".len() + encoded_len(&text);
+                }
+                over_built_budget(projected)?;
                 if !out.is_empty() {
                     out.push('&');
                 }
@@ -319,15 +394,45 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 }
             }
         }
-        if out.len() > MAX_BUILT_BYTES {
-            return Err(HttpError::Limit {
-                what: "built query",
-                limit: MAX_BUILT_BYTES,
-                got: out.len(),
-            });
-        }
+        // A backstop, not the bound. Every arm above charges the exact length
+        // it is about to append, so this cannot fire while they stay exact; it
+        // is here so an arm added without a charge still cannot pass the cap.
+        over_built_budget(out.len())?;
     }
     Ok(out)
+}
+
+/// Refuse a built query past `MAX_BUILT_BYTES`, and report it.
+///
+/// `length` is the length the query would have. Every arm of
+/// `build_query_string` projects it before it allocates the term, so it is the
+/// same number the append would have reached and a refusal reports what the
+/// built query would have been either way.
+///
+/// `BuildQueryString` appends to a `StringBuilder` with no limit of its own;
+/// this is Ferroan's, and it is `http.built-bytes`. A `Field::Map` value is
+/// written to JSON before its length can be charged, so that one intermediate
+/// is built at the size of the map's own content, and recorded as a residual in
+/// the `http.built-bytes` row of `docs/LIMITS.md` while both of its encodes are
+/// charged before they allocate. The size is bounded where the map comes from:
+/// a reply's map is bounded by `http.xml-chars` and `http.xml-depth`, and
+/// `parse_query_string` builds no map at all.
+fn over_built_budget(length: usize) -> Result<(), HttpError> {
+    if length > MAX_BUILT_BYTES {
+        ferroan_diag::refuse(
+            HTTP_BUILT_BYTES,
+            Kind::Hard,
+            MAX_BUILT_BYTES as u64,
+            length as u64,
+            "built query",
+        );
+        return Err(HttpError::Limit {
+            what: "built query",
+            limit: MAX_BUILT_BYTES,
+            got: length,
+        });
+    }
+    Ok(())
 }
 
 /// Compact JSON for a nested dictionary. LitJson's `ToJson` is what
@@ -388,4 +493,54 @@ fn write_json_string(out: &mut String, text: &str) {
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{encoded_len, url_encode};
+
+    /// `encoded_len` is what `url_encode` produces, counted instead of built.
+    ///
+    /// The cap is charged against `encoded_len` before a term is allocated, so a
+    /// count that disagreed with the encoder would refuse queries that fit or
+    /// let one past the cap. Space is in the set because `url_encode` writes it
+    /// as a single `+` and not as three bytes, and the astral characters are in
+    /// it because each is four bytes that are not url-safe.
+    #[test]
+    fn the_counted_length_is_the_encoded_length() {
+        for text in [
+            "",
+            "a",
+            " ",
+            "+",
+            "%",
+            "a b",
+            "  ",
+            "!!()-._",
+            "~*!()'<>{}}",
+            "a\tb",
+            "%20",
+            "éü",
+            "\u{1F98A}",
+        ] {
+            assert_eq!(
+                encoded_len(text),
+                url_encode(text).len(),
+                "{text:?} counted as {} and encoded to {}",
+                encoded_len(text),
+                url_encode(text).len()
+            );
+        }
+    }
+
+    /// The three things `url_encode` does differently, counted the same way: a
+    /// safe byte is itself, `!` is safe and `~` is not, and a space is one `+`.
+    #[test]
+    fn the_count_separates_safe_unsafe_and_space() {
+        assert_eq!(encoded_len("z"), 1);
+        assert_eq!(encoded_len("z!"), 2);
+        assert_eq!(encoded_len("z~"), 4);
+        assert_eq!(encoded_len("z "), 2);
+        assert_eq!(encoded_len("\u{1F98A}"), 12);
+    }
 }

@@ -15,7 +15,7 @@
 //   (terrainslope and terrainhill 161-220)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -254,8 +254,9 @@ pub(crate) fn test_refusals(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// One lock for every test in this crate that counts a refusal it shares
-/// with another module, so the terrain and create-time counts do not race.
+/// One lock for every test in this crate that counts a refusal or drop it
+/// shares with another module, so the terrain, create-time, mesh, extrusion,
+/// shape-cook and contact-drop counts do not race.
 #[cfg(test)]
 pub(crate) fn test_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

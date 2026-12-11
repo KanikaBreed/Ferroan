@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The other avatar's packets from a Ferroan `avatars` run against the C#
 //! capture in `fixtures/avatars/avatars.cap`: full `ObjectUpdate`,
@@ -465,11 +465,10 @@ fn appearance_digest(message: &AvatarAppearance) -> String {
         None => "none".to_string(),
     };
     format!(
-        "sha256={hash:x} texture={} params={} hover={hover} appearance_data={} cof={cof} attachments={}",
+        "sha256={hash:x} texture={} params={} hover={hover} appearance_data={} cof={cof}",
         message.object_data.texture_entry.len(),
         message.visual_param.len(),
-        message.appearance_data.len(),
-        message.attachment_block.len()
+        message.appearance_data.len()
     )
 }
 
@@ -1096,8 +1095,7 @@ mod tests {
             appearance_hover: vec![AppearanceHover {
                 hover_height: [0.0, 0.0, 0.0].into(),
             }],
-            attachment_block: Vec::new(),
-            omitted_trailing_blocks: 1,
+            omitted_trailing_blocks: 0,
         }
     }
 
@@ -1158,10 +1156,10 @@ mod tests {
 
     #[test]
     fn a_capture_over_the_cap_is_refused() {
-        let path = std::env::temp_dir().join(format!("ferroan-capture-cap-{}", std::process::id()));
+        let dir = ferroan_testkit::TempDir::new("ferroan-capture-cap");
+        let path = dir.path().join("capture.cap");
         std::fs::write(&path, b"12345").unwrap();
         let error = read_limited(&path, 4).unwrap_err();
-        let _ = std::fs::remove_file(&path);
         assert!(error.contains(ferroan_diag::CAPTURE_FILE_BYTES));
     }
 }
