@@ -588,7 +588,8 @@ mod tests {
     /// The contents move's items for a stranger: the fold branch
     /// (`Scene.Inventory.cs` 1989–2011) against the recording's moved items,
     /// field for field — the object-type items fold through the target and the
-    /// script narrows, both unlock the move and slam the next rez.
+    /// script narrows, both unlock the move, slam the next rez and clear the
+    /// five overwrite bits, which the first item's stored flags carried.
     #[test]
     fn the_contents_moves_carry_the_recorded_items() {
         let case = case_named("contents-buy-stranger-moves");
@@ -943,9 +944,10 @@ mod tests {
         for (index, (block, recorded)) in second.item_data.iter().zip(&recorded_blocks).enumerate()
         {
             // Every recorded field the block carries but the run's random
-            // ids. The flags read zero on the wire while the stored item
-            // carries the slam bit: `CreateItemDataBlock` (2536) masks with
-            // `0x2000ff`, and the slam bit (0x100) falls outside it.
+            // ids. The flags ride the block's cut of the stored ones:
+            // `CreateItemDataBlock` (2536) masks with `0x2000ff`, so the
+            // slam bit (0x100) falls outside it and the neighbour bit
+            // (0x200000) inside.
             assert_eq!(block.item_id, item_ids[index]);
             assert_eq!(block.folder_id, new_folder);
             assert_eq!(block.creator_id, fx_uuid(&recorded["creator"]));
@@ -999,10 +1001,26 @@ mod tests {
                 wire_text(recorded["description"].as_str().expect("a description"))
             );
         }
-        // The wire flags of the moved items: the stored slam bit masked off.
+        // The wire flags of the moved items against their stored ones: the
+        // `0x2000ff` cut of `CreateItemDataBlock` (LLClientView.cs 2536)
+        // masks the slam bit (0x100) off — the two clean items' wire flags
+        // read zero — while the first item's neighbour bit, inside the cut
+        // and spared by the fold (Scene.Inventory.cs 2010), rides the wire
+        // as 0x200000. The stored rows carry none of the five overwrite
+        // bits: the fold cleared them beside the slam bit it set.
         for (row, recorded) in rows.iter().zip(&recorded_blocks) {
-            assert_eq!(row.flags, ITEM_FLAG_SLAM_PERM);
-            assert_eq!(recorded["flags"].as_u64().expect("flags"), 0);
+            assert_eq!(
+                u32_of(&recorded["flags"], "flags"),
+                row.flags & 0x0020_00ff,
+                "{}: the wire flags",
+                row.name
+            );
+            assert_eq!(
+                row.flags & ITEM_OVERWRITE_MASK,
+                0,
+                "{}: the stored overwrite bits",
+                row.name
+            );
         }
     }
 

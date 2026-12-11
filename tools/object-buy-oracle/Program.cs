@@ -202,6 +202,15 @@ public static class Program
     const uint MoveModify = (uint)(Mask.Move | Mask.Modify);
     const uint MoveTransferCopy = (uint)(Mask.Move | Mask.Transfer | Mask.Copy);
 
+    /// <summary>The five overwrite bits the contents fold clears beside the
+    /// slam bit it sets (`ObjectOverwriteBase` .. `ObjectOverwriteNextOwner`,
+    /// libopenmetaverse `InventoryManager.cs` 99–107).</summary>
+    const uint OverwriteBits = 0x001F_0000;
+
+    /// <summary>`ObjectHasMultipleItems` (0x200000): the neighbour bit the
+    /// fold's clear must spare.</summary>
+    const uint MultipleItemsBit = 0x0020_0000;
+
     /// <summary>The task-item and folder asset types the fixtures use.</summary>
     const int AssetObject = 6;
     const int AssetLSLText = 10;
@@ -494,10 +503,15 @@ public static class Program
 
         // A stranger buys the contents: every task item passes the Transfer
         // check, the move creates the folder and copies the items with the
-        // folded permissions, and the non-copy items leave the prim.
+        // folded permissions, and the non-copy items leave the prim. The
+        // first item's stored flags carry the five overwrite bits beside
+        // ObjectHasMultipleItems, so the fold's flag work rides recorded
+        // stored flags: its moved item comes back with the slam bit and the
+        // neighbour bit and the five cleared (Scene.Inventory.cs
+        // 2009–2010), while the two clean items pin the slam bit alone.
         cases.Add(Case(W(G("a", P("a-root", 120, sale: 3, items: new[]
                 {
-                    T("card-a", MoveTransferCopy),
+                    T("card-a", MoveTransferCopy, flags: OverwriteBits | MultipleItemsBit),
                     T("object-b", MoveTransfer, type: AssetObject),
                     T("script-a", MoveTransfer, type: AssetLSLText, inv: InvLSL),
                 }))),
