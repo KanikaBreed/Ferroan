@@ -316,13 +316,17 @@ public static class Program
         var (module, server, caps) = EnabledModule(scene);
         // `GetCapsLocalPaths` holds no entry for a name nothing registered, so
         // indexing it with a cast fails with a key or null error that names
-        // neither the row nor the path it wanted. The registration rows guard
-        // the same lookup with `paths.Contains`, and the listener lookup below
-        // names its own failure: a registration that stopped producing the
-        // `ObjectMedia` path is a change in the pin this oracle has to report
-        // by name, in `generate` and in `verify` alike, rather than as a cast.
+        // neither the row nor the path it wanted. The table is the non-generic
+        // `IDictionary`, which carries no `TryGetValue` in net10.0 (CS1061), so
+        // the guard is `Contains` — the lookup the registration rows above
+        // already make of the same table — and an entry that is not a string
+        // answers the same named failure as no entry at all. The listener
+        // lookup below names its own failure too: a registration that stopped
+        // producing the `ObjectMedia` path is a change in the pin this oracle
+        // has to report by name, in `generate` and in `verify` alike, rather
+        // than as a cast.
         IDictionary paths = caps.CapsHandlers.GetCapsLocalPaths();
-        object granted = paths.TryGetValue("ObjectMedia", out object value) ? value : null;
+        object granted = paths.Contains("ObjectMedia") ? paths["ObjectMedia"] : null;
         string path = granted as string
             ?? throw new InvalidOperationException(label
                 + ": the pin registered no ObjectMedia path, so the get has none to post to");
