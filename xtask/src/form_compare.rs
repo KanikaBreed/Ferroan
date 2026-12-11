@@ -459,7 +459,7 @@ fn compare_sqlite(spec: SqliteCompare) -> Result<usize, String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     const LIMIT: usize = 2000;
     if text.len() <= LIMIT {
         return text.to_string();
@@ -550,10 +550,10 @@ fn copy_database(source: &Path, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-struct Reply {
-    status: u16,
-    content_type: String,
-    body: String,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) content_type: String,
+    pub(crate) body: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -721,7 +721,7 @@ fn start_robust(
 }
 
 #[cfg(target_os = "linux")]
-struct Running {
+pub(crate) struct Running {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
     tracked: Option<crate::grid_state::Tracked>,
@@ -738,7 +738,7 @@ impl Drop for Running {
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_running(
+pub(crate) fn spawn_running(
     binary: &Path,
     args: &[&str],
     cwd: &Path,
@@ -778,7 +778,7 @@ fn spawn_running(
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), String> {
+pub(crate) fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), String> {
     let started = std::time::Instant::now();
     let cap = ferroan_http::MAX_QUERY_BYTES;
     let mut carried = String::new();
@@ -846,7 +846,7 @@ fn read_log_since(path: &Path, offset: u64, cap: usize) -> Result<Option<(u64, S
 }
 
 #[cfg(target_os = "linux")]
-fn wait_listen(server: &mut Running, name: &str, port: u16, log: &Path) -> Result<(), String> {
+pub(crate) fn wait_listen(server: &mut Running, name: &str, port: u16, log: &Path) -> Result<(), String> {
     let started = std::time::Instant::now();
     loop {
         if server
@@ -872,6 +872,49 @@ fn wait_listen(server: &mut Running, name: &str, port: u16, log: &Path) -> Resul
 
 #[cfg(target_os = "linux")]
 fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
+    post_request(port, path, "POST", Some(body), &[])
+}
+
+/// One HTTP exchange over a fresh connection, read to `http.query-bytes`.
+///
+/// `body` is `None` for a request without a body, and `extra_headers` carries
+/// any further request headers. The method, path and header text are checked
+/// before the request is written; a caller that passes capture text keeps the
+/// control characters out of the request line.
+#[cfg(target_os = "linux")]
+pub(crate) fn post_request(
+    port: u16,
+    path: &str,
+    method: &str,
+    body: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<Reply, String> {
+    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(format!("refusing method {method:?}"));
+    }
+    if !path.starts_with('/') || path.bytes().any(|byte| byte.is_ascii_control() || byte == b' ') {
+        return Err(format!("refusing path {path:?}"));
+    }
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (name, value) in extra_headers {
+        if name.is_empty()
+            || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || value.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(format!("refusing header {name:?}: {value:?}"));
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(body) = body {
+        request.push_str(&format!(
+            "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str("Connection: close\r\n\r\n");
+    if let Some(body) = body {
+        request.push_str(body);
+    }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .map_err(|error| format!("could not connect to 127.0.0.1:{port}: {error}"))?;
@@ -884,12 +927,6 @@ fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
     stream
         .set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| format!("could not set the write timeout: {error}"))?;
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
-         Content-Type: application/x-www-form-urlencoded\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("could not write the request: {error}"))?;
@@ -912,7 +949,7 @@ fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn stop_running(owned: &mut Running) {
+pub(crate) fn stop_running(owned: &mut Running) {
     owned.stop_on_drop = false;
     if matches!(owned.child.try_wait(), Ok(Some(_))) {
         if let Some(tracked) = owned.tracked.take() {
@@ -940,7 +977,7 @@ fn stop_running(owned: &mut Running) {
 }
 
 #[cfg(target_os = "linux")]
-fn tail(path: &Path) -> String {
+pub(crate) fn tail(path: &Path) -> String {
     const LIMIT: usize = 2000;
     let Ok(mut file) = fs::File::open(path) else {
         return format!("missing {}", path.display());
@@ -1417,7 +1454,7 @@ fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn valid_db_name(name: &str) -> bool {
+pub(crate) fn valid_db_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name
@@ -1518,7 +1555,7 @@ fn docker_psql_query(database: &str, sql: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_exec(container: &str, args: &[&str], mysql_password: bool) -> Result<String, String> {
+pub(crate) fn docker_exec(container: &str, args: &[&str], mysql_password: bool) -> Result<String, String> {
     let mut command = Command::new("docker");
     command.arg("exec");
     if mysql_password {
