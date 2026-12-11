@@ -43,7 +43,7 @@
 //! arm. The order is load-bearing: 834 takes every supported avatar with
 //! `|dZ| < 0.5` whatever the ground is, so 835 is reached only at `dZ >= 0.5`,
 //! and its own `dZ > -0.5f` test is therefore never the clause that refuses —
-//! both are recorded in [the found record](../../docs/found/Q201.md).
+//! both are recorded in [the found record](../../../docs/found/Q201.md).
 //!
 //! The dispatch lines are the shared ones (665–687): the missing-backend line
 //! before the stamp, the region stamp at the root prompt. The region refusal
@@ -102,7 +102,7 @@ pub const MAX_REPORTED_AVATARS: usize = 256;
 /// constructor stores (58 and 104) and the scene layer adds to the seat at
 /// arrival (`JoltScene.cs` 1090); Ferroan's character creation does not carry
 /// it yet, so a caller supplies it and [the found
-/// record](../../docs/found/Q201.md) names the gap.
+/// record](../../../docs/found/Q201.md) names the gap.
 #[derive(Clone, Debug)]
 pub struct AvatarState {
     /// `a.LocalID` (`PhysicsActor.cs` 263–266), printed left-aligned in six.
