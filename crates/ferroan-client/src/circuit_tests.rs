@@ -2851,11 +2851,12 @@ async fn object_sale_info_posts_every_block_and_drops_a_mismatch() {
     );
 
     sale.agent_data.session_id = expect.session_id;
-    sale.object_data.push(ferroan_protocol::msgs::object_sale_info::ObjectData {
-        local_id: 9,
-        sale_type: 2,
-        sale_price: -5,
-    });
+    sale.object_data
+        .push(ferroan_protocol::msgs::object_sale_info::ObjectData {
+            local_id: 9,
+            sale_type: 2,
+            sale_price: -5,
+        });
     let bytes = wire(&sale, 5, &[]);
     state
         .handle(
@@ -2887,8 +2888,8 @@ async fn object_sale_info_posts_every_block_and_drops_a_mismatch() {
 #[tokio::test]
 async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
     let fill = Uuid::from_bytes([
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
-        0xee, 0xff,
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
     ]);
     let expect = CircuitExpect {
         agent_id: fill,

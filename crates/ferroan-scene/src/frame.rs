@@ -17327,7 +17327,10 @@ mod tests {
             "one alert for the refused block, and the packet ran on"
         );
         let foreign_part = frame.objects.parts_of(locals[1]).unwrap().0;
-        assert_eq!(foreign_part.sale_type, 0, "the refused block changed nothing");
+        assert_eq!(
+            foreign_part.sale_type, 0,
+            "the refused block changed nothing"
+        );
         assert_eq!(foreign_part.sale_price, 0);
         let first_part = frame.objects.parts_of(locals[0]).unwrap().0;
         assert_eq!((first_part.sale_type, first_part.sale_price), (1, 100));
@@ -21681,7 +21684,10 @@ mod tests {
 
         // The parcel: the fixture owner's, the default flags. A sale never
         // rez, so the land answers nothing the operation reads.
-        let parcels = crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29));
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
 
         let mut groups = Vec::new();
         let mut part_names: Vec<(String, Uuid)> = Vec::new();
@@ -21749,7 +21755,11 @@ mod tests {
                     .unwrap_or_else(|| panic!("{name}: agent")),
             )
             .unwrap_or_else(|| panic!("{name}: an unknown agent"));
-        let feed = if agent == owner { &owner_feed } else { &stranger_feed };
+        let feed = if agent == owner {
+            &owner_feed
+        } else {
+            &stranger_feed
+        };
 
         // The group powers the case grants the acting viewer: Ferroan's
         // membership map is the login rights, the way the unit tests set it.
@@ -21781,8 +21791,12 @@ mod tests {
                 };
                 (
                     local,
-                    block["type"].as_u64().unwrap_or_else(|| panic!("{name}: type")) as u8,
-                    block["price"].as_i64().unwrap_or_else(|| panic!("{name}: price")) as i32,
+                    block["type"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: type")) as u8,
+                    block["price"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: price")) as i32,
                 )
             })
             .collect();
@@ -21792,8 +21806,10 @@ mod tests {
         let mut ticks_before: HashMap<u32, i64> = HashMap::new();
         for group in frame.stored_groups().iter() {
             for part in &group.parts {
-                ticks_before
-                    .insert(part.local_id, frame.objects.changed_ticks_for_test(part.local_id));
+                ticks_before.insert(
+                    part.local_id,
+                    frame.objects.changed_ticks_for_test(part.local_id),
+                );
             }
         }
 
@@ -21829,7 +21845,10 @@ mod tests {
                 stranger_feed.drain_properties(10_000).objects.is_empty(),
                 "{name}: the stranger hears nothing"
             );
-            assert!(agent_alert_texts(&stranger_feed).is_empty(), "{name}: no alert");
+            assert!(
+                agent_alert_texts(&stranger_feed).is_empty(),
+                "{name}: no alert"
+            );
             return;
         }
         if god {
@@ -21845,7 +21864,11 @@ mod tests {
                 "{name}: the refusal without a granted god"
             );
             let part = frame.objects.parts_of(root_local).unwrap().0;
-            assert_eq!((part.sale_type, part.sale_price), (0, 0), "{name}: unchanged");
+            assert_eq!(
+                (part.sale_type, part.sale_price),
+                (0, 0),
+                "{name}: unchanged"
+            );
             assert_eq!(
                 frame.objects.changed_ticks_for_test(root_local),
                 ticks_before[&root_local],
@@ -21859,7 +21882,10 @@ mod tests {
                 stranger_feed.drain_properties(10_000).objects.is_empty(),
                 "{name}: the stranger hears nothing"
             );
-            assert!(agent_alert_texts(&stranger_feed).is_empty(), "{name}: no alert");
+            assert!(
+                agent_alert_texts(&stranger_feed).is_empty(),
+                "{name}: no alert"
+            );
             return;
         }
 
@@ -21926,7 +21952,11 @@ mod tests {
         // the circuit adds the slash, so the replay strips it here.
         for client in case["wire"]["clients"].as_array().expect("wire clients") {
             let who = client["who"].as_str().expect("who");
-            let target = if who == "owner" { &owner_feed } else { &stranger_feed };
+            let target = if who == "owner" {
+                &owner_feed
+            } else {
+                &stranger_feed
+            };
             let drained = target.drain_properties(10_000);
             let ferroan_replies: Vec<Uuid> = drained
                 .objects
@@ -21976,7 +22006,11 @@ mod tests {
                     message.strip_prefix('/').unwrap_or(message).to_owned()
                 })
                 .collect();
-            assert_eq!(agent_alert_texts(target), fixture_alerts, "{name}: the alerts");
+            assert_eq!(
+                agent_alert_texts(target),
+                fixture_alerts,
+                "{name}: the alerts"
+            );
         }
     }
 
