@@ -187,11 +187,7 @@ impl Slot<'_> {
     /// and for a whitespace-only `<string>`, which the decoder already maps
     /// to [`XmlValue::Nil`].
     fn is_null(&self) -> bool {
-        match self {
-            Self::Header(None) => true,
-            Self::Wire(XmlValue::Nil) => true,
-            _ => false,
-        }
+        matches!(self, Self::Header(None) | Self::Wire(XmlValue::Nil))
     }
 
     /// The `(string)` cast at 61: the entry's text when the entry is a
@@ -286,18 +282,18 @@ impl<'a> LLLoginHandlers<'a> {
         // which is why the header is then never read and a parsable string
         // among them becomes the recorded address.
         let mut recorded = remote;
-        if let Some(slot) = fourth_param(params, appended) {
-            if !slot.is_null() {
-                match slot.cast_string() {
-                    Some(text) => {
-                        if let Some(endpoint) = client_ip_from_xff(text) {
-                            recorded = SocketAddr::new(endpoint, 0);
-                        }
+        if let Some(slot) = fourth_param(params, appended)
+            && !slot.is_null()
+        {
+            match slot.cast_string() {
+                Some(text) => {
+                    if let Some(endpoint) = client_ip_from_xff(text) {
+                        recorded = SocketAddr::new(endpoint, 0);
                     }
-                    // 61: (string)request.Params[3], whose fault names the
-                    // type the shift put there.
-                    None => return Err(cast_message(slot.clr_type(), STRING)),
                 }
+                // 61: (string)request.Params[3], whose fault names the
+                // type the shift put there.
+                None => return Err(cast_message(slot.clr_type(), STRING)),
             }
         }
         let viewer_source: IpAddr = if self.proxy {
