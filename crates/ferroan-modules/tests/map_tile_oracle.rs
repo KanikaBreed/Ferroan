@@ -32,7 +32,12 @@ use uuid::Uuid;
 use ferroan_modules::{MapColours, Terrain, TileFailure, create_map_tile};
 
 /// The names `tools/maptile-oracle`'s `Cases()` yields, in the order it yields
-/// them: six shaded and twelve textured, at 16, 32 and 256 per side.
+/// them: seven shaded and twelve textured, at 16, 32 and 256 per side. The two
+/// counts are the array's own, read off its `shaded-` and `textured-` prefixes
+/// rather than written from the fixture, and they moved with `shaded-overflow-16`
+/// at the seventeenth round and `shaded-positive-overflow-16` at this one; the
+/// split is the half of the count a single added case moves, and it is the half
+/// this comment got wrong the second time.
 ///
 /// The digest beside the fixture proves `cases.txt` and `digest.txt` agree with
 /// each other and not that either is the recording this row's evidence is: both
