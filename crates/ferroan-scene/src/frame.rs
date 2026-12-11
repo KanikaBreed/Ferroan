@@ -28371,6 +28371,128 @@ mod tests {
         assert!(inbox.try_recv().is_ok(), "the freed counter's job rode");
     }
 
+    /// The bypass gate (`SceneObjectGroup.cs` 3934 via `PermissionsModule.cs`
+    /// 692 and 158): with the region's server-side object permissions off the
+    /// module's `m_bypassPermissions` is true, `SetOwner` moves ownership
+    /// without folding the next-owner masks, and the config's resolution
+    /// drops propagation with it (`StaffPermissions::Bypass` resolves
+    /// `propagate_permissions` false). The replay always installs `false` —
+    /// the oracle's module runs Enforce — so this pins the `true` branch
+    /// beside it, with the `false` control proving the gate still folds.
+    #[test]
+    fn the_bypassed_original_buy_moves_owner_without_folding() {
+        for bypass in [true, false] {
+            let owner = Uuid::from_u128(711_030);
+            let stranger = Uuid::from_u128(711_031);
+            let mut part = crate::xml::blank_part();
+            part.uuid = Uuid::from_u128(711_032);
+            part.name = "bypassed".to_owned();
+            part.owner_id = owner;
+            part.group_id = Uuid::nil();
+            part.last_owner_id = Uuid::from_u128(711_040);
+            part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            // A zero next-owner set makes the fold visible: the control's
+            // masks collapse, the bypassed part's stay.
+            part.next_owner_mask = 0;
+            part.everyone_mask = 0;
+            part.group_mask = 0;
+            part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+            part.sale_price = 0;
+            part.click_action = 7;
+            part.items = vec![crate::objects::InventoryItem {
+                item_id: Uuid::from_u128(711_033),
+                running: true,
+                owner_id: owner,
+                inv_type: 6,
+                asset_type: 6,
+                current_permissions: 565_248,
+                next_permissions: 2_147_483_647,
+                ..crate::xml::blank_item(0)
+            }];
+            let frame = link_test_frame(
+                crate::parcels::ParcelMap::test_cover(
+                    owner,
+                    1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+                ),
+                vec![crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }],
+            );
+            frame
+                .set_money_config(crate::money::MoneyModuleConfig::default())
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            frame.set_propagate_permissions(false);
+            frame.set_bypass_permissions(bypass);
+            let (_, _owner_feed, _) = attach(&frame, owner);
+            let (_, _stranger_feed, _) = attach(&frame, stranger);
+            login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+            login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+            frame
+                .arrive(owner, pose_at([132.0, 64.0, 25.0]), EAST)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            frame
+                .arrive(stranger, pose_at([136.0, 64.0, 25.0]), EAST)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            wait_frames(&frame, 6);
+            let root = frame.stored_groups()[0].parts[0].local_id;
+            frame
+                .object_buy(
+                    stranger,
+                    Uuid::nil(),
+                    vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+                )
+                .unwrap();
+            wait_frames(&frame, 3);
+
+            let part = frame.objects.parts_of(root).unwrap().0;
+            assert_eq!(
+                part.owner_id, stranger,
+                "bypass {bypass}: the transfer moves owner"
+            );
+            assert_eq!(
+                part.last_owner_id, owner,
+                "bypass {bypass}: the stamp rides the gate"
+            );
+            assert_eq!(
+                (part.sale_type, part.sale_price, part.click_action),
+                (0, 10, 0),
+                "bypass {bypass}: the sale reset"
+            );
+            assert_eq!(
+                part.items[0].owner_id, owner,
+                "bypass {bypass}: the loop stays off under bypass's propagate"
+            );
+            if bypass {
+                assert_eq!(
+                    part.owner_mask,
+                    ferroan_types::PERM_ALL_EFFECTIVE,
+                    "the fold is skipped"
+                );
+                assert_eq!(
+                    part.base_mask,
+                    ferroan_types::PERM_ALL_EFFECTIVE,
+                    "the base stays"
+                );
+            } else {
+                assert_eq!(part.owner_mask, 0, "the control folds the owner mask");
+                assert_eq!(
+                    part.base_mask,
+                    ferroan_types::PERM_EXPORT,
+                    "the control folds the base"
+                );
+            }
+        }
+    }
+
     fn avatar_kills(feed: &ViewerFeed) -> Vec<u32> {
         feed.take_avatar_packets(64)
             .into_iter()
