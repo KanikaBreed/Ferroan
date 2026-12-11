@@ -390,9 +390,19 @@ impl NameSource for GridNames {
         let uri = self.account_uri.clone();
         let scope = self.scope;
         Box::pin(async move {
-            crate::grid::account_name(&uri, scope, id)
-                .await
-                .map(|(first, last)| UserName::new(first, last))
+            match crate::grid::account_name(&uri, scope, id).await {
+                Ok(Some((first, last))) => Some(UserName::new(first, last)),
+                Ok(None) => None,
+                Err(error) => {
+                    // C#'s connector catches the failed call, logs it and
+                    // answers a null account, whose branch still sends the
+                    // viewer's names as Unknown/Unknown. Ferroan keeps that
+                    // wire behavior and logs the failure so an operator can
+                    // see the substitution.
+                    tracing::warn!("ferroan-region: account name lookup failed for {id}: {error}");
+                    None
+                }
+            }
         })
     }
 
