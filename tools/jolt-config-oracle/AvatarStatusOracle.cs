@@ -159,6 +159,52 @@ static class AvatarStatusOracle
             AppendRun(cases, calls, run);
         }
 
+        // The validity clause of the prim PASS arm (835): a supported avatar
+        // whose ground body is the invalid one and whose ground is not the
+        // terrain, one metre above its seat. 834 cannot take it (dZ 1.0 is not
+        // below 0.5), 835 needs a valid handle, and 836 needs an unsupported
+        // avatar, so 837 answers and the ground body spells `none` (831). A
+        // port that dropped `GroundBody.IsValid` from 835 would print the prim
+        // PASS line here, and no earlier case can see that difference:
+        // `terrain-miss`'s avatar carries the terrain flag, which 835 refuses
+        // before validity, and `ground-body-forms`' NoneBody sits at dZ 0,
+        // which 834 answers.
+        {
+            var run = new Run("prim-arm-invalid-ground");
+            run.AddAvatar(MakeAvatar("QuebecGroundless", 51, 16.0f, 48.0f, 27.0f, UnitStandSize, 0f, false,
+                new Vector3(0f, 0f, 0f), true, false, new Vector3(0f, 0f, 0f), 0, false));
+            run.Script(GroundHit(25.0f, 0, 0));
+            run.Record(
+                new Present("OFF: supported but not at terrain height (check dZ)"),
+                new Present("groundBody=none"),
+                new Present("dZ=1.000"),
+                new Absent("PASS: supported, standing on a prim above the terrain"),
+                new Casts(1));
+            AppendRun(cases, calls, run);
+        }
+
+        // The `IsSupported` clause of the prim PASS arm (835): an unsupported
+        // avatar carrying a valid non-terrain ground body, one metre above its
+        // seat. 834 and 835 both need `IsSupported`, so 836 answers even though
+        // the handle is valid and the height would clear 835's `dZ > -0.5f`,
+        // and the ground body spells `body(900)` (831). A port that dropped
+        // `IsSupported` from 835 would print the prim PASS line here; the
+        // earlier unsupported cases all carry the invalid ground body, which
+        // 835's validity clause refuses whatever the arm order is.
+        {
+            var run = new Run("prim-arm-unsupported");
+            run.AddAvatar(MakeAvatar("RomeoUnsupported", 52, 80.0f, 16.0f, 27.0f, UnitStandSize, 0f, false,
+                new Vector3(0f, 0f, -1.25f), false, false, new Vector3(0f, 0f, 1f), 900, false));
+            run.Script(GroundHit(25.0f, 900, 52));
+            run.Record(
+                new Present("off: not supported (in the air / falling)"),
+                new Present("groundBody=body(900)"),
+                new Present("dZ=1.000"),
+                new Absent("PASS: supported, standing on a prim above the terrain"),
+                new Casts(1));
+            AppendRun(cases, calls, run);
+        }
+
         // 836: supported is false, so the ground body is the invalid one and
         // the third `groundBody` form (831) is `none`.
         {

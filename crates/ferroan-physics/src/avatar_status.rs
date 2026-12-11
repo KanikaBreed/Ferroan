@@ -506,7 +506,7 @@ mod tests {
 
         let records = parse_calls(&calls);
         assert_eq!(bodies.len(), records.len(), "one record per case");
-        assert_eq!(bodies.len(), 15, "every recorded case replays");
+        assert_eq!(bodies.len(), 17, "every recorded case replays");
         let mut replayed = 0;
         for (name, body) in &bodies {
             let record = &records
@@ -537,7 +537,7 @@ mod tests {
             }
             replayed += 1;
         }
-        assert_eq!(replayed, 15, "every recorded case replays");
+        assert_eq!(replayed, 17, "every recorded case replays");
     }
 
     /// The verdict chain's own arms, each on a case the recording pins, so a

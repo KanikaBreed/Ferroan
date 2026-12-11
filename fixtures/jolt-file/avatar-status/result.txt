@@ -30,6 +30,22 @@ case pass-prim 640
         capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
         terrainZ=25.000 expectedCentreZ=26.000 dZ=0.750  [PASS: supported, standing on a prim above the terrain]
   PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case prim-arm-invalid-ground 641
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=51     'QuebecGroundless' pos=(16.00,48.00,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,0.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=1.000  [OFF: supported but not at terrain height (check dZ)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case prim-arm-unsupported 636
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=52     'RomeoUnsupported' pos=(80.00,16.00,27.000) speed=1.250 m/s flying=N
+        supported=N sliding=N groundNormal=(0.00,0.00,1.00) groundBody=body(900)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=1.000  [off: not supported (in the air / falling)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
 case off-not-supported 625
 [JOLT SCENE] --- region 'North' ---
 [JOLT SCENE] avatar status (1 in scene, step 37):
@@ -141,4 +157,4 @@ case region-scoped 591
         capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
         terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [PASS: supported, seated on terrain]
   PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
-digest 4F9D8644C5B5A248E1F04CD719EB6CB156E5BE31ED19AC276070D13C30C723C5
+digest 02E98D5285F5E2FFDB1FD248D91887354D77841DFBB2B32D0613415E13566B52
