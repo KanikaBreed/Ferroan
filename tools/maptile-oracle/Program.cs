@@ -471,6 +471,18 @@ static class Oracle
             Range = new[] { 10.0, 10.0, 10.0, 10.0 },
             Textures = stock,
         };
+        yield return new MapTileCase
+        {
+            // A block whose raise is 6e8 metres, so the north-east difference at
+            // both of its edges is past 2^31 / 4.5 = 477,218,589 and
+            // `Math.Abs((int)(hfdiff * 4.5f))` is handed `int.MinValue`, which
+            // throws in every compilation setting. This is the case no recorded
+            // one reaches: every other pattern's largest difference is the 1180
+            // metres of `textured-ramp-256`'s elevation levels.
+            Name = "shaded-overflow-16",
+            Pattern = "block:20:600000000:3:9:3:9",
+            Water = 10,
+        };
     }
 
     public static void SetHeightmap(Scene scene, MapTileCase tile)
