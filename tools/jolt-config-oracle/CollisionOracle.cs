@@ -9,11 +9,15 @@
 // Q144 (P3.18b) adds the delivery block at JoltScene.cs 3325-3362: the struck
 // part on each side is the report's child user data, the other side is named by
 // its body (the root of a physical linkset), and a volume detector's contacts
-// go to the detector alone (3327-3339). The four cases `linkset-hit`,
-// `linkset-hit-both`, `sensor-detector-a` and `sensor-detector-b` carry a child
-// id that differs from its body id, which no earlier case does: every pair
-// before them reports a part as its own body. `sensor-both` and
-// `sensor-release` carry the detector rule across two heartbeats.
+// go to the detector alone (3327-3339). The three cases `linkset-hit`,
+// `linkset-hit-both` and `sensor-linkset` carry a child id that differs from its
+// body id, which no earlier case does: every pair before them reports a part as
+// its own body, so neither column was observable. The three detector cases
+// `sensor-detector-a`, `sensor-detector-b` and `sensor-both` put the detector on
+// one side, the other and both, each on the pair `1 1 2 2` whose child and body
+// ids agree, so a gate read off the wrong side is recorded as a different set
+// without the naming rule changing under it. `sensor-release` carries the same
+// rule across three heartbeats, at 20, 20.5 and 21.
 // `sensor-linkset` resolves the detector flag the way the dispatcher reads it:
 // IsVolumeDetectPart is (_linkRoot ?? this)._isVolumeDetect (JoltPrim.cs 2271),
 // so the case wires a welded child's _linkRoot at a root that carries the flag
