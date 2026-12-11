@@ -22,9 +22,11 @@
 //! run speeds are 0.6 and 1.0 times 4.096; always-run or fast-at/fast-up
 //! selects the run speed (`SetAlwaysRun` at `LLClientView.cs` line 9451 and
 //! `ScenePresence.cs` lines 1141–1143 and 3953–3955). The vector is rotated
-//! by the body, flattened to yaw when not flying, scaled, and multiplied by
-//! four while flying. Flying into the ground (the last step was colliding and
-//! the command's Z is negative) zeros the whole command instead, and the
+//! by the body, flattened to yaw when not flying, scaled by the presence's
+//! speed modifier times that request (`ScenePresence.cs` 1147–1153 and 4022 at
+//! Pin10 `7dbaf74dd6`, Q574), and multiplied by four while flying. Flying into
+//! the ground (the last step was colliding and the command's Z is negative)
+//! zeros the whole command instead, and the
 //! animator lands it (`AddNewMovement`, lines 3987–4048). On the ground an up
 //! or a downward result adds no Z; while falling, a stop with no direction
 //! brakes Z. `AddNewMovement` then runs the animator ([`crate::animation`]).
@@ -224,6 +226,16 @@ pub struct Motion {
     pub sit_ground: bool,
     pub stop_active: bool,
     pub movement_flags: u32,
+    /// `ScenePresence.SpeedModifier` (`ScenePresence.cs` 1147–1153), 1.0 until
+    /// something writes it. `AddNewMovement` scales the normalised direction by
+    /// it times the request it was handed (4022), so it scales the walk and run
+    /// intent alike; a move to target replaces both with `m_moveToSpeed` (3296),
+    /// which stays off here. Its writers are the script calls P4.G18.4 (Q533)
+    /// owns — `osSetSpeed` sets any value and `osSetOwnerSpeed` caps at 4
+    /// (`LSLSystemAPI.cs` 12663–12678) — and the pin's property carries no
+    /// guard of its own: a non-finite modifier reaches the character, whose
+    /// setter refuses it and keeps the last finite intent.
+    pub speed_modifier: f32,
     pub target_velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
     pub delayed_stop_ms: i64,
@@ -321,6 +333,8 @@ impl Body {
                 sit_ground: false,
                 stop_active: false,
                 movement_flags: 0,
+                // `ScenePresence.m_speedModifier` starts at 1.0f.
+                speed_modifier: 1.0,
                 target_velocity: [0.0, 0.0, 0.0],
                 angular_velocity: [0.0, 0.0, 0.0],
                 delayed_stop_ms: -1,
@@ -805,7 +819,12 @@ impl Body {
         if command[2] == 0.0 && !self.motion.flying {
             direc[2] = 0.0;
         }
-        direc = scale3(direc, speed);
+        // `AddNewMovement` scales the normalised direction by the presence's
+        // speed modifier times the request it was handed (`direc *= SpeedModifier
+        // * thisAddSpeedModifier`, 4022), the product formed first as C# forms
+        // it. Move-to-target would replace both with `m_moveToSpeed` (4024) and
+        // stays off. At the default 1.0 the product is the request unchanged.
+        direc = scale3(direc, self.motion.speed_modifier * speed);
         // Falling, a brake tells physics to stop on Z. Flying into the ground
         // zeros the whole command and the animator lands. Otherwise flying is
         // scaled by four. On the ground an up or a downward result
@@ -1126,6 +1145,141 @@ mod tests {
         assert!(!body.view().flying);
         close(body.view().target_velocity, [STOP_SPEED, 0.0, 0.0]);
         assert_eq!(body.view().delayed_stop_ms, -1);
+    }
+
+    /// Q574 (P3.87): `ScenePresence.SpeedModifier` scales the request the
+    /// normalised direction is multiplied by (`AddNewMovement` 4022 at Pin10
+    /// `7dbaf74dd6`), so it scales the walk and run intent alike, and the
+    /// product is formed before the flying, falling and colliding branches
+    /// below it. The default 1.0 leaves the command what it was. The zero lanes
+    /// are ±0.0 on both sides — C#'s `Vector3 *=` multiplies them too — and
+    /// compare equal.
+    #[test]
+    fn a_speed_modifier_scales_the_command() {
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+        assert_eq!(body.view().speed_modifier, 1.0, "the default is not 1.0");
+        assert_eq!(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
+
+        // The sequence numbers carry on from the apply above, so each iteration
+        // is a later packet than the last.
+        for (index, (modifier, expected)) in [
+            (1.0, MID_SPEED),
+            (2.0, MID_SPEED * 2.0),
+            (4.0, MID_SPEED * 4.0),
+            (0.0, 0.0),
+            (-1.0, -MID_SPEED),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sequence: u32 = (index + 2) as u32;
+            body.motion.speed_modifier = modifier;
+            body.apply(
+                &update(1_000 + 30 * sequence as u64, sequence, CONTROL_AT_POS),
+                &mut pose,
+            );
+            assert_eq!(
+                body.view().target_velocity,
+                [expected, 0.0, 0.0],
+                "modifier {modifier}"
+            );
+            // The tick integrates the same product, so the stand-in moves at it.
+            assert_eq!(body.physics_velocity, [expected, 0.0, 0.0]);
+        }
+    }
+
+    /// Q574: the join between the two halves of the product. The scene's scaled
+    /// request, through the pin's own `[Jolt]` factor table and
+    /// `DesiredVelocity`'s arithmetic (`JoltCharacter.cs` 254–265), is the
+    /// intent the pin's character received on the run channel — recorded at the
+    /// same modifier, with the harness asking `AvatarWalk * modifier` and
+    /// always-run on (`Harness.cs` 1203), which is the request the scene's run
+    /// path forms too (4.096, `NORMAL_SPEED`).
+    ///
+    /// The walk channel is not in this list and cannot be: the harness asks
+    /// 4.096 with always-run off (`Harness.cs` 1180–1181), while `ScenePresence`
+    /// sends `AgentControlMidVel` for a walk and reserves 4.096 for a run, so
+    /// the two are different requests and only the run channel is the same
+    /// product on both sides. Its recordings close the same arithmetic through
+    /// the physics replay, which reads the modifier out of each fixture.
+    #[test]
+    fn the_scene_request_times_the_modifier_is_the_intent_the_pin_recorded() {
+        let config =
+            ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\n").expect("ini");
+        let loaded = ferroan_physics::load(&config, (1.0 / 11.0) as f32);
+        let factors = ferroan_physics::SpeedFactors {
+            walk: loaded.config.avatar_walk_speed_factor,
+            run: loaded.config.avatar_run_speed_factor,
+            fly: loaded.config.avatar_fly_speed_factor,
+            fly_down: loaded.config.avatar_fly_down_speed_factor,
+        };
+        for (fixture, modifier) in [
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-2.txt"),
+                2.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-0.txt"),
+                0.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-neg.txt"),
+                -1.0f32,
+            ),
+        ] {
+            // The recording's own header names the modifier the run asked under.
+            assert_eq!(
+                fixture
+                    .lines()
+                    .find(|line| line.starts_with("speed_modifier "))
+                    .and_then(|line| line.split_once(' ').map(|(_, rest)| rest.trim()))
+                    .unwrap_or_else(|| panic!("no speed_modifier line")),
+                format!("{:08X}", modifier.to_bits()),
+                "the fixture and the test disagree on the modifier"
+            );
+
+            let mut pose = login_pose();
+            let mut body = Body::new(&pose);
+            body.motion.speed_modifier = modifier;
+            body.set_always_run(true);
+            body.apply(&update(1_000, 1, CONTROL_AT_POS), &mut pose);
+            let request = body.view().target_velocity;
+            assert_eq!(request, [NORMAL_SPEED * modifier, 0.0, 0.0]);
+
+            let intent = ferroan_physics::desired_velocity(ferroan_physics::Intent {
+                target: request,
+                flying: false,
+                always_run: true,
+                factors,
+            });
+            let recorded = fixture
+                .lines()
+                .find(|line| line.starts_with("intent_desired "))
+                .and_then(|line| line.split_once(' ').map(|(_, rest)| rest.trim()))
+                .unwrap_or_else(|| panic!("no intent_desired line"));
+            let words: Vec<&str> = recorded.split_whitespace().collect();
+            assert_eq!(words.len(), 3, "the recorded intent");
+            for (at, (lane, word)) in intent.iter().zip(&words).enumerate() {
+                let held = f32::from_bits(u32::from_str_radix(word, 16).expect("eight hex digits"));
+                if at == 0 {
+                    // The lane the avatar moves in: the bits are the claim.
+                    assert_eq!(
+                        lane.to_bits(),
+                        held.to_bits(),
+                        "the intent the character received, lane {at}"
+                    );
+                } else {
+                    // The zero lanes. The scene forms them as a product, so a
+                    // negative modifier leaves -0.0 where the harness writes a
+                    // literal `0f` (`Harness.cs` 1203); the two are the same
+                    // velocity and compare equal, and only the sign bit differs.
+                    assert_eq!(*lane, held, "the intent the character received, lane {at}");
+                    assert!(*lane == 0.0, "lane {at} is not zero: {}", *lane);
+                }
+            }
+        }
     }
 
     #[test]
