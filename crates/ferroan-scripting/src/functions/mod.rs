@@ -96,6 +96,9 @@ mod lists;
 mod local_time;
 mod net;
 mod omv;
+// The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
+// read the engine's bytes through.
+mod ossl_aes;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -115,6 +118,10 @@ pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+pub(crate) use ossl_aes::{
+    ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
+    ossl_aes_encrypt_to_entry,
+};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
     escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
