@@ -293,7 +293,10 @@ mod tests {
             "corrupt-png",
             include_bytes!("../../../../fixtures/vector-render/formats/corrupt-png.bin"),
         ),
-        ("text", include_bytes!("../../../../fixtures/vector-render/formats/text.bin")),
+        (
+            "text",
+            include_bytes!("../../../../fixtures/vector-render/formats/text.bin"),
+        ),
         (
             "tiff",
             include_bytes!("../../../../fixtures/vector-render/formats/tiff.bin"),
@@ -340,12 +343,16 @@ mod tests {
             "the recording and this module do not hold the same inputs"
         );
         for entry in recorded {
-            let name = entry["name"].as_str().expect("a format record names nothing");
+            let name = entry["name"]
+                .as_str()
+                .expect("a format record names nothing");
             let input = FORMATS
                 .iter()
                 .chain(NEGATIVES.iter())
                 .find(|(recorded_name, _)| *recorded_name == name)
-                .unwrap_or_else(|| panic!("{name} is recorded and is not one of this module's inputs"))
+                .unwrap_or_else(|| {
+                    panic!("{name} is recorded and is not one of this module's inputs")
+                })
                 .1;
             // The recorded observation is of these bytes and not of a file that
             // has since changed under it.
@@ -367,14 +374,22 @@ mod tests {
             }
 
             let decoded = decode(input).unwrap_or_else(|error| panic!("{name}: {error}"));
-            let size = entry["decoded"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{name}: the pin answered no size for a file it decoded"));
+            let size = entry["decoded"].as_str().unwrap_or_else(|| {
+                panic!("{name}: the pin answered no size for a file it decoded")
+            });
             let (width, height) = size
                 .split_once('x')
                 .unwrap_or_else(|| panic!("{name}: {size} is not a width and a height"));
-            assert_eq!(decoded.width(), width.parse::<u32>().expect("a width"), "{name}");
-            assert_eq!(decoded.height(), height.parse::<u32>().expect("a height"), "{name}");
+            assert_eq!(
+                decoded.width(),
+                width.parse::<u32>().expect("a width"),
+                "{name}"
+            );
+            assert_eq!(
+                decoded.height(),
+                height.parse::<u32>().expect("a height"),
+                "{name}"
+            );
             assert_eq!(
                 entry["color_type"].as_str(),
                 Some("Bgra8888"),
@@ -403,10 +418,19 @@ mod tests {
                     let ferroan = row * decoded.row_bytes() + column * 4;
                     // Alpha 255 is what makes the pin's premultiplied row equal
                     // the straight alpha this module decodes to.
-                    assert_eq!(pixels[pin + 3], 255, "{name}: pixel {column},{row} is not opaque");
+                    assert_eq!(
+                        pixels[pin + 3],
+                        255,
+                        "{name}: pixel {column},{row} is not opaque"
+                    );
                     assert_eq!(
                         &decoded.data()[ferroan..ferroan + 4],
-                        &[pixels[pin + 2], pixels[pin + 1], pixels[pin], pixels[pin + 3]],
+                        &[
+                            pixels[pin + 2],
+                            pixels[pin + 1],
+                            pixels[pin],
+                            pixels[pin + 3]
+                        ],
                         "{name}: pixel {column},{row} is not what the pin decoded"
                     );
                 }
