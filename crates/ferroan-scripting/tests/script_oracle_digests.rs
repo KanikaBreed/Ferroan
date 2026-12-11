@@ -51,22 +51,9 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The thirty sets the oracle records. The digests split at eleven
-    // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
-    // Q360's three `json*` sets joined before this test was carried onto main;
-    // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
-    // Q260's `sensors` and Q418's `ossl` joined before that, Q343's `hash`
-    // and Q270's `service` before the merge that carried this wording,
-    // Q265's `variables` with it, Q342's `base64` after that merge and without
-    // raising the floor - the directory held twenty-four against the floor's
-    // twenty-three - Q268's `permrestore` raised it to twenty-five, Q572's
-    // `damage` joined without raising it, Q567's `local-time` raised it to
-    // twenty-seven, Q432c's `scale` joined without raising it, Q261's `link`
-    // raised the floor main carried to twenty-eight, and this merge brings
-    // this row's `ossl-aes` beside them, so the floor is thirty. The count is
-    // the directory's own and not a remembered one: the floor main carried was
-    // nineteen against the twenty its own tree holds. A set is only ever added,
-    // so fewer means a digest went missing.
+    // The sets are discovered by the walk above, and a set is only ever added.
+    // This number is a fixed lower bound, not a count of the sets: no row raises
+    // it when its own set joins. Fewer than the floor means a digest went missing.
     assert!(sets >= 30, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
