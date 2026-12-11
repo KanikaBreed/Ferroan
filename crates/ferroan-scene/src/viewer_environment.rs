@@ -3387,7 +3387,7 @@ mod tests {
                         assert!(skies.is_none(), "{name}: a refused FindSkies answers None");
                     }
                     "false" => {
-                        // The both-absent refusal, 644-645: neither frame the
+                        // The both-absent refusal, 647-648: neither frame the
                         // track names is in the dictionary, and the pin
                         // answers `false` with `sky1` and `sky2` left null.
                         assert!(

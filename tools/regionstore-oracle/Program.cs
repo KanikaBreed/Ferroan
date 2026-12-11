@@ -2709,8 +2709,8 @@ static OSDMap CellSampleMap()
 /// then reach the four `FindSkies` arms the other two cases never do: the
 /// stand-in (the first frame absent, the second standing in, `ViewerEnvironment.cs`
 /// 645-652), the second-absent, the equal-times (the wrap arm of a track whose
-/// last keyframe is its first plus a day, 655-660) and the both-absent refusal
-/// (643-644). The altitudes are the sorted defaults, so `SortAltitudes` 370-388
+/// last keyframe is its first plus a day, 655-659) and the both-absent refusal
+/// (647-648). The altitudes are the sorted defaults, so `SortAltitudes` 370-388
 /// swaps no slot lists and the sweep's four query altitudes answer, in order,
 /// `skyTrack0` (500), slot 0 (1500), slot 1 (2500) and slot 2 (5000):
 ///
@@ -2814,7 +2814,7 @@ static (string arm, string first, string second) CellFindSkiesArm(
     }
     if (track.Count == 1 || track[0].time < 0)
     {
-        // 602-608: the static-day-cycle arm, one frame, found or refused.
+        // 602-607: the static-day-cycle arm, one frame, found or refused.
         string name = track[0].frameName;
         bool found = cycle.skyframes.TryGetValue(name, out SkyData hit) && hit != null;
         string staticArm = found ? "static" : "static_absent";
@@ -2849,7 +2849,7 @@ static (string arm, string first, string second) CellFindSkiesArm(
         firstFrac = track[i].time;
         first = track[i].frameName;
     }
-    // 641-644: a frame the dictionary does not name takes its time to -1.
+    // 640-643: a frame the dictionary does not name takes its time to -1.
     if (!cycle.skyframes.TryGetValue(first, out SkyData f1) || f1 == null)
         firstFrac = -1;
     if (!cycle.skyframes.TryGetValue(second, out SkyData f2) || f2 == null)
