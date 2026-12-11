@@ -81,8 +81,16 @@ const UNDEF_FACE_BYTES: usize = b"<undef />".len();
 /// one map, so a change to those keys moves this constant rather than quietly
 /// loosening the bound.
 const MIN_FACE_BYTES: usize = 642;
-const LLSD_MIME: &str = "application/llsd+xml";
-const TEXT_MIME: &str = "text/plain";
+/// The content type the pin's response carries on every path, the get's 200
+/// and the bad request alike. `MoapModule` sets none: `HandleObjectMediaMessage`
+/// (233–273) touches only `RawBuffer` and `StatusCode`, so the pin's HTTP layer
+/// writes its own default — `OSHttpServer/HttpResponse.cs` 10 with the header
+/// written at 261–262, `DefaultContentType`. The caps capture in
+/// `fixtures/caps/manifest.json` records that same value for every caps answer,
+/// and `tools/object-media-oracle` reads the default from the pinned assembly
+/// and records it per row, which `every_recorded_get_answers_the_pinned_bytes`
+/// asserts here, so a divergence from what the pin sends is red.
+const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
 
 /// `MoapModule.Initialise` (55–67). The field starts true, so an absent
 /// section leaves the module on. A section that exists reads `Enabled` with a
@@ -209,7 +217,7 @@ impl ObjectMedia {
         CapAnswer {
             handled: true,
             status: StatusCode::OK,
-            content_type: LLSD_MIME.to_owned(),
+            content_type: CONTENT_TYPE.to_owned(),
             body: bytes,
             content_range: None,
         }
@@ -298,12 +306,14 @@ fn response(prim: uuid::Uuid, facts: &MediaFacts) -> Llsd {
     Llsd::Map(map)
 }
 
-/// `httpResponse.StatusCode = BadRequest` with no body (271–272).
+/// `httpResponse.StatusCode = BadRequest` with no body (271–272). The module
+/// sets no content type here either, so the pin's layer writes its default
+/// (`CONTENT_TYPE`), as it does on the 200.
 fn bad_request() -> CapAnswer {
     CapAnswer {
         handled: true,
         status: StatusCode::BAD_REQUEST,
-        content_type: TEXT_MIME.to_owned(),
+        content_type: CONTENT_TYPE.to_owned(),
         body: Vec::new(),
         content_range: None,
     }
@@ -580,6 +590,20 @@ mod tests {
         );
     }
 
+    /// The read-side pre-filter and this module's reply cap are one bound held
+    /// in two crates: `StoredScene::media_facts` refuses a stored list whose
+    /// count cannot fit the reply before it copies the part, charging each
+    /// entry at the smallest face, while the floor and the backstop here
+    /// refuse the serialised reply. The scene keeps its own copy of the two
+    /// numbers because the read cannot reach this crate, and this test is what
+    /// keeps them from drifting: a reply cap that moved alone would make the
+    /// pre-filter refuse a list this cap would still answer.
+    #[test]
+    fn the_read_pre_filter_matches_the_reply_cap() {
+        assert_eq!(ferroan_scene::MEDIA_REPLY_CAP, MAX_LLSD);
+        assert_eq!(ferroan_scene::MEDIA_MIN_FACE_BYTES, UNDEF_FACE_BYTES);
+    }
+
     /// The wiring: the region's seed is built by `caps_policy::cap_grants`,
     /// which calls `grant` before its `[ClientStack.LindenCaps]` section check
     /// returns, as `MoapModule.RegionLoaded` wires the two names on the
@@ -666,6 +690,16 @@ mod tests {
             assert_eq!(
                 answer.status.as_u16(),
                 row["status"].as_u64().unwrap() as u16,
+                "{label}"
+            );
+            // The content type the pin's response carries: the module sets none
+            // on any path, so the recording holds the pin's HTTP layer default,
+            // read from the pinned assembly. A Ferroan reply that named a
+            // different type — the `application/llsd+xml` this row first claimed
+            // — is red here.
+            assert_eq!(
+                answer.content_type,
+                row["content_type"].as_str().unwrap(),
                 "{label}"
             );
             match row["body"].as_str() {

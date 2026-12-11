@@ -42,6 +42,20 @@ public static class Program
         typeof(MoapModule).GetField("m_scene", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new InvalidOperationException("MoapModule has no m_scene");
 
+    /// <summary>
+    /// <c>OSHttpServer.HttpResponse.DefaultContentType</c> (10), the content
+    /// type the pin's own HTTP layer writes when a handler leaves the response
+    /// unset: <c>GetHeaders</c> (261–262) emits
+    /// <c>Content-Type: {m_contentType ?? DefaultContentType}</c>. Read here
+    /// from the pinned assembly rather than transcribed, so the recording
+    /// carries the value the layer really sends and a pin that changed it moves
+    /// the fixture instead of silently diverging.
+    /// </summary>
+    static readonly FieldInfo DefaultContentTypeField =
+        typeof(OSHttpServer.HttpResponse)
+            .GetField("DefaultContentType", BindingFlags.NonPublic | BindingFlags.Static)
+        ?? throw new InvalidOperationException("OSHttpServer.HttpResponse has no DefaultContentType");
+
     public static int Main(string[] args)
     {
         if (args.Length < 2 || (args[0] != "generate" && args[0] != "verify"))
@@ -339,6 +353,12 @@ public static class Program
             ["created_faces"] = created,
             ["media_flags_read_back"] = readBack,
             ["status"] = response.StatusCode,
+            // The content type the pin's response carries on the wire. The
+            // module sets none on any path, so this is the layer's default,
+            // read from the pinned assembly (see DefaultContentTypeField);
+            // a handler that did set one would be recorded as set.
+            ["content_type"] = response.ContentType
+                ?? (string)DefaultContentTypeField.GetValue(null),
             ["body"] = response.RawBuffer == null ? null : Encoding.UTF8.GetString(response.RawBuffer),
             ["body_sha256"] = response.RawBuffer == null
                 ? null
