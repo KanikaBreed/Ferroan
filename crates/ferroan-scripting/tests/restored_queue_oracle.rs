@@ -386,9 +386,11 @@ fn recording() -> (String, String, String, Vec<Section>) {
 /// fixture, so the question is answered off its source and not off the document or the recording
 /// agreeing about it.
 fn script_declares(script: &str, event: &str) -> bool {
-    script
-        .lines()
-        .any(|line| line.trim_start().strip_prefix(event).is_some_and(|rest| rest.starts_with('(')))
+    script.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix(event)
+            .is_some_and(|rest| rest.starts_with('('))
+    })
 }
 
 /// The P4.19j recording against the row: the restored events in the document's order, their
