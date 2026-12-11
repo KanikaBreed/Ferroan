@@ -1689,7 +1689,9 @@ mod tests {
 
     /// A money module the test drives: the charge and the covered answer it
     /// gives, and every call the upload cap makes through it, recorded with
-    /// its arguments (Q708).
+    /// its arguments (Q708) — `price` for the charge read, `covered <agent>
+    /// <amount>` for each covered check and `charge <agent> <amount> <text>`
+    /// for the applied charge.
     struct UploadDouble {
         charge: i32,
         covered: Arc<std::sync::atomic::AtomicBool>,
@@ -1698,10 +1700,15 @@ mod tests {
 
     impl UploadMoney for UploadDouble {
         fn upload_charge(&self) -> i32 {
+            self.calls.lock().unwrap().push("price".to_owned());
             self.charge
         }
 
-        fn upload_covered(&self, _agent: Uuid, _amount: i32) -> bool {
+        fn upload_covered(&self, agent: Uuid, amount: i32) -> bool {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("covered {agent} {amount}"));
             self.covered.load(std::sync::atomic::Ordering::Relaxed)
         }
 
@@ -1943,9 +1950,14 @@ mod tests {
                 .as_i32(),
             0
         );
-        assert!(
-            calls.lock().unwrap().is_empty(),
-            "the offer records no charge calls"
+        // Only the priced offer touches the module at all, and the covered
+        // check carries the requesting agent with the priced cost (570
+        // `client.AgentId`, `(int)cost`); the unpriced, mesh and null-module
+        // offers add no entry, and no charge is applied.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["price".to_owned(), format!("covered {agent} 7"),],
+            "the offer records the charge read and the covered check, and no charge call"
         );
     }
 
@@ -2011,13 +2023,30 @@ mod tests {
             "upload"
         );
 
+        // Each priced offer — refused or passed — read the charge and ran
+        // the covered check with the requesting agent and the priced cost
+        // (570 `client.AgentId`, `(int)cost`); the unpriced offer added
+        // nothing.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+            ],
+            "the refused and passed offers both check the agent against the priced cost"
+        );
+
         // A zero charge never reaches the check either: 546 gates on
-        // `cost > 0`.
+        // `cost > 0`. Its own recording proves the price was read and the
+        // covered check never ran.
         let free_agent = Uuid::from_u128(0x710);
+        let free_calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let free = UploadDouble {
             charge: 0,
             covered: Arc::clone(&covered),
-            calls: Arc::clone(&calls),
+            calls: Arc::clone(&free_calls),
         };
         let free_caps =
             offer_harness_with(free_agent, "/CAPS/00000007100000/", Some(Arc::new(free)));
@@ -2030,7 +2059,11 @@ mod tests {
         let map = from_xml(&offered.body).unwrap();
         assert_eq!(map.get("state").as_str(), "upload");
         assert_eq!(map.get("upload_price").as_i32(), 0);
-        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(
+            *free_calls.lock().unwrap(),
+            vec!["price".to_owned()],
+            "the zero-charge offer reads the price but never reaches the covered check"
+        );
     }
 
     /// 688–697: the completion rechecks the module's covered answer on the
@@ -2079,7 +2112,20 @@ mod tests {
             map.get("error").get("message").as_str(),
             "Insufficient funds."
         );
-        assert!(calls.lock().unwrap().is_empty(), "nothing charged");
+        // The offer recorded the exchange agent with the priced cost (570
+        // `client.AgentId`, `(int)cost`), and the completion the pending
+        // agent with the same carried cost (692 `m_HostCapsObj.AgentID`,
+        // `(int)cost`); the refusal charged nothing — no applied-charge
+        // entry.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+                format!("covered {agent} 7"),
+            ],
+            "nothing charged"
+        );
 
         // The refusal consumed the path: the pin's uploader removed its
         // handler before calling the upload handler (2483–2484), and the
@@ -2119,6 +2165,17 @@ mod tests {
         assert_eq!(
             map.get("error").get("message").as_str(),
             "Insufficient funds."
+        );
+
+        // The mesh recheck carried the pending upload's own cost — the
+        // stub's 0, not the module's 7 — with the pending agent (692
+        // `m_HostCapsObj.AgentID`, `(int)cost`): the completion rechecks
+        // every type on the carried cost.
+        let recorded = calls.lock().unwrap();
+        assert_eq!(
+            recorded.last().map(String::as_str),
+            Some(format!("covered {agent} 0").as_str()),
+            "the mesh completion rechecks the carried cost, not the module's charge"
         );
     }
 
@@ -2179,7 +2236,7 @@ mod tests {
             .build()
             .unwrap();
         let agent = Uuid::from_u128(0x70c);
-        // The double records its charge call into the same log the two
+        // The double records its calls into the same log the two
         // service endpoints write, so the assertion reads one order.
         let double = Arc::new(UploadDouble {
             charge: 7,
@@ -2220,14 +2277,22 @@ mod tests {
         assert_eq!(status, 200);
         let complete = from_xml(&bytes).unwrap();
         assert_eq!(complete.get("state").as_str(), "complete");
+        // The offer checked the exchange agent with the priced cost (570
+        // `client.AgentId`, `(int)cost`), the completion the pending agent
+        // with the same carried cost (692 `m_HostCapsObj.AgentID`), and the
+        // charge follows the stored bytes and precedes the item add
+        // (`Scene.Inventory.cs` 591, then 593).
         assert_eq!(
             *log.lock().unwrap(),
             vec![
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+                format!("covered {agent} 7"),
                 "asset".to_owned(),
                 format!("charge {agent} 7 Asset upload"),
                 "item".to_owned(),
             ],
-            "the charge follows the stored bytes and precedes the item add"
+            "the offer and the completion each check the agent and the cost, and the charge follows the stored bytes and precedes the item add"
         );
         caps_task.abort();
         assets_task.abort();
