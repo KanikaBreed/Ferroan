@@ -270,17 +270,19 @@ pub fn avatar_status(
         let nan = avatar.is_nan_position();
 
         // 825–827: one cast per avatar that is not NaN about, from 5000 m
-        // straight down, terrain only. A miss leaves `terrain_z` NaN.
+        // straight down, terrain only, in the pin's own short-circuiting
+        // `!nan && RayCast(...)`. A NaN avatar casts nothing and a miss leaves
+        // `terrain_z` NaN.
         let mut terrain_z = f32::NAN;
-        if !nan {
-            if let Some(hit) = backend.ray_cast(
+        if !nan
+            && let Some(hit) = backend.ray_cast(
                 [avatar.position[0], avatar.position[1], CAST_ORIGIN_Z],
                 CAST_DIRECTION,
                 CAST_MAX,
                 TerrainProbeFilter::Terrain,
-            ) {
-                terrain_z = hit.point[2];
-            }
+            )
+        {
+            terrain_z = hit.point[2];
         }
         let expected = expected_centre(terrain_z, avatar);
         let d_z = dz(avatar.position[2], expected);
