@@ -336,8 +336,8 @@ const PEM_WHITESPACE: &[u8] = b" \t\n\r";
 /// marker must then end the input, hold exactly one further character
 /// whatever that character is - the runtime's bound admits a single glued
 /// character - or be followed by one of the four whitespace characters above;
-/// a block that fails it is not a block, and the scan carries on from the
-/// failed block's own end marker, so a valid block behind it still stands.
+/// a block that fails it is not a block, and the scan carries on past it, so
+/// a valid block behind it still stands.
 /// The body may hold any line width, any indentation and any amount of the
 /// four characters [`decode_base64`] strips: what a block means is decided
 /// after this scan, by the base64 decode and the label, not here. An unclosed
