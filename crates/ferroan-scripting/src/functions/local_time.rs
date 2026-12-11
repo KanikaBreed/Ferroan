@@ -1199,12 +1199,17 @@ mod tests {
     // ── The bodies on the UTC branch (no zone involved) ─────────────────────
 
     /// The bytes one `format_time` call answered, or a panic naming the
-    /// variant that is not the string one.
+    /// variant that is not the string one. The shout and kill variants are
+    /// this row's own (Q353 added them to the boundary for the osAES calls);
+    /// a local-time call answers neither, so each names itself in the panic
+    /// like the other two non-string variants.
     fn answered(outcome: Outcome) -> Vec<u8> {
         match outcome {
             Outcome::Str(bytes) => bytes,
             Outcome::Int(value) => panic!("the call answered the integer {value}"),
             Outcome::Throw(text) => panic!("the call threw: {text}"),
+            Outcome::Shout(text) => panic!("the call shouted: {text}"),
+            Outcome::Kill(text) => panic!("the call was killed: {text}"),
         }
     }
 

@@ -608,20 +608,25 @@ fn the_scene_generators_emit_the_ids_arms_and_registration() {
     );
 }
 
-// The three script environments the shim makes, and the table each fills with
-// the pure bindings: the default-script run (`populate_say`), the region start
-// (`populate_start`) and the quanta sessions (`populate_print`). Each calls
-// `register_pure(L, "ll")` beside `register_iw(L)`, and executor.cpp's own
-// comments name the three. The list is this test's statement of where the
-// bindings install, and the comparison against the call sites is per site
-// rather than per set: all three sites pass the one table, so a set still
-// reads `["ll"] == ["ll"]` when a setup stops calling `register_pure` — the
-// omission the past reviews keep re-finding, where a scheduled and a
-// region-start setup each dropped bindings and `ll.Log(0)` diverged.
+// The three script environments the shim makes, and the tables each fills
+// with the pure bindings: the default-script run (`populate_say`), the region
+// start (`populate_start`) and the quanta sessions (`populate_print`). Each
+// calls `register_pure(L, "ll")` beside `register_iw(L)` and, since Q353,
+// `register_pure(L, "ossl")` after `register_ossl` for the four `osAES`
+// entries, and executor.cpp's own comments name the three. The list is this
+// test's statement of where the bindings install, and the comparison against
+// the call sites is per site rather than per set: each environment is one
+// row per table, so a set still reads `["ll"] == ["ll"]` when a setup stops
+// calling `register_pure` — the omission the past reviews keep re-finding,
+// where a scheduled and a region-start setup each dropped bindings and
+// `ll.Log(0)` diverged.
 const REGISTRATION_SITES: &[(&str, &str)] = &[
     ("populate_print", "ll"),
+    ("populate_print", "ossl"),
     ("populate_say", "ll"),
+    ("populate_say", "ossl"),
     ("populate_start", "ll"),
+    ("populate_start", "ossl"),
 ];
 
 // The shim the generated registration is called from.
@@ -821,7 +826,41 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
         !sites.is_empty(),
         "no register_scene call site parsed from executor.cpp; the needle is stale"
     );
-    let mut expected: Vec<(&str, &str)> = REGISTRATION_SITES.to_vec();
+    let files = shipped_bindings();
+    let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
+    let mut scene_markers = 0;
+    for file in &files {
+        for marker in &file.markers {
+            if !matches!(marker.kind, MarkerKind::Scene { .. }) {
+                continue;
+            }
+            scene_markers += 1;
+            for table in &marker.tables {
+                marker_tables.insert(table.as_str());
+            }
+        }
+    }
+    assert!(
+        scene_markers > 0,
+        "no shipped scene marker, so the tie proves nothing; Q432c ships llGetScale and llSetScale"
+    );
+
+    // Since Q353 the pure bindings fill two tables in every
+    // environment (`ll` and `ossl`), so `REGISTRATION_SITES` carries
+    // one row per environment per pure table, while `register_scene`
+    // fills only the tables the scene markers name. The expected
+    // scene sites are therefore the environments times the scene
+    // markers' own tables: the tie stays per site, and its table side
+    // is the markers', so a scene marker naming a table the shim does
+    // not call and a call site no marker names both still fail here.
+    let environments: BTreeSet<&str> = REGISTRATION_SITES
+        .iter()
+        .map(|(fn_name, _)| *fn_name)
+        .collect();
+    let mut expected: Vec<(&str, &str)> = environments
+        .iter()
+        .flat_map(|fn_name| marker_tables.iter().map(move |table| (*fn_name, *table)))
+        .collect();
     expected.sort();
     let mut found: Vec<(&str, &str)> = Vec::new();
     let mut parsed: Vec<String> = Vec::new();
@@ -842,24 +881,6 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
          parsed {parsed:?}, expected {expected:?}"
     );
 
-    let files = shipped_bindings();
-    let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
-    let mut scene_markers = 0;
-    for file in &files {
-        for marker in &file.markers {
-            if !matches!(marker.kind, MarkerKind::Scene { .. }) {
-                continue;
-            }
-            scene_markers += 1;
-            for table in &marker.tables {
-                marker_tables.insert(table.as_str());
-            }
-        }
-    }
-    assert!(
-        scene_markers > 0,
-        "no shipped scene marker, so the tie proves nothing; Q432c ships llGetScale and llSetScale"
-    );
     let site_tables: BTreeSet<&str> = sites
         .iter()
         .filter_map(|site| site.table.as_deref())
@@ -877,6 +898,7 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
     let scene_functions: Vec<&str> = {
         let mut names: Vec<&str> = sites.iter().map(|site| site.function.as_str()).collect();
         names.sort();
+        names.dedup();
         names
     };
     let pure_sites = call_sites(&lines, "register_pure(L, \"");
@@ -885,6 +907,12 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
         .map(|site| site.function.as_str())
         .collect();
     pure_functions.sort();
+    // Each environment registers the pure bindings through two calls
+    // since Q353 (the `ll` and `ossl` tables) and the scene bindings
+    // through one, so a function appears once per call; the tie is
+    // over environments, not calls, the reading the `iw` tie takes
+    // for the same reason.
+    pure_functions.dedup();
     assert_eq!(
         scene_functions, pure_functions,
         "the environments installing the scene bindings are {scene_functions:?} and the environments installing the pure bindings are {pure_functions:?}"
@@ -947,15 +975,23 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     // A setup that drops `register_iw` leaves its SLua scripts without the
     // `iw` names the markers carry, in the same three environments the pure
     // bindings install.
+    // Each environment installs two tables since Q353 (the four `osAES`
+    // entries ride `ossl`), so a function appears once per `register_pure`
+    // call; the tie is over environments, not calls. A setup that drops
+    // `register_iw` while keeping both `register_pure` calls still diverges,
+    // and a dropped call is the per-site tie of
+    // `the_markers_tables_are_the_tables_the_call_sites_fill`.
     let iw_sites = call_sites(&lines, "register_iw(L)");
     let mut iw_functions: Vec<&str> = iw_sites.iter().map(|site| site.function.as_str()).collect();
     iw_functions.sort();
+    iw_functions.dedup();
     let pure_sites = call_sites(&lines, "register_pure(L, \"");
     let mut pure_functions: Vec<&str> = pure_sites
         .iter()
         .map(|site| site.function.as_str())
         .collect();
     pure_functions.sort();
+    pure_functions.dedup();
     assert_eq!(
         iw_functions, pure_functions,
         "the environments installing the pure bindings are {pure_functions:?} and the environments installing the `iw` table are {iw_functions:?}"
