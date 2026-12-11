@@ -244,11 +244,11 @@ mod tests {
 
     /// One 2x2 opaque pixel, RGBA 10, 20, 30, 255, in each of the six formats the pin's Skia
     /// decodes, committed under [fixtures/vector-render/formats](../../../../fixtures/vector-render/README.md)
-    /// and written once by the probe recorded in
-    /// [docs/found/Q602.md](../../../../docs/found/Q602.md). They are inputs,
+    /// and written once by `image` 0.25.10's own encoders. They are inputs,
     /// not recordings: what they prove is that this module's decode accepts
-    /// each format, and the format list itself is measured against the pin's
-    /// own native asset rather than against these files.
+    /// each format. The format list itself is measured twice against the
+    /// pin's own native asset rather than against these files, and both
+    /// measurements are in [docs/found/Q602.md](../../../../docs/found/Q602.md).
     const FORMATS: [(&str, &[u8]); 6] = [
         (
             "png",
