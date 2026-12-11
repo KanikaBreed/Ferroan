@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SkiaSharp;
+using Nini.Config;
 using OpenSim.Region.CoreModules.Scripting.VectorRender;
 
 namespace Ferroan.VectorRenderOracle;
@@ -63,10 +64,13 @@ namespace Ferroan.VectorRenderOracle;
 /// (<c>m_fontName</c> at 99, read from <c>[VectorRender] font_name</c> at 227,
 /// then <c>SKTypeface.FromFamilyName</c> at 583), and its default is
 /// <c>Arial</c>, which this host does not have. The manager's instruction of
-/// 10 December 2026 is that both sides use DejaVu Sans, so every module here
-/// has <c>m_fontName</c> set to that family before <c>GDIDraw</c> runs, and the
-/// file fontconfig resolves for that family is recorded with its SHA-256 so the
-/// Rust side can name the same file.
+/// 10 December 2026 is that both sides use DejaVu Sans, and that the pin's side
+/// is set through the configuration key rather than by writing the field, so
+/// every module here is built by <c>Initialise</c> over an INI source whose
+/// <c>[VectorRender]</c> section names that family. The family the module holds
+/// afterwards is recorded beside the file fontconfig resolves for it, with the
+/// file's SHA-256, so the Rust side can name the same file and the recording
+/// carries the proof that 227 answered.
 /// </para>
 /// </summary>
 static class Program
@@ -238,7 +242,7 @@ static class Program
                 "Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTexture.cs",
             },
             ["culture"] = CultureInfo.CurrentCulture.Name,
-            ["font"] = FontRecord(),
+            ["font"] = FontRecord(module),
             ["int_params"] = IntParams(parseIntParam),
             ["named_colors"] = NamedColors(),
             ["colour_cases"] = ColourCases(parseColor),
@@ -248,18 +252,39 @@ static class Program
     }
 
     /// <summary>
-    /// A module with the font both sides name. <c>GDIDraw</c> reads
-    /// <c>m_fontName</c> at 581 and builds its own typeface from it at 583, so
-    /// setting the field is enough; <c>Initialise</c> is not called, because it
-    /// would also build the outbound URL filter this recording never reaches.
+    /// A module whose font came through the pin's own configuration read.
+    ///
+    /// <para>
+    /// The manager's instruction of 10 December 2026 is that the pin's side is
+    /// set through <c>[VectorRender] font_name</c> — the key <c>Initialise</c>
+    /// reads at 227 — and not by writing the field, so this builds an INI
+    /// source over one section and calls <c>Initialise</c>. That also builds the
+    /// outbound URL filter at 233 from the same source; with no <c>[Network]</c>
+    /// section that filter takes the shipped default blacklist
+    /// (<c>OutboundUrlFilter.cs</c> 137-139) and looks no host up, because the
+    /// exception list is empty and the refresh interval therefore never fires.
+    /// </para>
     /// </summary>
     static VectorRenderModule NewModule()
     {
         var module = new VectorRenderModule();
+        var source = new IniConfigSource(
+            new StringReader($"[VectorRender]\nfont_name = {FontFamily}\n"));
+        module.Initialise(source);
+        return module;
+    }
+
+    /// <summary>
+    /// The family the module holds after <c>Initialise</c> ran. This is the
+    /// proof that 227 answered rather than the field being poked: a module that
+    /// never ran <c>Initialise</c>, or an INI whose section or key did not
+    /// match, still holds <c>Arial</c> from 99.
+    /// </summary>
+    static string ModuleFamily(VectorRenderModule module)
+    {
         var field = typeof(VectorRenderModule).GetField("m_fontName", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("VectorRenderModule has no m_fontName");
-        field.SetValue(module, FontFamily);
-        return module;
+        return (string)field.GetValue(module);
     }
 
     static MethodInfo PrivateMethod(Type type, string name, params Type[] parameters)
@@ -273,9 +298,13 @@ static class Program
     /// The font file fontconfig resolves for the family, with its SHA-256, and
     /// the family the typeface the pin would build actually reports.
     /// </summary>
-    static Dictionary<string, object> FontRecord()
+    static Dictionary<string, object> FontRecord(VectorRenderModule module)
     {
-        var record = new Dictionary<string, object> { ["family"] = FontFamily };
+        var record = new Dictionary<string, object>
+        {
+            ["family"] = FontFamily,
+            ["module_family"] = ModuleFamily(module),
+        };
         string typefaceFamily;
         using (var typeface = SKTypeface.FromFamilyName(FontFamily, SKFontStyle.Normal))
         {

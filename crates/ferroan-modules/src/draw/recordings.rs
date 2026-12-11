@@ -163,6 +163,16 @@ fn the_font_is_the_one_file_both_sides_name() {
     let value = fixture();
     let font = &value["font"];
     assert_eq!(font["family"].as_str(), Some("DejaVu Sans"));
+    // The family the module holds after `Initialise` read `[VectorRender]
+    // font_name` at 227. This is the proof the configuration read answered: a
+    // module that never ran `Initialise`, or an INI whose section or key did not
+    // match, still holds `Arial` from 99, and the oracle records that value
+    // rather than the one it meant to set.
+    assert_eq!(
+        font["module_family"].as_str(),
+        font["family"].as_str(),
+        "the pin did not take the font from [VectorRender] font_name"
+    );
     // The family the pin's typeface resolved to. A fallback would name another
     // family, and then the two sides would not be drawing with one font.
     assert_eq!(

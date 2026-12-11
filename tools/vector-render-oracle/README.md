@@ -25,9 +25,9 @@ The **alpha clamp** (363–384) is the one piece with no pin code to call: it ha
 
 ## The font
 
-The pin resolves a font by *family name* — `m_fontName` at 99, read from `[VectorRender] font_name` at 227, then `SKTypeface.FromFamilyName` at 583 — and its default is `Arial`, which is not installed on the build host. The manager's answer of 10 December 2026 is that both sides use **DejaVu Sans**, so every module the oracle builds has `m_fontName` set to that family before `GDIDraw` runs, and the file fontconfig resolves for the family is recorded with its SHA-256 and size under `font`. The Rust side names the same file. This applies the maintainer's decision of 27 November 2026, which requires that both sides name one font file.
+The pin resolves a font by *family name* — `m_fontName` at 99, read from `[VectorRender] font_name` at 227, then `SKTypeface.FromFamilyName` at 583 — and its default is `Arial`, which is not installed on the build host. The manager's answer of 10 December 2026 is that both sides use **DejaVu Sans**, and that the pin's side is set through that configuration key rather than by writing the field. So every module the oracle builds is constructed by `Initialise` (222–244) over an INI source whose `[VectorRender]` section names the family, which is the read at 227 running. `Initialise` also builds the outbound URL filter at 233 from the same source; with no `[Network]` section that filter takes the shipped default blacklist (`OutboundUrlFilter.cs` 137–139) and looks no host up, because the exception list is empty and its refresh therefore never fires.
 
-`Initialise` (222–244) is not called: it would also build the outbound URL filter (233), which no case in this recording reaches, and `GDIDraw` reads `m_fontName` itself at 581.
+The family the module holds afterwards is recorded as `font.module_family` beside `font.family`, the file fontconfig resolves for the family, and that file's SHA-256 and size. **The read-back is what makes the recording carry the proof**: a module that never ran `Initialise`, or an INI whose section or key did not match, still holds `Arial` from 99, and the Rust replay compares the two rather than trusting the fixture. The Rust side names the same file. This applies the maintainer's decision of 27 November 2026, which requires that both sides name one font file.
 
 ## Regenerate
 
