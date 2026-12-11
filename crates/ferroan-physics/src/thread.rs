@@ -1327,6 +1327,11 @@ impl Physics {
     /// rules; the body is built from the actor either way — `None` rebuilds
     /// at the actor's stored density, gravity modifier and buoyancy, as
     /// `CreateBodyInternal` reads them off the part (`JoltPrim.cs` 585, 592).
+    /// A toggle to physical also runs the complexity check the pin's setter runs
+    /// after its recreate (`JoltPrim.cs` 1183–1185), so a part made physical
+    /// whose group total crosses `[Jolt] MaxPhysicalComplexity` raises its owner
+    /// alert through [`RegionScene::drain_complexity_refusals`]; a toggle to
+    /// non-physical is not checked, as the pin's `if (value)` leaves it.
     /// Returns what the new body reports and what the recreate carried, or
     /// `applied: false` when the part is not placed, its flag did not change,
     /// or it is a welded root, whose compound is P3.12b.

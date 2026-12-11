@@ -4973,6 +4973,21 @@ impl RegionScene {
     /// is the body's one store, and a recreate leaves nothing of the removed
     /// body's record behind (`JoltPrim.cs` 585 and 1291–1311).
     ///
+    /// The toggle also runs the complexity check the pin's setter runs after its
+    /// recreate: `IsPhysical` is `RecreateBody();` and then
+    /// `if (value) CheckComplexity();` (`JoltPrim.cs` 1183–1185), and the
+    /// moments `CheckComplexity`'s doc comment names include "a prim made
+    /// physical" (306–309). The count it reads is the one this re-cook wrote,
+    /// since `CookOwnShape` rewrites `_hullCount` on every cook (422), so a part
+    /// made physical checks its group root's total against `[Jolt]
+    /// MaxPhysicalComplexity` and raises the owner alert on a crossing (318–332,
+    /// the detail at 330). A toggle to non-physical is not checked, as the pin's
+    /// `if (value)` leaves it. The recording carries the case:
+    /// `fixtures/jolt-record/complexity.txt`'s `made-physical-lone`, placed
+    /// non-physical by the oracle (`ComplexityOracle.cs` 281) and made physical
+    /// through the real setter (231, 284), answered
+    /// `heard 43001 (12 of 10 convex hulls)`.
+    ///
     /// `dynamics` is the caller's read of the part's material; `None`
     /// rebuilds at what the actor holds. A welded root is not applied: its
     /// body is the compound, whose rebuild is P3.12b. Neither is a root or
@@ -4997,7 +5012,7 @@ impl RegionScene {
             state: None,
             carried: None,
         };
-        let (old_id, old_shape, stored_prim, mut actor, retained) = {
+        let (old_id, old_shape, stored_prim, mut actor, retained, root) = {
             let Some(held) = self.prims.get(&local) else {
                 return Ok(untouched());
             };
@@ -5021,7 +5036,20 @@ impl RegionScene {
             if held.prim.physical == physical {
                 return Ok(untouched());
             }
-            (held.id, held.shape, held.prim, held.actor, held.motion)
+            // The group root the complexity check at the end of this function
+            // reads, as `CheckComplexityLimit` reads `_linkRoot ?? this`
+            // (`JoltPrim.cs` 324). The toggle does not move it, and for every
+            // part the guards above let through it is the part itself: a welded
+            // child has no entry of `prims` to toggle, and a part whose weld the
+            // drain has not run is refused before here.
+            (
+                held.id,
+                held.shape,
+                held.prim,
+                held.actor,
+                held.motion,
+                held.link_root,
+            )
         };
         let (friction, restitution) = stored_prim.material();
         let gravity_z = self.settings.gravity_z;
@@ -5388,6 +5416,22 @@ impl RegionScene {
              handle={}",
             state.handle
         ));
+        // `IsPhysical`'s own tail (`JoltPrim.cs` 1183–1185): the recreate is
+        // followed by `if (value) CheckComplexity();`, and the doc comment above
+        // `CheckComplexity` (306–309) names "a prim made physical" among the
+        // moments a count can grow. The count the check reads is the one this
+        // re-cook just wrote — `CookOwnShape`'s `_hullCount` (422) — so the call
+        // belongs after the recreate and not before it: a static part's cook is
+        // its triangle mesh, and checking on that count would read one hull
+        // against the limit and stay silent where the pin raises.
+        //
+        // A toggle to non-physical stays unchecked, as the pin's `if (value)`
+        // leaves it. `CheckComplexity`'s size check after a silence (310–316) is
+        // the P3.41 hold and is not this row's, as [`Self::check_complexity`]'s
+        // own comment records.
+        if physical {
+            self.check_complexity(root);
+        }
         Ok(PrimToggle {
             applied: true,
             state: Some(state),
@@ -20154,6 +20198,147 @@ mod tests {
                 refusals.len()
             );
             assert_eq!(refusals[0].root, 43015);
+            assert_eq!(refusals[0].total, 12);
+            assert_eq!(refusals[0].limit, limit);
+            assert_eq!(
+                refusals[0].detail, heard_detail,
+                "the alert C# heard is not the one the worker raised"
+            );
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the toggle route: `IsPhysical` is `RecreateBody();` and then
+    /// `if (value) CheckComplexity();` (`JoltPrim.cs` 1183–1185), so a part made
+    /// physical checks its group root's count on the toggle's own call. Neither
+    /// of the two witnesses above reaches it: the module replay folds each case's
+    /// `step isphysical` into the state it converged to and places that in one
+    /// batch, which is the re-place route, and the re-cook witness above drives
+    /// `recook_prims`, which a toggle does not go through.
+    ///
+    /// The recorded `made-physical-lone` case is the witness, and every number in
+    /// it comes from the fixture rather than from a helper: the limit of 10 the
+    /// case sets, the part 43001 the case makes physical, the torus recipe its
+    /// `shape` line names, and the detail C# heard. The oracle drove the real
+    /// property — `Actor(local).IsPhysical = value`
+    /// (`tools/jolt-config-oracle/ComplexityOracle.cs` 231) at the case's own
+    /// `step isphysical 43001 1` (283–284) — on a part it placed non-physical
+    /// (281), which is the state this test places it in.
+    ///
+    /// Both halves of the fix are what this fails on. With the check missing from
+    /// `set_prim_physical` nothing is raised at all. With the check run before the
+    /// recreate, the static cook's count is read instead — a Mesh cook leaves one
+    /// hull (`ellipsoid.rs` 158–159) — and one hull against a limit of ten raises
+    /// nothing either. So a pass means the route ran the check after the re-cook
+    /// and read the twelve cells the new cook left.
+    #[test]
+    fn a_toggle_to_physical_over_the_limit_raises_the_recorded_alert() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, _table, cases, _frames) = parse_complexity(recording);
+        let case = cases
+            .iter()
+            .find(|case| case.name == "made-physical-lone")
+            .expect("the recorded made-physical-lone case");
+        assert_eq!(case.limit, 10, "the case's recorded limit");
+        let part = case
+            .prims
+            .iter()
+            .find(|prim| prim.local == 43001)
+            .expect("the recorded part the case makes physical");
+        assert!(
+            !part.convex && !part.shape_none,
+            "the recorded part is plain"
+        );
+        // The case's own block, read from the recording rather than from the
+        // parse. `parse_complexity` folds `step isphysical` into the prim's
+        // `physical` field, so the folded case can no longer tell a part placed
+        // non-physical and then made physical from one placed physical, and a
+        // local is reused between cases, so the read is scoped to this block.
+        let lines: Vec<&str> = recording.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| *line == "case made-physical-lone limit 10")
+            .expect("the case this test replays");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.starts_with("case ") || line.starts_with("fcase "))
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        let block = &lines[start..end];
+        let shape_line = block
+            .iter()
+            .find(|line| line.starts_with("shape 43001 "))
+            .copied()
+            .expect("the case's shape line");
+        let tokens: Vec<&str> = shape_line.split_whitespace().collect();
+        let placed_physical = tokens
+            .iter()
+            .position(|token| *token == "physical")
+            .and_then(|index| tokens.get(index + 1).copied());
+        assert_eq!(
+            placed_physical,
+            Some("0"),
+            "the recording places the part non-physical: {shape_line}"
+        );
+        assert!(
+            block.contains(&"step isphysical 43001 1"),
+            "the step that crosses is the physical flag's setter: {block:?}"
+        );
+        // The alert C# heard for that part, and the torus recipe its shape names.
+        // Both are copied out: the closure runs on the physics thread and cannot
+        // borrow the parse.
+        let heard_detail = case
+            .heard
+            .iter()
+            .find(|(local, _)| *local == 43001)
+            .unwrap_or_else(|| panic!("the case heard nothing for 43001"))
+            .1
+            .clone();
+        let torus_profile = part.profile;
+        let position = part.position;
+        let link_root = part.link_root;
+        let limit = case.limit;
+        run_complexity_scene(limit, move |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    43001,
+                    position[0],
+                    link_root,
+                    complexity_shape(torus_profile),
+                    false,
+                    None,
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert!(
+                scene.drain_complexity_refusals().is_empty(),
+                "a part that is not physical is not checked, as the pin's gate leaves it"
+            );
+            let toggled = scene
+                .set_prim_physical(43001, true, Some(wood()))
+                .expect("the toggle applies");
+            assert!(
+                toggled.applied,
+                "the recording's part is placed and static, so the toggle applies"
+            );
+            assert_eq!(
+                scene
+                    .prims
+                    .get(&43001)
+                    .expect("the toggled part")
+                    .cook
+                    .hulls,
+                12,
+                "the recorded torus is the twelve cells the alert names"
+            );
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(
+                refusals.len(),
+                1,
+                "the toggle raised {} refusals, the recording heard one",
+                refusals.len()
+            );
+            assert_eq!(refusals[0].root, 43001);
             assert_eq!(refusals[0].total, 12);
             assert_eq!(refusals[0].limit, limit);
             assert_eq!(
