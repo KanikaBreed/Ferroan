@@ -295,6 +295,27 @@ public static class Program
             (OSD.FromString("-2147483649"), "String:-2147483649"),
             (OSD.FromString("1e400"), "String:1e400"),
             (OSD.FromString("  +1,234.50  "), "String:<sp> +1,234.50<sp>"),
+            // The whitespace outside the .NET skip set: `Double.TryParse`
+            // under `Float | AllowThousands` fails on a leading or trailing
+            // U+0085, U+00A0, U+2003 or U+3000, so the coercion answers 0 —
+            // the review's cap-path failing case, where the pin's clamp then
+            // takes the capacity itself.
+            (OSD.FromString("\u00A05"), "String:<nbsp>5"),
+            (OSD.FromString("5\u00A0"), "String:5<nbsp>"),
+            (OSD.FromString("\u30005"), "String:<ideo>5"),
+            // The trailing sign: `NumberStyles.Float` carries
+            // `AllowLeadingSign` but not `AllowTrailingSign`, so the
+            // cap's coercion refuses what the decimal parse takes.
+            (OSD.FromString("5-"), "String:5-"),
+            (OSD.FromString("1.5-"), "String:1.5-"),
+            // The two set members the unicode rows measure only on the
+            // Convert forms, and the two rejects above's family members:
+            // the coercion path's own view of U+000B, U+000C, U+0085 and
+            // U+2003.
+            (OSD.FromString("\u000B5"), "String:<vtab>5"),
+            (OSD.FromString("\u000C5"), "String:<ff>5"),
+            (OSD.FromString("\u00855"), "String:<nel>5"),
+            (OSD.FromString("\u20035"), "String:<emsp>5"),
             (OSD.FromBinary(new byte[] { 0x00, 0x01, 0x00, 0x00 }), "Binary:00010000"),
             (OSD.FromBinary(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }), "Binary:FFFFFFFF"),
             (OSD.FromBinary(new byte[] { 1, 2 }), "Binary:short"),
@@ -346,6 +367,14 @@ public static class Program
             (OSD.FromString("1e400"), "String:1e400"),
             (OSD.FromString("1,000"), "String:1,000"),
             (OSD.FromString(" +1,234.50  "), "String:<sp> +1,234.50<sp>"),
+            (OSD.FromString("\u00A05"), "String:<nbsp>5"),
+            (OSD.FromString("\u30005"), "String:<ideo>5"),
+            (OSD.FromString("5-"), "String:5-"),
+            (OSD.FromString("1.5-"), "String:1.5-"),
+            (OSD.FromString("\u000B5"), "String:<vtab>5"),
+            (OSD.FromString("\u000C5"), "String:<ff>5"),
+            (OSD.FromString("\u00855"), "String:<nel>5"),
+            (OSD.FromString("\u20035"), "String:<emsp>5"),
             (OSD.FromLong(7), "Long:7"),
             (OSD.FromBinary(new byte[] { 1, 2, 3, 4 }), "Binary"),
             (OSD.FromDate(new DateTime(1970, 1, 2, 0, 0, 0, DateTimeKind.Utc)), "Date"),
@@ -390,6 +419,39 @@ public static class Program
             OSD.FromString("٢٠").AsReal().ToString("R", CultureInfo.InvariantCulture));
         Row("OSD AsInteger arabic-indic-20", () =>
             OSD.FromString("٢٠").AsInteger().ToString(CultureInfo.InvariantCulture));
+
+        // The whitespace the .NET number parsers skip is U+0009-U+000D and
+        // U+0020 only: a leading or trailing U+0085, U+00A0, U+2003 or
+        // U+3000 makes `Convert.ToDecimal`, the single-argument
+        // `Convert.ToInt16` and the `Double.TryParse` behind the OSD
+        // coercions fail, while the two ASCII controls the set carries
+        // parse. These are the measurements docs/found/Q616.md's trim
+        // assumption rested on; the (260) and cap rows above and in the
+        // coerce tables pin the same set on the paths the write runs.
+        Row("Convert.ToDecimal nbsp-5", () =>
+            Convert.ToDecimal("\u00A05", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToDecimal 5-nbsp", () =>
+            Convert.ToDecimal("5\u00A0", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToDecimal ideo-5", () =>
+            Convert.ToDecimal("\u30005", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToDecimal nel-5", () =>
+            Convert.ToDecimal("\u00855", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToDecimal emsp-5", () =>
+            Convert.ToDecimal("\u20035", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 single ideo-20", () =>
+            Convert.ToInt16("\u300020").ToString(CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 single nbsp-20", () =>
+            Convert.ToInt16("\u00A020").ToString(CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 single vtab-5", () =>
+            Convert.ToInt16("\u000B5").ToString(CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 single ff-5", () =>
+            Convert.ToInt16("\u000C5").ToString(CultureInfo.InvariantCulture));
+        Row("OSD AsInteger nbsp-5", () =>
+            OSD.FromString("\u00A05").AsInteger().ToString(CultureInfo.InvariantCulture));
+        Row("OSD AsReal nbsp-5", () =>
+            OSD.FromString("\u00A05").AsReal().ToString("R", CultureInfo.InvariantCulture));
+        Row("OSD AsReal ideo-5", () =>
+            OSD.FromString("\u30005").AsReal().ToString("R", CultureInfo.InvariantCulture));
     }
 
     /// The (260) conversion tables the Rust conversion tests mirror, through
@@ -402,11 +464,20 @@ public static class Program
     static void Convert260Cases(List<string> cases)
     {
         var culture = CultureInfo.GetCultureInfo("en-US");
+        // The label escapes the whitespace the trim rows carry, including
+        // the codepoints outside the set the .NET parsers skip, so a fixture
+        // line names its input without an invisible character in it.
         string Label(string s) => s
             .Replace("\\", "\\\\")
             .Replace("\t", "\\t")
             .Replace("\n", "\\n")
-            .Replace("\r", "\\r");
+            .Replace("\r", "\\r")
+            .Replace("\u000B", "\\u000B")
+            .Replace("\u000C", "\\u000C")
+            .Replace("\u0085", "\\u0085")
+            .Replace("\u00A0", "\\u00A0")
+            .Replace("\u2003", "\\u2003")
+            .Replace("\u3000", "\\u3000");
 
         // Parameter 4: the nested Convert pair, the i16 boundary set with
         // the range rows the conversion's tests carry beyond it, and the
@@ -454,6 +525,24 @@ public static class Program
                     .ToString(CultureInfo.InvariantCulture))}");
         }
 
+        // The trailing sign: `NumberStyles.Number` carries
+        // `AllowTrailingSign`, so a sign may follow the digits — with the
+        // style's white on either side of it — when no leading sign was
+        // read. The rows pin where it parses, where the doubled or
+        // misplaced sign throws, and the rounding the i16 channel shows
+        // (`1.5-` is -1.5, which `ToInt16` rounds to -2).
+        foreach (var s in new[]
+        {
+            "5-", "20-", "5+", " 5- ", "5 -", "5- ", "5 - ", " 5 -",
+            "1.5-", "1,000-", "5.-", "-5-", "+5+", "5-5", "- 5-", "5--",
+            "5 - -", "-5 -", "5 - 5", "5 5",
+        })
+        {
+            cases.Add($"convert260 int16(decimal [{Label(s)}]) -> {Safe(() =>
+                Convert.ToInt16(Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString(CultureInfo.InvariantCulture))}");
+        }
+
         // Parameter 5: the float cast of the decimal parse, the table's
         // parses and its two overflow throws.
         foreach (var s in new[]
@@ -465,6 +554,15 @@ public static class Program
             "12345678901234567890123456789.5",
             "99999999999999999999999999999", "79228162514264337593543950336",
         })
+        {
+            cases.Add($"convert260 float-decimal [{Label(s)}] -> {Safe(() =>
+                ((float)Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString("R", CultureInfo.InvariantCulture))}");
+        }
+
+        // The trailing sign on the float channel: the same parse, widened
+        // to f32 (`(float)(-1.5)` is -1.5, the i16 channel's -2 above).
+        foreach (var s in new[] { "5-", "1.5-", "5+", " 5- ", "-5-", "1,000-" })
         {
             cases.Add($"convert260 float-decimal [{Label(s)}] -> {Safe(() =>
                 ((float)Convert.ToDecimal(s, culture.NumberFormat))
@@ -496,6 +594,14 @@ public static class Program
                 Convert.ToDecimal(s, culture.NumberFormat).ToString(CultureInfo.InvariantCulture))}");
         }
 
+        // The trailing sign on the exact decimal: the value the parse keeps,
+        // which the i16 and f32 channels round above.
+        foreach (var s in new[] { "5-", "1.5-", "5+", " 5- ", "1,000-", "5.-" })
+        {
+            cases.Add($"convert260 decimal [{Label(s)}] -> {Safe(() =>
+                Convert.ToDecimal(s, culture.NumberFormat).ToString(CultureInfo.InvariantCulture))}");
+        }
+
         // Parameter 6: the single-argument Convert.ToInt16, the parses with
         // their trim, the format rejects and the overflow set.
         foreach (var s in new[]
@@ -517,6 +623,36 @@ public static class Program
         {
             cases.Add($"convert260 int16 [{Label(s)}] -> {Safe(() =>
                 Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
+        }
+
+        // The trailing sign and the whitespace outside the .NET skip set on
+        // the paths that must refuse them. Parameter 6's
+        // `Convert.ToInt16(string)` runs `NumberStyles.Integer`, which
+        // carries no `AllowTrailingSign`, and every parser here skips only
+        // U+0009-U+000D and U+0020, so a leading or trailing U+0085,
+        // U+00A0, U+2003 or U+3000 fails the grammar while the two ASCII
+        // controls the set carries (U+000B, U+000C) parse. The decimal
+        // parser takes the trailing sign, the rows above pin it.
+        foreach (var s in new[]
+        {
+            "5-", " 5- ", "5 -", "\u300020", "\u00A020", "\u200320",
+            "\u000B5", "\u000C5",
+        })
+        {
+            cases.Add($"convert260 int16 [{Label(s)}] -> {Safe(() =>
+                Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
+        }
+        foreach (var s in new[] { "\u00A05", "5\u00A0", "\u30005" })
+        {
+            cases.Add($"convert260 int16(decimal [{Label(s)}]) -> {Safe(() =>
+                Convert.ToInt16(Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString(CultureInfo.InvariantCulture))}");
+        }
+        foreach (var s in new[] { "\u00A05", "\u30005" })
+        {
+            cases.Add($"convert260 float-decimal [{Label(s)}] -> {Safe(() =>
+                ((float)Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString("R", CultureInfo.InvariantCulture))}");
         }
     }
 

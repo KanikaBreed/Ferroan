@@ -70,6 +70,15 @@ coerce int String:2147483648 -> 2147483647
 coerce int String:-2147483649 -> -2147483648
 coerce int String:1e400 -> 2147483647
 coerce int String:<sp> +1,234.50<sp> -> 1234
+coerce int String:<nbsp>5 -> 0
+coerce int String:5<nbsp> -> 0
+coerce int String:<ideo>5 -> 0
+coerce int String:5- -> 0
+coerce int String:1.5- -> 0
+coerce int String:<vtab>5 -> 5
+coerce int String:<ff>5 -> 5
+coerce int String:<nel>5 -> 0
+coerce int String:<emsp>5 -> 0
 coerce int Binary:00010000 -> 65536
 coerce int Binary:FFFFFFFF -> -1
 coerce int Binary:short -> EX:IndexOutOfRangeException
@@ -110,6 +119,14 @@ coerce real String:inf -> 0
 coerce real String:1e400 -> Infinity
 coerce real String:1,000 -> 1000
 coerce real String:<sp> +1,234.50<sp> -> 1234.5
+coerce real String:<nbsp>5 -> 0
+coerce real String:<ideo>5 -> 0
+coerce real String:5- -> 0
+coerce real String:1.5- -> 0
+coerce real String:<vtab>5 -> 5
+coerce real String:<ff>5 -> 5
+coerce real String:<nel>5 -> 0
+coerce real String:<emsp>5 -> 0
 coerce real Long:7 -> 7
 coerce real Binary -> 0
 coerce real Date -> 0
@@ -125,6 +142,18 @@ unicode Convert.ToInt16 mixed ascii-fullwidth -> EX:FormatException
 unicode OSD AsInteger fullwidth-12 -> 0
 unicode OSD AsReal arabic-indic-20 -> 0
 unicode OSD AsInteger arabic-indic-20 -> 0
+unicode Convert.ToDecimal nbsp-5 -> EX:FormatException
+unicode Convert.ToDecimal 5-nbsp -> EX:FormatException
+unicode Convert.ToDecimal ideo-5 -> EX:FormatException
+unicode Convert.ToDecimal nel-5 -> EX:FormatException
+unicode Convert.ToDecimal emsp-5 -> EX:FormatException
+unicode Convert.ToInt16 single ideo-20 -> EX:FormatException
+unicode Convert.ToInt16 single nbsp-20 -> EX:FormatException
+unicode Convert.ToInt16 single vtab-5 -> 5
+unicode Convert.ToInt16 single ff-5 -> 5
+unicode OSD AsInteger nbsp-5 -> 0
+unicode OSD AsReal nbsp-5 -> 0
+unicode OSD AsReal ideo-5 -> 0
 convert260 int16(decimal [100]) -> 100
 convert260 int16(decimal [20]) -> 20
 convert260 int16(decimal [32767]) -> 32767
@@ -199,6 +228,26 @@ convert260 int16(decimal [-]) -> EX:FormatException
 convert260 int16(decimal [1e2]) -> EX:FormatException
 convert260 int16(decimal [.,]) -> EX:FormatException
 convert260 int16(decimal [abc]) -> EX:FormatException
+convert260 int16(decimal [5-]) -> -5
+convert260 int16(decimal [20-]) -> -20
+convert260 int16(decimal [5+]) -> 5
+convert260 int16(decimal [ 5- ]) -> -5
+convert260 int16(decimal [5 -]) -> -5
+convert260 int16(decimal [5- ]) -> -5
+convert260 int16(decimal [5 - ]) -> -5
+convert260 int16(decimal [ 5 -]) -> -5
+convert260 int16(decimal [1.5-]) -> -2
+convert260 int16(decimal [1,000-]) -> -1000
+convert260 int16(decimal [5.-]) -> -5
+convert260 int16(decimal [-5-]) -> EX:FormatException
+convert260 int16(decimal [+5+]) -> EX:FormatException
+convert260 int16(decimal [5-5]) -> EX:FormatException
+convert260 int16(decimal [- 5-]) -> EX:FormatException
+convert260 int16(decimal [5--]) -> EX:FormatException
+convert260 int16(decimal [5 - -]) -> EX:FormatException
+convert260 int16(decimal [-5 -]) -> EX:FormatException
+convert260 int16(decimal [5 - 5]) -> EX:FormatException
+convert260 int16(decimal [5 5]) -> EX:FormatException
 convert260 float-decimal [1.5] -> 1.5
 convert260 float-decimal [2.0] -> 2
 convert260 float-decimal [-0.5] -> -0.5
@@ -214,6 +263,12 @@ convert260 float-decimal [340282350000000000000000000000] -> EX:OverflowExceptio
 convert260 float-decimal [12345678901234567890123456789.5] -> 1.2345679E+28
 convert260 float-decimal [99999999999999999999999999999] -> EX:OverflowException
 convert260 float-decimal [79228162514264337593543950336] -> EX:OverflowException
+convert260 float-decimal [5-] -> -5
+convert260 float-decimal [1.5-] -> -1.5
+convert260 float-decimal [5+] -> 5
+convert260 float-decimal [ 5- ] -> -5
+convert260 float-decimal [-5-] -> EX:FormatException
+convert260 float-decimal [1,000-] -> -1000
 convert260 decimal [12345678901234567890123456789.5] -> 12345678901234567890123456790
 convert260 decimal [12345678901234567890123456788.5] -> 12345678901234567890123456788
 convert260 decimal [1234567890123456789012345678.95] -> 1234567890123456789012345679.0
@@ -227,6 +282,12 @@ convert260 decimal [1.49999999999999999999999999995] -> 1.5000000000000000000000
 convert260 decimal [1.00000000000000000000000000005000000000] -> 1.0000000000000000000000000000
 convert260 decimal [79228162514264337593543950335.00000000000000000000000000001] -> 79228162514264337593543950335
 convert260 decimal [7922816251426433759354395033.70000000000000000000000000001] -> 7922816251426433759354395034
+convert260 decimal [5-] -> -5
+convert260 decimal [1.5-] -> -1.5
+convert260 decimal [5+] -> 5
+convert260 decimal [ 5- ] -> -5
+convert260 decimal [1,000-] -> -1000
+convert260 decimal [5.-] -> -5
 convert260 int16 [20] -> 20
 convert260 int16 [ 20 ] -> 20
 convert260 int16 [+20] -> 20
@@ -257,6 +318,19 @@ convert260 int16 [-32769] -> EX:OverflowException
 convert260 int16 [9223372036854775807] -> EX:OverflowException
 convert260 int16 [9223372036854775808] -> EX:OverflowException
 convert260 int16 [10000000000000000000000000000000000000000] -> EX:OverflowException
+convert260 int16 [5-] -> EX:FormatException
+convert260 int16 [ 5- ] -> EX:FormatException
+convert260 int16 [5 -] -> EX:FormatException
+convert260 int16 [\u300020] -> EX:FormatException
+convert260 int16 [\u00A020] -> EX:FormatException
+convert260 int16 [\u200320] -> EX:FormatException
+convert260 int16 [\u000B5] -> 5
+convert260 int16 [\u000C5] -> 5
+convert260 int16(decimal [\u00A05]) -> EX:FormatException
+convert260 int16(decimal [5\u00A0]) -> EX:FormatException
+convert260 int16(decimal [\u30005]) -> EX:FormatException
+convert260 float-decimal [\u00A05] -> EX:FormatException
+convert260 float-decimal [\u30005] -> EX:FormatException
 param260 bytes [] -> ""
 param260 bytes [\0] -> ""
 param260 bytes [a\0] -> "a"
