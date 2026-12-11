@@ -1,0 +1,539 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+section scene
+frametime 0.0908
+allow-damage false
+section defaults
+case fresh
+health 100
+invulnerable true
+heal-rate 0.5
+heal-rate-per-frame 0.0454
+last-health-sent 0
+section heal-rate
+rate 150 -> 100 per-frame 9.08
+rate 100 -> 100 per-frame 9.08
+rate 0.5 -> 0.5 per-frame 0.0454
+rate 1 -> 1 per-frame 0.0908
+rate 0 -> 0 per-frame 0
+rate -0 -> 0 per-frame 0
+rate -5 -> 0 per-frame 0
+rate NaN -> NaN per-frame NaN
+section tick-clamp
+case tick-clamp-damage
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 10 10 0
+invulnerable false
+god false
+health 90
+last-health-sent 0
+sent 90
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 10 10 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 10 10 0
+case tick-clamp-0
+heal-rate 100
+health 99.08
+last-health-sent 99.08
+sent 99.08
+case tick-clamp-1
+heal-rate 100
+health 100
+last-health-sent 100
+sent 100
+case tick-clamp-2
+heal-rate 100
+health 100
+last-health-sent 100
+section tick-delta
+case tick-delta-damage
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 10 10 0
+invulnerable false
+god false
+health 90
+last-health-sent 0
+sent 90
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 10 10 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 10 10 0
+case tick-delta-0
+heal-rate 0.5
+health 90.0454
+last-health-sent 90.0454
+sent 90.0454
+case tick-delta-1
+heal-rate 0.5
+health 90.090805
+last-health-sent 90.0454
+case tick-delta-2
+heal-rate 0.5
+health 90.13621
+last-health-sent 90.0454
+case tick-delta-3
+heal-rate 0.5
+health 90.18161
+last-health-sent 90.0454
+case tick-delta-4
+heal-rate 0.5
+health 90.22701
+last-health-sent 90.0454
+case tick-delta-5
+heal-rate 0.5
+health 90.272415
+last-health-sent 90.0454
+case tick-delta-6
+heal-rate 0.5
+health 90.31782
+last-health-sent 90.0454
+case tick-delta-7
+heal-rate 0.5
+health 90.36322
+last-health-sent 90.0454
+case tick-delta-8
+heal-rate 0.5
+health 90.40862
+last-health-sent 90.0454
+case tick-delta-9
+heal-rate 0.5
+health 90.454025
+last-health-sent 90.0454
+case tick-delta-10
+heal-rate 0.5
+health 90.49943
+last-health-sent 90.0454
+case tick-delta-11
+heal-rate 0.5
+health 90.54483
+last-health-sent 90.0454
+case tick-delta-12
+heal-rate 0.5
+health 90.59023
+last-health-sent 90.0454
+case tick-delta-13
+heal-rate 0.5
+health 90.635635
+last-health-sent 90.0454
+case tick-delta-14
+heal-rate 0.5
+health 90.68104
+last-health-sent 90.0454
+case tick-delta-15
+heal-rate 0.5
+health 90.72644
+last-health-sent 90.0454
+case tick-delta-16
+heal-rate 0.5
+health 90.77184
+last-health-sent 90.0454
+case tick-delta-17
+heal-rate 0.5
+health 90.817245
+last-health-sent 90.0454
+case tick-delta-18
+heal-rate 0.5
+health 90.86265
+last-health-sent 90.0454
+case tick-delta-19
+heal-rate 0.5
+health 90.90805
+last-health-sent 90.0454
+case tick-delta-20
+heal-rate 0.5
+health 90.95345
+last-health-sent 90.0454
+case tick-delta-21
+heal-rate 0.5
+health 90.998856
+last-health-sent 90.0454
+case tick-delta-22
+heal-rate 0.5
+health 91.04426
+last-health-sent 90.0454
+case tick-delta-23
+heal-rate 0.5
+health 91.08966
+last-health-sent 91.08966
+sent 91.08966
+case tick-delta-24
+heal-rate 0.5
+health 91.13506
+last-health-sent 91.08966
+case tick-delta-25
+heal-rate 0.5
+health 91.180466
+last-health-sent 91.08966
+case tick-delta-26
+heal-rate 0.5
+health 91.22587
+last-health-sent 91.08966
+case tick-delta-27
+heal-rate 0.5
+health 91.27127
+last-health-sent 91.08966
+case tick-delta-28
+heal-rate 0.5
+health 91.31667
+last-health-sent 91.08966
+case tick-delta-29
+heal-rate 0.5
+health 91.362076
+last-health-sent 91.08966
+case tick-delta-30
+heal-rate 0.5
+health 91.40748
+last-health-sent 91.08966
+case tick-delta-31
+heal-rate 0.5
+health 91.45288
+last-health-sent 91.08966
+case tick-delta-32
+heal-rate 0.5
+health 91.49828
+last-health-sent 91.08966
+case tick-delta-33
+heal-rate 0.5
+health 91.543686
+last-health-sent 91.08966
+case tick-delta-34
+heal-rate 0.5
+health 91.58909
+last-health-sent 91.08966
+case tick-delta-35
+heal-rate 0.5
+health 91.63449
+last-health-sent 91.08966
+case tick-delta-36
+heal-rate 0.5
+health 91.67989
+last-health-sent 91.08966
+case tick-delta-37
+heal-rate 0.5
+health 91.725296
+last-health-sent 91.08966
+case tick-delta-38
+heal-rate 0.5
+health 91.7707
+last-health-sent 91.08966
+case tick-delta-39
+heal-rate 0.5
+health 91.8161
+last-health-sent 91.08966
+case tick-delta-40
+heal-rate 0.5
+health 91.8615
+last-health-sent 91.08966
+case tick-delta-41
+heal-rate 0.5
+health 91.906906
+last-health-sent 91.08966
+case tick-delta-42
+heal-rate 0.5
+health 91.95231
+last-health-sent 91.08966
+case tick-delta-43
+heal-rate 0.5
+health 91.99771
+last-health-sent 91.08966
+case tick-delta-44
+heal-rate 0.5
+health 92.04311
+last-health-sent 91.08966
+case tick-delta-45
+heal-rate 0.5
+health 92.08852
+last-health-sent 91.08966
+case tick-delta-46
+heal-rate 0.5
+health 92.13392
+last-health-sent 92.13392
+sent 92.13392
+case tick-delta-47
+heal-rate 0.5
+health 92.17932
+last-health-sent 92.13392
+case tick-delta-48
+heal-rate 0.5
+health 92.224724
+last-health-sent 92.13392
+case tick-delta-49
+heal-rate 0.5
+health 92.27013
+last-health-sent 92.13392
+section collision
+case ground-10
+contact 0 -10
+invulnerable false
+god false
+health 99
+last-health-sent 0
+kills 0
+raise on_damage 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 0.99999994 0.99999994 -1
+raise final_damage 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 0.99999994 0.99999994 -1
+case ground-20
+contact 0 -20
+invulnerable false
+god false
+health 96
+last-health-sent 0
+sent 96
+kills 0
+raise on_damage 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 3.9999998 3.9999998 -1
+raise final_damage 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 3.9999998 3.9999998 -1
+case ground-slow
+contact 0 -3
+invulnerable false
+god false
+health 100
+last-health-sent 0
+kills 0
+case ground-zero
+contact 0 0
+invulnerable false
+god false
+health 100
+last-health-sent 0
+kills 0
+case prim-damage
+part 720005 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720005
+contact 720005 -1
+invulnerable false
+god false
+health 75
+last-health-sent 0
+sent 75
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 720005 25 25 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 720005 25 25 -1
+deleted 720005
+case two-parts-one-group
+part 720008 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720007
+part 720007 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720007
+contact 720008 -1
+contact 720007 -1
+invulnerable false
+god false
+health 75
+last-health-sent 0
+sent 75
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 720008 25 25 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 720008 25 25 -1
+deleted 720008
+deleted 720007
+case prim-speed
+part 720012 damage 0 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720012
+contact 720012 -10
+invulnerable false
+god false
+health 99.5
+last-health-sent 0
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 720012 0.49999997 0.49999997 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 720012 0.49999997 0.49999997 -1
+case prim-slow
+part 720012 damage 0 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720012
+contact 720012 -3
+invulnerable false
+god false
+health 100
+last-health-sent 0
+kills 0
+case volume-detect
+part 720014 damage 30 volume-detect true owner 00000000-0000-0000-0000-000000005732 root 720014
+contact 720014 -20
+invulnerable false
+god false
+health 100
+last-health-sent 0
+kills 0
+case missing-part
+contact 22527 -20
+invulnerable false
+god false
+health 100
+last-health-sent 0
+kills 0
+case invulnerable
+contact 0 -20
+invulnerable true
+god false
+health 100
+last-health-sent 0
+kills 0
+case god-viewer
+contact 0 -20
+invulnerable false
+god true
+health 100
+last-health-sent 0
+kills 0
+section door
+case plain
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 10 10 0
+invulnerable false
+god false
+health 90
+last-health-sent 0
+sent 90
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 10 10 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 10 10 0
+case clamp-above-100
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 -20 -20 0
+invulnerable false
+god false
+health 100
+last-health-sent 0
+sent 100
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 -20 -20 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 -20 -20 0
+case death
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 100 100 0
+invulnerable false
+god false
+health 0
+last-health-sent 0
+sent 0
+kills 1
+kill 77 00000000-0000-0000-0000-000000005751
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 100 100 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 100 100 0
+case death-ground
+announce true
+entry 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 100 100 -1
+invulnerable false
+god false
+health 0
+last-health-sent 0
+sent 0
+kills 1
+kill 0 00000000-0000-0000-0000-000000005752
+raise on_damage 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 100 100 -1
+raise final_damage 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 100 100 -1
+case death-then-ground
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 60 60 0;00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 60 60 -1
+invulnerable false
+god false
+health 0
+last-health-sent 0
+sent 0
+kills 1
+kill 0 00000000-0000-0000-0000-000000005753
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 60 60 0;00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 60 60 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 60 60 0;00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 60 60 -1
+case death-kill-then-ground
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 120 120 0;00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 5 5 -1
+invulnerable false
+god false
+health 0
+last-health-sent 0
+sent 0
+kills 1
+kill 77 00000000-0000-0000-0000-000000005762
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 120 120 0;00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 5 5 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 120 120 0;00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000000 0 5 5 -1
+case death-two-prims
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 60 60 0;- 00000000-0000-0000-0000-000000005732 78 60 60 0
+invulnerable false
+god false
+health 0
+last-health-sent 0
+sent 0
+kills 1
+kill 78 00000000-0000-0000-0000-000000005760
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 60 60 0;- 00000000-0000-0000-0000-000000005732 78 60 60 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 60 60 0;- 00000000-0000-0000-0000-000000005732 78 60 60 0
+case death-two-over
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 120 120 0;- 00000000-0000-0000-0000-000000005732 78 10 10 0
+invulnerable false
+god false
+health 0
+last-health-sent 0
+sent 0
+kills 1
+kill 78 00000000-0000-0000-0000-000000005761
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 120 120 0;- 00000000-0000-0000-0000-000000005732 78 10 10 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 120 120 0;- 00000000-0000-0000-0000-000000005732 78 10 10 0
+case announce-off-small
+announce false
+entry - 00000000-0000-0000-0000-000000005732 77 0.5 0.5 0
+invulnerable false
+god false
+health 99.5
+last-health-sent 0
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 0.5 0.5 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 0.5 0.5 0
+case announce-off-large
+announce false
+entry - 00000000-0000-0000-0000-000000005732 77 4 4 0
+invulnerable false
+god false
+health 96
+last-health-sent 0
+sent 96
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 4 4 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 4 4 0
+case empty-batch
+announce true
+entry empty
+invulnerable false
+god false
+health 100
+last-health-sent 0
+kills 0
+case invulnerable
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 10 10 0
+invulnerable true
+god false
+health 100
+last-health-sent 0
+kills 0
+case god-viewer
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 10 10 0
+invulnerable false
+god true
+health 100
+last-health-sent 0
+kills 0
+case type-fire
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 20 20 5
+invulnerable false
+god false
+health 80
+last-health-sent 0
+sent 80
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 20 20 5
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 20 20 5
+case adjust
+announce true
+entry - 00000000-0000-0000-0000-000000005732 77 20 20 0
+invulnerable false
+god false
+health 90
+last-health-sent 0
+sent 90
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 77 20 20 0
+raise final_damage - 00000000-0000-0000-0000-000000005732 77 20 10 0
+section set-health-with-update
+case set-health-with-update
+health 42
+sent 42
+case set-health-with-update-past-100
+health 150
+sent 150
