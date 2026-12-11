@@ -93,8 +93,10 @@ pub const MAX_REPORTED_AVATARS: usize = 256;
 /// `JoltCharacter` (`JoltScene.cs` 822–842), each one the pin's own property
 /// or cached drained field.
 ///
-/// `ground_body` is `BodyId.Value` (`IPhysicsBackend.cs` 50) and
-/// `ground_body_valid` is `BodyId.IsValid`, `Value != 0` (53); the pin prints
+/// `ground_body` is `BodyId.Value` (`IPhysicsBackend.cs` 50). The pin's
+/// `IsValid` is a property over it, `Value != 0` (53), not a stored field, so
+/// this type derives it in `ground_body_is_valid` and no caller can hand the
+/// diagnostic a handle whose validity disagrees with the handle; the pin prints
 /// `groundBody` from the two together (831). `feet_offset` is
 /// `JoltCharacter.FeetOffset` (91), the capsule-centre-to-visual-feet gap the
 /// constructor stores (58 and 104) and the scene layer adds to the seat at
@@ -120,10 +122,9 @@ pub struct AvatarState {
     pub sliding: bool,
     /// `a.GroundNormal` (82).
     pub ground_normal: [f32; 3],
-    /// `a.GroundBody.Value` (`IPhysicsBackend.cs` 50).
+    /// `a.GroundBody.Value` (`IPhysicsBackend.cs` 50). Its `IsValid` (53) is
+    /// derived, never stored.
     pub ground_body: u32,
-    /// `a.GroundBody.IsValid` (53): `ground_body != 0`.
-    pub ground_body_valid: bool,
     /// `a.GroundIsTerrain` (84).
     pub ground_is_terrain: bool,
     /// `a.CapsuleHalfHeight` (85), excluding the caps.
@@ -155,6 +156,16 @@ impl AvatarState {
         self.position.iter().any(|component| component.is_nan())
     }
 
+    /// `a.GroundBody.IsValid` (`IPhysicsBackend.cs` 53), which the pin derives
+    /// as `Value != 0u` and never stores. Deriving it here is the point: a flag
+    /// carried beside the handle could disagree with it, and the report would
+    /// then print `none` for a live handle and refuse the prim arm at 835 with
+    /// no recorded case able to see the difference. Private, so the handle stays
+    /// the one source of truth.
+    fn ground_body_is_valid(&self) -> bool {
+        self.ground_body != 0
+    }
+
     /// `groundBody` (831): `terrain(N)` when the ground is the terrain,
     /// `body(N)` when the handle is valid and it is not, and `none` otherwise.
     /// The first arm wins over validity, so an avatar whose ground is the
@@ -163,7 +174,7 @@ impl AvatarState {
     pub fn ground_body_text(&self) -> String {
         if self.ground_is_terrain {
             format!("terrain({})", self.ground_body)
-        } else if self.ground_body_valid {
+        } else if self.ground_body_is_valid() {
             format!("body({})", self.ground_body)
         } else {
             "none".to_string()
@@ -181,7 +192,7 @@ impl AvatarState {
         } else if self.supported && !d_z.is_nan() && d_z.abs() < SUPPORT_TOLERANCE {
             "PASS: supported, seated on terrain"
         } else if self.supported
-            && self.ground_body_valid
+            && self.ground_body_is_valid()
             && !self.ground_is_terrain
             && !d_z.is_nan()
             && d_z > -SUPPORT_TOLERANCE
@@ -589,7 +600,6 @@ mod tests {
             sliding: false,
             ground_normal: [0.0, 0.0, 1.0],
             ground_body: 0,
-            ground_body_valid: false,
             ground_is_terrain: true,
             capsule_half_height: 0.75,
             capsule_radius: 0.25,
@@ -701,7 +711,6 @@ mod tests {
             sliding: false,
             ground_normal: [0.0, 0.0, 1.0],
             ground_body: 0,
-            ground_body_valid: false,
             ground_is_terrain: true,
             capsule_half_height: 0.75,
             capsule_radius: 0.25,
@@ -851,7 +860,6 @@ mod tests {
             sliding: fields[10] == "1",
             ground_normal: [bits(fields[11]), bits(fields[12]), bits(fields[13])],
             ground_body,
-            ground_body_valid: ground_body != 0,
             ground_is_terrain: fields[15] == "1",
             capsule_half_height: bits(fields[16]),
             capsule_radius: bits(fields[17]),
