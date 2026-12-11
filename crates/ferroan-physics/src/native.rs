@@ -20481,7 +20481,6 @@ mod tests {
         }
     }
 
-
     /// Q147 (P3.14a): the jump. The harness's `avatar-jump` (Harness.cs
     /// 1245-1261) stands an avatar on level ground at (170, 60) and fires
     /// `Actor.AvatarJump(0f)` once, on the first heartbeat at or after 1 s —
