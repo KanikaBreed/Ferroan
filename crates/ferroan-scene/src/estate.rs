@@ -94,7 +94,7 @@ pub struct EstateAccess {
 /// 134–191 at Pin10 `7dbaf74dd6`): the word `statsHeartBeat` passes into the
 /// `SimStats` report (`SimStatsReporter.cs` 260–266, 408) and
 /// `LLClientView.SendSimStats` writes at offset 18 (6134–6137). It is not the
-/// `LLClientView.GetRegionFlags` handshake word (841–917): that one also sets
+/// `LLClientView.GetRegionFlags` handshake word (842–919): that one also sets
 /// `AllowParcelAccessOverride` from `!TaxFree`, `ExternallyVisible` from
 /// `PublicAccess`, `AllowDirectTeleport`, `EstateSkipScripts`, `SunFixed` and
 /// the four deny bits, none of which this method sets (TB152, D108).
