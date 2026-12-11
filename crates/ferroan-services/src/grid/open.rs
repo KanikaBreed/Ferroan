@@ -237,6 +237,25 @@ fn refuse_transport(config: &Config) -> Result<(), GridError> {
             "https_main is set and this build serves HTTP only",
         ));
     }
+    // `AuthType` is the one key here whose empty value is not a refusal, and the
+    // two keys above and below it answer the opposite way, so the difference is
+    // measured rather than assumed. The pin reads `AuthType` at `ServiceAuth.cs`
+    // 49 through the same `GetConfigVarFromSections` helper, and Nini's
+    // `GetString` answers a present empty key with `""` rather than the carried
+    // default: probed on nini-core 0.9.2.16 under .NET 10.0.114, `AuthType =`,
+    // `AuthType = ""` and a whitespace-only value all store `""` and overwrite
+    // the default, while an absent key stores it (the same probe's Boolean arm
+    // throws `ArgumentException` on the empty value, which is why `either_bool`
+    // above refuses). What the pin then does with `""` is the whole of it:
+    // `ServiceAuth.cs` 51-63 switches on the value with no default arm, so `""`
+    // matches no case and installs no authenticator exactly as `"None"` does.
+    // For this one observable an empty value is therefore the pin's absent key,
+    // and the guard keeps it that way. The pin's resolution and this build's part
+    // company observably only where `[Network]` names an authenticator this build
+    // does not implement and `[GridService]` then empties it: the pin resolves
+    // `""` and serves unauthenticated, this build refuses, which is the recorded
+    // unimplemented-`AuthType` departure and not this rule. Both halves are
+    // recorded in docs/found/Q29c.md.
     let mut auth = "None".to_owned();
     for section in ["Network", "GridService"] {
         if let Some(value) = config.get(section, "AuthType")

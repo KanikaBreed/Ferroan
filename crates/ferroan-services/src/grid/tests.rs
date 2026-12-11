@@ -613,7 +613,13 @@ async fn the_latter_section_overwrites_network_for_the_shard_key() {
 /// The same order for the string key `refuse_transport` reads: the pin's
 /// `GetConfigVarFromSections<string>` overwrites with the latter section's
 /// value (`ServiceAuth.cs` 49), so a `[GridService]` `None` cancels a
-/// `[Network]` authenticator and the other way round refuses.
+/// `[Network]` authenticator and the other way round refuses. The empty rows
+/// pin the rule the probe settled: Nini stores `""` for a present empty key and
+/// overwrites with it, but `ServiceAuth.cs` 51-63 switches with no default arm,
+/// so the pin installs no authenticator for `""` as it does for `None` and an
+/// empty value is that key's absent key here. The last row is the one place the
+/// two part company observably, and it refuses for the recorded
+/// unimplemented-`AuthType` reason and not for the empty-value one.
 #[tokio::test]
 async fn the_latter_section_overwrites_network_for_authtype() {
     for (network, section, refused) in [
@@ -625,6 +631,11 @@ async fn the_latter_section_overwrites_network_for_authtype() {
         (None, Some("TrustedGridAuthentication"), false),
         (Some("BasicHttpAuthentication"), Some("None"), false),
         (Some("None"), Some("BasicHttpAuthentication"), true),
+        (Some(""), None, false),
+        (None, Some(""), false),
+        (Some(""), Some(""), false),
+        (Some("TrustedGridAuthentication"), Some(""), false),
+        (Some("BasicHttpAuthentication"), Some(""), true),
     ] {
         let mut config = null_open_config();
         if let Some(value) = network {

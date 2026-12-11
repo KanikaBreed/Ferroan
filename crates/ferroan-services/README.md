@@ -118,7 +118,13 @@ reports `http.query-bytes`. The opener wires the Null and MySQL
 providers only: the crate's PostgreSQL regions store is not wired into
 the grid opener, so a `[GridService]` or `[DatabaseService]` naming it
 refuses the start, where the pin's `GridServiceBase` loads any
-`IRegionData` plugin and serves it. The name lookups, the region lists, the flags, the
+`IRegionData` plugin and serves it. An `AuthType` other than `None` or
+`TrustedGridAuthentication` refuses the open, read over `[Network]` then
+this section with the latter overwriting as the pin's
+`Util.GetConfigVarFromSections` does; an empty value does not refuse, because
+the pin's `ServiceAuth.cs` 51-63 switch has no default arm and installs no
+authenticator for `""` as it does for `None`, while an empty boolean value
+does refuse, the pin's `GetBoolean` throwing on it. The name lookups, the region lists, the flags, the
 extra features and the console commands are later parts of P1.6.
 
 ### Authorization and authentication
