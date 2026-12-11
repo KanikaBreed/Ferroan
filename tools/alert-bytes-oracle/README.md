@@ -16,4 +16,4 @@ What consumes the fixture:
 
 1. Move nothing: the package version is pinned above and in `AlertBytesOracle.csproj`, and the oracle refuses any other assembly.
 2. Run the command above; it overwrites `fixtures/alert-bytes/str2bytes.txt`.
-3. Run `cargo test -p ferroan-client`. A changed verdict fails a test where the port and the assembly now disagree; investigate before touching any expectation. The case list lives in `Program.cs`; adding a case is an edit there and in the fixture README's list, not in the tests.
+3. Run `cargo test -p ferroan-client`. A changed verdict fails a test where the port and the assembly now disagree; investigate before touching any expectation. The case list lives in `Program.cs`; adding a case is an edit there, in the fixture README's list, and in the case count `the_agent_alert_matches_the_recording_at_every_case_it_carries` pins in `crates/ferroan-client/src/entity_feed.rs`, which is what notices when a regenerated fixture changes shape.
