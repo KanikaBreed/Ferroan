@@ -27,7 +27,8 @@
 //   Source/OpenSim.Region.CoreModules/World/Media/Moap/MoapModule.cs
 //   (m_isEnabled 55, Initialise 62-70, OnRegisterCaps 101-118,
 //   OnSceneObjectPartCopy 120-138, HandleObjectMediaMessage 233-273,
-//   HandleObjectMediaRequest 280-340)
+//   HandleObjectMediaRequest 280-340, HandleObjectMediaUpdate 347-448,
+//   HandleObjectMediaNavigateMessage 460-541)
 //   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini (2824-2826)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -43,20 +44,31 @@
 //! nulled (295–324). The part is read on the frame thread, so a runtime prim
 //! and every applied edit are visible (D6).
 //!
-//! The update and navigate bodies are P5.70a (Q609). Until that row lands this
-//! module answers them, and `ObjectMediaNavigate` at any verb, with the pin's
-//! bad request. [docs/found/Q608.md](../../../docs/found/Q608.md) records that
-//! gap and the one stored shape where the pin's own clearing of the media list
-//! (315–319) is not reproduced.
+//! An update (Q609) writes the request's face list — checking
+//! `CanControlPrimMedia` per stored face and the whitelist-free
+//! `UpdateMediaUrl` version last — and answers the pin's 200 with no body;
+//! a navigate writes one face's `CurrentURL` behind
+//! `CanInteractWithPrimMedia` and the whitelist, and answers 200 with the
+//! spaced `<undef />` the pin's `SerializeLLSDXmlString(new OSD())` writes.
+//! The write itself, its partial states and the version counter live in
+//! [`ferroan_scene::media_write`]; the bounds the request's own text carries
+//! are charged here, before any of it is copied.
+//! [docs/found/Q608.md](../../../docs/found/Q608.md) records the one stored
+//! shape where the pin's own clearing of the media list (315–319) is not
+//! reproduced, and [docs/found/Q609.md](../../../docs/found/Q609.md) the
+//! writes' divergences.
 
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
 use ferroan_config::Config;
-use ferroan_diag::{self, Kind, OBJECT_MEDIA_LLSD};
+use ferroan_diag::{
+    self, Kind, OBJECT_MEDIA_LLSD, OBJECT_MEDIA_UPDATE_BYTES, OBJECT_MEDIA_URL_BYTES,
+    OBJECT_MEDIA_WHITELIST_BYTES,
+};
 use ferroan_llsd::{Llsd, Map, from_xml, to_xml_spaced};
-use ferroan_scene::{MediaFacts, TerrainFrame, media_face_osd};
+use ferroan_scene::{MediaFacts, MediaWrite, TerrainFrame, media_face_osd, media_face_wire};
 
 use crate::config::RegionConfigError;
 
@@ -93,6 +105,23 @@ const MIN_FACE_BYTES: usize = 642;
 /// and records it per row, which `every_recorded_get_answers_the_pinned_bytes`
 /// asserts here, so a divergence from what the pin sends is red.
 const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
+/// One UPDATE's face text: every URL and whitelist string the request
+/// carries, charged before any of it is copied into a `MediaFace`. The
+/// request's list outlives the request — it becomes the stored list every
+/// later get answers — so the cap matches the get's reply bound: a body
+/// that could not have been answered as a reply is not accepted as a write.
+/// The request itself is already inside `region.cap-body-bytes`, and this
+/// is the text within it.
+const MAX_UPDATE_BYTES: usize = 2 * 1024 * 1024;
+/// One face's whitelist, total. A real whitelist is a handful of domains;
+/// the bound stops a stored list from growing one huge array per update,
+/// and every later get's floor counts the same text.
+const MAX_WHITELIST_BYTES: usize = 64 * 1024;
+/// One URL string: the navigate's `current_url` and an update face's
+/// `current_url` and `home_url`. A real URL runs to a couple of
+/// kilobytes; the bound stops one field of one face from spending the
+/// whole update cap on its own.
+const MAX_URL_BYTES: usize = 16 * 1024;
 
 /// `MoapModule.Initialise` (55–67). The field starts true, so an absent
 /// section leaves the module on. A section that exists reads `Enabled` through
@@ -173,8 +202,9 @@ impl ObjectMedia {
             return bad_request();
         };
         if exchange.name == NAVIGATE_CAP {
-            // `HandleObjectMediaNavigateMessage` is P5.70a (Q609).
-            return bad_request();
+            // `HandleObjectMediaNavigateMessage` (460–541): the navigate
+            // capability reads its message keys directly, at any verb.
+            return self.handle_navigate(&exchange, frame).await;
         }
         let Ok(value) = from_xml(&exchange.body) else {
             ferroan_diag::log_malformed(&exchange.name, &exchange.body, "body is not llsd xml");
@@ -185,10 +215,19 @@ impl ObjectMedia {
         }
         // `ObjectMediaMessage.Deserialize` dispatches on `verb` and leaves
         // `Request` null for anything else, which the caller's `GetType()` then
-        // throws on and the `catch` turns into the bad request.
-        if value.get("verb").to_osd_string() != "GET" {
-            return bad_request();
+        // throws on and the `catch` turns into the bad request. A body that
+        // carries `object_media_version` instead deserialises to the response
+        // block, which the caller logs as unrecognized and answers the same
+        // way (4926–4946).
+        match value.get("verb").to_osd_string().as_str() {
+            "GET" => self.handle_get(frame, &value).await,
+            "UPDATE" => self.handle_update(&exchange, frame, &value).await,
+            _ => bad_request(),
         }
+    }
+
+    /// `HandleObjectMediaRequest` (280–340), the get.
+    async fn handle_get(&self, frame: &Arc<TerrainFrame>, value: &Llsd) -> CapAnswer {
         let prim = value.get("object_id").as_uuid();
         let made = frame.object_media(prim);
         let facts = match made {
@@ -242,6 +281,184 @@ impl ObjectMedia {
             content_range: None,
         }
     }
+
+    /// 253–259 and 347–448: the UPDATE verb. The face list is the request's
+    /// `object_media_data` array — a map item a face, anything else, the
+    /// `<undef />` a viewer writes for a cleared face included, a null
+    /// entry (`ObjectMediaUpdate.Deserialize`, LindenMessages.cs
+    /// 4888–4901) — and a missing, empty or non-array list is the pin's null
+    /// `FaceMedia`, whose `.Length` at 369 throws and the `catch` answers
+    /// with the bad request.
+    ///
+    /// The bounds charge the request's own text before any of it is copied:
+    /// the update body total, one face's whitelist and one URL string each
+    /// report their own id (docs/LIMITS.md), because what the request stores
+    /// outlives the request — the list it writes is the list every later
+    /// get answers, and the get's floor counts the same text back.
+    async fn handle_update(
+        &self,
+        exchange: &CapExchange,
+        frame: &Arc<TerrainFrame>,
+        value: &Llsd,
+    ) -> CapAnswer {
+        let Llsd::Array(items) = value.get("object_media_data") else {
+            // The wire's null `FaceMedia`: missing, empty or not an array.
+            return bad_request();
+        };
+        if items.is_empty() {
+            // `Count > 0` (4891): an empty array leaves `FaceMedia` null too.
+            return bad_request();
+        }
+        let mut total = 0usize;
+        for item in items {
+            let Llsd::Map(_) = item else {
+                // A non-map item is the wire's null entry and carries no
+                // text to charge.
+                continue;
+            };
+            for key in ["current_url", "home_url"] {
+                let text = item.get(key).to_osd_string();
+                if text.len() > MAX_URL_BYTES {
+                    return refuse_bound(
+                        OBJECT_MEDIA_URL_BYTES,
+                        MAX_URL_BYTES,
+                        text.len(),
+                        &exchange.name,
+                    );
+                }
+                total += text.len();
+            }
+            if let Llsd::Array(list) = item.get("whitelist") {
+                // The coerced length is what `FromOSD`'s `AsString` stores,
+                // and the tree already holds these strings — the charge is
+                // what the copy into a `MediaFace` would spend.
+                let list_total: usize =
+                    list.iter().map(|entry| entry.to_osd_string().len()).sum();
+                if list_total > MAX_WHITELIST_BYTES {
+                    return refuse_bound(
+                        OBJECT_MEDIA_WHITELIST_BYTES,
+                        MAX_WHITELIST_BYTES,
+                        list_total,
+                        &exchange.name,
+                    );
+                }
+                total += list_total;
+            }
+        }
+        if total > MAX_UPDATE_BYTES {
+            return refuse_bound(
+                OBJECT_MEDIA_UPDATE_BYTES,
+                MAX_UPDATE_BYTES,
+                total,
+                &exchange.name,
+            );
+        }
+        let faces: Vec<Option<ferroan_scene::MediaFace>> =
+            items.iter().map(media_face_wire).collect();
+        let prim = value.get("object_id").as_uuid();
+        self.post_write(
+            frame.object_media_write(
+                exchange.agent_id,
+                prim,
+                MediaWrite::Update {
+                    faces: Some(faces),
+                },
+            ),
+            // 258–261: the update's 200 carries no body — the pin touches
+            // only `StatusCode` on this path.
+            Vec::new(),
+        )
+        .await
+    }
+
+    /// 460–541: the `ObjectMediaNavigate` capability. The body is the
+    /// navigate message itself — no verb dispatch — and its keys coerce as
+    /// `ObjectMediaNavigateMessage.Deserialize` (LindenMessages.cs
+    /// 4694–4698) reads them: a missing `current_url` the empty string, a
+    /// missing `object_id` `UUID.Zero`, a missing `texture_index` 0. The
+    /// face and list checks, the permission and the whitelist all run on
+    /// the frame thread; this side bounds the URL and maps the outcome.
+    async fn handle_navigate(
+        &self,
+        exchange: &CapExchange,
+        frame: &Arc<TerrainFrame>,
+    ) -> CapAnswer {
+        let Ok(value) = from_xml(&exchange.body) else {
+            ferroan_diag::log_malformed(&exchange.name, &exchange.body, "body is not llsd xml");
+            return bad_request();
+        };
+        if !value.is_map() {
+            return bad_request();
+        }
+        let url = value.get("current_url").to_osd_string();
+        if url.len() > MAX_URL_BYTES {
+            return refuse_bound(
+                OBJECT_MEDIA_URL_BYTES,
+                MAX_URL_BYTES,
+                url.len(),
+                &exchange.name,
+            );
+        }
+        let prim = value.get("object_id").as_uuid();
+        let face = value.get("texture_index").as_i32();
+        self.post_write(
+            frame.object_media_write(
+                exchange.agent_id,
+                prim,
+                MediaWrite::Navigate { face, url },
+            ),
+            // 538: `SerializeLLSDXmlString(new OSD())` — the spaced null,
+            // the same form the get's reply writes its null faces in.
+            to_xml_spaced(&Llsd::Undef),
+        )
+        .await
+    }
+
+    /// The write's answer through the pin's two outcomes: `true` (447) or a
+    /// completed navigate is the 200 with the body the door writes, and the
+    /// `false` return or caught exception — every `Err` of the frame's
+    /// outcome — is the bad request. A closed channel keeps the request
+    /// unapplied, which answers the same bad request.
+    async fn post_write(
+        &self,
+        made: Result<
+            ferroan_scene::Pending<Result<(), ferroan_scene::MediaError>>,
+            ferroan_scene::TerrainError,
+        >,
+        ok_body: Vec<u8>,
+    ) -> CapAnswer {
+        let outcome = match made {
+            Ok(pending) => match pending.wait().await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    tracing::debug!("scene media write was not applied: {error}");
+                    return bad_request();
+                }
+            },
+            Err(error) => {
+                tracing::debug!("scene media write was not sent: {error}");
+                return bad_request();
+            }
+        };
+        match outcome {
+            Ok(()) => CapAnswer {
+                handled: true,
+                status: StatusCode::OK,
+                content_type: CONTENT_TYPE.to_owned(),
+                body: ok_body,
+                content_range: None,
+            },
+            Err(_) => bad_request(),
+        }
+    }
+}
+
+/// A request bound hit: the refusal reports its id, limit and observed
+/// count under the door's own route, and the request answers the pin's bad
+/// request.
+fn refuse_bound(id: &'static str, limit: usize, observed: usize, route: &str) -> CapAnswer {
+    ferroan_diag::refuse(id, Kind::Hard, limit as u64, observed as u64, route);
+    bad_request()
 }
 
 /// 301–314: a face below the side count whose texture carries no `MediaFlags`
@@ -1060,31 +1277,32 @@ mod tests {
         }
     }
 
-    /// A part the region does not hold answers the pin's bad request, and the
-    /// navigate cap answers the same until its body lands on P5.70a.
+    /// A part the region does not hold answers the pin's bad request on
+    /// every door: the get (286–292), the update and the navigate all
+    /// resolve the part first — `GetSceneObjectPart` (351, 471) — so a miss
+    /// is the bad request before any gate, list or version is read.
     #[tokio::test]
-    async fn an_absent_part_and_the_navigate_cap_answer_the_bad_request() {
+    async fn an_absent_part_answers_the_bad_request_on_every_door() {
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap());
         let media = Arc::new(ObjectMedia::new());
         media.bind_scene(Arc::clone(&frame));
-        for name in [MEDIA_CAP, NAVIGATE_CAP] {
-            let answer = media
-                .handle(CapExchange {
-                    name: name.to_owned(),
-                    path: "/object-media".to_owned(),
-                    method: "POST".to_owned(),
-                    query: String::new(),
-                    range: None,
-                    body: format!(
-                        "<llsd><map><key>verb</key><string>GET</string>\
-                         <key>object_id</key><uuid>{}</uuid></map></llsd>",
-                        Uuid::from_u128(4242)
-                    )
-                    .into_bytes(),
-                    agent_id: Uuid::nil(),
-                    peer: None,
-                })
-                .await;
+        let get = format!(
+            "<llsd><map><key>verb</key><string>GET</string>\
+             <key>object_id</key><uuid>{}</uuid></map></llsd>",
+            Uuid::from_u128(4242)
+        );
+        let update = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{}</uuid>\
+             <key>object_media_data</key><array><undef /></array></map></llsd>",
+            Uuid::from_u128(4242)
+        );
+        let navigate = format!(
+            "<llsd><map><key>object_id</key><uuid>{}</uuid></map></llsd>",
+            Uuid::from_u128(4242)
+        );
+        for (name, body) in [(MEDIA_CAP, &get), (MEDIA_CAP, &update), (NAVIGATE_CAP, &navigate)] {
+            let answer = media.handle(cap_call(name, Uuid::nil(), body)).await;
             assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name}");
             assert!(answer.handled, "{name}");
             assert!(answer.body.is_empty(), "{name}");
@@ -1105,10 +1323,13 @@ mod tests {
         assert!(!answer.handled);
     }
 
-    /// A body that is not LLSD XML, a document that is not one map, and a map
-    /// whose verb is not `GET` take the pin's `catch` and answer the bad
-    /// request. The fixture's three bad-request rows carry the pin's own bytes;
-    /// these are the shapes a viewer could send that the twelve do not reach.
+    /// A body that is not LLSD XML, a document that is not one map, a verb
+    /// neither `GET` nor `UPDATE` — the pin's null `Request` the caller's
+    /// `GetType()` throws on — and an `UPDATE` whose `object_media_data` is
+    /// not an array — the pin's null `FaceMedia` throwing on `.Length` (369)
+    /// — all take the pin's `catch` and answer the bad request. The fixture's
+    /// three bad-request rows carry the pin's own bytes; these are the shapes
+    /// a viewer could send that the twelve do not reach.
     #[tokio::test]
     async fn a_malformed_body_and_another_verb_answer_the_bad_request() {
         let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap());
@@ -1117,7 +1338,11 @@ mod tests {
         for body in [
             b"not xml at all".to_vec(),
             b"<llsd><array/><string>x</string></llsd>".to_vec(),
-            b"<llsd><map><key>verb</key><string>UPDATE</string></map></llsd>".to_vec(),
+            b"<llsd><map><key>verb</key><string>FETCH</string></map></llsd>".to_vec(),
+            b"<llsd><map><key>verb</key><string>UPDATE</string>\
+              <key>object_id</key><uuid>00000000-0000-0000-0000-000000000000</uuid>\
+              <key>object_media_data</key><string>x</string></map></llsd>"
+                .to_vec(),
         ] {
             let answer = media
                 .handle(CapExchange {
@@ -1154,6 +1379,458 @@ mod tests {
             })
             .await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The part a write test drives: a six-face box the agent's, the masks
+    /// `link_part` gives in the scene tests so the owner holds Modify, and a
+    /// texture whose `MediaFlags` read back the listed faces, so a get's
+    /// reply writes the stored entries for them.
+    fn write_part(
+        agent: Uuid,
+        uuid: Uuid,
+        entries: Option<Vec<Option<MediaFace>>>,
+        url: &str,
+        flagged: &[usize],
+    ) -> ferroan_scene::ObjectPart {
+        let mut part = blank_part();
+        part.uuid = uuid;
+        part.owner_id = agent;
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        part.media_url = url.to_owned();
+        part.shape.media_entries = entries;
+        let mut textures = TextureEntry::new(Uuid::nil());
+        for face in flagged {
+            textures
+                .apply_face(
+                    *face,
+                    &TextureFaceSet {
+                        media_flags: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        part.shape.texture = textures.to_bytes();
+        part
+    }
+
+    fn write_frame(part: ferroan_scene::ObjectPart) -> Arc<TerrainFrame> {
+        Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn cap_call(name: &str, agent: Uuid, body: &str) -> CapExchange {
+        CapExchange {
+            name: name.to_owned(),
+            path: "/object-media".to_owned(),
+            method: "POST".to_owned(),
+            query: String::new(),
+            range: None,
+            body: body.as_bytes().to_vec(),
+            agent_id: agent,
+            peer: None,
+        }
+    }
+
+    /// The state a write left, read back through the get cap itself: the
+    /// version string and, per face, the `current_url` the reply's map
+    /// carries — `None` for a face the reply writes `<undef />` for.
+    async fn read_back(media: &ObjectMedia, uuid: Uuid) -> (String, Vec<Option<String>>) {
+        let request = format!(
+            "<llsd><map><key>verb</key><string>GET</string><key>object_id</key>\
+             <uuid>{uuid}</uuid></map></llsd>"
+        );
+        let answer = media.handle(cap_call(MEDIA_CAP, Uuid::nil(), &request)).await;
+        assert_eq!(answer.status, StatusCode::OK, "the readback get");
+        let value = from_xml(&answer.body).expect("the reply is LLSD XML");
+        let version = value.get("object_media_version").to_osd_string();
+        let Llsd::Array(faces) = value.get("object_media_data") else {
+            panic!("the reply's face list is not an array");
+        };
+        let urls = faces
+            .iter()
+            .map(|face| match face {
+                Llsd::Undef => None,
+                Llsd::Map(_) => Some(face.get("current_url").to_osd_string()),
+                other => panic!("the reply's face is neither undef nor a map: {other:?}"),
+            })
+            .collect();
+        (version, urls)
+    }
+
+    /// 253–261 and 347–448 end to end: an UPDATE from the part's owner
+    /// answers the pin's 200 with no body, and the stored list and version
+    /// read back through the get cap exactly as the write made them — the two
+    /// faces the request carried, the four entries it left `<undef />`, and
+    /// the version incremented over the stored one under the calling agent's
+    /// id.
+    #[tokio::test]
+    async fn an_update_cap_writes_the_faces_and_answers_the_empty_two_hundred() {
+        let agent = Uuid::from_u128(301);
+        let uuid = Uuid::from_u128(302);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000004/old",
+            &[0, 2],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let body = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array>\
+             <map><key>current_url</key><string>https://update.example/0</string></map>\
+             <undef />\
+             <map><key>current_url</key><string>https://update.example/2</string></map>\
+             <undef /><undef /><undef /></array></map></llsd>"
+        );
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.content_type, CONTENT_TYPE);
+        assert!(answer.body.is_empty(), "the update's 200 carries no body");
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, format!("x-mv:0000000005/{agent}"));
+        assert_eq!(
+            urls,
+            vec![
+                Some("https://update.example/0".to_owned()),
+                None,
+                Some("https://update.example/2".to_owned()),
+                None,
+                None,
+                None,
+            ]
+        );
+    }
+
+    /// The pin's stranger path (405–412) at the cap: an UPDATE from an agent
+    /// the part's masks give no Modify skips the face that already holds an
+    /// entry — `CanControlPrimMedia` asks for Modify only where one exists —
+    /// while a face without one is "controllable (in this context, created)"
+    /// (2583–2585), so the stranger creates it and its write raises the media
+    /// flag. The answer is the same 200 with no body and the version still
+    /// bumps, under the stranger's id.
+    #[tokio::test]
+    async fn a_strangers_update_skips_the_stored_face_and_creates_the_null_one() {
+        let owner = Uuid::from_u128(303);
+        let stranger = Uuid::from_u128(304);
+        let uuid = Uuid::from_u128(305);
+        let frame = write_frame(write_part(
+            owner,
+            uuid,
+            Some(vec![
+                Some(face_from(&serde_json::json!({
+                    "current_url": "https://stored.example/0"
+                }))),
+                None,
+            ]),
+            "x-mv:0000000006/old",
+            &[0],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let body = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array>\
+             <map><key>current_url</key><string>https://stranger.example/0</string></map>\
+             <map><key>current_url</key><string>https://stranger.example/1</string></map>\
+             </array></map></llsd>"
+        );
+        let answer = media.handle(cap_call(MEDIA_CAP, stranger, &body)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(answer.body.is_empty());
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, format!("x-mv:0000000007/{stranger}"));
+        assert_eq!(
+            urls,
+            vec![
+                Some("https://stored.example/0".to_owned()),
+                Some("https://stranger.example/1".to_owned()),
+            ],
+            "the stored face holds and the null one was created"
+        );
+    }
+
+    /// 460–541 end to end: a navigate from an agent the entry's
+    /// `MediaPermission` answers for everyone answers the pin's 200 with the
+    /// spaced `<undef />` its `SerializeLLSDXmlString(new OSD())` writes, and
+    /// the face's URL and the version read back through the get cap.
+    #[tokio::test]
+    async fn a_navigate_cap_writes_the_url_and_answers_the_spaced_undef() {
+        let agent = Uuid::from_u128(306);
+        let uuid = Uuid::from_u128(307);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![
+                Some(face_from(&serde_json::json!({
+                    "current_url": "https://stored.example/a",
+                    "perms_interact": 4
+                }))),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]),
+            "x-mv:0000000002/old",
+            &[0],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let body = format!(
+            "<llsd><map><key>current_url</key><string>https://nav.example/1</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>texture_index</key><integer>0</integer></map></llsd>"
+        );
+        let answer = media.handle(cap_call(NAVIGATE_CAP, agent, &body)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.content_type, CONTENT_TYPE);
+        assert_eq!(answer.body, to_xml_spaced(&Llsd::Undef));
+        assert_eq!(
+            std::str::from_utf8(&answer.body).unwrap(),
+            "<llsd><undef /></llsd>",
+            "the spaced null the pin's serializer writes"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, format!("x-mv:0000000003/{agent}"));
+        assert_eq!(urls[0].as_deref(), Some("https://nav.example/1"));
+        assert!(urls[1..].iter().all(Option::is_none));
+    }
+
+    /// The navigate's gate (2602–2625) at the cap: an entry whose
+    /// `MediaPermission` carries no bit answering the agent — the agent is
+    /// its owner, but no bit is set — takes the pin's `false` return, the bad
+    /// request, and the stored URL and version stay.
+    #[tokio::test]
+    async fn a_navigate_the_entry_refuses_answers_the_bad_request_and_changes_nothing() {
+        let agent = Uuid::from_u128(308);
+        let uuid = Uuid::from_u128(309);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![
+                Some(face_from(&serde_json::json!({
+                    "current_url": "https://stored.example/a"
+                }))),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]),
+            "x-mv:0000000001/old",
+            &[0],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let body = format!(
+            "<llsd><map><key>current_url</key><string>https://nav.example/denied</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>texture_index</key><integer>0</integer></map></llsd>"
+        );
+        let answer = media.handle(cap_call(NAVIGATE_CAP, agent, &body)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert!(answer.body.is_empty());
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert_eq!(urls[0].as_deref(), Some("https://stored.example/a"));
+    }
+
+    /// The pin's null `FaceMedia` (369): a missing, an empty or a non-array
+    /// `object_media_data` throws on `.Length` and its `catch` answers the
+    /// bad request, the stored list and version untouched.
+    #[tokio::test]
+    async fn an_update_without_a_face_list_answers_the_bad_request() {
+        let agent = Uuid::from_u128(310);
+        let uuid = Uuid::from_u128(311);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000009/old",
+            &[],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let missing = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid></map></llsd>"
+        );
+        let empty = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array/></map></llsd>"
+        );
+        let not_an_array = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><string>x</string></map></llsd>"
+        );
+        for body in [&missing, &empty, &not_an_array] {
+            let answer = media.handle(cap_call(MEDIA_CAP, agent, body)).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+            assert!(answer.handled);
+            assert!(answer.body.is_empty());
+        }
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000009/old");
+        assert!(urls.iter().all(Option::is_none));
+    }
+
+    /// One URL string past `MAX_URL_BYTES` is refused before any of it is
+    /// copied — the navigate's own `current_url` here, an update face's
+    /// through the same charge — and the refusal reports its id under the
+    /// capability's route, the stored state untouched.
+    #[tokio::test]
+    async fn a_navigate_url_past_the_bound_is_refused_and_reported() {
+        let agent = Uuid::from_u128(312);
+        let uuid = Uuid::from_u128(313);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![
+                Some(face_from(&serde_json::json!({
+                    "current_url": "https://stored.example/a",
+                    "perms_interact": 4
+                }))),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]),
+            "x-mv:0000000001/old",
+            &[0],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let long = "x".repeat(MAX_URL_BYTES + 1);
+        let body = format!(
+            "<llsd><map><key>current_url</key><string>{long}</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>texture_index</key><integer>0</integer></map></llsd>"
+        );
+        let before = ferroan_diag::metrics();
+        let answer = media.handle(cap_call(NAVIGATE_CAP, agent, &body)).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert!(answer.body.is_empty());
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_URL_BYTES),
+            refuse_count(&before, OBJECT_MEDIA_URL_BYTES) + 1,
+            "the refusal crossed the URL bound and was not reported"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert_eq!(urls[0].as_deref(), Some("https://stored.example/a"));
+    }
+
+    /// One face's whitelist past `MAX_WHITELIST_BYTES` is refused on its own
+    /// id — the charge is the array's strings' total, the text the copy into
+    /// a `MediaFace` would spend — and the stored list and version stay.
+    #[tokio::test]
+    async fn an_update_whitelist_past_the_bound_is_refused_and_reported() {
+        let agent = Uuid::from_u128(314);
+        let uuid = Uuid::from_u128(315);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000001/old",
+            &[],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        // Seventy strings of 1 KiB: 71 680 bytes past the 65 536 bound, while
+        // the face's own URL stays under its bound and the total stays under
+        // the update's, so only the whitelist id can fire.
+        let entry = "w".repeat(1024);
+        let list: String = (0..70).map(|_| format!("<string>{entry}</string>")).collect();
+        let body = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array>\
+             <map><key>current_url</key><string>https://update.example/0</string>\
+             <key>whitelist</key><array>{list}</array></map>\
+             </array></map></llsd>"
+        );
+        let before = ferroan_diag::metrics();
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body)).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_WHITELIST_BYTES),
+            refuse_count(&before, OBJECT_MEDIA_WHITELIST_BYTES) + 1,
+            "the refusal crossed the whitelist bound and was not reported"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert!(urls.iter().all(Option::is_none));
+    }
+
+    /// The update's total text charge: a face list whose URLs each fit the
+    /// URL bound but together pass `MAX_UPDATE_BYTES` — 150 faces at just
+    /// under 15 KiB each — is refused on its own id, and the stored list and
+    /// version stay. The body stays inside the cap layer's 8 MiB `region.cap-body-bytes`.
+    #[tokio::test]
+    async fn an_update_past_the_total_bound_is_refused_and_reported() {
+        let agent = Uuid::from_u128(316);
+        let uuid = Uuid::from_u128(317);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000001/old",
+            &[],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let url = "u".repeat(MAX_URL_BYTES - 1024);
+        let faces: Vec<String> = (0..150)
+            .map(|_| format!("<map><key>current_url</key><string>{url}</string></map>"))
+            .collect();
+        let body = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array>{}</array></map></llsd>",
+            faces.concat()
+        );
+        assert!(
+            body.len() < 8 * 1024 * 1024,
+            "the body must stay inside the cap layer's own bound"
+        );
+        let before = ferroan_diag::metrics();
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body)).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_UPDATE_BYTES),
+            refuse_count(&before, OBJECT_MEDIA_UPDATE_BYTES) + 1,
+            "the refusal crossed the total bound and was not reported"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert!(urls.iter().all(Option::is_none));
     }
 
     /// The stored list a part copy carries, read from the recording's `copy`
