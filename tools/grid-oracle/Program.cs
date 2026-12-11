@@ -43,7 +43,13 @@ return 2;
 
 static string Scrub(string text)
 {
-    var lower = text.ToLowerInvariant();
-    int at = lower.IndexOf("password", StringComparison.Ordinal);
+    // The offset is searched in the string it slices, and this runs in the catch
+    // block that reports a failure: an offset taken from a differently shaped
+    // copy would replace the redacted message with a second exception. Searching
+    // a lowercased copy is not a crash on .NET 10.0.15 — 24 candidate code
+    // points, U+0130 among them, none changes length under `ToLowerInvariant` —
+    // so this removes the dependence on that property rather than fixing a live
+    // fault, and `OrdinalIgnoreCase` agrees with it on every ASCII case probed.
+    int at = text.IndexOf("password", StringComparison.OrdinalIgnoreCase);
     return at < 0 ? text : text[..at] + "password=redacted";
 }
