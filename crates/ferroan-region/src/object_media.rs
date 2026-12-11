@@ -270,9 +270,25 @@ fn face_is_nulled(face: usize, limit: usize, flags: &[bool]) -> bool {
 /// both report the same limit.
 fn face_list_floor(facts: &MediaFacts) -> usize {
     let limit = facts.sides.max(0) as usize;
+    // The version is the third field `response` writes and the only other one
+    // whose length comes from stored data: an empty `MediaUrl` answers
+    // `EMPTY_VERSION` and a stored one is written out as itself (330–333). The
+    // reply escapes it and escaping only lengthens, so the raw length is a lower
+    // bound on what the body carries. Charging it keeps the floor one while
+    // covering the column the face list is not: `part.media_url` arrives from a
+    // stored row or an archive under `llsd.parsed-bytes` alone, so without this
+    // term a get on a part whose version alone runs past the cap would spend the
+    // clone and the whole `to_xml_spaced` before the backstop refused it.
+    let version = if facts.media_url.is_empty() {
+        EMPTY_VERSION.len()
+    } else {
+        facts.media_url.len()
+    };
     let Some(entries) = facts.entries.as_ref() else {
         // 321–324: a part with no media list answers one null per side.
-        return limit.saturating_mul(UNDEF_FACE_BYTES);
+        return limit
+            .saturating_mul(UNDEF_FACE_BYTES)
+            .saturating_add(version);
     };
     let mut nulls = 0usize;
     let mut text = 0usize;
@@ -290,6 +306,7 @@ fn face_list_floor(facts: &MediaFacts) -> usize {
     nulls.saturating_mul(UNDEF_FACE_BYTES)
         + (entries.len() - nulls).saturating_mul(MIN_FACE_BYTES)
         + text
+        + version
 }
 
 /// `ObjectMediaResponse.Serialize` (326–335): the prim, the face list and the
@@ -828,6 +845,58 @@ mod tests {
         assert!(
             encoded.contains(list),
             "Ferroan wrote {encoded:?} where the pin wrote {list}"
+        );
+    }
+
+    /// The version is stored data too, and the floor is the check that runs
+    /// before the document exists, so a part whose `MediaUrl` alone runs past
+    /// the cap is refused on the floor's total and never spends the clone and
+    /// the whole `to_xml_spaced` on it.
+    ///
+    /// Both arms report the one limit id and `ObjectMedia::handle` cannot tell
+    /// them apart — the diagnostics export counters and keep the observed value
+    /// in a ring no crate outside reads — so this is the assertion that says the
+    /// floor took it. The byte under the cap is the other half: the term is the
+    /// version's own length and not a constant that refuses every part.
+    #[test]
+    fn the_floor_charges_the_version_string_too() {
+        let facts = |media_url: &str, entries: Option<Vec<MediaFace>>| MediaFacts {
+            sides: 0,
+            entries,
+            flags: vec![],
+            media_url: media_url.to_owned(),
+        };
+        // No face list and no sides, so the floor is the version term and
+        // nothing else.
+        assert_eq!(
+            face_list_floor(&facts(&"x".repeat(MAX_LLSD + 1), None)),
+            MAX_LLSD + 1,
+            "one byte past the cap crosses it"
+        );
+        assert_eq!(
+            face_list_floor(&facts(&"x".repeat(MAX_LLSD), None)),
+            MAX_LLSD,
+            "one byte under it stays inside, and the refusal is `>` the cap"
+        );
+        // The empty `MediaUrl` answers the constant, and the floor charges the
+        // constant rather than zero.
+        assert_eq!(
+            face_list_floor(&facts("", None)),
+            EMPTY_VERSION.len(),
+            "an empty MediaUrl answers the version constant"
+        );
+        // The same term is added on the branch a stored list takes, so a part
+        // with faces and a version past the cap is refused on the total of both.
+        // The face is the recording's own default entry, which carries no text,
+        // so what the floor adds over the version is exactly two face maps.
+        let face = face_from(&Value::Null);
+        assert_eq!(
+            face_list_floor(&facts(
+                &"x".repeat(MAX_LLSD),
+                Some(vec![face.clone(), face])
+            )),
+            MAX_LLSD + 2 * MIN_FACE_BYTES,
+            "two whole faces and the version"
         );
     }
 
