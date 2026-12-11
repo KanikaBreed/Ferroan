@@ -1474,8 +1474,15 @@ struct Scene {
     /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), the landing
     /// point `CompleteMovement` substitutes for the (128, 128, 22.5) sentinel
     /// (`ScenePresence.cs` 2371–2373) — on an NPC create's position too, as
-    /// the check carries no `IsNPC` gate. The default is the pin's field
-    /// initial; the region installs a configured one when a row carries it.
+    /// the check carries no `IsNPC` gate. The seed is the pin's field initial;
+    /// at the pin the value is per-region — `RegionInfo`'s config constructor
+    /// reads a `DefaultLanding` key with the parse default `<128, 128, 30>`
+    /// and sanity-clamps it (`RegionInfo.cs` 637–648, 711–758) — while the
+    /// shipped ini carries no such key, so the stock region lands on the seed.
+    /// Ferroan has no writer: the region's local-teleport construction
+    /// hardcodes the same initial (`crates/ferroan-region/src/main.rs`), and
+    /// the row that owns region configuration installs a configured value
+    /// here for both paths (docs/found/Q628.md).
     default_landing: [f32; 3],
     /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
