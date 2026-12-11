@@ -378,6 +378,20 @@ public static class Program
             Op("two-blocks-one-packet", "buy", ("agent", S("owner")),
                 ("blocks", Arr(Block("a-root", 1, 0), Block("b-root", 1, 0))))));
 
+        // The money gates' refusals are per block too: the module's return
+        // (803-813) answers that block's invocation only and the handler's
+        // foreach goes on, so a priced block's blue box never stops the next
+        // block's buy, and a sell-disabled region answers one box per block,
+        // not one per packet.
+        cases.Add(Case(W(G("a", P("a-root", 120, sale: 1))),
+            Op("priced-block-refuses-next-buys", "buy", ("agent", S("owner")),
+                ("blocks", Arr(Block("a-root", 1, 5), Block("a-root", 1, 0))))));
+
+        cases.Add(Case(WSellDisabled(G("a", P("a-root", 120, sale: 1)),
+                         G("b", P("b-root", 132, sale: 1))),
+            Op("sell-disabled-two-blocks-two-boxes", "buy", ("agent", S("owner")),
+                ("blocks", Arr(Block("a-root", 1, 0), Block("b-root", 1, 0))))));
+
         // ---- the passing original buy (BuySellModule 118-160) ----------------
 
         // A stranger buys the owner's object: the transfer runs with a new
