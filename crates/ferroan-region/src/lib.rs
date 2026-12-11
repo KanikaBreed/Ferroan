@@ -31,6 +31,7 @@ pub mod object_cross;
 pub mod objects;
 mod ordinal_case;
 pub mod owners;
+pub mod parcel_id;
 pub mod region_scripts;
 pub mod remote_asset;
 pub mod rez_drive;
