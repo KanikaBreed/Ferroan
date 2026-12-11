@@ -1675,3 +1675,51 @@ fn a_bound_that_stops_a_multi_delete_part_way_leaves_the_earlier_deletion() {
         "the deleted key's 4 bytes must come out of the account"
     );
 }
+
+/// The abandonment is any `MatchError` inside the key loop, not only a
+/// timeout: a key past `regex.subject-chars` is refused by
+/// `MatchClock::is_match`'s `encode_subject` exactly as a past-deadline search
+/// is, and the entries deleted before it stay deleted.
+///
+/// The pin cannot reach this: `LinksetData.cs` 280 builds its `Regex` with no
+/// subject cap and .NET matches a 65,537-unit key where Ferroan refuses it, so
+/// the pin deletes every matching key. `docs/found/Q601.md` and the
+/// `regex.subject-chars` and `linkset.pattern-match-timeout` rows record it.
+///
+/// The store admits the long key: `add_or_update_key` refuses only once
+/// `BytesFree` is at or below 0, and one 65,538-byte entry fits the
+/// 131,072-byte account, so the refusal is the subject cap and not the store's
+/// own limit. Ordinal order puts `aaa` before a run of `z`s, so the call
+/// deletes the first key before it reaches the one the cap refuses; a store
+/// that walked its keys in another order, or a loop that treated the refusal
+/// as a non-match, would leave both keys here or answer `Ok`.
+#[test]
+fn a_key_past_the_subject_cap_abandons_the_multi_delete_after_the_earlier_deletion() {
+    let mut store = LinksetStore::new();
+    // One UTF-16 unit past `regex.subject-chars` (65,536), all ASCII so the
+    // key's UTF-8 length is the same figure.
+    let long = "z".repeat(ferroan_regex::SUBJECT_CHAR_LIMIT as usize + 1);
+    assert_eq!(store.add_or_update_key("aaa", "v", ""), code::OK);
+    assert_eq!(store.add_or_update_key(&long, "v", ""), code::OK);
+    // 4 and 65,538 bytes: the two keys and their values, and empty stored
+    // passwords charge nothing, which is the recording's `cost` case rule.
+    assert_eq!(store.bytes_used(), 65_542);
+
+    let error = store
+        .multi_delete(".", "")
+        .expect_err("the subject cap must refuse the long key");
+    assert!(
+        matches!(&error, MatchError::Limit { id } if *id == ferroan_diag::REGEX_SUBJECT_CHARS),
+        "{error:?} is not the subject-cap refusal"
+    );
+    assert_eq!(
+        store.keys().collect::<Vec<_>>(),
+        [long.as_str()],
+        "the key deleted before the refusal must be gone and the refused one stay"
+    );
+    assert_eq!(
+        store.bytes_used(),
+        65_538,
+        "the deleted key's 4 bytes must come out of the account"
+    );
+}

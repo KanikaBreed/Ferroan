@@ -447,10 +447,13 @@ impl LinksetStore {
     ///
     /// # Errors
     ///
-    /// The same as [`LinksetStore::find_keys`]. A timeout abandons the call where
-    /// the pin cannot: the entries deleted before it stay deleted and the
-    /// returned [`MultiDelete`] is dropped. The pin's unbounded match would have
-    /// deleted every remaining key.
+    /// The same as [`LinksetStore::find_keys`]. Any [`MatchError`] raised inside
+    /// the key loop abandons the call where the pin cannot — a timeout at
+    /// [`PATTERN_BOUND`]'s deadline, or a key past
+    /// [`ferroan_regex::SUBJECT_CHAR_LIMIT`] that [`MatchClock::is_match`]
+    /// refuses before matching — and the entries deleted before it stay deleted
+    /// while the returned [`MultiDelete`] is dropped. The pin's unbounded match
+    /// with no subject cap would have deleted every remaining key.
     pub fn multi_delete(&mut self, pattern: &str, pass: &str) -> Result<MultiDelete, MatchError> {
         let mut out = MultiDelete::default();
         if self.entries.is_empty() {

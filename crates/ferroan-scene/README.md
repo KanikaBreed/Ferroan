@@ -177,8 +177,10 @@ The pin builds it with no match timeout and sets no
 `REGEX_DEFAULT_MATCH_TIMEOUT`, so section 5 item 15 of the plan — decided by the
 maintainer on 10 December 2026 — has Ferroan bound that match under
 [`linkset.pattern-match-timeout`](../../docs/LIMITS.md), one deadline per call
-rather than per key, and keeps the pin's unbounded match in the fixture. A
-timeout abandons `multi_delete` where the pin cannot, leaving the entries deleted
+rather than per key, and keeps the pin's unbounded match in the fixture. Any
+`MatchError` raised inside the key loop abandons `multi_delete` where the pin
+cannot — a timeout, or a key past `regex.subject-chars` that
+`MatchClock::is_match` refuses before matching — leaving the entries deleted
 before it.
 
 A negative `start` throws nothing. The row's claim that it throws from `Skip` is
