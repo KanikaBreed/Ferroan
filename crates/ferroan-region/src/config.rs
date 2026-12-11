@@ -1627,7 +1627,7 @@ pub(crate) fn script_engines(
     ))
 }
 
-fn boolean_or(
+pub(crate) fn boolean_or(
     config: &Config,
     section: &str,
     key: &'static str,
