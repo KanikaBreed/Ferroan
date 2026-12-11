@@ -21893,6 +21893,109 @@ mod tests {
         );
     }
 
+    /// A `MakeWriter` collecting everything a subscriber formats, so a test can
+    /// assert on the lines the code under test emitted rather than on a claim
+    /// that it emitted them.
+    #[derive(Clone)]
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// Q625: the closed-queue drop is the give path's one arm that reports no
+    /// limit row, so its log line is the whole of what an operator sees, and
+    /// `crates/ferroan-scene/README.md` 59, `crates/ferroan-region/README.md` 95
+    /// and `docs/LIMITS.md` each promise the drop carries one.
+    /// `ferroan_log::install` builds a tracing registry and nothing else,
+    /// `ferroan-log` depends on neither `log` nor `tracing-log`, and no `log`
+    /// logger is installed anywhere in the workspace, so a `log::` record is
+    /// emitted to nobody. This drives the closed arm under a capturing
+    /// subscriber and asserts the line, which is what makes putting `log::warn!`
+    /// back fail here rather than only in a document.
+    #[test]
+    fn the_closed_give_queue_logs_the_drop_it_performs() {
+        use crate::inventory_transfer::OfferPacket;
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let sender = Uuid::from_u128(0x625_0003);
+        let recipient = Uuid::from_u128(0x625_0004);
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6;
+        bucket[1..].copy_from_slice(Uuid::from_u128(99).as_bytes());
+        let offer = OfferPacket {
+            recipient,
+            from_name: "Giver Resident".into(),
+            message: String::new(),
+            position: [0.0, 0.0, 0.0],
+            from_group: false,
+            bucket,
+        };
+        // The worker's receiver gone, which is the arm's own condition.
+        drop(frame.give_inbox().unwrap());
+        let hits = crate::parcels::limit_hits("region.give-jobs", "refuse");
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            frame.offer_item(sender, offer).unwrap();
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("no give worker"),
+            "the closed queue logs its own drop; what it emitted was: {out}"
+        );
+        assert!(
+            out.contains(&Uuid::from_u128(99).to_string()),
+            "the line names the item that was not given: {out}"
+        );
+        assert!(
+            out.contains(&recipient.to_string()),
+            "the line names the recipient it was not given to: {out}"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.give-jobs", "refuse"),
+            hits,
+            "the drop is not this bound, and a log line is not a refusal"
+        );
+    }
+
     /// An offer with a bucket the test writes itself.
     fn offer_with(bucket: Vec<u8>, recipient: Uuid) -> crate::inventory_transfer::OfferPacket {
         crate::inventory_transfer::OfferPacket {
