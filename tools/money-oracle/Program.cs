@@ -20,7 +20,11 @@
 // (BunchOfCaps.cs and Scene.Inventory.cs) is asserted line by line rather
 // than driven: the cap needs the whole listener, scene and asset stack, so
 // the oracle reads those two files' money lines ordinally and records the
-// module's own answers to the calls the cap makes through them.
+// module's own answers to the calls the cap makes through them. The two
+// money refusals' field sets are pinned the same way: the
+// `LLSDAssetUploadComplete` and `LLSDAssetUploadResponse` class
+// declarations their replies ride, the offer refusal's span and
+// `uploaderCaps`' refusal shape.
 //
 // It writes fixtures/money/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
@@ -114,6 +118,10 @@ static class MoneyOracle
             checkout, "Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AssetTransactionModule.cs"));
         string bunchText = File.ReadAllText(Path.Combine(
             checkout, "Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs"));
+        string completeText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Capabilities/LLSDAssetUploadComplete.cs"));
+        string responseText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Capabilities/LLSDAssetUploadResponse.cs"));
         string inventoryText = File.ReadAllText(Path.Combine(
             checkout, "Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs"));
         string groupsText = File.ReadAllText(Path.Combine(
@@ -207,8 +215,10 @@ static class MoneyOracle
         // the registered module's charge (510–514), prices every non-mesh
         // type at it (543) and writes it to the response (634); a priced
         // upload the module does not cover is refused at the offer (570,
-        // with 573's spelling) and again at the completion (692, with
-        // 694's); the completion's call into the inventory is
+        // with 573's spelling and the response class's field set) and again
+        // at the completion (692, with 694's spelling and the
+        // `LLSDAssetUploadComplete` field set `uploaderCaps` serialises);
+        // the completion's call into the inventory is
         // `AddUploadedInventoryItem`, whose money act is `ApplyUploadCharge`
         // with the upload's cost and the text "Asset upload"
         // (Scene.Inventory.cs 591), before the item is added (593) — an
@@ -322,6 +332,120 @@ static class MoneyOracle
             return 1;
         }
         Require(bunchText, "AddNewInventoryItem(m_HostCapsObj.AgentID, item, (uint)cost);", 0, null);
+        // The two money refusals answer the pin's LLSD classes, and
+        // `SerializeOSDType` writes every non-null public field, so the
+        // class declarations are the field sets the refusals carry: the
+        // completion class keeps `new_asset` "" and `new_inventory_item`
+        // UUID.Zero unless the success path writes them (2511–2512), and
+        // always carries the three masks and `inventory_item_flags`; the
+        // response class keeps `upload_price` 0 unless the success path
+        // writes the cost (634), which neither refusal reaches. Pin the
+        // declarations, the offer refusal's span and `uploaderCaps`'
+        // refusal shape, so a pin move that changes any of them stops the
+        // oracle.
+        Require(completeText, "public string new_asset = String.Empty;", 0, null);
+        Require(completeText, "public UUID new_inventory_item = UUID.Zero;", 0, null);
+        Require(completeText, "public string state = String.Empty;", 0, null);
+        Require(completeText, "public LLSDAssetUploadError error = null;", 0, null);
+        Require(completeText, "public int new_next_owner_mask = 0;", 0, null);
+        Require(completeText, "public int new_group_mask = 0;", 0, null);
+        Require(completeText, "public int new_everyone_mask = 0;", 0, null);
+        Require(completeText, "public int inventory_item_flags = 0;", 0, null);
+        Require(responseText, "public string uploader = String.Empty;", 0, null);
+        Require(responseText, "public string state = String.Empty;", 0, null);
+        Require(responseText, "public int upload_price = 0;", 0, null);
+        Require(responseText, "public LLSDAssetUploadResponseData data = null;", 0, null);
+        Require(responseText, "public LLSDAssetUploadError error = null;", 0, null);
+        Require(responseText, "public string message = String.Empty;", 0, null);
+        Require(responseText, "public UUID identifier = UUID.Zero;", 0, null);
+        // The offer's funds refusal (572–579) builds the error map and a
+        // fresh response — uploader "", state "error", the error, identifier
+        // UUID.Zero — and never writes `upload_price`, so the refusal rides
+        // the class default 0; asserted over the span from the spelling to
+        // the return, the way the type gate is.
+        int fundsRefusalAt = offerMember.IndexOf(
+            "resperror.message = \"Insuficient funds\";", StringComparison.Ordinal);
+        int fundsReturnAt = fundsRefusalAt < 0
+            ? -1
+            : offerMember.IndexOf("return errorResponse;", fundsRefusalAt, StringComparison.Ordinal);
+        if (fundsRefusalAt < 0 || fundsReturnAt <= fundsRefusalAt)
+        {
+            Console.Error.WriteLine("the offer's funds refusal no longer returns an error response");
+            return 1;
+        }
+        string fundsRefusal = offerMember.Substring(fundsRefusalAt, fundsReturnAt - fundsRefusalAt);
+        if (!fundsRefusal.Contains("resperror.identifier = UUID.Zero;", StringComparison.Ordinal)
+            || !fundsRefusal.Contains("errorResponse.uploader = \"\";", StringComparison.Ordinal)
+            || !fundsRefusal.Contains("errorResponse.state = \"error\";", StringComparison.Ordinal)
+            || !fundsRefusal.Contains("errorResponse.error = resperror;", StringComparison.Ordinal)
+            || fundsRefusal.Contains("upload_price", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine(
+                "the offer's funds refusal no longer carries the default-priced error response");
+            return 1;
+        }
+        // The completion's refusal is `uploaderCaps` serialising the
+        // `LLSDAssetUploadComplete` after the handler returned: the three
+        // masks the constructor stored from the request (2457–2459) are
+        // written at 2505–2507, the success branch alone writes the two ids
+        // (2511–2512) and its state, and the failure branch writes the
+        // error with the item id as its identifier and `state` "failed"
+        // (2527–2532) before the serialisation (2535). The positions are
+        // searched after the timer stop (2483): the commented block at
+        // 2476–2482 holds the success branch's own lines verbatim, and an
+        // unanchored search would find those first. Asserted by positions,
+        // so a pin that writes the ids on the refusal path or reorders the
+        // branches stops the oracle.
+        string uploaderCapsMember = Member(bunchText, "public string uploaderCaps");
+        int capsAnchorAt = uploaderCapsMember.IndexOf("m_timeoutTimer.Stop();", StringComparison.Ordinal);
+        int FindInCaps(string needle)
+        {
+            return capsAnchorAt < 0
+                ? -1
+                : uploaderCapsMember.IndexOf(needle, capsAnchorAt, StringComparison.Ordinal);
+        }
+        int masksNextAt = FindInCaps("uploadComplete.new_next_owner_mask = m_nextOwnerMask;");
+        int masksGroupAt = FindInCaps("uploadComplete.new_group_mask = m_groupMask;");
+        int masksEveryoneAt = FindInCaps("uploadComplete.new_everyone_mask = m_everyoneMask;");
+        int successGateAt = FindInCaps("if (m_error == String.Empty)");
+        int assetIdAt = FindInCaps("uploadComplete.new_asset = newAssetID.ToString();");
+        int itemIdAt = FindInCaps("uploadComplete.new_inventory_item = inv;");
+        int completeStateAt = FindInCaps("uploadComplete.state = \"complete\";");
+        int failMsgAt = FindInCaps("resperror.message = m_error;");
+        // The failure branch's needles are searched on from the previous
+        // one: the success branch's test-upload path (2517–2521) writes the
+        // same `error` and `identifier` lines, and only the search start
+        // tells the two branches apart.
+        int failIdentAt = failMsgAt < 0
+            ? -1
+            : uploaderCapsMember.IndexOf(
+                "resperror.identifier = inv;", failMsgAt, StringComparison.Ordinal);
+        int failErrAt = failIdentAt < 0
+            ? -1
+            : uploaderCapsMember.IndexOf(
+                "uploadComplete.error = resperror;", failIdentAt, StringComparison.Ordinal);
+        int failStateAt = failErrAt < 0
+            ? -1
+            : uploaderCapsMember.IndexOf(
+                "uploadComplete.state = \"failed\";", failErrAt, StringComparison.Ordinal);
+        int serializeAt = failStateAt < 0
+            ? -1
+            : uploaderCapsMember.IndexOf(
+                "SerialiseLLSDReply(uploadComplete)", failStateAt, StringComparison.Ordinal);
+        if (masksNextAt < 0 || masksGroupAt <= masksNextAt || masksEveryoneAt <= masksGroupAt
+            || successGateAt <= masksEveryoneAt || assetIdAt <= successGateAt
+            || itemIdAt <= assetIdAt || completeStateAt <= itemIdAt || failMsgAt <= completeStateAt
+            || failIdentAt <= failMsgAt || failErrAt <= failIdentAt || failStateAt <= failErrAt
+            || serializeAt <= failStateAt)
+        {
+            Console.Error.WriteLine(
+                "uploaderCaps no longer writes the ids on the success branch alone and the refusal last");
+            return 1;
+        }
+        Require(bunchText, "UUID inv = inventoryItemID;", 0, null);
+        Require(bunchText, "m_nextOwnerMask = nextOwnerMask;", 0, null);
+        Require(bunchText, "m_groupMask = groupMask;", 0, null);
+        Require(bunchText, "m_everyoneMask = everyoneMask;", 0, null);
         string uploadMember = Member(inventoryText,
             "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)");
         Require(uploadMember, "money?.ApplyUploadCharge(agentID, (int)cost, \"Asset upload\");", 0, null);

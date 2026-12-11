@@ -76,7 +76,15 @@ recheck's ungated structure — the null-module test its only gate, no
 cost gate between the module read and the check, and the refusal
 following it before the type mapping — it asserts by positions in
 `UploadCompleteHandler`, so a pin that gates or reorders the recheck
-stops the oracle too. The cap itself
+stops the oracle too. The two money refusals' field sets are pinned
+beside them: the `LLSDAssetUploadComplete` and `LLSDAssetUploadResponse`
+class declarations the refusals ride — the class-default ids and
+`upload_price` neither refusal path writes — the offer's funds refusal
+span (the error map and the fresh response, and no `upload_price`), and
+`uploaderCaps`' refusal shape: the request masks written from the
+constructor's values, the ids on the success branch alone, and the
+failure branch's error and `state` last before the serialisation, so a
+pin that changes any of them stops the oracle. The cap itself
 is not driven: it needs the whole listener, scene and asset stack, so the
 fixture carries the module's answers to the calls the cap makes through it
 and the source assertions pin the flow; the Rust side proves the cap reads
