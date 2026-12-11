@@ -22081,6 +22081,38 @@ mod tests {
             }
         }
 
+        // The pin's recorded starting state. The two preset-sale cases only
+        // mean something from their preset, and an admitted sale overwrites
+        // unconditionally, so the after-the-op assertions cannot tell a world
+        // rebuilt at the fixture's sale fields from one rebuilt at (0, 0):
+        // every case must start where the oracle recorded it starting.
+        for recorded in case["before"]["parts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: before parts"))
+        {
+            let part_name = recorded["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a recorded part name"));
+            let local = *name_local
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: recorded part {part_name}"));
+            let part = frame.objects.parts_of(local).unwrap().0;
+            assert_eq!(
+                (part.sale_type, part.sale_price),
+                (
+                    recorded["sale_type"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: a recorded sale type"))
+                        as u8,
+                    recorded["sale_price"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: a recorded sale price"))
+                        as i32,
+                ),
+                "{name}: {part_name} starts at the pin's sale fields"
+            );
+        }
+
         let god = input["god"].as_bool().unwrap_or(false);
         frame.object_sale_info(agent, blocks).unwrap();
         wait_frames(&frame, 3);
