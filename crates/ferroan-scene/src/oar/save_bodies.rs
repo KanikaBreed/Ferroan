@@ -596,15 +596,25 @@ mod tests {
                 );
             }
         }
-        // The control file is the recorded one.
+        // The control file is the recorded one: the tar's `archive.xml`
+        // against the recording's own `control` text, stamp and all — the
+        // report's copy is the writer's output, so comparing the tar to the
+        // report alone proves only that they agree with each other.
         let control = members
             .iter()
             .find(|(name, _)| name == "archive.xml")
             .unwrap();
-        assert_eq!(
-            std::str::from_utf8(&control.1).unwrap(),
-            report.control_file
-        );
+        let control_text = std::str::from_utf8(&control.1).unwrap();
+        let recorded_control = bodies["save"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|member| member["path"].as_str().unwrap() == "archive.xml")
+            .unwrap()["control"]
+            .as_str()
+            .unwrap();
+        assert_eq!(control_text, recorded_control, "the recorded control");
+        assert_eq!(control_text, report.control_file, "the report's copy");
     }
 
     /// `the_recorded_filters_omit_what_the_pin_omits`: the five marks and the
