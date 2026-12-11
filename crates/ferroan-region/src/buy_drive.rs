@@ -500,6 +500,10 @@ async fn send_inventory_update(
             {
                 let linked_id = linked.id;
                 links.push(linked);
+                // The guard's key and this insert's are one: the pin's
+                // GetItem looks the row up by inventoryID alone
+                // (XInventoryService.cs 755–764, the principal ignored), so a
+                // non-null answer's id is the asset id the guard tested.
                 seen_ids.insert(linked_id);
             }
         }
@@ -1729,6 +1733,89 @@ mod tests {
         assert_eq!(
             fields.get("PRINCIPAL").map(String::as_str),
             Some(buyer.to_string().as_str())
+        );
+    }
+
+    /// The guard's skip (2380–2381): a folder's second link row of one asset
+    /// id finds the set's entry, so the asset is fetched once and the linked
+    /// item enters the list once. The mock answers the asset's own id — the
+    /// answer the real service gives, `GetItem` looking the row up by
+    /// `inventoryID` alone (XInventoryService.cs 755–764) — which is what
+    /// makes the guard's key and the insert's one key.
+    #[tokio::test]
+    async fn the_dedupe_fetches_a_second_link_row_once() {
+        let buyer = Uuid::from_u128(0xB1);
+        let folder_id = Uuid::from_u128(0xF00D);
+
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let (link_item_id, normal_item_id, link_asset) =
+            seed_dedupe_folder(&inventory, folder_id, buyer).await;
+        // The second link row, the first's asset id, stored after the normal
+        // item.
+        let second_item_id = Uuid::from_u128(0x2003);
+        let mut second = InvItem {
+            id: second_item_id,
+            asset_id: link_asset,
+            folder: folder_id,
+            name: "link-item-two".to_owned(),
+            description: String::new(),
+            asset_type: ASSET_TYPE_LINK,
+            inv_type: 6,
+            current_permissions: 0,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            base_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            creator_id: "71110000-0000-4000-8000-0000000000c1".to_owned(),
+            creator_data: String::new(),
+            owner: buyer,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_700_000_003,
+        };
+        add_inventory_item(&inventory, &mut second).await;
+        services
+            .linked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(
+                link_asset.to_string(),
+                linked_cells(link_asset, link_asset, folder_id, buyer, ASSET_TYPE_OBJECT),
+            );
+        let folder = InvFolder {
+            id: folder_id,
+            parent_id: Uuid::nil(),
+            name: "folder".to_owned(),
+            type_code: -1,
+            version: 1,
+            owner: buyer,
+        };
+
+        let packets = send_inventory_update(&inventory, buyer, &folder, false, true).await;
+        assert_eq!(packets.len(), 1);
+        let packet = &packets[0];
+        // The count over the content before the dedupe (2370): three.
+        assert_eq!(packet.agent_data.descendents, 3);
+        // The linked item leads once, then the stored items in their places -
+        // the second link row's guard skip leaves no duplicate behind.
+        assert_eq!(
+            packet
+                .item_data
+                .iter()
+                .map(|block| block.item_id)
+                .collect::<Vec<_>>(),
+            vec![link_asset, link_item_id, normal_item_id, second_item_id]
+        );
+        // One fetch for the asset id: the guard skipped the second row.
+        let calls = services.of_method("GETITEM");
+        assert_eq!(
+            calls.len(),
+            1,
+            "the guard skips the second row of one asset"
         );
     }
 
