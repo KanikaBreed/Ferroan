@@ -226,6 +226,7 @@ pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+    store_region_settings_on,
 };
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{

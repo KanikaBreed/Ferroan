@@ -12744,6 +12744,86 @@ mod tests {
         assert_eq!(queued[0].region_info.max_agents, 88);
     }
 
+    /// Q616's write through the real feed: `WriteRegionInfo` moves the
+    /// installed model, and the next fan-out is the packet every client gets
+    /// with the new values — the shape [`a_reinstalled_model_changes_the_next_send`]
+    /// said Q616 would use, with the reinstall replaced by the write the two
+    /// viewer paths queue. The values are read back out of the queued packet,
+    /// so a write that landed on the model but never reached the clients, or
+    /// reached them before the write, fails here.
+    ///
+    /// The model starts at the C# fresh defaults (agent limit 40, bonus 1.0,
+    /// maturity 0, and the estate defaults that set `AllowLandmark`,
+    /// `AllowSetHome` and `AllowVoice`), and the write names every field the
+    /// cap path can carry.
+    #[test]
+    fn a_write_moves_the_model_the_next_packet_reads() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(75);
+        let (_, feed, _) = attach(&frame, agent);
+        frame
+            .set_region_info_model(crate::region_info::RegionInfoModel::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let write = crate::region_info::RegionInfoWrite {
+            block_terraform: Some(true),
+            block_fly: Some(true),
+            allow_damage: Some(true),
+            allow_land_resell: Some(false),
+            restrict_pushing: Some(true),
+            allow_land_join_divide: Some(true),
+            block_show_in_search: Some(true),
+            agent_limit: Some(77),
+            object_bonus: Some(2.5),
+            maturity: Some(2),
+        };
+        frame
+            .write_region_info(write)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            1
+        );
+        let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 1);
+        let info = &queued[0];
+        assert_eq!(info.region_info.max_agents, 77, "the written agent limit");
+        assert_eq!(
+            info.region_info2.max_agents32, 77,
+            "the same field in the second block"
+        );
+        assert_eq!(info.region_info.object_bonus_factor, 2.5);
+        assert_eq!(info.region_info.sim_access, 42, "maturity 2 is access 42");
+        let flags = info.region_info.region_flags;
+        // The bits the write's fields set, and the inverted test:
+        // `allow_land_resell` false sets `BlockLandResell`.
+        assert_ne!(flags & (1 << 0), 0, "allow_damage");
+        assert_ne!(flags & (1 << 6), 0, "block_terraform");
+        assert_ne!(flags & (1 << 7), 0, "allow_land_resell false");
+        assert_ne!(flags & (1 << 19), 0, "block_fly");
+        assert_ne!(flags & (1 << 22), 0, "restrict_pushing");
+        assert_ne!(flags & (1 << 26), 0, "allow_land_join_divide");
+        assert_ne!(flags & (1 << 29), 0, "block_parcel_search");
+        // The estate defaults the write does not touch stay set.
+        assert_ne!(flags & (1 << 1), 0, "AllowLandmark");
+        assert_ne!(flags & (1 << 2), 0, "AllowSetHome");
+        assert_ne!(flags & (1 << 28), 0, "AllowVoice");
+    }
+
     /// `CompleteMovement` sends the newcomer's full update, then its
     /// appearance and its animations, to each viewer already there, a
     /// child's included. The newcomer learns of the
