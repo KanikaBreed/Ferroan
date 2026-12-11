@@ -23,6 +23,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide), including estates and Experiences (off unless listed, as in the shipped grid ini), the grid service's registration and id lookups and the inventory service reads and writes (gated on the connector list the same way, and SQLite only); the grid name lookups and login planned |
 | [`ferroan-robust`](crates/ferroan-robust/README.md) | The grid-services process | 1 | Serves the implemented services beside C# Robust, including the grid service's `POST /grid` route |
 | [`ferroan-client`](crates/ferroan-client/README.md) | Region side of one LLUDP circuit, the seed capability, the event queue and the routing that posts `ObjectLink`, `ObjectDelink` and `ObjectDuplicate` onto the frame | 2 | In progress |
+| [`ferroan-outbound`](crates/ferroan-outbound/README.md) | The outbound URL filter: the host lists a `[Network]` key carries, the address test over them and the `Uri` authority that test judges | 4 | Done; Q602 moved it here from `ferroan-region`, which re-exports it, so the dynamic texture's `Image` command can ask the same question without depending on the region binary |
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust: the region simulator beyond grid login and one circuit, the XML-RPC remote-data module, which is a decision core and binds no port until a transport row mounts it, and the rez worker that reads a rezzed item and its asset for the frame's plan (Q73), and the give worker that stores the copy a recipient in the region was offered (Q625) | 2 | In progress; gate pending |
 | [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, the link, unlink and duplicate paths, parcels, estates, OAR loads, OAR saves (control file, layout and tar writer), IAR loads, the routing that hands shape-only prim changes to the worker's in-place re-cook, and the inventory-rez plan the region's rez worker drives, recorded by `tools/rez-oracle` and checked by `cargo xtask rez verify` (Q73), and the give plan the region's give worker drives, recorded by `tools/give-oracle` and checked by `cargo xtask give verify` (Q625); the IAR load is recorded by `tools/iar-oracle` and checked by `cargo xtask iar verify` (Q682) | 2 | In progress; gate pending |
 | [`ferroan-physics`](crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
@@ -30,6 +31,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
+| [`ferroan-modules`](crates/ferroan-modules/README.md) | Map tiles and dynamic textures: the vector draw list, its pre-encode bitmap and the encoders that store them | 5 | In progress; the draw-command parameters and the bitmap they size and clear, recorded by `tools/vector-render-oracle` and checked by `cargo xtask vector-render verify`, and the `Image` command's URL gate over `ferroan-outbound` with its bounded decode (Q602) |
 
 Other tools are not crates: the [live harness guide](tools/live/README.md), the [Tranquillity capture patch](tools/capture/README.md), and the C# oracles under `tools/*-oracle`, each with its own README.
 
@@ -50,7 +52,6 @@ The circuit answers `AgentWearablesRequest` after four seconds with the seated w
 | Crate | Purpose | Phase |
 | --- | --- | --- |
 | `ferroan-assets` | The new asset backend: catalog, storage plugins (SeaweedFS, S3, local files), checks, integrity, import and sync ([ASSET_SYSTEM.md](docs/ASSET_SYSTEM.md)) | 1 |
-| `ferroan-modules` | Land, estates, groups, inventory transfer, map, dynamic textures | 5 |
 
 ## Where code comes from
 
