@@ -58,11 +58,30 @@
 //! an `ORDER BY`, as in the plugin. The batch lookups deduplicate their ids
 //! and chunk them at `BATCH_SIZE` keys per statement, as `GroupsBatch.Get`
 //! does.
+//!
+//! Every read runs under two bounds the pin does not have (Q577):
+//! `MAX_STORE_ROWS` rows per read (`groups.store-rows`) and
+//! `MAX_STORE_ROW_BYTES` of text bytes per read, counted per row before the
+//! row is decoded and across the rows it keeps (`groups.store-row-bytes`).
+//! A batch read's chunks share both counts: the kept-row count and the text
+//! total go into every chunk's read, and the row that would pass either
+//! across all of them is refused inside that chunk's read, before any chunk
+//! buffers past what the batch has kept.
+//! The plugin's `DoQuery` (`SQLiteGenericTableHandler.cs` 173-233) keeps
+//! every row a `select` matches with every cell decoded, and the database
+//! file is outside input: a corrupt, foreign or restored `os_groups_Store`
+//! decides the row count and the cell sizes. [`GroupsStore::read_bounded`]
+//! streams the statement, measures the row's own text bytes in SQL and
+//! refuses past either bound with `StoreError::Limit`, reporting through its
+//! limit id, as the inventory store's reads do. The writes bind what the
+//! caller gives them, uncapped, as the plugin's `Store` does; the service
+//! layer that arrives with Q33d and Q33e bounds the caller's values.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_db::{Backend, Pool};
+use futures_util::TryStreamExt;
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use uuid::Uuid;
@@ -100,7 +119,40 @@ pub enum StoreError {
     /// column's `now()` default is the only value the plugin can store.
     #[error("groups data column {0} is a timestamp the PostgreSQL plugin cannot write from text")]
     Stamp(String),
+    /// A read passed one of the store's bounds: more than `MAX_STORE_ROWS`
+    /// rows, or more than `MAX_STORE_ROW_BYTES` of text bytes across the rows
+    /// it keeps (Q577). Both report through their limit id before the error,
+    /// as `crates/ferroan-services/src/inventory/store.rs` reports
+    /// `inventory.rows` and `inventory.row-bytes`. The pin has no matching
+    /// cap: `SQLiteGenericTableHandler.DoQuery` (173-233) keeps every row a
+    /// `select` matches, with every cell of every row decoded.
+    #[error("groups store read exceeds the store read limit")]
+    Limit,
 }
+
+/// Rows kept per read (`groups.store-rows`). The pin keeps every matching row
+/// (`SQLiteGenericTableHandler.cs` 173-233); the inventory store, the closest
+/// lineage sibling, keeps 100,000 per read as its engine-level net
+/// (`inventory.rows`). A groups read that legitimately passes this is a grid
+/// whose `os_groups_Store` file holds more rows under one key than any service
+/// call answers.
+pub const MAX_STORE_ROWS: usize = 100_000;
+
+/// Text bytes a read measures and keeps (`groups.store-row-bytes`): the bytes
+/// of every text cell of the rows it reads, counted per row before the row is
+/// decoded and across the rows of the read, as `inventory.row-bytes` counts
+/// them. SQLite does not bound a cell by its declared type, so a `char(36)`
+/// column holds text of unbounded length like any other, and the pin decodes
+/// every text cell of every row.
+pub const MAX_STORE_ROW_BYTES: usize = 64 * 1024 * 1024;
+
+/// The column every projection read carries for the row bound: the bytes of
+/// the row's own text, measured by SQLite, which [`GroupsStore::read_bounded`]
+/// checks before it decodes any of it. The measured cells are projected under
+/// a `CASE WHEN` that answers NULL once the row's own total passes
+/// `MAX_STORE_ROW_BYTES`, so a refused row's cells reach neither the driver
+/// nor a Rust `String`.
+pub(crate) const TEXT_BYTES: &str = "ferroan_text_bytes";
 
 /// The groups store: the eight `os_groups_*` tables under one realm, the
 /// port of `SQLiteGroupsData` (`SQLiteGroupsData.cs` 39-216).
@@ -135,6 +187,17 @@ impl GroupsStore {
 
     pub const fn backend(&self) -> Backend {
         self.pool.backend()
+    }
+
+    /// The pool's occupancy, for the Robust status readout (Q33d).
+    pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    /// A handle that closes this pool after the store has moved into a router
+    /// (Q33d).
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
     }
 
     pub async fn close(self) {
@@ -698,8 +761,19 @@ impl GroupsStore {
     ) -> Result<Vec<GroupData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
-            let rows = self.get_in(&GROUPS, "GroupID", chunk).await?;
+            // The batch is one logical read, so both bounds cover what it keeps
+            // across its chunks, not only what one statement answers (Q577,
+            // `groups.store-rows` and `groups.store-row-bytes`): the kept-row
+            // count and the text total go into the chunk's read and come back
+            // out of it, and the chunk's read refuses the row that would pass
+            // either across the two, so no chunk buffers past the counts the
+            // batch has kept.
+            let (rows, carried) = self
+                .get_in(&GROUPS, "GroupID", chunk, found.len(), bytes)
+                .await?;
+            bytes = carried;
             for row in &rows {
                 found.push(group_from_row(row)?);
             }
@@ -715,8 +789,15 @@ impl GroupsStore {
     ) -> Result<Vec<RoleData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
-            let rows = self.get_in(&ROLES, "GroupID", chunk).await?;
+            // As `retrieve_groups_by_id`: both bounds cover the batch's kept
+            // rows and text across its chunks, carried into every chunk's read
+            // (Q577, `groups.store-rows` and `groups.store-row-bytes`).
+            let (rows, carried) = self
+                .get_in(&ROLES, "GroupID", chunk, found.len(), bytes)
+                .await?;
+            bytes = carried;
             for row in &rows {
                 found.push(role_from_row(row)?);
             }
@@ -758,7 +839,7 @@ impl GroupsStore {
             self.table(spec),
             where_sql
         );
-        let rows = self.query(&sql, binds).await?;
+        let rows = self.read_bounded(&sql, binds).await?;
         rows.iter().map(map).collect()
     }
 
@@ -777,17 +858,23 @@ impl GroupsStore {
             self.table(spec),
             terms
         );
-        self.query(&sql, keys).await
+        self.read_bounded(&sql, keys).await
     }
 
     /// `Get(field, keys)`: the rows whose column is any of these keys, one
-    /// statement per chunk (`SQLiteGenericTableHandler.cs` 128-145).
+    /// statement per chunk (`SQLiteGenericTableHandler.cs` 128-145). The kept
+    /// row count and the text byte total of the read so far go in and the text
+    /// total including this chunk comes back, so a batch read's chunks share
+    /// one row bound and one byte bound, and the read refuses inside the chunk
+    /// the row that would pass either across both.
     async fn get_in(
         &self,
         spec: &Table,
         field: &str,
         keys: &[String],
-    ) -> Result<Vec<SqliteRow>, StoreError> {
+        kept: usize,
+        total: u64,
+    ) -> Result<(Vec<SqliteRow>, u64), StoreError> {
         let marks = vec!["?"; keys.len()].join(", ");
         let sql = format!(
             "SELECT {} FROM `{}` WHERE `{field}` IN ({marks})",
@@ -795,7 +882,96 @@ impl GroupsStore {
             self.table(spec)
         );
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        self.query(&sql, &refs).await
+        self.read_bounded_from(&sql, &refs, kept, total).await
+    }
+
+    /// One projection statement, read one row at a time under both store
+    /// bounds (Q577): a row count past `MAX_STORE_ROWS` and a row's own, or
+    /// the read's running total of, text bytes past `MAX_STORE_ROW_BYTES`
+    /// refuse with `StoreError::Limit`, each reporting through its limit id
+    /// (`groups.store-rows`, `groups.store-row-bytes`). The statement comes
+    /// from [`projection`], which answers NULL for every measured cell of a
+    /// row past the byte bound, so a refused row's cells are never copied,
+    /// and the check runs before the row is decoded. The pin has no matching
+    /// bound: `SQLiteGenericTableHandler.DoQuery` (173-233) keeps every row a
+    /// `select` matches with every cell decoded, and a corrupt, foreign or
+    /// restored `os_groups_Store` file decides how many rows and how large
+    /// the cells are.
+    async fn read_bounded(&self, sql: &str, binds: &[&str]) -> Result<Vec<SqliteRow>, StoreError> {
+        let (rows, _) = self.read_bounded_from(sql, binds, 0, 0).await?;
+        Ok(rows)
+    }
+
+    /// [`Self::read_bounded`] carrying one read's kept-row count and text-byte
+    /// total in and out. A batch read is one logical read cut into chunks, so
+    /// the row bound covers every chunk it keeps and not only the rows of one
+    /// statement (Q577, `groups.store-rows`) and the byte bound covers every
+    /// chunk's text (Q577, `groups.store-row-bytes`): the caller threads the
+    /// counts it has kept, and the read refuses the row that would pass either
+    /// across both, ahead of reading that row's bytes — the order a single read
+    /// answers them in, which is what `docs/LIMITS.md`'s `groups.store-rows`
+    /// documents.
+    async fn read_bounded_from(
+        &self,
+        sql: &str,
+        binds: &[&str],
+        kept: usize,
+        mut total: u64,
+    ) -> Result<(Vec<SqliteRow>, u64), StoreError> {
+        let pool = self.pool.sqlite().ok_or(StoreError::Backend("sqlite"))?;
+        let mut query = sqlx::query(sql);
+        for value in binds {
+            query = query.bind(*value);
+        }
+        let mut stream = query.fetch(pool);
+        let mut rows = Vec::new();
+        while let Some(row) = stream.try_next().await? {
+            // The count is what this read keeps across all of a batch's chunks,
+            // so the row that would pass `MAX_STORE_ROWS` with the rows already
+            // kept is refused here, before its cells are measured or decoded,
+            // reporting one more than the cap as the limit row documents. The
+            // caller only ever passes a count at or below the cap, so the sum
+            // cannot overflow.
+            if kept + rows.len() >= MAX_STORE_ROWS {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROWS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROWS as u64,
+                    (MAX_STORE_ROWS + 1) as u64,
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            // The row's own text, measured by SQLite. The projection has
+            // already answered NULL for every measured cell of a row past the
+            // bound, so refusing here loses nothing the read keeps.
+            let declared = row
+                .try_get::<i64, _>(TEXT_BYTES)
+                .map_err(|error| StoreError::Row(error.to_string()))?;
+            if declared > MAX_STORE_ROW_BYTES as i64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROW_BYTES as u64,
+                    u64::try_from(declared).unwrap_or(u64::MAX),
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            total += u64::try_from(declared).unwrap_or(0);
+            if total > MAX_STORE_ROW_BYTES as u64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROW_BYTES as u64,
+                    total,
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            rows.push(row);
+        }
+        Ok((rows, total))
     }
 
     /// `Store`: `REPLACE` of the declared fields and the `Data` keys that
@@ -924,7 +1100,9 @@ fn first<T>(
 }
 
 fn projection(spec: &Table) -> String {
-    spec.columns
+    let total = measured_bytes(spec);
+    let columns = spec
+        .columns
         .iter()
         .map(|column| {
             // The plugin's reader answers a declared integer column through
@@ -932,16 +1110,39 @@ fn projection(spec: &Table) -> String {
             // 219 over System.Data.SQLite's declared-type conversion); the
             // cast gives the same numeric-prefix, truncation and saturation
             // answers as that integer read, so the rendering happens here.
-            let kind = if spec.int_columns.contains(column) || spec.bigint_columns.contains(column)
-            {
-                "INTEGER"
+            // The integer casts are bounded by their type, so only the text
+            // cells are measured and wrapped (Q577): the `CASE WHEN` answers
+            // NULL once the row's own total passes `MAX_STORE_ROW_BYTES`, so
+            // a refused row's oversized cells reach neither the driver nor a
+            // Rust `String`, and the total column is the one
+            // `read_bounded` checks before it decodes the row. A kept row's
+            // values are the ones the pin reads.
+            if spec.int_columns.contains(column) || spec.bigint_columns.contains(column) {
+                format!("CAST(`{column}` AS INTEGER) AS `{column}`")
             } else {
-                "TEXT"
-            };
-            format!("CAST(`{column}` AS {kind}) AS `{column}`")
+                format!(
+                    "CASE WHEN ({total}) <= {MAX_STORE_ROW_BYTES} THEN CAST(`{column}` AS TEXT) END AS `{column}`"
+                )
+            }
         })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    format!("{columns}, ({total}) AS {TEXT_BYTES}")
+}
+
+/// The bytes of one row's text cells, as SQLite measures them: the sum of the
+/// byte lengths of every cell the projection answers as text. The integer
+/// casts are not measured; their reads are bounded `i64`s. Every table has at
+/// least one text column, so the sum is never empty.
+fn measured_bytes(spec: &Table) -> String {
+    spec.columns
+        .iter()
+        .filter(|column| {
+            !spec.int_columns.contains(column) && !spec.bigint_columns.contains(column)
+        })
+        .map(|column| format!("coalesce(length(CAST(`{column}` AS BLOB)), 0)"))
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 fn equality_terms(fields: &[&str]) -> String {

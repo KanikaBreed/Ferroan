@@ -1,0 +1,206 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The value XmlRpcRequestDeserializer produced for each \u003Cdouble\u003E text, or the exception it threw, and the character references the body carried. The comma-grouped thousands the pinned parse reads are the deviation Ferroan\u0027s arm records, not matches.",
+  "cases": [
+    {
+      "input": "1.5",
+      "xml": "1.5",
+      "value": "1.5"
+    },
+    {
+      "input": " 1.5 ",
+      "xml": " 1.5 ",
+      "value": "1.5"
+    },
+    {
+      "input": "\t1.5\r",
+      "xml": "\u0026#9;1.5\u0026#13;",
+      "value": "1.5"
+    },
+    {
+      "input": "\u00A01.5",
+      "xml": "\u00A01.5",
+      "exception": "FormatException: The input string \u0027\u00A01.5\u0027 was not in a correct format."
+    },
+    {
+      "input": "1.5\u00A0",
+      "xml": "1.5\u00A0",
+      "exception": "FormatException: The input string \u00271.5\u00A0\u0027 was not in a correct format."
+    },
+    {
+      "input": "1,5",
+      "xml": "1,5",
+      "value": "15"
+    },
+    {
+      "input": "1,000.5",
+      "xml": "1,000.5",
+      "value": "1000.5"
+    },
+    {
+      "input": "1,55",
+      "xml": "1,55",
+      "value": "155"
+    },
+    {
+      "input": "12,345",
+      "xml": "12,345",
+      "value": "12345"
+    },
+    {
+      "input": "1,23,45",
+      "xml": "1,23,45",
+      "value": "12345"
+    },
+    {
+      "input": "-1,5",
+      "xml": "-1,5",
+      "value": "-15"
+    },
+    {
+      "input": "1,5e2",
+      "xml": "1,5e2",
+      "value": "1500"
+    },
+    {
+      "input": "1e400",
+      "xml": "1e400",
+      "value": "Infinity"
+    },
+    {
+      "input": "1e-400",
+      "xml": "1e-400",
+      "value": "0"
+    },
+    {
+      "input": "Infinity",
+      "xml": "Infinity",
+      "value": "Infinity"
+    },
+    {
+      "input": "-Infinity",
+      "xml": "-Infinity",
+      "value": "-Infinity"
+    },
+    {
+      "input": "infinity",
+      "xml": "infinity",
+      "value": "Infinity"
+    },
+    {
+      "input": "nAn",
+      "xml": "nAn",
+      "value": "NaN"
+    },
+    {
+      "input": "inf",
+      "xml": "inf",
+      "exception": "FormatException: The input string \u0027inf\u0027 was not in a correct format."
+    },
+    {
+      "input": "\u002Binf",
+      "xml": "\u002Binf",
+      "exception": "FormatException: The input string \u0027\u002Binf\u0027 was not in a correct format."
+    },
+    {
+      "input": "-inf",
+      "xml": "-inf",
+      "exception": "FormatException: The input string \u0027-inf\u0027 was not in a correct format."
+    },
+    {
+      "input": "INF",
+      "xml": "INF",
+      "exception": "FormatException: The input string \u0027INF\u0027 was not in a correct format."
+    },
+    {
+      "input": "\u002BInfinity",
+      "xml": "\u002BInfinity",
+      "value": "Infinity"
+    },
+    {
+      "input": "-Infinity",
+      "xml": "-Infinity",
+      "value": "-Infinity"
+    },
+    {
+      "input": "INFINITY",
+      "xml": "INFINITY",
+      "value": "Infinity"
+    },
+    {
+      "input": "NaN",
+      "xml": "NaN",
+      "value": "NaN"
+    },
+    {
+      "input": "\u002BNaN",
+      "xml": "\u002BNaN",
+      "value": "NaN"
+    },
+    {
+      "input": "-NaN",
+      "xml": "-NaN",
+      "value": "NaN"
+    },
+    {
+      "input": ".5",
+      "xml": ".5",
+      "value": "0.5"
+    },
+    {
+      "input": "5.",
+      "xml": "5.",
+      "value": "5"
+    },
+    {
+      "input": "\u002B1.5",
+      "xml": "\u002B1.5",
+      "value": "1.5"
+    },
+    {
+      "input": "1.5\r",
+      "xml": "1.5\u0026#13;",
+      "value": "1.5"
+    },
+    {
+      "input": "0x10",
+      "xml": "0x10",
+      "exception": "FormatException: The input string \u00270x10\u0027 was not in a correct format."
+    },
+    {
+      "input": "$5",
+      "xml": "$5",
+      "exception": "FormatException: The input string \u0027$5\u0027 was not in a correct format."
+    },
+    {
+      "input": "1 000.5",
+      "xml": "1 000.5",
+      "exception": "FormatException: The input string \u00271 000.5\u0027 was not in a correct format."
+    },
+    {
+      "input": "",
+      "xml": "",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "input": "1.5\u0000",
+      "xml": "1.5\u0026#0;",
+      "value": "1.5"
+    },
+    {
+      "input": "1.5\u0000 ",
+      "xml": "1.5\u0026#0; ",
+      "exception": "FormatException: The input string \u00271.5\u0000 \u0027 was not in a correct format."
+    },
+    {
+      "input": "1.5\u0000\u0000",
+      "xml": "1.5\u0026#0;\u0026#0;",
+      "value": "1.5"
+    },
+    {
+      "input": "1.5\u00007",
+      "xml": "1.5\u0026#0;7",
+      "exception": "FormatException: The input string \u00271.5\u00007\u0027 was not in a correct format."
+    }
+  ]
+}

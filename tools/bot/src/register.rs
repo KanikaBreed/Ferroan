@@ -100,6 +100,9 @@ pub enum Bot {
     Animations,
     /// Wearables, the cached-texture query and the two-stage bake upload.
     Bakes,
+    /// One `AgentSetAppearance` post of the fixture's baked entry, with the
+    /// second bot watching the rebroadcast of the stored look.
+    SetAppearance,
     ChildView,
     /// The child-view observation, then a teleport over the open child and back.
     ChildTeleport,
@@ -160,6 +163,10 @@ pub enum Compare {
     /// the bake upload exchanges with the C# capture in `fixtures/bakes/`.
     /// A C# run writes that capture.
     Bakes,
+    /// A Ferroan run compares the walker's `AgentSetAppearance` post and the
+    /// rebroadcast `AvatarAppearance` with the `set_appearance` section of
+    /// `fixtures/viewer-bakes/cases.json`. A C# run finishes the capture.
+    SetAppearance,
     Chat,
     Teleport,
     Neighbour,
@@ -499,6 +506,11 @@ const HELP_EDIT_LINKSET: &str = concat!(
 const HELP_BAKES: &str = concat!(
     "       cargo xtask live run bakes grid --region ferroan\n",
     "       cargo xtask live run bakes grid --physics basicphysics\n",
+);
+
+const HELP_SET_APPEARANCE: &str = concat!(
+    "       cargo xtask live run set-appearance grid --region ferroan\n",
+    "       cargo xtask live run set-appearance grid --physics basicphysics\n",
 );
 
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
@@ -844,6 +856,15 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .help(113, HELP_BAKES),
     row(
+        "set-appearance",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(35),
+        Bot::SetAppearance,
+        Compare::SetAppearance,
+    )
+    .settle_second()
+    .help(115, HELP_SET_APPEARANCE),
+    row(
         "rez-ray",
         Flags::Pin8OrFerroan,
         Ferroan::Allow(27),
@@ -1185,7 +1206,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport and perm-deny scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny and set-appearance scenarios"
         );
     }
 }

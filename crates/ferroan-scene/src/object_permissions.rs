@@ -58,13 +58,20 @@ use ferroan_types::{PERM_ALL_EFFECTIVE, PERM_COPY, PERM_MODIFY, PERM_MOVE, PERM_
 use uuid::Uuid;
 
 use crate::client_flags::{
-    LinksetPermissions, OBJECT_MANIPULATE, PartPermissions, PermissionMode, ViewerPermissions,
+    LinksetPermissions, OBJECT_MANIPULATE, OBJECT_SET_FOR_SALE, PartPermissions, PermissionMode,
+    ViewerPermissions,
 };
 use crate::{ObjectPart, parcels::Parcel};
 
 const ALLOW_REZ: u64 = 1 << 25;
 const CREATE_OBJECTS: u32 = 1 << 6;
 const CREATE_GROUP_OBJECTS: u32 = 1 << 26;
+
+/// `SaleType.Copy` (OpenMetaverse.Types/Enums.cs at libopenmetaverse
+/// a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b: Not 0, Original 1, Copy 2,
+/// Contents 3). `CanSellObject` names this one value: a copy sale needs the
+/// Copy owner mask, every other sale type does not.
+const SALE_TYPE_COPY: u8 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PresenceState {
@@ -97,6 +104,9 @@ pub enum ObjectAction<'a> {
     Delink,
     /// Parcel at the source object's position (CanDuplicateObject).
     Duplicate(Option<&'a Parcel>),
+    /// The packet's sale type (CanSellObject): the copy sale needs the Copy
+    /// owner mask on top of Transfer; every other value does not.
+    Sell(u8),
 }
 
 /// Inputs resolved for one actor. Group service powers may differ from the client's
@@ -213,6 +223,34 @@ impl ActionPermissions<'_> {
             TakeCopy => (!obj.attachment || privileged) && can_copy(mask(), own),
             Duplicate(parcel) => can_copy(mask(), own) && self.can_rez(parcel),
             Edit | EditById | Link | Delink => mask() & PERM_MODIFY != 0,
+            // `CanSellObject` (PermissionsModule.cs 1924–1963): the
+            // attachment refusal runs before god, the owner masks run before
+            // the owner, and only a deeded group's members reach the power
+            // check. The masks are the group's effective owner perms, which
+            // `obj.masks.effective_owner` aggregates the way the pin does.
+            Sell(sale_type) => {
+                if obj.attachment {
+                    return false;
+                }
+                if privileged {
+                    return true;
+                }
+                let perms = obj.masks.effective_owner;
+                if perms & PERM_TRANSFER == 0 {
+                    return false;
+                }
+                if sale_type == SALE_TYPE_COPY && perms & PERM_COPY == 0 {
+                    return false;
+                }
+                if own {
+                    return true;
+                }
+                if obj.root.group_id.is_nil() || obj.root.owner_id != obj.root.group_id {
+                    return false;
+                }
+                self.member_powers(obj.root.group_id, false)
+                    .is_some_and(|powers| powers & OBJECT_SET_FOR_SALE != 0)
+            }
         }
     }
 

@@ -281,7 +281,11 @@ pub(crate) async fn account_user_level(
     scope: Uuid,
     agent: Uuid,
 ) -> Option<crate::staff::AccountLevel> {
-    let result = get_account(uri, scope, agent, ACCOUNT_LEVEL_TIMEOUT).await?;
+    let result = match get_account(uri, scope, agent, ACCOUNT_LEVEL_TIMEOUT).await {
+        Ok(Some(result)) => result,
+        // A failed call is not a god, the same as a miss.
+        Ok(None) | Err(_) => return None,
+    };
     let level = match result.get("UserLevel") {
         Some(Field::Str(text)) => text.trim().parse().ok(),
         Some(Field::Int(value)) => Some(*value),
@@ -301,46 +305,64 @@ pub(crate) async fn account_user_level(
 }
 
 /// `UserAccountServicesConnector.GetUserAccount`: the account's first and
-/// last name. A missing service, a failed call or no account is `None`.
-pub async fn account_name(uri: &str, scope: Uuid, agent: Uuid) -> Option<(String, String)> {
-    let result = get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await?;
+/// last name, as `Result<Option<..>, GridError>`. A failed call — a transport
+/// error, a non-2xx status or a reply that is not valid utf-8 — is `Err`;
+/// C#'s connector catches that, logs it and hands its caller a null account.
+/// A missing service or a reply without a `result` map is `Ok(None)`, the C#
+/// null account too, whose branch in the 386 handler answers
+/// `Unknown`/`Unknown`.
+pub async fn account_name(
+    uri: &str,
+    scope: Uuid,
+    agent: Uuid,
+) -> Result<Option<(String, String)>, GridError> {
+    let Some(result) = get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await?
+    else {
+        return Ok(None);
+    };
     let text = |key: &str| match result.get(key) {
         Some(Field::Str(value)) => value.clone(),
         _ => String::new(),
     };
-    Some((text("FirstName"), text("LastName")))
+    Ok(Some((text("FirstName"), text("LastName"))))
 }
 
 /// `UserAccountService.GetUserAccount` is not null. An empty service URI, the
 /// zero id, a failed call or a missing account is false. The reply body is
 /// not logged.
 pub async fn user_exists(uri: &str, scope: Uuid, agent: Uuid) -> bool {
-    get_account(uri, scope, agent, std::time::Duration::from_secs(30))
-        .await
-        .is_some()
+    matches!(
+        get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await,
+        Ok(Some(_))
+    )
 }
 
-/// The `result` map of `METHOD=getaccount`. The reply body is not logged.
+/// The `result` map of `METHOD=getaccount`, or `Err` when the call itself
+/// failed: a transport error, a non-2xx status or an unreadable reply (a
+/// size limit or bytes that are not utf-8). The C# connector's
+/// `SendAndGetReply` catches those (`WebUtil.MakeRequest` throws, and
+/// `ParseXmlResponse` never does), logs them and answers a null account. A
+/// reply without a `result` map is a miss, `Ok(None)`; a malformed XML body
+/// parses as an empty map, a miss too, as C#'s `[]` is. The reply body is not
+/// logged.
 async fn get_account(
     uri: &str,
     scope: Uuid,
     agent: Uuid,
     timeout: std::time::Duration,
-) -> Option<FieldMap> {
+) -> Result<Option<FieldMap>, GridError> {
     if uri.is_empty() || agent.is_nil() {
-        return None;
+        return Ok(None);
     }
     let endpoint = format!("{}/accounts", uri.trim_end_matches('/'));
     let mut fields = service_fields("getaccount");
     fields.insert("ScopeID".into(), Field::Str(scope.to_string()));
     fields.insert("UserID".into(), Field::Str(agent.to_string()));
-    let mut reply = service_form_within(&endpoint, &fields, timeout)
-        .await
-        .ok()?;
-    match reply.shift_remove("result")? {
-        Field::Map(result) => Some(result),
+    let mut reply = service_form_within(&endpoint, &fields, timeout).await?;
+    Ok(match reply.shift_remove("result") {
+        Some(Field::Map(result)) => Some(result),
         _ => None,
-    }
+    })
 }
 
 pub(crate) fn service_fields(method: &str) -> FieldMap {
@@ -989,6 +1011,109 @@ mod tests {
         serving.abort();
     }
 
+    #[tokio::test]
+    async fn the_account_lookup_separates_a_failed_call_from_a_miss() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let scope = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(8);
+        let replies = Arc::new(Mutex::new(VecDeque::<(u16, String)>::from([
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName><LastName>Smith</LastName></result></ServerResponse>".into(),
+            ),
+            (200, "<ServerResponse><result>null</result></ServerResponse>".into()),
+            (200, "<ServerResponse/>".into()),
+            (200, "not XML".into()),
+            (500, "<ServerResponse><result type=\"List\"/></ServerResponse>".into()),
+        ])));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move |body: String| {
+                seen.lock().unwrap().push(body);
+                let (status, reply) = replies.lock().unwrap().pop_front().unwrap();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        assert!(matches!(
+            account_name(&base, scope, agent).await,
+            Ok(Some((first, last))) if first == "Ann" && last == "Smith"
+        ));
+        // C#'s `ParseXmlResponse` never throws: a null result, an empty reply
+        // and garbage all hand `GetUserAccount` a null account, a miss that
+        // Ferroan answers `Ok(None)` and its callers paint as Unknown/Unknown.
+        assert!(matches!(account_name(&base, scope, agent).await, Ok(None)));
+        assert!(matches!(account_name(&base, scope, agent).await, Ok(None)));
+        assert!(matches!(account_name(&base, scope, agent).await, Ok(None)));
+        // A non-2xx status is a failed call: `MakeRequest` throws, the C#
+        // connector catches and logs it, and Ferroan returns the error.
+        assert!(matches!(
+            account_name(&base, scope, agent).await,
+            Err(GridError::Http(ferroan_http::HttpError::Status {
+                status: 500
+            }))
+        ));
+        serving.abort();
+        for request in requests.lock().unwrap().iter() {
+            assert_eq!(
+                request,
+                &format!(
+                    "VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={scope}&UserID={agent}"
+                )
+            );
+        }
+        // A refused connection is the other half of a failed call.
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}", socket.local_addr().unwrap());
+        drop(socket);
+        assert!(matches!(
+            account_name(&closed, scope, agent).await,
+            Err(GridError::Http(ferroan_http::HttpError::Transport(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_exists_is_true_only_for_a_result_map() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let scope = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(8);
+        let replies = Arc::new(Mutex::new(VecDeque::<(u16, String)>::from([
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName></result></ServerResponse>".to_string(),
+            ),
+            (200, "<ServerResponse/>".to_string()),
+            (500, "<ServerResponse><result>Success</result></ServerResponse>".to_string()),
+        ])));
+        let remaining = replies.clone();
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move || {
+                let (status, reply) = replies.lock().unwrap().pop_front().unwrap();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        assert!(user_exists(&base, scope, agent).await);
+        // A failed call is false here as in C#, where GetUserAccount returns
+        // null and the caller's `!= null` check fails.
+        assert!(!user_exists(&base, scope, agent).await);
+        assert!(!user_exists(&base, scope, agent).await);
+        serving.abort();
+        // An empty service URI and the zero id never reach the wire.
+        assert!(!user_exists("", scope, agent).await);
+        assert!(!user_exists(&base, scope, Uuid::nil()).await);
+        assert!(remaining.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn registration_and_deregistration_match_the_csharp_grid_capture() {
         let server = ferroan_config::Config::parse(
@@ -1606,5 +1731,115 @@ mod tests {
         serving.abort();
         assert_eq!(found.endpoint, "127.0.0.1:9100".parse().unwrap());
         assert_eq!(found.server_uri, "http://localhost:9200/");
+    }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same maps and a finding names its iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Random text from the characters the reply parsers disagree about.
+    fn fuzz_text(rng: &mut FuzzRng, max: usize) -> String {
+        let len = rng.below(max + 1);
+        let mut out = String::with_capacity(len);
+        for _ in 0..len {
+            match rng.below(6) {
+                0 => out.push(char::from(rng.next() as u8)),
+                1 => out.push(' '),
+                2 => out.push('%'),
+                3 => out.push('-'),
+                4 => out.push(char::from(b'0' + (rng.next() % 10) as u8)),
+                _ => out.push('x'),
+            }
+        }
+        out
+    }
+
+    /// One grid reply value: a string from the shapes the parsers reach (uuid
+    /// spellings, integers, hosts, ports, empty, junk, huge), or another
+    /// `Field` variant the reply never carries and the parsers must still
+    /// survive.
+    fn fuzz_field(rng: &mut FuzzRng) -> Field {
+        match rng.below(10) {
+            0 => Field::Str(Uuid::from_u128(rng.next() as u128).to_string()),
+            1 => Field::Str(format!("{}", (rng.next() % 385) as i32 - 128)),
+            2 => Field::Str(String::new()),
+            3 => Field::Str("  ".to_string()),
+            4 => Field::Str("http://127.0.0.1:9100/".to_string()),
+            5 => Field::Str(fuzz_text(rng, 64)),
+            6 => Field::Str("x".repeat(1 + rng.below(100_000))),
+            7 => Field::Int((rng.next() % 1_000) as i32 - 500),
+            8 => Field::List(vec![fuzz_text(rng, 8)]),
+            _ => match rng.below(3) {
+                0 => Field::Null,
+                1 => Field::Bool(rng.below(2) == 0),
+                _ => Field::Uuid(Uuid::from_u128(rng.next() as u128).to_string()),
+            },
+        }
+    }
+
+    /// Seeded fuzz (Q579): the grid reply readers under random maps. A grid
+    /// server answers `get_region_by_position` with a result map, and
+    /// `parse_located`, `located_host`, `taken_u32` and `endpoint_port` read
+    /// it. Every map carries the nine keys the reader knows, sometimes with
+    /// the wrong variant, sometimes with text no parser accepts; the readers
+    /// must answer `None` or a structurally sound region and never panic.
+    #[test]
+    fn the_grid_reply_readers_survive_fuzzed_result_maps() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0004);
+        let keys = [
+            "uuid",
+            "locX",
+            "locY",
+            "sizeX",
+            "sizeY",
+            "regionName",
+            "serverIP",
+            "serverPort",
+            "serverURI",
+        ];
+        for iteration in 0..5_000usize {
+            let mut map = FieldMap::new();
+            for key in keys {
+                if rng.below(8) == 0 {
+                    continue; // a missing key takes the reader's default
+                }
+                map.insert(key.to_owned(), fuzz_field(&mut rng));
+            }
+            // An unkeyed entry must not disturb the readers either.
+            if rng.below(4) == 0 {
+                map.insert(
+                    fuzz_text(&mut rng, 12),
+                    Field::Str(Uuid::from_u128(rng.next() as u128).to_string()),
+                );
+            }
+            if let Some(region) = parse_located(&map) {
+                assert!(
+                    region.server_uri.is_empty() || region.server_uri.ends_with('/'),
+                    "iteration {iteration}: uri {:?}",
+                    region.server_uri
+                );
+            }
+            for key in keys {
+                // A missing key answers the default; a wrong variant or junk
+                // text answers `None`. Either is a structured answer.
+                let _ = taken_u32(&map, key, 7);
+            }
+            let _ = located_host(&map);
+            let _ = endpoint_port(&map);
+        }
     }
 }

@@ -668,6 +668,39 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(toggle.contains("phase phantom "));
     assert!(toggle.contains("phase through "));
     assert!(toggle.contains("phase sensor "));
+    assert!(manifest.lines().any(|line| line == "toggle-cells"));
+    let toggle_cells = std::fs::read_to_string(root.join("toggle-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!toggle_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&toggle_cells, "format "), "1");
+    assert_eq!(value(&toggle_cells, "channel "), "harness");
+    assert_eq!(value(&toggle_cells, "scenario "), "toggle-cells");
+    assert_eq!(value(&toggle_cells, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&toggle_cells, "rate_hz "), "11");
+    assert_eq!(value(&toggle_cells, "physics_rate_hz "), "0");
+    assert_eq!(value(&toggle_cells, "reads "), "2");
+    assert_eq!(value(&toggle_cells, "beats "), "1 5");
+    // Flat 25 m terrain, and the rate-0 harness's collision steps.
+    assert_eq!(value(&toggle_cells, "terrain "), "41C80000");
+    assert!(toggle_cells.contains("source_physical JoltPrim.cs 1168-1221\n"));
+    assert!(toggle_cells.contains("source_create JoltPrim.cs 531-657\n"));
+    assert!(toggle_cells.contains("source_drain JoltPrim.cs 678-727\n"));
+    assert!(toggle_cells.contains("source_cook JoltScene.cs 1217-1290 1691-1712\n"));
+    // Three prims, three phases each: three shape lines and nine of each read.
+    let count = |prefix: &str| {
+        toggle_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(count("shape "), 3);
+    assert_eq!(count("phase "), 9);
+    assert_eq!(count("body "), 9);
+    assert_eq!(count("mass "), 9);
+    // The re-cook: the convex cells when physical, the triangle mesh when not.
+    assert!(toggle_cells.contains(" kind hulls(prim x"));
+    assert!(toggle_cells.contains(" kind mesh(mesher)"));
     let resize = std::fs::read_to_string(root.join("resize.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!resize.contains(banned), "{banned}");
@@ -1070,6 +1103,135 @@ fn drop_recording_keeps_the_pinned_structure() {
             "{line}"
         );
     }
+    // P3.14a (Q147): the terrain-lift recording — the oracle scenario
+    // (TerrainLiftOracle.cs) on the scene channel: the lift runs inside
+    // `SetTerrain`, the two swaps bracket the standing avatar's sample
+    // windows, and the window sizes fall from the beats — the fall window
+    // starts on the lowering's own beat, so the swap step's fall is on the
+    // record.
+    assert!(manifest.lines().any(|line| line == "terrain-lift"));
+    let lift = std::fs::read_to_string(root.join("terrain-lift.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!lift.contains(banned), "{banned}");
+    }
+    assert!(lift.len() < 65_536);
+    assert_eq!(value(&lift, "format "), "1");
+    assert_eq!(value(&lift, "channel "), "scene");
+    assert_eq!(value(&lift, "scenario "), "terrain-lift");
+    assert_eq!(value(&lift, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&lift, "reads "), "2");
+    assert_eq!(value(&lift, "heartbeat "), "1/11");
+    assert_eq!(value(&lift, "raise_to "), "41D80000");
+    assert_eq!(value(&lift, "lower_to "), "41C80000");
+    let lift_swap_beat: usize = value(&lift, "swap_beat ").parse().unwrap();
+    let lift_lower_beat: usize = value(&lift, "lower_beat ").parse().unwrap();
+    let lift_frames: usize = value(&lift, "frames ").parse().unwrap();
+    assert!(lift_lower_beat > lift_swap_beat && lift_frames > lift_lower_beat);
+    for key in [
+        "stand_before ",
+        "flyer_before ",
+        "stand_raised ",
+        "flyer_raised ",
+        "stand_lowered ",
+        "stand_after_lower ",
+        "flyer_lowered ",
+        "flyer_after_lower ",
+    ] {
+        assert!(lift.contains(key), "{key}");
+    }
+    let lift_samples: Vec<&str> = lift
+        .lines()
+        .filter(|line| line.starts_with("lift_sample "))
+        .collect();
+    let fall_samples: Vec<&str> = lift
+        .lines()
+        .filter(|line| line.starts_with("fall_sample "))
+        .collect();
+    assert_eq!(lift_samples.len(), lift_lower_beat - lift_swap_beat - 1);
+    assert_eq!(fall_samples.len(), lift_frames - lift_lower_beat);
+    for (offset, line) in lift_samples.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("lift_sample {}", lift_swap_beat + 1 + offset)),
+            "{line}"
+        );
+    }
+    for (offset, line) in fall_samples.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("fall_sample {}", lift_lower_beat + offset)),
+            "{line}"
+        );
+    }
+    // P3.88 (Q575): the float-on-water recording. The probes are the
+    // no-op setter facts the pin measured at runtime, the schedule is the
+    // calls the called runs executed, and both geometries carry the
+    // measured identity against the control run.
+    assert!(manifest.lines().any(|line| line == "float-on-water"));
+    let float = std::fs::read_to_string(root.join("float-on-water.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!float.contains(banned), "{banned}");
+    }
+    assert!(float.len() < 65_536);
+    assert_eq!(value(&float, "format "), "1");
+    assert_eq!(value(&float, "channel "), "harness");
+    assert_eq!(value(&float, "scenario "), "float-on-water");
+    assert_eq!(value(&float, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&float, "reads "), "2");
+    assert_eq!(value(&float, "rate_hz "), "11");
+    assert_eq!(value(&float, "physics_rate_hz "), "0");
+    assert_eq!(value(&float, "warmup "), "1");
+    assert!(float.contains("source_part SceneObjectPart.cs 3791-3797\n"));
+    assert!(float.contains("source_setter PhysicsActor.cs 523\n"));
+    assert!(float.contains("source_lsl LSLSystemAPI.cs 12689-12693\n"));
+    assert!(float.contains("source_water JoltScene.cs 3691-3695\n"));
+    assert!(float.contains("source_water_backend JoltPhysicsBackend.cs 4604-4609\n"));
+    assert!(
+        float.contains("source_not_ported BSPrim.cs 1113 BSCharacter.cs 630 ODEPrim.cs 3311\n")
+    );
+    assert_eq!(value(&float, "part_stores "), "none");
+    assert_eq!(value(&float, "setter_base "), "1");
+    assert_eq!(value(&float, "setter_owner "), "PhysicsActor");
+    assert_eq!(value(&float, "setter_get "), "none");
+    assert_eq!(value(&float, "calls_made "), "5");
+    assert!(float.contains("call setup 1\n"));
+    assert!(float.contains("call 10 0\n"));
+    assert!(float.contains("call 20 1\n"));
+    assert!(float.contains("call 30 2\n"));
+    assert!(float.contains("call 45 1\n"));
+    let float_beats: usize = value(&float, "beats ").parse().unwrap();
+    assert_eq!(float_beats, 66, "6 s at 11 Hz");
+    assert!(float.contains("case submerged\n"));
+    assert!(float.contains("case above\n"));
+    let waters: Vec<&str> = float
+        .lines()
+        .filter_map(|line| line.strip_prefix("water "))
+        .collect();
+    assert_eq!(waters.len(), 2, "one water level per geometry");
+    assert_eq!(waters[0], "41D80000", "the submerged water is 27 m");
+    assert_eq!(
+        waters[1], "41AC0000",
+        "the not-submerged water is the P3.2e 21.5 m"
+    );
+    assert_eq!(
+        float.lines().filter(|line| *line == "identical 1").count(),
+        2,
+        "both geometries measured identity"
+    );
+    assert_eq!(
+        float.lines().filter(|line| *line == "slept 1").count(),
+        2,
+        "both boxes slept"
+    );
+    let float_beat_lines: Vec<&str> = float
+        .lines()
+        .filter(|line| line.starts_with("beat "))
+        .collect();
+    assert_eq!(float_beat_lines.len(), float_beats * 2, "two traces");
+    for (offset, line) in float_beat_lines.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("beat {}", offset % float_beats)),
+            "{line}"
+        );
+    }
     let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!targets.contains(banned), "{banned}");
@@ -1214,6 +1376,255 @@ fn drop_recording_keeps_the_pinned_structure() {
         value(&live, "beats "),
         format!("0 1 {} {} {}", sleep, sleep + 1, sleep + 2)
     );
+
+    // The P3.17b ray budget channel (RayBudgetsOracle.cs): three runs of the
+    // pinned entry points on a clock the recording drives, and for every cast its
+    // status, its hits, the ticks it charged and the whole counter set after it.
+    assert!(manifest.lines().any(|line| line == "ray-budgets"));
+    let budgets = std::fs::read_to_string(root.join("ray-budgets.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!budgets.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&budgets, "format "), "1");
+    assert_eq!(value(&budgets, "scenario "), "ray-budgets");
+    assert_eq!(value(&budgets, "baseline "), "det-886e0886-linux-x64");
+    // The provenance line, pinned as every other scenario's is: the pin's entry
+    // points, the clip and the collector the budget spends.
+    assert_eq!(
+        value(&budgets, "source "),
+        "JoltScene.cs 2241-2337 2411-2413 2415-2453 2461-2481 \
+         JoltPhysicsBackend.RayCasts.cs 44-171 173-385 RayCastTimeExceededException.cs 18-29"
+    );
+    // The clock the recording drives, and the clip its cases pin: the step is what
+    // a reading costs, the frequency what a tick is worth, and the margin and the
+    // two heights are JoltScene.cs 2411-2413.
+    assert_eq!(value(&budgets, "clock "), "step 250 frequency 1000000");
+    assert_eq!(value(&budgets, "clip "), "margin 8 min_z -128 max_z 10000");
+    assert_eq!(value(&budgets, "terrain "), "41C80000");
+    let count = |prefix: &str| {
+        budgets
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Eight shapes and eighteen casts in the default run, three shapes with five
+    // and four casts in the two spent-budget runs; a counters line after every
+    // cast and one per run.
+    assert_eq!(count("run "), 3);
+    assert_eq!(count("shape "), 14);
+    assert_eq!(count("cast "), 27);
+    assert_eq!(count("counters "), 30);
+    for name in ["default", "script-spent", "simulator-spent"] {
+        assert!(budgets.contains(&format!("run {name} ")), "{name}");
+    }
+    // Every ending the row names is in it: a cast that ran, one the budget
+    // refused, one cut short at its deadline, and one the module answered before
+    // the backend ever saw.
+    for status in [
+        " status ok ",
+        " status refused ",
+        " status cutshort ",
+        " status nocast ",
+    ] {
+        assert!(budgets.contains(status), "{status}");
+    }
+    // The pin's two messages (RayCastTimeExceededException.cs 22-27), and only
+    // those two: the four-argument entry throws, the five-argument one does not.
+    assert!(budgets.contains(
+        "message \"ray cast refused: the region has spent its ray cast time for this frame\""
+    ));
+    assert!(budgets.contains(
+        "message \"ray cast cut short: it ran past the region's ray cast time or the hits one cast may test\""
+    ));
+    assert_eq!(
+        budgets.matches(" message \"").count(),
+        3,
+        "only the thrown casts carry one"
+    );
+    // Both budgets are drawn apart, and each run is read on its own: the run whose
+    // script budget is spent cuts its script casts short and then refuses them
+    // while the five-argument entry still answers, and the mirror run does the
+    // other way round.
+    let between = |from: &str, to: Option<&str>| {
+        let start = budgets.find(from).unwrap_or_else(|| panic!("{from}"));
+        let end = match to {
+            Some(next) => budgets[start..].find(next).map(|at| start + at),
+            None => None,
+        };
+        budgets[start..end.unwrap_or(budgets.len())].to_owned()
+    };
+    let script_spent = between("run script-spent ", Some("run simulator-spent "));
+    assert!(
+        script_spent.contains("cast script-first entry script"),
+        "the cast is there"
+    );
+    assert!(
+        script_spent.contains("status cutshort hits 0 charged 500"),
+        "cut short first"
+    );
+    assert!(
+        script_spent.contains("status refused hits 0 charged 0 moved 0"),
+        "then refused"
+    );
+    assert!(
+        script_spent.contains("cast filtered-first entry filtered origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 401E status ok hits 3"),
+        "the simulator's budget still answers while the script's is spent"
+    );
+    let sim_spent = between("run simulator-spent ", None);
+    assert!(
+        sim_spent.contains("status cutshort hits 0 charged 500"),
+        "cut short first"
+    );
+    assert!(
+        sim_spent.contains("status refused hits 0 charged 0 moved 0"),
+        "then refused"
+    );
+    assert!(
+        sim_spent.contains("cast script-first entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status ok hits 3"),
+        "the script's budget still answers while the simulator's is spent"
+    );
+
+    assert!(manifest.lines().any(|line| line == "inertia"));
+    let inertia = std::fs::read_to_string(root.join("inertia.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!inertia.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&inertia, "format "), "1");
+    assert_eq!(value(&inertia, "channel "), "harness");
+    assert_eq!(value(&inertia, "scenario "), "inertia");
+    assert_eq!(value(&inertia, "baseline "), "det-886e0886-linux-x64");
+    // What the run executed: the actor's base get and set, the lone body's
+    // mass and centre, and the push-path torque. The line numbers are the
+    // Pin9 checkout the recorder builds.
+    assert!(inertia.contains("source_actor PhysicsActor.cs 631-645\n"));
+    assert!(inertia.contains("source_mass JoltPrim.cs 1228-1236\n"));
+    assert!(inertia.contains("source_com JoltPrim.cs 1453-1500\n"));
+    assert!(inertia.contains("source_torque JoltPrim.cs 2199-2209\n"));
+    assert_eq!(value(&inertia, "rate_hz "), "11");
+    assert_eq!(value(&inertia, "physics_rate_hz "), "0");
+    assert_eq!(value(&inertia, "samples "), "11");
+    assert_eq!(value(&inertia, "beats "), "0 1 2 9");
+    assert_eq!(value(&inertia, "collision_steps "), "6");
+    assert_eq!(value(&inertia, "reads "), "2");
+    // The rate-0 channel's scene defaults, as the falling recording carries.
+    assert_eq!(value(&inertia, "linear_damping "), "3CA3D70A");
+    assert_eq!(value(&inertia, "heartbeat "), "3DBA2E8C");
+    // Two bodies on four beats and the actor's base get at beats 0 and 9.
+    let count = |prefix: &str| {
+        inertia
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(count("state "), 8);
+    assert_eq!(count("inertia-get "), 4);
+    // Every state line and every get carries the creation mass on both bodies:
+    // the stored override never reached the body, and the get answers the
+    // actor's base data, not the override.
+    let created = value(&inertia, "created_mass ").trim();
+    for line in inertia.lines().filter(|line| line.starts_with("state ")) {
+        let w: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(w[7], created, "{line}");
+    }
+    for line in inertia
+        .lines()
+        .filter(|line| line.starts_with("inertia-get "))
+    {
+        let w: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(w[5], created, "{line}");
+        // The centre, the inertia and the aux rotation of the base get, by
+        // word: the label words between them are not zeros.
+        for &word in [7, 8, 9, 11, 12, 13, 15, 16, 17, 18].iter() {
+            assert_eq!(w[word], "00000000", "{line}");
+        }
+    }
+    // The override the recording stored matches no body field, and the impulse
+    // is on the line the replay reads.
+    let over: Vec<_> = value(&inertia, "override mass ")
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        over.len(),
+        14,
+        "mass, center 3, inertia 3, rot 4 and the labels"
+    );
+    assert_ne!(
+        over[0], created,
+        "the override mass differs from the creation mass"
+    );
+    let torque: Vec<_> = value(&inertia, "torque beat 1 vec ")
+        .split_whitespace()
+        .collect();
+    assert_eq!(torque.len(), 3);
+
+    // The P3.51 shape-type channel: PRIM_PHYSICS_SHAPE_TYPE through the scene
+    // setter in a real group (ShapeTypeOracle.cs). The recording's shape is
+    // fixed: two parts, one lone re-cook, two welded re-cooks, one child
+    // removal and re-add, one link, three answered camera rounds.
+    assert!(manifest.lines().any(|line| line == "shape-type"));
+    let shape = std::fs::read_to_string(root.join("shape-type.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!shape.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&shape, "format "), "1");
+    assert_eq!(value(&shape, "scenario "), "shape-type");
+    assert_eq!(value(&shape, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&shape, "terrain "), "41C80000");
+    assert_eq!(value(&shape, "rate_hz "), "11");
+    assert_eq!(value(&shape, "physics_rate_hz "), "0");
+    assert_eq!(value(&shape, "heartbeats "), "12");
+    assert_eq!(
+        value(&shape, "heartbeat ").trim(),
+        format!("{:08X}", ((1.0 / 11.0) as f32).to_bits()),
+        "the pin's heartbeat, 1/11 s"
+    );
+    // The C# lines each delivery follows, at the pin.
+    assert!(shape.contains(
+        "source setter SceneObjectPart.cs 1857-1866 1929-1976 2335-2367 5039-5157 5166-5182\n"
+    ));
+    assert!(shape.contains(
+        "source prim JoltPrim.cs 246-277 369-370 410-425 497-511 962-985 986-1020 1223-1241 1346-1352 1784-1819 2044-2056 2070-2131 2240-2257\n"
+    ));
+    assert!(shape.contains("source scene JoltScene.cs 215-217 1134-1183 2681-2741 2752-2811\n"));
+    assert!(shape.contains("source enum ExtraPhysicsData.cs 30-38\n"));
+    let count = |prefix: &str| {
+        shape
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Two parts placed, one each of the Setup cook facts, the link, the three
+    // re-cooks, the child's removal and re-add, and the three rounds with
+    // their two rays and replies each.
+    assert_eq!(count("shape "), 2);
+    assert_eq!(count("mass "), 2);
+    assert_eq!(count("link "), 1);
+    assert_eq!(count("recok "), 3);
+    assert_eq!(count("none "), 1);
+    assert_eq!(count("gone "), 1);
+    assert_eq!(count("readded "), 1);
+    assert_eq!(count("round "), 3);
+    assert_eq!(count("ray "), 6);
+    assert_eq!(count("reply "), 6);
+    // The lone re-cook keeps its body; the two welded ones do not, and the
+    // child's re-add is a new body.
+    assert!(shape.contains("recok 1 7601 from 2 to 0 linked 0 same_body 1 "));
+    assert!(shape.contains("recok 8 7601 from 0 to 2 linked 1 same_body 0 "));
+    assert!(shape.contains("recok 10 7601 from 2 to 0 linked 1 same_body 0 "));
+    assert!(shape.contains("gone 4 7602 in_scene 0"));
+    assert!(shape.contains("readded 6 7602 7601 new_body 1 "));
+    // The gone ray misses: the terrain stays out of the camera filter, so the
+    // reply is the all-zero miss the camera-cast recording answers with.
+    assert!(shape.contains("reply gone hit 0 pos 00000000 00000000 00000000 id 0 "));
+    // The state lines at the settled beats: nine of the twelve, every part
+    // the scene holds at its beat, none at the mid-drain beats 4, 8 and 10.
+    // The counts are ten lines — beat 2 records the lone pair and the linked
+    // pair, the deferral as numbers.
+    assert_eq!(count("state "), 19);
+    assert_eq!(count("counts "), 10);
+    assert!(!shape.contains("state 4 "));
+    assert!(!shape.contains("state 8 "));
+    assert!(!shape.contains("state 10 "));
 }
 
 fn read(dir: &Path, name: &str) -> String {

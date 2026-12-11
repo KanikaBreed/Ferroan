@@ -91,21 +91,44 @@
 //! case against it.
 
 mod dotnet_tables;
+mod lists;
+mod local_time;
 mod net;
 mod omv;
+// The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
+// read the engine's bytes through.
+mod ossl_aes;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
 // module (E0761). The directory is the module root; Q341's file moved in
 // unchanged as `strings.rs`, and its names are re-exported here so the
-// `crate::functions::` paths keep resolving for the shim's C entry.
+// `crate::functions::` paths keep resolving for the shim's C entry. Since
+// Q432b that entry is generated from the markers in `src/bindings/`, and the
+// list below is what the generated dispatch names: a binding row adds its
+// body here and re-exports it, and nothing else.
 mod strings;
 
-pub(crate) use strings::{
-    PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
-    get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
-    string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+pub(crate) use ossl_aes::{
+    ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
+    ossl_aes_encrypt_to_entry,
 };
+pub(crate) use strings::{
+    base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
+    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
+    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
+    xor_base64_strings_correct_entry, xor_base64_strings_entry,
+};
+
+pub use lists::{
+    IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_reverse_list,
+};
+
+// The three local-time bodies of P4.G27.11 (Q567), re-exported for the
+// generated dispatch as every binding row's body is.
+pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 
 use std::collections::HashSet;
 
@@ -796,46 +819,49 @@ pub(crate) fn single_text(value: f32, en_us: bool) -> String {
     )
 }
 
+/// The element as the pin's `llGetListEntryType` and `llList2String`
+/// read it: the type code, then the text. A string that parses as a UUID
+/// reports TYPE_KEY (4); the float, vector and rotation texts are the
+/// six-digit forms (`Encoding.Fixed`, F6). The pure-function rows' recordings
+/// are written in this form, so each one compares against the engine's own
+/// reading of the element.
+#[cfg(test)]
+pub(crate) fn render(value: &LslValue) -> (i32, String) {
+    match value {
+        LslValue::Int(i) => (1, i.to_string()),
+        LslValue::Float(f) => (2, net::fixed_six(*f)),
+        LslValue::Str(s) => {
+            if omv::uuid_try_parse(s).is_some() {
+                (4, s.clone())
+            } else {
+                (3, s.clone())
+            }
+        }
+        LslValue::Vector(v) => (
+            5,
+            format!(
+                "<{}, {}, {}>",
+                net::fixed_six(v[0]),
+                net::fixed_six(v[1]),
+                net::fixed_six(v[2])
+            ),
+        ),
+        LslValue::Rotation(q) => (
+            6,
+            format!(
+                "<{}, {}, {}, {}>",
+                net::fixed_six(q[0]),
+                net::fixed_six(q[1]),
+                net::fixed_six(q[2]),
+                net::fixed_six(q[3])
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The element as the pin's `llGetListEntryType` and `llList2String`
-    /// read it: the type code, then the text. A string that parses as a UUID
-    /// reports TYPE_KEY (4); the float, vector and rotation texts are the
-    /// six-digit forms (`Encoding.Fixed`, F6).
-    fn render(value: &LslValue) -> (i32, String) {
-        match value {
-            LslValue::Int(i) => (1, i.to_string()),
-            LslValue::Float(f) => (2, net::fixed_six(*f)),
-            LslValue::Str(s) => {
-                if omv::uuid_try_parse(s).is_some() {
-                    (4, s.clone())
-                } else {
-                    (3, s.clone())
-                }
-            }
-            LslValue::Vector(v) => (
-                5,
-                format!(
-                    "<{}, {}, {}>",
-                    net::fixed_six(v[0]),
-                    net::fixed_six(v[1]),
-                    net::fixed_six(v[2])
-                ),
-            ),
-            LslValue::Rotation(q) => (
-                6,
-                format!(
-                    "<{}, {}, {}, {}>",
-                    net::fixed_six(q[0]),
-                    net::fixed_six(q[1]),
-                    net::fixed_six(q[2]),
-                    net::fixed_six(q[3])
-                ),
-            ),
-        }
-    }
 
     #[test]
     fn an_empty_source_is_the_empty_list() {

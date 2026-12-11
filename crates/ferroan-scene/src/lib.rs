@@ -98,10 +98,18 @@ mod error;
 mod estate;
 mod estate_store;
 mod frame;
+pub mod health;
 mod height;
+pub mod iar;
 mod initial;
+pub mod inventory_rez;
+pub mod land_id;
+mod link;
+pub mod linkset_store;
 mod merge;
+pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
@@ -117,17 +125,23 @@ mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+pub mod region_info;
 mod region_start;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod set_appearance;
 mod settings;
 mod sim_stats;
+mod sky;
 mod store;
 mod stored_scene;
 mod viewer_cache;
 mod viewer_environment;
-pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub use stored_scene::{
+    MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, MediaFacts, PhysicsScaleLimits, PrimScaleLimits,
+};
+pub use xml::media_face_osd;
 pub mod take;
 pub mod terse;
 #[cfg(test)]
@@ -135,6 +149,9 @@ mod test_store;
 mod walk;
 #[cfg(test)]
 mod walk_capture;
+mod water;
+pub mod wind;
+pub mod wind_volumes;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
@@ -154,9 +171,13 @@ pub use environment::{
     store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
-pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
+pub use estate::{
+    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
+    open_estate_on, open_stored_estate_on,
+};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
+pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
@@ -170,13 +191,17 @@ pub use frame::{
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
+pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarEstateWrite,
-    OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource,
-    OarTerrain, SimulatorRegion, load_oar, load_oar_settings, load_oar_terrain,
-    load_oar_terrain_baked, load_oar_with, parse_load_oar,
+    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry,
+    OarEstateWrite, OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome,
+    OarSource, OarTerrain, SaveError, SaveMember, SaveOarOptions, SaveOarParse, SaveObject,
+    SaveRegion, SaveReport, ScenesGroup, SimulatorRegion, create_control_file, land_data_path,
+    load_oar, load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
+    member_plan, object_filename, object_path, parse_load_oar, parse_save_oar, save_oar,
+    save_oar_to_file,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -203,6 +228,7 @@ pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
 };
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
@@ -213,6 +239,7 @@ pub use take::{
 };
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
+pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,

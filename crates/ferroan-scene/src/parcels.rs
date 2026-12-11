@@ -269,6 +269,40 @@ impl ParcelMap {
         self.at_cell((x / 4) as usize, (y / 4) as usize)
     }
 
+    /// `GetLandObjectClippedXY`, `LandManagementModule.cs` 985-1018 at Pin10:
+    /// round each axis to a whole metre, clamp it into the region, then index
+    /// the four-metre cell. This is the round-and-clamp form the
+    /// `RemoteParcelRequest` cap uses; [`Self::at_metres`] is the truncating
+    /// `GetLandObject` and refuses a point outside the region, so a point just
+    /// past a border or between cells resolves differently here.
+    pub fn at_metres_clipped(&self, x: f32, y: f32) -> Option<&Parcel> {
+        if self.width == 0 {
+            return None;
+        }
+        let height = self.cells.len() / self.width;
+        let (cx, cy) =
+            crate::land_id::clipped_cell(x, y, (self.width * 4) as i32, (height * 4) as i32);
+        self.at_cell(cx, cy)
+    }
+
+    /// A parcel's `LandData.FakeID`. `LandObject.UpdateGeometryValues`
+    /// (`LandObject.cs` 1203-1292 at Pin10) walks the parcel's cells x outer,
+    /// y inner, keeps the last marked cell and packs `lastX * LandUnit`,
+    /// `lastY * LandUnit` with the region handle. Nothing for a parcel with no
+    /// cell, which a lookup-reached parcel never is.
+    pub fn parcel_fake_id(&self, region_handle: u64, local_id: i32) -> Option<Uuid> {
+        if self.width == 0 {
+            return None;
+        }
+        let height = self.cells.len() / self.width;
+        let (lx, ly) = crate::land_id::last_cell(&self.cells, self.width, height, local_id)?;
+        Some(crate::land_id::build_fake_parcel_id(
+            region_handle,
+            (lx * 4) as u32,
+            (ly * 4) as u32,
+        ))
+    }
+
     fn empty(size: [u32; 2]) -> Result<Self, ParcelError> {
         for side in size {
             crate::height::check_edge(i32::try_from(side).unwrap_or(i32::MAX))?;
@@ -400,20 +434,33 @@ impl ParcelMap {
     }
 }
 
+/// One parcel covering a 256 m region, whose owner may rez on it: `flags`
+/// replaces the estate defaults. Region tests compile this crate as a
+/// dependency and build frames with it, so `cfg(test)` would hide the
+/// constructor — the reason [`TerrainFrame::reprioritize_settings`] is
+/// exported the same way. This is a test fixture builder, not a region
+/// input: the live parcel map comes from the parcel store at startup.
+#[doc(hidden)]
+pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let mut parcel = Parcel::estate_land(owner, 1);
+    parcel.flags = flags;
+    parcel.local_id = 1;
+    parcel.area = 256 * 256;
+    parcel.simwide_area = parcel.area;
+    map.parcels.push(parcel);
+    map.cells.fill(1);
+    map.set_estate(Some(owner), Vec::new(), false);
+    map
+}
+
 #[cfg(test)]
 impl ParcelMap {
     /// One parcel covering a 256 m region. `flags` replaces the estate defaults.
     pub(crate) fn test_cover(owner: Uuid, flags: u32) -> Self {
-        let mut map = Self::empty([256, 256]).expect("region");
-        let mut parcel = Parcel::estate_land(owner, 1);
-        parcel.flags = flags;
-        parcel.local_id = 1;
-        parcel.area = 256 * 256;
-        parcel.simwide_area = parcel.area;
-        map.parcels.push(parcel);
-        map.cells.fill(1);
-        map.set_estate(Some(owner), Vec::new(), false);
-        map
+        test_parcel_cover(owner, flags)
     }
 
     /// The single parcel from [`Self::test_cover`] belongs to this group.
