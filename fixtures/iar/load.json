@@ -8638,6 +8638,96 @@
         ]
       },
       "part_b": null
+    },
+    {
+      "name": "asset-extensions",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002BzcwW7aMBjA8ezKU0TcCXacxKlE6Wl7DcskbjBzbBQbBm8/MVDX9jIHLd6Qv/8hkVDVSIRfgh23fGi28iiyU6\u002BSqUIIIUrpdV8VH/aXckwSjBGmiFBC8gRhlJM8SVHyQKFrb/sHafVy6lV6FIOVRj/PcYbmqdCNaaXunucH97qo5y/r2YpfPydpz3dmYG8/j\u002BZpL/X7V8h8PUvTFbdWOMukbtShFe36G1dWrJafX56tlrffvJ7967ciyqQ\u002BCu3McF5\u002BPTmhL\u002BfQMlbeWlRVVS0KSumirut6cf1sk6fLdvnX/F\u002B4fPRf5SVJ0jJ5oNBj\u002Br\u002BCXBa3Fr839WXz/oQzrmXPnTQ62xy3I47x5/OPP53/ssopXP9D9CXIUaDH94/ZxrTnPR9c5k4umdZ/SUrwHyLwH3f\u002B/nPWcKWk7ho\u002BtKMuAeP9V7gE/0EC/3Hn75\u002BwRhm3lboLcf/PYf4nSOA/7vz9F\u002BzVqFYMY/Xf5R9XMP4PEviPO3//JeuEdYdBjL4A3OGfUALj/xCB/7jz918x2fNOZLt9N/IY4/0XtMDgP0TgP\u002B78/dObf9fxAP5h/j9M4D/u/P3XTHHd9nz4HmL\u002BD8P9P0jgP\u002B78/T\u002BxzdmJxrQiU9ZM7L\u002Bg8PwvSOA/7vz9c2abQe5dpuzIpeJ3\u002BM9LBOP/EIH/uPP3v2G9sNtMqctu1DFg/v//DfzHnb//hmnjxOjFf3eO/yms/wkS\u002BI87f/8ts7K3jjuRbaSe2n9Zwff/EIH/uPP3L5g1B91mppv\u002B\u002BX\u002BJKrj/Bwn8x52//9eb/x/8OL1/jAq4/4cI/Medt3\u002BMmBOnX\u002Bt/d/t88vn/Cp7/BQn8x52/f/zmf\u002BwKwHvm/wsY/wcJ/Medv/\u002Bc9dyJQXI19p/F3bX\u002BB8b/QQL/cefvnzArnJO6syHm/xF8/w8S\u002BI87f/8F2w89d1nLXYC//6Gw/j9I4B\u002BCICiJsp8AAAD//wMAv3QRdABeAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000390000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000390000",
+            "owner": "00000000-0000-4000-8000-000000390000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Extensions__55555555-6666-4777-8888-000000390000/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 21 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 0,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000390000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Extensions",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000390000",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
     }
   ]
 }

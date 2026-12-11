@@ -2004,6 +2004,48 @@ static class CaseList
             });
         }
 
+        // 58. asset-extensions: one assets/ member per extension the pin's
+        // table knows, except _object.xml, whose member data the pin
+        // deserializes and rewrites before storing (TB164's territory, Q686);
+        // Q682 stores no asset body and never parses one. Part B would record
+        // the stores the pin makes, which Q682 does not, so only Part A runs:
+        // the tally line pins that every listed extension is recognised, and a
+        // dropped or mistyped key in the port's table would turn one member
+        // into an unknown-extension error and change the tally.
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            cases.Add(new CaseSpec
+            {
+                Name = "asset-extensions",
+                User = user,
+                PartB = false,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = ["load", "iar", "Percy", "Shelley", "", Pw, Oracle.ArchiveName],
+                InvPath = "",
+                BuildArchive = (_, _) => Archive.Gzip(w =>
+                {
+                    w.WriteFile("archive.xml", Archive.Control());
+                    // The order checks need an inventory/ member before any
+                    // assets/ member; the directory also lands in the tree.
+                    w.WriteDir(Archive.Dir("Extensions", Ids.SourceFolder(c, 0)));
+                    string[] extensions =
+                    [
+                        "_animation.bvh", "_bodypart.txt", "_callingcard.txt",
+                        "_clothing.txt", "_folder.txt", "_gesture.txt", "_image.jpg",
+                        "_image.tga", "_landmark.txt", "_bytecode.lso", "_script.lsl",
+                        "_mesh.llmesh", "_notecard.txt", "_simstate.bin", "_sound.ogg",
+                        "_sound.wav", "_texture.jp2", "_texture.tga", "_material.xml",
+                        "_settings.bin", "_prmat.dat",
+                    ];
+                    for (int s = 0; s < extensions.Length; s++)
+                        w.WriteFile(Archive.AssetMember(Ids.Asset(c, s), extensions[s]), new byte[] { 1 });
+                }),
+            });
+        }
+
         return cases;
     }
 
