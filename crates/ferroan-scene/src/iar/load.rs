@@ -54,7 +54,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ferroan_diag::{IAR_LOAD_FOLDERS, IAR_LOAD_ITEMS, Kind, refuse};
+use ferroan_diag::{
+    IAR_CONTROL_BYTES, IAR_ITEM_BYTES, IAR_LINK_BYTES, IAR_LOAD_FOLDERS, IAR_LOAD_ITEMS, Kind,
+    refuse,
+};
 use flate2::read::MultiGzDecoder;
 use uuid::Uuid;
 
@@ -64,8 +67,8 @@ use super::path;
 use super::{
     ASSET_TYPE_LINK, ASSETS_PATH, CONTROL_FILE_PATH, FOLDER_TYPE_MY_OUTFITS, FOLDER_TYPE_NONE,
     FOLDER_TYPE_OUTFIT, INVENTORY_PATH, IarAccounts, IarFolder, IarInventory, IarItem, IarUser,
-    Level, LoadError, LoadedNode, MAX_LOAD_FOLDERS, MAX_LOAD_ITEMS, NodeKind, Notice, ascii_decode,
-    iar_caps,
+    Level, LoadError, LoadedNode, MAX_CONTROL_BYTES, MAX_ITEM_BYTES, MAX_LINK_BYTES,
+    MAX_LOAD_FOLDERS, MAX_LOAD_ITEMS, NodeKind, Notice, ascii_decode, iar_caps,
 };
 
 /// `GZipStream`'s refusal of input whose magic is not a gzip header. Input
@@ -106,6 +109,12 @@ pub(super) struct State {
     /// The placement caps' counters: `AddFolder` and `AddItem` attempts.
     pub folder_adds: u64,
     pub item_adds: u64,
+    /// The bytes the deferred-link buffer retains across the walk, charged
+    /// from each link item's own text when the walk pushes it, against
+    /// `iar.link-bytes`. One per load, so the ceiling is on the whole load's
+    /// retention: the member caps bound one link and `iar.members` bounds
+    /// their count, and neither bounds the product.
+    pub link_bytes: u64,
     /// The OSPA warnings the walk has retained, against `iar.ospa-notice-bytes`.
     /// One per load, so the ceiling is on the whole load's retention and not on
     /// one item's: the placement caps bound the items and not their notices.
@@ -130,6 +139,7 @@ impl State {
             inventory_nodes_loaded: false,
             folder_adds: 0,
             item_adds: 0,
+            link_bytes: 0,
             ospa_notices: OspaNotices::default(),
         }
     }
@@ -175,6 +185,11 @@ pub(super) fn execute(
     while let Some(member) = session.next_member().map_err(LoadError::new)? {
         let p = member.path.clone();
         let is_dir = member.kind == crate::oar::tar::TYPE_DIRECTORY;
+        // The per-class caps refuse before the body is read: the control
+        // file and an `inventory/` member are read whole, decoded and parsed
+        // into trees, and the generic member cap is far above what either
+        // needs.
+        class_limit(&p, member.size)?;
         // `ReadEntry` reads every member into memory, kept members and ignored
         // ones alike, so every body is charged here.
         let data = session.read_body().map_err(LoadError::new)?;
@@ -197,6 +212,30 @@ pub(super) fn execute(
         ),
     ));
     Ok(ExecuteOutcome::Completed(state.items_ok))
+}
+
+/// The IAR per-class caps: `archive.xml` under `iar.control-bytes` and an
+/// `inventory/` member under `iar.item-bytes`, refused on the declared size
+/// before the body is read. A negative size is left for the read, which
+/// reports the pin's count text, as the OAR walk's `kept_limit` leaves it.
+/// Other paths, `assets/` included, carry no class cap: Q682 retains no
+/// asset body and the generic `iar.member-bytes` bounds every one.
+fn class_limit(path: &str, size: i32) -> Result<(), LoadError> {
+    if size < 0 {
+        return Ok(());
+    }
+    let declared = u64::from(size as u32);
+    let (id, cap) = if path == CONTROL_FILE_PATH {
+        (IAR_CONTROL_BYTES, MAX_CONTROL_BYTES)
+    } else if path.starts_with(INVENTORY_PATH) {
+        (IAR_ITEM_BYTES, MAX_ITEM_BYTES)
+    } else {
+        return Ok(());
+    };
+    if declared > cap {
+        return Err(refuse_load(id, cap, declared));
+    }
+    Ok(())
 }
 
 /// The gzip stream over the archive bytes. A magic that is not a gzip header
@@ -473,6 +512,23 @@ fn load_item(
     item.folder = load_folder.id;
 
     if item.asset_type == ASSET_TYPE_LINK {
+        // The buffer holds the link's own text until the walk ends, so the
+        // load's retention is the sum over its link members: `iar.members`
+        // bounds the count and the member caps bound one body, and this is
+        // the byte bound on the product. Charge what the item keeps, after
+        // the OSPA rewrite has replaced the creator strings.
+        let retained = u64::try_from(
+            item.name.len()
+                + item.description.len()
+                + item.creator_id.as_deref().map_or(0, str::len)
+                + item.creator_data.len(),
+        )
+        .unwrap_or(u64::MAX);
+        let observed = state.link_bytes.saturating_add(retained);
+        if observed > MAX_LINK_BYTES {
+            return Err(refuse_load(IAR_LINK_BYTES, MAX_LINK_BYTES, observed));
+        }
+        state.link_bytes = observed;
         let link_folder = item.folder;
         state.inv_links.push(item);
         if !state.loaded_ids.contains(&link_folder)
@@ -846,6 +902,197 @@ mod tests {
         assert!(error.message.contains(IAR_LOAD_ITEMS), "{}", error.message);
         assert_eq!(hits(IAR_LOAD_ITEMS), before + 1);
         assert!(inventory.calls.is_empty(), "the refusal placed an item");
+    }
+
+    /// The per-class caps at their boundaries: a negative size is left for
+    /// the read, which reports the pin's count text; a declaration exactly at
+    /// the cap passes; one past it is refused under the id its row names.
+    /// `assets/` and any other path carry no class cap, so the generic
+    /// member cap stays their only bound.
+    #[test]
+    fn the_class_caps_refuse_past_their_cap_and_leave_the_rest() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(class_limit("archive.xml", -1).is_ok());
+        assert!(class_limit("inventory/a.xml", -1).is_ok());
+        let control_cap = i32::try_from(MAX_CONTROL_BYTES).unwrap();
+        let item_cap = i32::try_from(MAX_ITEM_BYTES).unwrap();
+        assert!(class_limit("archive.xml", control_cap).is_ok());
+        assert!(class_limit("inventory/a.xml", item_cap).is_ok());
+        for (path, cap, id) in [
+            ("archive.xml", control_cap, ferroan_diag::IAR_CONTROL_BYTES),
+            ("inventory/a.xml", item_cap, ferroan_diag::IAR_ITEM_BYTES),
+        ] {
+            let before = hits(id);
+            let error = class_limit(path, cap + 1).unwrap_err();
+            assert!(error.message.contains(id), "{path}: {}", error.message);
+            assert_eq!(hits(id), before + 1, "{path}");
+        }
+        assert!(class_limit("assets/a_image.jpg", i32::MAX).is_ok());
+        assert!(class_limit("userprofiles/x", i32::MAX).is_ok());
+    }
+
+    /// The caps run inside the walk, before the body: a control member
+    /// declaring past `iar.control-bytes` and an `inventory/` member
+    /// declaring past `iar.item-bytes` each refuse the load under their own
+    /// id, with no body behind the declaration for the read to reach. A walk
+    /// that dropped the check would fail these on the short read's text
+    /// instead, or parse nothing and move on.
+    #[test]
+    fn the_walk_refuses_an_oversized_member_before_reading_it() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let control_cap = i32::try_from(MAX_CONTROL_BYTES).unwrap();
+        let item_cap = i32::try_from(MAX_ITEM_BYTES).unwrap();
+        let cases = [
+            (
+                "archive.xml",
+                control_cap + 1,
+                ferroan_diag::IAR_CONTROL_BYTES,
+            ),
+            (
+                "inventory/Thing__33333333-4444-4555-8666-000000000001.xml",
+                item_cap + 1,
+                ferroan_diag::IAR_ITEM_BYTES,
+            ),
+        ];
+        for (path, declared, id) in cases {
+            let mut state = State::new(false, user.clone());
+            let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+            let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+            let mut notices = Vec::new();
+            let block = header(path, octal_field(declared).as_bytes(), b'0');
+            let archive = gzipped(&block);
+            let before = hits(id);
+            let error = execute(
+                &archive,
+                "",
+                &mut state,
+                &mut inventory,
+                &mut accounts,
+                &mut notices,
+            )
+            .unwrap_err();
+            assert!(error.message.contains(id), "{path}: {}", error.message);
+            assert_eq!(hits(id), before + 1, "{path}");
+            assert!(
+                inventory.calls.is_empty(),
+                "{path}: the refusal placed something"
+            );
+        }
+    }
+
+    /// The link charge runs inside the walk: a load whose link text would
+    /// carry the retained buffer past `iar.link-bytes` refuses under that id
+    /// and reports once, before anything is placed. The counter starts eight
+    /// bytes under the cap so the refusal proves the sum, not the preset:
+    /// the link's own 41 bytes of text cross it.
+    #[test]
+    fn the_link_cap_refuses_when_retention_would_pass_it() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        state.link_bytes = MAX_LINK_BYTES - 8;
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut notices = Vec::new();
+        let name = "x".repeat(32);
+        let xml = format!(
+            concat!(
+                "<InventoryItem>",
+                "<ID>33333333-4444-4555-8666-000000000001</ID>",
+                "<Name>{name}</Name>",
+                "<AssetID>44444444-4444-4444-8444-000000000001</AssetID>",
+                "<AssetType>24</AssetType>",
+                "<CreatorUUID>ospa-none</CreatorUUID>",
+                "</InventoryItem>"
+            ),
+            name = name
+        );
+        let mut body = control_member();
+        body.extend(member(
+            "inventory/LinkThing__33333333-4444-4555-8666-000000000001.xml",
+            xml.as_bytes(),
+        ));
+        let before = hits(IAR_LINK_BYTES);
+        let error = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut notices,
+        )
+        .unwrap_err();
+        assert!(error.message.contains(IAR_LINK_BYTES), "{}", error.message);
+        assert_eq!(hits(IAR_LINK_BYTES), before + 1);
+        assert!(inventory.calls.is_empty(), "the refusal placed something");
+    }
+
+    /// The charge is the link's own retained text, summed over the walk, and
+    /// nothing else feeds it: item A keeps its name, creator and creator-data
+    /// as written (the OSPA does not resolve and the data is not empty, so
+    /// the rewrite leaves both), and item B keeps name and description plus
+    /// the user-id string its empty creator-data replaces the creator with.
+    /// The expected sum is derived from the literals the test writes, not
+    /// from the state, so a charge that missed a field, charged the member
+    /// body instead, or never ran goes red here.
+    #[test]
+    fn the_link_charge_sums_the_deferred_items_text() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut notices = Vec::new();
+        let alpha = concat!(
+            "<InventoryItem>",
+            "<ID>33333333-4444-4555-8666-0000000000a1</ID>",
+            "<Name>AlphaLink</Name>",
+            "<AssetID>44444444-4444-4444-8444-0000000000a1</AssetID>",
+            "<AssetType>24</AssetType>",
+            "<CreatorUUID>ospa-none</CreatorUUID>",
+            "<CreatorData>data-1</CreatorData>",
+            "</InventoryItem>"
+        );
+        let beta = concat!(
+            "<InventoryItem>",
+            "<ID>33333333-4444-4555-8666-0000000000b1</ID>",
+            "<Name>BetaLink</Name>",
+            "<AssetID>44444444-4444-4444-8444-0000000000b1</AssetID>",
+            "<AssetType>24</AssetType>",
+            "<Description>second link</Description>",
+            "<CreatorUUID>55555555-6666-4777-8888-000000000002</CreatorUUID>",
+            "</InventoryItem>"
+        );
+        let mut body = control_member();
+        body.extend(member(
+            "inventory/AlphaLink__33333333-4444-4555-8666-0000000000a1.xml",
+            alpha.as_bytes(),
+        ));
+        body.extend(member(
+            "inventory/BetaLink__33333333-4444-4555-8666-0000000000b1.xml",
+            beta.as_bytes(),
+        ));
+        let outcome = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut notices,
+        )
+        .expect("the link charge refused the load");
+        // Both targets never loaded, so `LoadInventoryLinks` skips both and
+        // the walk completes with no placement.
+        assert!(
+            matches!(outcome, ExecuteOutcome::Completed(0)),
+            "{outcome:?}"
+        );
+        // A: name 9 + description 0 + creator 9 ("ospa-none") + data 5.
+        // B: name 8 + description 12 + creator 36 (the user id the empty
+        // data replaced it with) + data 0.
+        let expected = 9 + 0 + 9 + 5 + 8 + 12 + user.id.to_string().len();
+        assert_eq!(state.link_bytes, expected as u64);
     }
 
     /// The OSPA notice ceiling through the walk, on two items: an archive whose

@@ -60,7 +60,10 @@
 //! object-asset creator rewrite is Q686. The tar bounds are the `iar.*` rows
 //! of `docs/LIMITS.md`, reported through ferroan-diag; the two placement caps
 //! refuse the load past 65,536 `AddFolder`/`AddItem` attempts and keep the
-//! placements made before the refusal, as a mid-load throw does. The creator
+//! placements made before the refusal, as a mid-load throw does. The
+//! per-class caps refuse an `archive.xml` past 8 MiB and an `inventory/`
+//! member past 1 MiB before their bodies are read, and `iar.link-bytes`
+//! bounds what the deferred-link buffer retains across the walk. The creator
 //! resolver's warnings carry text from the archive member, so
 //! `iar.ospa-notice-bytes` bounds what one load keeps of them and drops the
 //! rest without changing the resolution or the placement.
@@ -109,6 +112,22 @@ const MAX_TAR_PATH_BYTES: u64 = 1024;
 /// each in `docs/LIMITS.md`.
 pub(super) const MAX_LOAD_FOLDERS: u64 = 65_536;
 pub(super) const MAX_LOAD_ITEMS: u64 = 65_536;
+
+/// The IAR per-class caps, refused before the body is read: the control file
+/// carries the same cap as `oar.control-bytes`, and an `inventory/` member a
+/// MiB. A pin's item XML is a few hundred bytes and its control file is one
+/// small document, so neither loses a real archive, and the generic
+/// `iar.member-bytes` is far above what either body needs to be read whole,
+/// decoded and parsed. One row each in `docs/LIMITS.md`.
+pub(super) const MAX_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_ITEM_BYTES: u64 = 1024 * 1024;
+
+/// The deferred-link buffer's retained-bytes cap for one load: the text the
+/// walk keeps of its link members until `LoadInventoryLinks` runs. The
+/// member caps bound one link and `iar.members` bounds their count, so this
+/// is what bounds the product a small gzip archive can retain. One row in
+/// `docs/LIMITS.md`.
+pub(super) const MAX_LINK_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One log line the load emits, at the level the pin's logger call names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
