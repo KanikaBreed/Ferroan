@@ -1090,8 +1090,9 @@ mod tests {
         );
         // A: name 9 + description 0 + creator 9 ("ospa-none") + data 5.
         // B: name 8 + description 12 + creator 36 (the user id the empty
-        // data replaced it with) + data 0.
-        let expected = 9 + 0 + 9 + 5 + 8 + 12 + user.id.to_string().len();
+        // data replaced it with) + data 0. The zero-length fields stay in
+        // this comment and drop out of the sum below.
+        let expected = (9 + 9 + 5) + (8 + 12 + user.id.to_string().len());
         assert_eq!(state.link_bytes, expected as u64);
     }
 
