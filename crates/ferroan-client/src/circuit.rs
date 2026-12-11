@@ -1346,6 +1346,15 @@ impl State {
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
                 }
+                // `SendHealth` writes the `HealthMessage` through `OutPacket`,
+                // which is reliable, and the template declares it zerocoded.
+                AvatarPacket::Health(health) => {
+                    encode_payload(&ferroan_protocol::msgs::HealthMessage {
+                        health_data: ferroan_protocol::msgs::health_message::HealthData {
+                            health: *health,
+                        },
+                    })?
+                }
             };
             self.pending_task.push_back(payload);
         }
