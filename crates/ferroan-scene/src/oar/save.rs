@@ -1268,11 +1268,9 @@ mod tests {
         // one byte short and a control file is carried past the cap, one byte over
         // and a file inside it is refused. Every writer is measured against its
         // own formula, then driven to exactly the cap and to one byte past it.
-        let writers: [(
-            &str,
-            fn(&mut String, u32, &str) -> Result<(), SaveError>,
-            u64,
-        ); 3] = [("open", open, 3), ("close", close, 4), ("empty", empty, 5)];
+        type Writer = fn(&mut String, u32, &str) -> Result<(), SaveError>;
+        let writers: [(&str, Writer, u64); 3] =
+            [("open", open, 3), ("close", close, 4), ("empty", empty, 5)];
         for (label, write, tag) in writers {
             for depth in [0, 3, 33] {
                 for name in ["", "row", "size_in_meters"] {
