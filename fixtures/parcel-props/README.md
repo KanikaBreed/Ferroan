@@ -1,0 +1,78 @@
+# Parcel edit observations from Pin10
+
+`observations.json` records what the pinned `LandObject.UpdateLandProperties`
+(`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
+Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
+for 41 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+over a real `RegionInfo`, the real `DefaultPermissionsModule` registered the
+way `PermissionsModule.cs` 273 does, a recording `ILandChannel` proxy that
+captures the `LandData` handed to `UpdateLandObject` (719), and a proxy
+`IClientAPI` that supplies `AgentId`. Nothing here reimplements the decision.
+
+Each record carries the input (`cases[].input`: actor, memberships and powers,
+user level, the parcel before the edit including its stored landing point,
+sale, pass values and SeeAVs, the estate and region flags) and what the pin
+observed (`cases[].observed`: `updated`, `snapSelection`, `needOverlay`,
+`landOptions`, `storedLocalId`, and the full `LandData` before and after).
+`landOptions` is the `CanEditParcelProperties(LandOptions)` gate
+`SetParcelOtherCleanTime` reads (`LandManagementModule.cs` 2384), computed
+after the edit because `UpdateLandObject` (252-275) replaces the land object's
+`LandData`.
+
+## Case design
+
+- The UDP packet carries every field `LLClientView.cs` 10908-10930 reads, so a
+  case that does not set one has the update echo the parcel's stored value —
+  what the viewer's cached copy sends back. The packet's `Flags` field is not
+  read by the handler and no case sets it.
+- Every case sets the parcel's current flags (`0x2800204b`, `LandData`'s own
+  default at LandData.cs 60-64) and the flags the update sends, so the stored
+  flags show the delta arithmetic: preserved bits plus the sent bits inside
+  the actor's delta.
+- The row's named cases are all here: the name change, the `ForSale` change,
+  a landing point inside, one outside (the stored point stays) and the zero
+  vector (the pin stores it — a cleared field resets the point), the session
+  drop is the circuit's and is not this oracle's, `UseBanList` forced on when
+  a ban entry exists (705-711), the estate `DenyMinors`/`DenyAnonymous`
+  forcing (687-699, including over an actor whose delta holds no ban bits),
+  and the `GroupID` rule (584-591) for a clear, the current group, an
+  administrator, a member, the owner sending a group they are not in, and a
+  group-owned parcel that takes no group at all.
+- `CanResell` (738-743) has one case per reachable input: the estate's
+  `AllowLandResell`, an estate manager who is also a group member with the
+  power, an administrator; the estate owner who is none of those is refused
+  at the edit gate first (TB233, section 5 question 11 of
+  `docs/plans/PHASE5-LAND-ESTATES-GROUPS.md`).
+- The permission gates cover owner, estate manager, estate owner, region-owner
+  god, region-manager god, grid god at 200 and 199, and grid gods off.
+- `TaxFree` (661-686) is a pair differing in nothing but the flag: the stored
+  pass price and hours tell the two branches apart.
+- The `SoundLocal` bit moving in either direction sets `needOverlay` (713-717).
+  `SeeAVs` cannot change over UDP: the packet carries no avatar settings and
+  `WithoutMediaDetailsAndAvatarSettings` is true, so the `udp-keeps-media-details`
+  case shows the stored `SeeAVs` and the media type `none/none` surviving an
+  edit that sends neither.
+- The `FindPlaces` branch (601-609) admits `1 << 23`, `ParcelFlags.LindenHome`,
+  which 540-542 records as never settable; `findplaces-admits-linden-home`
+  stores exactly `0x00861000`.
+
+Membership semantics: `IsMemberOf` (745-746) is
+`GetMembershipData(group, user) is not null`, and the pinned groups connector
+answers a record for every membership row whatever its powers — a membership
+with no roles is a member. `docs/found/Q647.md` records the chain.
+
+## Reproduce
+
+```sh
+FERROAN_REF=<the reference checkouts root> cargo xtask parcel-props generate
+FERROAN_REF=<the reference checkouts root> cargo xtask parcel-props verify
+```
+
+`verify` rebuilds the observations and compares the file byte for byte. The
+build needs the task-owned clone at
+`.scratch/oracle-sources/OpenSim-Tranquillity` deepened past depth 1: the
+shared reference is a depth-1 clone and Nerdbank.GitVersioning fails with
+"Shallow clone lacks the objects required to calculate version height"
+(`docs/found/Q341.md` records the repair; `git fetch --depth=1000 github
+develop` inside the clone is what worked here). The revision in the file must
+be the Pin10 row of `docs/REFERENCES.md`.

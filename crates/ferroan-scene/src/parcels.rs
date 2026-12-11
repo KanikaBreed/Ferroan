@@ -40,6 +40,7 @@
 //! (`MySQLSimulationData.BuildLandData`, `PGSQLSimulationData.BuildLandData`).
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
+pub mod edit;
 pub mod oar;
 mod overlay;
 mod properties;
@@ -83,7 +84,7 @@ pub enum ParcelError {
     Size(#[from] crate::TerrainError),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct LandAccess {
     pub agent: Uuid,
@@ -91,7 +92,7 @@ pub struct LandAccess {
     pub expires: i32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct Parcel {
     pub id: Uuid,
@@ -206,6 +207,18 @@ struct StoredParcel {
 /// answers false. The region installs `StaffGate`'s god rule.
 pub type Administrator = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 
+/// The three estate flags a parcel edit reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EstateFlags {
+    /// `EstateSettings.TaxFree`: the pass and access flags stay out of the
+    /// delta when it is set (`LandObject.cs` 661).
+    pub tax_free: bool,
+    /// `EstateSettings.DenyMinors`, forced onto the parcel's flags (688-693).
+    pub deny_minors: bool,
+    /// `EstateSettings.DenyAnonymous`, forced onto the parcel's flags (694-699).
+    pub deny_anonymous: bool,
+}
+
 struct EstateBan {
     /// `EstateSettings.EstateOwner`. Absent from the row keeps the INI owner.
     owner: Uuid,
@@ -213,6 +226,14 @@ struct EstateBan {
     managers: Vec<Uuid>,
     /// `EstateSettings.TaxFree`. Region access control is the only check then.
     tax_free: bool,
+    /// `EstateSettings.DenyMinors`, whose getter is `DoDenyMinors &&
+    /// m_DenyMinors` and `DoDenyMinors` is a public field defaulting to true
+    /// (`EstateSettings.cs` 236-239, 307). `LandObject.UpdateLandProperties`
+    /// forces it onto the parcel's flags (688-693).
+    deny_minors: bool,
+    /// `EstateSettings.DenyAnonymous`, the same shape (156-159, 308). Forced
+    /// onto the parcel's flags at 694-699.
+    deny_anonymous: bool,
     administrator: Administrator,
 }
 
@@ -222,6 +243,8 @@ impl EstateBan {
             owner,
             managers: Vec::new(),
             tax_free: false,
+            deny_minors: false,
+            deny_anonymous: false,
             administrator: Arc::new(|_| false),
         }
     }
@@ -303,6 +326,15 @@ impl ParcelMap {
         ))
     }
 
+    /// `m_landList.TryGetValue(localID)`: the stored parcel by its local id.
+    /// The UDP parcel packets address the map by this id
+    /// (`LandManagementModule.cs` 1687, 2379).
+    pub fn by_local_id(&self, local_id: i32) -> Option<&Parcel> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == local_id)
+    }
+
     fn empty(size: [u32; 2]) -> Result<Self, ParcelError> {
         for side in size {
             crate::height::check_edge(i32::try_from(side).unwrap_or(i32::MAX))?;
@@ -364,6 +396,86 @@ impl ParcelMap {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .tax_free = tax_free;
+    }
+
+    /// `EstateSettings.DenyMinors` and `EstateSettings.DenyAnonymous`. The
+    /// region installs them from the estate row, as it installs the owner, the
+    /// managers and `TaxFree`.
+    pub fn set_estate_deny(&self, deny_minors: bool, deny_anonymous: bool) {
+        let mut ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        ban.deny_minors = deny_minors;
+        ban.deny_anonymous = deny_anonymous;
+    }
+
+    /// `EstateSettings.TaxFree`, `DenyMinors` and `DenyAnonymous`, the three
+    /// estate flags `LandObject.UpdateLandProperties` reads (661, 688-699).
+    pub fn estate_flags(&self) -> EstateFlags {
+        let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        EstateFlags {
+            tax_free: ban.tax_free,
+            deny_minors: ban.deny_minors,
+            deny_anonymous: ban.deny_anonymous,
+        }
+    }
+
+    /// `EstateSettings.IsEstateManagerOrOwner` (`EstateSettings.cs` 376-379):
+    /// the estate owner or one of its managers. `PermissionsModule.IsEstateManager`
+    /// (674-681) and `LandObject.CanResell` (738-743) read it. `TaxFree` and
+    /// the parcel owner are not part of it; [`Self::exempts`] is the wider ban
+    /// exemption that includes them.
+    pub fn is_estate_staff(&self, agent: Uuid) -> bool {
+        let (owner, managers) = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            (ban.owner, ban.managers.clone())
+        };
+        agent == owner || managers.contains(&agent)
+    }
+
+    /// `LandObject.ContainsPoint` (399-409): the region bounds first, then the
+    /// 4 m cell. A cell another parcel holds is not this parcel's, which is
+    /// what the parcel's own bitmap says on a multi-parcel region.
+    pub fn contains_point(&self, local_id: i32, x: i32, y: i32) -> bool {
+        if self.width == 0 {
+            return false;
+        }
+        let height = self.cells.len() / self.width;
+        let size_x = (self.width * 4) as i32;
+        let size_y = (height * 4) as i32;
+        if x < 0 || y < 0 || x >= size_x || y >= size_y {
+            return false;
+        }
+        let cell =
+            usize::try_from(y / 4).expect("the bound above keeps y non-negative") * self.width
+                + usize::try_from(x / 4).expect("the bound above keeps x non-negative");
+        self.cells
+            .get(cell)
+            .is_some_and(|id| *id == u32::try_from(local_id).unwrap_or(u32::MAX))
+    }
+
+    /// `LandChannel.UpdateLandObject` (`LandObject.cs` 714), the one stored
+    /// parcel replaced.
+    ///
+    /// The frame holds the map behind an `Arc` and the region holds a reference
+    /// into it, so an edit is applied to a copy and the caller swaps the copy
+    /// in. The estate row stays shared, as [`Self::set_estate`] requires, and
+    /// the cell grid, the width and the text bound carry over unchanged: an
+    /// edit stores fields, it never moves a parcel. Nothing is stored for an
+    /// unknown local id.
+    pub fn replaced(&self, local_id: i32, parcel: Parcel) -> Option<ParcelMap> {
+        let index = usize::try_from(local_id).ok()?.checked_sub(1)?;
+        let mut parcels = self.parcels.clone();
+        let stored = parcels.get_mut(index)?;
+        if stored.local_id != local_id || parcel.local_id != local_id {
+            return None;
+        }
+        *stored = parcel;
+        Some(Self {
+            width: self.width,
+            cells: self.cells.clone(),
+            parcels,
+            ban: Arc::clone(&self.ban),
+            text_limit: self.text_limit,
+        })
     }
 
     /// `IsBannedFromLand`'s exemptions (`LandObject.cs` 873–885): `TaxFree`,
