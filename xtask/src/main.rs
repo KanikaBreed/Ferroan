@@ -360,6 +360,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask pin3 generate|verify
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
+       cargo xtask npc-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
@@ -371,6 +372,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
+       cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -443,6 +445,8 @@ fn main() -> ExitCode {
         ["ossl-gate-oracle", "verify"] => {
             access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", false)
         }
+        ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
+        ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -469,6 +473,12 @@ fn main() -> ExitCode {
         }
         ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
         ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
+        ["linkset-data", "generate"] => {
+            access_oracle::run("linkset-data", "LinksetDataOracle", true)
+        }
+        ["linkset-data", "verify"] => {
+            access_oracle::run("linkset-data", "LinksetDataOracle", false)
+        }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),

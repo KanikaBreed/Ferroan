@@ -128,6 +128,39 @@ The scene aggregates the root's permission masks with every linked part's invent
 
 `money.rs` is the region's money module: a shipped region registers `BetaGridLikeMoneyModule`, Tranquillity's free module, and registers nothing under any other name — `None` included — so a named-elsewhere module answers no economy packet and no balance reply. The module keeps no money: `get_balance`, `upload_charge` and `group_creation_charge` are 0, `upload_covered`, `amount_covered` and `do_money_transfer` are true, and the balance reply carries balance 0 with success and empty description fields. `economy_data` advertises the resolved prices — `PriceUpload` 0, `PriceGroupCreate` −1 and `PricePublicObjectDecay` 4 on the shipped region — with the parcel region's object capacity. A balance request whose agent or session does not match the client's answers the mismatch alert `Unable to send your money balance to you!`; that branch is unreachable from the wire, because the UDP gate drops a `MoneyBalanceRequest` whose ids disagree before the event fires, and it stays as the module's own behaviour, driven directly as the oracle drives the C#. `ferroan-region` resolves the `[Economy]` section into the module's config and the frame thread holds the installed module, answering `economy_data_request` and `money_balance_request` on it. The [money oracle](../../tools/money-oracle/README.md) records the configuration verdicts and the four captured datagrams the circuit test compares byte for byte (docs/found/Q614.md).
 
+## Linkset data
+
+`linkset_store.rs` is the root prim's live key-value store (Q600):
+`add_or_update_key`, `read_key`, `over_limit`, the byte account and the entry
+cost, ported from `LinksetData.cs` at Pin10, where that file is byte-identical
+to Pin9. The order of the four tests in a write is the pin's — the full-store
+test first, then the blank key, then the stored password, then the unchanged
+value — and only then does the old cost leave and the new one arrive. So a
+write that still sees a positive `BytesFree` is stored and can carry
+`BytesUsed` past `LINKSETDATA_MAX` 131072 while `BytesFree` clamps at 0, and
+every later write is refused even when it would shrink an entry (TB224,
+section 5 item 6 of the plan, decided by the maintainer on 10 December 2026).
+An entry whose stored password is empty accepts any supplied pass, and a
+stored password cannot be changed without knowing it. `GetCost` counts UTF-8
+bytes, charges a whitespace-only value nothing and applies a 32-byte floor to
+a password. `to_payload` hands the store to the payload the object XML writer
+already serialises and the region-store reader already parses, so the JSON a
+later read sees is the blob that parser accepts; the pin orders its keys
+culturally and this one ordinally, which changes the key sequence inside the
+document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
+`Clear`, `Count`, the delete, find, list and count-matches methods and the
+merge are P5.49 and P5.50, and the `llLinksetData*` functions and the
+`linkset_data` event are P4.G4.1 and P4.G4.2. The
+[linkset data oracle](../../tools/linkset-data-oracle/README.md) records
+fifteen cases under `fixtures/linkset-data`, and
+`cargo xtask linkset-data generate|verify` rebuilds and compares them.
+
+## NPC
+
+`npc.rs` is the region's NPC module. A region turns it on only when a `[NPC]` section exists and its `Enabled` key is true, and that key defaults to true, so the shipped region — whose master ini section exists with every key commented (`RegionServerDefaults.ini` 2829–2850) — runs the module with the Nini defaults: the four option flags true and the cap at its field initial 40. A region that names no `[NPC]` section runs neither this module nor `BotManager`, which takes the same test; the bot module's session is P5.45. A disabled module reads neither the flags nor the cap, because those reads sit inside `if (Enabled)`, so it keeps every flag at `None` and the cap at 40 whatever the section sets. The section name is exact-case the way the keys are, so a region spelling it `[npc]` runs neither this module nor `BotManager`; the oracle's `section-lower-miss` records the pin answering `enabled false` for that spelling. `AddRegion` registers `INPCModule` only while the module is enabled, so `TerrainFrame::add_npc` answers `None` and seats nothing when it is off.
+
+`add_npc` is the seat `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)` makes: a `PresenceType::Npc` record with no `viewers` entry, so no UDP session and no caps, and the actor held as a login pose is until `CompleteMovement` — P5.41's `CreateNPC` — makes it root. The grid presence and grid-user reports are unreachable for it structurally, both report call sites sitting inside a circuit's login loop, which is what the pin's two detectors do by hand when each returns on `sp.IsNPC` before it reports. The cap is `cap_allows`, gated on `m_MaxNumberNPCperScene > 0`, so a configured 0 and a negative value are both unlimited, and it reports `region.npc-cap`; its only caller is P5.41's create, and the count that create passes is that row's decision (TB308, docs/found/Q627.md). `ferroan-region` resolves the `[NPC]` section into the module's config and installs it on the frame thread before logins. The [NPC oracle](../../tools/npc-oracle/README.md) records the configuration verdicts, the two shipped runs and the six `CreateNPC` verdicts the pin's own cap test answered (`fixtures/npc/config.txt`), and `npc_verdicts_match_the_npc_oracle` in `ferroan-region` requires `cap_allows` to agree with each.
+
 ## Terrain
 
 A height change sets the 16 m patch taint. `check_terrain_updates` clears those patches and raises the save flag only when one was set. `save_terrain_on_tick` clears that flag and stores the live terrain row; a clear flag writes nothing. After a merge, `store_loaded_baked_terrain` stores a clean copy as the baked row and leaves the live map tainted.
@@ -139,6 +172,18 @@ A stored height blob shorter than eight bytes is `TerrainError::Damaged` before 
 ## Region settings
 
 `settings.rs` reads one `regionsettings` row and its spawn points on the same three databases. `store_region_settings` writes them the way Pin10's `StoreRegionSettings` does: the row and all of the region's spawn points in one transaction. The writer stores what the C# properties hold, not what the struct retains: the inert sun properties store their getter constants, a zero classic texture stores the shipped default, and the elevation, water and limit setters clamp as `Utils.Clamp` does. Startup does not call the writer; the OAR load rows do, where `RegionSettings.Save()` calls it.
+
+## Health and damage
+
+`health.rs` holds a presence's health state and the one door that spends it, following `ScenePresence.cs` (`Health` and `HealRate` 1029–1053, `Invulnerable` 598–609, the constructor's `HealRate = 0.5f` 1243, the heal tick 1316–1358, the collision batch 5747–5795, `setHealthWithUpdate` 5799–5803 and `ApplyDamage` 5815–5855) and `DamageEntry.cs` 22–53, at Pin10 `7dbaf74dd6`. A presence starts at 100 health, invulnerable, with a heal rate of 0.5 and a per-frame value of `rate * FRAME_TIME`; `FRAME_TIME` is 0.0909 here against the C# default 0.0908 (`Scene.cs` 864), which `[Startup] FrameTime` overrides. `RegionHeartbeatEnd` walks the rooted presences each frame and adds the per-frame value while that value is not zero and the health is not already 100 (`ScenePresence.cs` 1344); a tick that clamps at 100 sends whatever the change was, and any other tick sends only past a whole point from `lastHealthSent` (1347–1357). `set_invulnerable(true)` heals to 100 as 601–606 does, and the rate setter keeps the pin's two tests: above 100 to 100, `<= 0` to 0, NaN staying NaN.
+
+`collision_damage` builds the batch the physics frame hands the door from a contact set: a ground contact below −5 m/s relative speed costs `0.01 * speed²`, a prim whose `Damage` is above zero costs that group damage and is deleted with its group, and any other prim contact below −5 m/s costs `0.005 * speed²`, while a `volume_detect` part contributes nothing (5747–5795). The deletion targets the group — `ScenePresence.cs` 5780 deletes `part.ParentGroup`, the scene graph removes every part of it (`SceneGraph.cs` 590–595) and refuses a deleted group on lookup (1279–1280) — so a damage-bearing linkset struck at two parts in one frame deals its damage once: the builder remembers the roots its batch deleted and skips a contact whose part belongs to one, exactly as the pin's live lookup skips it, and `CollisionBatch::deleted` lists each deleted group's root once. A standalone prim is its own root. It is a pure function over the contacts handed to it — the frame does not call it yet, because the rows that feed it are the Phase 3 collision ones — and every entry it builds carries the pin's `TYPE_IMPACT` — ground, damaged prim and ordinary prim alike (5767, 5779 and 5788). `TYPE_GENERIC` is the scripted doors' default (`DamageEntry.cs` 27), which Q474 and Q532 will use; nothing on the collision path builds one.
+
+`apply_damage` is the door. It refuses a whole batch past [`region.damage-batch`](../../docs/LIMITS.md), takes nothing from an invulnerable presence or a god viewer before the batch is built (5748, 5822), raises `on_damage` through the installed `DamageListener` and waits up to 500 ms for the handlers that posted — skipping that wait when the caller is the script thread itself, `PhloxEngine.cs` 1877 — then lands the adjusted amounts, clamps above 100 to 100 and at or below zero to zero (5838–5839), raises `final_damage`, and on death reports health 0 and fires the kill once with the last entry whose local id is not the ground's (5840–5851). A delivery that throws is caught at each of the three raises, logged and carried on, so the amounts land as the batch stands, `final_damage` still runs and the death answer and the send still happen: the pin's triggers catch a delegate that failed per handler and log it the same way (`EventManager.cs` 2519–2523, 2534–2538, 2552–2557), and an uncaught panic would unwind the frame thread out of `answer()` and stop the region. The viewer hears the new health when the caller announced it or when it moved more than a point, the collision path's rule against per-frame spam (5853–5854).
+
+The frame thread owns the state. `heartbeat_end` runs the tick for every rooted presence and queues the `AvatarPacket::Health` each answer names, which the viewer's circuit writes as a `HealthMessage` on the task throttle (`LLClientView.cs` 3439–3445). `TerrainFrame` exposes `allow_damage`, `set_damage_listener`, `set_invulnerable` and `apply_damage`, and the region installs the stored `AllowDamage` row at startup (`RegionSettings.cs` 148–152), the flag the script rows gate damage on.
+
+Nothing installs a `DamageListener` yet: Ferroan has no EventManager, no script-event posting bus and no attachments (P2.13a–g), so `on_damage`, `final_damage` and `TriggerAvatarKill` reach no script in this row. The door raises them through the seam above and proves the wait, the skip and the amounts against the pin's own numbers in [`docs/found/Q572.md`](../../docs/found/Q572.md).
 
 ## Environment
 
