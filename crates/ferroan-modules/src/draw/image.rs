@@ -58,9 +58,10 @@ pub const FETCHED_BYTES: usize = 16 * 1024 * 1024;
 /// The pin clamps the *canvas* to 1..=2048 (`Draw` 335–338) and clamps nothing
 /// about the source image, so an image larger than the canvas is scaled into
 /// the destination rectangle and clipped by it. Ferroan refuses an edge past
-/// twice that maximum: it is the largest decode the canvas can show at full
-/// size, it implies at most 64 MiB of pixels, and above it the only thing a
-/// script-chosen URL can buy is an allocation.
+/// 4096: every image the canvas can show at full size, and every image one
+/// canvas edge larger, is accepted, the largest decode that implies is 64 MiB
+/// of pixels, and above it the only thing a script-chosen URL can buy is an
+/// allocation.
 pub const MAX_EDGE: u32 = 4096;
 
 /// Why an image could not be decoded.
@@ -119,8 +120,9 @@ impl Decoded {
 /// `ImageHttpRequest` (994–1028) with its HTTP client injected.
 ///
 /// `fetch` answers the URL with a stream, or with an error when the transport
-/// failed, and `None` from it stands for the pin's fall-through at 1024: a
-/// response that is not a success status carries no body and is never decoded.
+/// failed or the response was not a success status: 1019–1024 read the body
+/// only inside `if (response.IsSuccessStatusCode)`, so a refusal carries no
+/// body and is never decoded, and Ferroan answers that case the same way.
 ///
 /// `Ok(None)` is the pin's `null` for a URL that is not an absolute URI and
 /// for a URL the filter refused; both draw the error box at 684–703 and neither
@@ -175,8 +177,8 @@ where
 /// `SKImage.FromEncodedData(data)` at 1020: sniff the body, bound what it
 /// decodes to, and answer the pixels.
 ///
-/// The body is bounded again here because [`image`] is public and a caller may
-/// hold bytes it fetched itself.
+/// The body is bounded again here because this function is public and a caller
+/// may hold bytes it fetched itself, or one it read from anywhere else.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
     if bytes.len() > FETCHED_BYTES {
         refuse(

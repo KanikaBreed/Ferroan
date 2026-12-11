@@ -47,7 +47,7 @@
 //!
 //! This is the part of P4.32 (Q333) that is not the request module. Q602 moved
 //! it here, out of `crates/ferroan-region/src/script_http.rs`, because
-//! [`ferroan-modules`](../ferroan-modules/README.md) has to ask the same
+//! [`ferroan-modules`](../../ferroan-modules/README.md) has to ask the same
 //! question about the URL a dynamic texture's `Image` command names, and
 //! `ferroan-region` is a region binary: depending on it would put axum, hyper,
 //! reqwest, sqlx and tokio plus ten workspace crates on the macOS and Windows
