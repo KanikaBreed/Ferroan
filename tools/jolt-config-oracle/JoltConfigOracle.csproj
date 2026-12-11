@@ -46,6 +46,7 @@
     <Compile Remove="LinksetCylOracle.cs" />
     <Compile Remove="PrimCellsOracle.cs" />
     <Compile Remove="LinksetCellsOracle.cs" />
+    <Compile Remove="ToggleCellsOracle.cs" />
     <Compile Remove="CutRayOracle.cs" />
     <Compile Remove="ConvexOracle.cs" />
     <Compile Remove="MaterialsOracle.cs" />
