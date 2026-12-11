@@ -984,7 +984,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &read_materials(&frame, child_uuid),
     );
 
-    // The thirteen cases, in the script's order. Each answer is assembled the
+    // The fifteen cases, in the script's order. Each answer is assembled the
     // way the script says it: the dumped list, the cast integer, the verbatim
     // string, the read-back text.
     let mut answers: Vec<String> = Vec::new();
@@ -1082,7 +1082,14 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
     )));
 
     // ovrset: the full-parameter write — every override key at once, the
-    // metallic factor the round-to-even midpoint. Phlox answers 1.
+    // metallic factor the round-to-even midpoint. Phlox answers 1. The
+    // parameter keys are the literals the engine's own builtins.txt declares
+    // (OVERRIDE_GLTF_BASE_COLOR_FACTOR 1, EMISSIVE 8, METALLIC 6, ROUGHNESS
+    // 7, BASE_ALPHA_MODE 3, BASE_ALPHA_MASK 4, BASE_DOUBLE_SIDED 5, lines
+    // 1016-1023), not the constants beside the handler: a write replayed
+    // with the handler's own constants would match even a wrong constant
+    // there, while the script's engine resolves its OVERRIDE_GLTF_* names
+    // to these literals.
     let full = call(
         &frame,
         SceneCall {
@@ -1091,19 +1098,19 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             args: SceneArgs {
                 ints: vec![1, 0],
                 lists: vec![vec![
-                    ListValue::Int(gltf::OVERRIDE_GLTF_BASE_COLOR_FACTOR),
+                    ListValue::Int(1),
                     ListValue::Vector([0.5, 0.25, 0.75]),
-                    ListValue::Int(gltf::OVERRIDE_GLTF_EMISSIVE_FACTOR),
+                    ListValue::Int(8),
                     ListValue::Vector([0.125, 0.25, 0.5]),
-                    ListValue::Int(gltf::OVERRIDE_GLTF_METALLIC_FACTOR),
+                    ListValue::Int(6),
                     ListValue::Float(0.0625),
-                    ListValue::Int(gltf::OVERRIDE_GLTF_ROUGHNESS_FACTOR),
+                    ListValue::Int(7),
                     ListValue::Float(0.75),
-                    ListValue::Int(gltf::OVERRIDE_GLTF_BASE_ALPHA_MODE),
+                    ListValue::Int(3),
                     ListValue::Int(2),
-                    ListValue::Int(gltf::OVERRIDE_GLTF_BASE_ALPHA_MASK),
+                    ListValue::Int(4),
                     ListValue::Float(0.5),
-                    ListValue::Int(gltf::OVERRIDE_GLTF_BASE_DOUBLE_SIDED),
+                    ListValue::Int(5),
                     ListValue::Int(1),
                 ]],
                 ..SceneArgs::default()
@@ -1126,7 +1133,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             args: SceneArgs {
                 ints: vec![1, 99],
                 lists: vec![vec![
-                    ListValue::Int(gltf::OVERRIDE_GLTF_BASE_COLOR_FACTOR),
+                    ListValue::Int(1),
                     ListValue::Vector([0.5, 0.25, 0.75]),
                 ]],
                 ..SceneArgs::default()
@@ -1189,6 +1196,22 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         },
     )));
 
+    // gmoalias: face 256. The pin casts the face to a byte where it compares
+    // it (LSLSystemAPI.cs 21394), so 256 aliases onto face zero's entry and
+    // answers its data; a widened compare would answer the empty string here.
+    answers.push(text_of(&call(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_MATERIAL_OVERRIDE,
+            owner,
+            args: SceneArgs {
+                ints: vec![256],
+                lists: vec![Vec::new()],
+                ..SceneArgs::default()
+            },
+        },
+    )));
+
     // glgoparsed: the face-zero data parsed into readable keys and values.
     answers.push(joined(&call(
         &frame,
@@ -1197,6 +1220,20 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             owner,
             args: SceneArgs {
                 ints: vec![1, 0],
+                ..SceneArgs::default()
+            },
+        },
+    )));
+
+    // glgoalias: the same cast on the list read (LSLSystemAPI.cs 22368) —
+    // face 256 aliases onto face zero's entry and answers its parsed data.
+    answers.push(joined(&call(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 256],
                 ..SceneArgs::default()
             },
         },

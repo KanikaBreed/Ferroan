@@ -50,7 +50,9 @@ default
         llSay(0, "ovrempty " + (string)llSetLinkGLTFOverrides(LINK_ROOT, 0, []));
         llSay(0, "gmostored " + GMO(0));
         llSay(0, "gmonone " + GMO(1));
+        llSay(0, "gmoalias " + GMO(256));
         llSay(0, "glgoparsed " + GLGO(LINK_ROOT, 0));
+        llSay(0, "glgoalias " + GLGO(LINK_ROOT, 256));
         llSay(0, "unres " + UNRES());
         llSay(0, "badparam " + BADP());
     }

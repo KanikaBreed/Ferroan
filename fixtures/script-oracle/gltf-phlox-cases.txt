@@ -8,6 +8,8 @@ ovrface	(string)llSetLinkGLTFOverrides(LINK_ROOT, 99, [OVERRIDE_GLTF_BASE_COLOR_
 ovrempty	(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, [])
 gmostored	GMO(0)
 gmonone	GMO(1)
+gmoalias	GMO(256)
 glgoparsed	GLGO(LINK_ROOT, 0)
+glgoalias	GLGO(LINK_ROOT, 256)
 unres	UNRES()
 badparam	BADP()

@@ -72,7 +72,10 @@
 //   so the later `glgonull` LINK_SET read passes the root and answers the
 //   child — its readable-key renames and its OSD.ToString() values (the JSON
 //   array text, the real's general format, the boolean's 1), llGetMaterialOverride's
-//   verbatim data and empty answer, the full-parameter override write —
+//   verbatim data and empty answer, the `(byte)` cast both override reads
+//   apply to an out-of-range face (LSLSystemAPI.cs 21394, 22368) — `gmoalias`
+//   and `glgoalias` ask for face 256 and alias onto face zero's data, where a
+//   widened compare would answer nothing — the full-parameter override write —
 //   whose data string pins the whole ToData order and the round-to-even
 //   midpoint (metallic 0.0625 answers 0.062, where half-up would answer
 //   0.063) — and the two error paths, whose ShoutError texts are recorded as
@@ -259,7 +262,9 @@ internal static partial class Program
         ("ovrempty", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, [])"),
         ("gmostored", "GMO(0)"),
         ("gmonone", "GMO(1)"),
+        ("gmoalias", "GMO(256)"),
         ("glgoparsed", "GLGO(LINK_ROOT, 0)"),
+        ("glgoalias", "GLGO(LINK_ROOT, 256)"),
         ("unres", "UNRES()"),
         ("badparam", "BADP()"),
     };
