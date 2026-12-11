@@ -483,9 +483,14 @@ pub fn load_iar_command(
                 load_count: items_ok,
                 exception: None,
             };
+            // The completion lines carry the stored account's names, as
+            // `LoadInvConsoleCommandCompleted` (523–545) formats
+            // `userInfo.FirstName`/`LastName`: the lookup matched the typed
+            // text case-insensitively on the grid's database, and the log
+            // names the account it found, not the text that found it.
             notices.push(Notice::information(format!(
                 "[INVENTORY ARCHIVER]: Loaded {0} items from archive {1} for {2} {3}",
-                items_ok, command.inv_path, command.first, command.last
+                items_ok, command.inv_path, state.user.first, state.user.last
             )));
             Some(outcome)
         }
@@ -496,7 +501,7 @@ pub fn load_iar_command(
             let message = error.message;
             notices.push(Notice::error(format!(
                 "[INVENTORY ARCHIVER]: Archive load for {0} {1} failed - {2}",
-                command.first, command.last, message
+                state.user.first, state.user.last, message
             )));
             Some(IarOutcome {
                 succeeded: false,
@@ -571,5 +576,124 @@ mod tests {
         assert_eq!(Level::Warning.as_str(), "Warning");
         assert_eq!(Level::Information.as_str(), "Information");
         assert_eq!(Level::Debug.as_str(), "Debug");
+    }
+
+    /// A name lookup that matches the grid's database: the typed text finds
+    /// the account case-insensitively, so the completion lines must name the
+    /// account, not the text. `TestAccounts` matches exactly and every
+    /// fixture case types the stored spelling, so no recorded case can tell
+    /// the two sources apart.
+    struct CaseInsensitiveAccounts(Vec<IarUser>);
+
+    impl IarAccounts for CaseInsensitiveAccounts {
+        fn get_user_by_name(&mut self, first: &str, last: &str) -> Option<IarUser> {
+            self.0
+                .iter()
+                .find(|user| {
+                    user.first.eq_ignore_ascii_case(first) && user.last.eq_ignore_ascii_case(last)
+                })
+                .cloned()
+        }
+        fn authenticate(&mut self, _id: Uuid, _encpass: &str) -> Result<String, String> {
+            Ok("token".to_owned())
+        }
+    }
+
+    fn stored_user() -> IarUser {
+        IarUser {
+            id: Uuid::new_v4(),
+            first: "Percy".to_owned(),
+            last: "Shelley".to_owned(),
+        }
+    }
+
+    fn root_folder_of(user: &IarUser) -> IarFolder {
+        IarFolder {
+            id: user.id,
+            name: "My Inventory".to_owned(),
+            owner: user.id,
+            folder_type: FOLDER_TYPE_NONE,
+            parent: Uuid::nil(),
+            version: 1,
+        }
+    }
+
+    /// The completion lines carry the stored account's names —
+    /// `LoadInvConsoleCommandCompleted` (523–545) formats
+    /// `userInfo.FirstName`/`LastName` — while the handler's own "Loading
+    /// archive" line keeps the typed text, which the handler logs before the
+    /// lookup. Both runs type the lowercase spelling of a stored "Percy
+    /// Shelley", so the typed-text choice would log "percy shelley" in a
+    /// completion line and this test goes red.
+    #[test]
+    fn the_completion_lines_name_the_stored_account() {
+        let argv = ["load", "iar", "percy", "shelley", "", "pw", "archive.iar"];
+
+        // The success run: a valid gzip stream over nothing, so the walk
+        // reads the first block as empty and completes with the item count
+        // at zero and the success line firing.
+        let empty_gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default())
+            .finish()
+            .expect("the empty stream does not finish");
+        let user = stored_user();
+        let mut inventory = super::testrig::MemoryInventory::new();
+        inventory.seed_folder(root_folder_of(&user));
+        let mut accounts = CaseInsensitiveAccounts(vec![user.clone()]);
+        let report = load_iar_command(&argv, &empty_gz, &mut inventory, &mut accounts);
+        let outcome = report.outcome.expect("the run fired no event");
+        assert!(outcome.succeeded && outcome.load_count == 0, "{outcome:?}");
+        let loading = report
+            .notices
+            .iter()
+            .find(|notice| {
+                notice
+                    .message
+                    .starts_with("[INVENTORY ARCHIVER]: Loading archive")
+            })
+            .expect("no loading line");
+        assert!(
+            loading.message.ends_with("for percy shelley"),
+            "{}",
+            loading.message
+        );
+        let done = report
+            .notices
+            .iter()
+            .find(|notice| {
+                notice
+                    .message
+                    .starts_with("[INVENTORY ARCHIVER]: Loaded 0 items")
+            })
+            .expect("no completion line");
+        assert!(
+            done.message.ends_with("for Percy Shelley"),
+            "{}",
+            done.message
+        );
+
+        // The failure run: bytes that are not a gzip stream fail the walk,
+        // and the failed line names the account the same way.
+        let user = stored_user();
+        let mut inventory = super::testrig::MemoryInventory::new();
+        inventory.seed_folder(root_folder_of(&user));
+        let mut accounts = CaseInsensitiveAccounts(vec![user]);
+        let report = load_iar_command(&argv, b"not a gzip stream", &mut inventory, &mut accounts);
+        let outcome = report.outcome.expect("the run fired no event");
+        assert!(!outcome.succeeded, "{outcome:?}");
+        let done = report
+            .notices
+            .iter()
+            .find(|notice| {
+                notice
+                    .message
+                    .starts_with("[INVENTORY ARCHIVER]: Archive load for")
+            })
+            .expect("no failed line");
+        assert!(
+            done.message
+                .starts_with("[INVENTORY ARCHIVER]: Archive load for Percy Shelley failed - "),
+            "{}",
+            done.message
+        );
     }
 }
