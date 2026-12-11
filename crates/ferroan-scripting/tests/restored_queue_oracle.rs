@@ -39,7 +39,10 @@
 //!   array stays empty";
 //! - the running section's `said` lines are the events the document queues and the script has a
 //!   handler for, in the document's order, each carrying the detect count the script's own probe
-//!   counted — and `timer`, which the document queues and the script has no handler for, is
+//!   counted and the parameter the engine delivered to the handler — the document's own
+//!   `<Params>` text for an event it queued, and the pin's `CHANGED_REGION_START` for the one the
+//!   engine posts itself, which is the only delivered parameter here whose expected value is not a
+//!   fixture's — and `timer`, which the document queues and the script has no handler for, is
 //!   among the events `dequeued` counts and is not among them;
 //! - no fresh `state_entry` ran in either section, and the running section leaves an empty queue
 //!   behind it.
@@ -78,6 +81,14 @@ const UNDELIVERED: &str = "timer";
 /// The event the engine itself posts at a region start, after the reader has filled the queue
 /// (`XMRInstCtor.cs` 393-423), which the document does not carry.
 const REGION_START: &str = "changed";
+
+/// The one parameter the engine itself delivers to `changed` at a region start, which no document
+/// queues. The pin declares `CHANGED_REGION_START` as 1024 (`LSL_Constants.cs` 382, the same
+/// value written `0x400` at `PhloxEngine.cs` 1211) and posts it as the single parameter of
+/// `changedEvent_CRS` (`XMRInstCtor.cs` 450, reached from the `RegionStart` case at
+/// 419-420), and `restoredqueue.lsl`'s `changed(integer mask)` prints it. It is the one
+/// delivered parameter in this recording whose expected value is the pin's rather than a fixture's.
+const CHANGED_REGION_START: &str = "1024";
 
 fn sha256(text: &str) -> String {
     Sha256::digest(text.as_bytes())
@@ -757,6 +768,35 @@ fn the_restored_queue_recording_is_what_the_row_names() {
             assert_eq!(
                 count, want,
                 "{name} ran with {count} detect records and the document queues {want}"
+            );
+            // The script prints the handler's own argument, so the tokens between the event
+            // name and " detect " are the parameters the engine delivered: the document's own
+            // `<Params>` text, in the document's order, for an event it queued, and the pin's
+            // `CHANGED_REGION_START` for the one the engine posts itself. The `qparam` lines
+            // carry the queued text and these lines carry the delivered one, and nothing else
+            // in the recording joins the two, so without this comparison a run that delivered
+            // a different parameter for an event it had restored would still match in the file
+            // P4.13b takes its pass rule from.
+            let delivered: Vec<&str> = line[name.len()..at]
+                .split(' ')
+                .filter(|token| !token.is_empty())
+                .collect();
+            let want_params: Vec<&str> = if name == REGION_START {
+                vec![CHANGED_REGION_START]
+            } else {
+                queued
+                    .unwrap_or_else(|| {
+                        panic!("the script reported an event the document does not queue: {name}")
+                    })
+                    .params
+                    .iter()
+                    .map(|(_, text)| text.as_str())
+                    .collect()
+            };
+            assert_eq!(
+                delivered, want_params,
+                "{name} was delivered the parameters {delivered:?}, and the document queues \
+                 {want_params:?}"
             );
             continue;
         }
