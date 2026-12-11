@@ -613,7 +613,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q350 | P4.F1.14b: codec hashes | READY after Q232, Q256 and Q349 |
 | Q351 | P4.F1.14c: gzip and ascii-zip | READY after Q232, Q256 and Q349 |
 | Q352 | P4.F1.14d: AES and the AES key | READY after Q232, Q256 and Q349 |
-| Q353 | P4.F1.15: `osAES` | READY after Q232, Q253 and Q256 |
+| Q353 | P4.F1.15: `osAES` | DONE (#636) |
 | Q354 | P4.F2.1: list accessors | READY after Q232, Q253 and Q256 |
 | Q355 | P4.F2.2: structural list edits | READY after Q232, Q253 and Q256 |
 | Q356 | P4.F2.3: list search | READY after Q232, Q253 and Q256 |
@@ -856,7 +856,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q664 | P5.13e: Estate and region messages | READY after Q616 and Q663 |
 | Q665 | P5.34: Accept and decline | READY after Q625 and Q626 |
 | Q666 | P5.35: Recipient not in the region | READY after Q331 and Q665 |
-| Q667 | P5.50: Linkset merge and the SQLite prim column | READY after Q74 and Q600 |
+| Q667 | P5.50: Linkset merge and the SQLite prim column | DONE (#665) |
 | Q668 | P5.50a: Linkset column on MySQL and PostgreSQL | READY after Q75, Q383 and Q667 |
 | Q669 | P5.51c: Experience write caps | READY after Q643 |
 | Q670 | P5.55b: Hypergrid world map | READY after Q645 |
