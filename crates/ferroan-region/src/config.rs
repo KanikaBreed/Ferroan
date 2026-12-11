@@ -418,8 +418,8 @@ impl RegionConfig {
         // one (`IGridService.cs` 295 and 428). Sending the config value alone
         // would fix the configured region and leave the migrated one wrong, so
         // it is not a half of this row's. P5.57's "installs `MaptileStaticUUID`"
-        // clause therefore stays open, and `docs/found/Q672.md` records what the
-        // full install needs.
+        // clause therefore stays open, recorded as D196, and
+        // `docs/found/Q672.md` records what the full install needs.
         //
         // Refusing either key is the refusal the pin's install would produce:
         // the installed value is non-nil exactly when the global key is non-nil
@@ -430,8 +430,8 @@ impl RegionConfig {
         //
         // A key that does not parse stops startup here rather than falling back
         // as the pin does, because Ferroan reports a malformed configuration
-        // value instead of ignoring it (AGENTS.md 6). `docs/found/Q672.md`
-        // records the divergence.
+        // value instead of ignoring it (AGENTS.md 6). D196 records the
+        // divergence and `docs/found/Q672.md` its measurement.
         let map_section = if server.get("Startup", "MaptileStaticUUID").is_some() {
             "Startup"
         } else {
