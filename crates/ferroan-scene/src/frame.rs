@@ -17647,6 +17647,180 @@ mod tests {
         assert_eq!(after.other_clean_time, current.other_clean_time);
     }
 
+    /// The fixture replay answers `contains` from the case's own `cells`
+    /// string, so this drives the production `ParcelMap::contains_point`
+    /// through the real edit path — the closure `apply_parcel_properties`
+    /// builds — with a point inside the edited parcel, one inside the
+    /// neighbouring West parcel, one past the region and one negative. Only
+    /// the inside point moves the stored landing (LandObject.cs 619-632: a
+    /// landing point is a place on the parcel; one elsewhere or not a number
+    /// would send arriving visitors there).
+    #[tokio::test]
+    async fn a_landing_edit_stores_the_point_only_inside_the_edited_parcel() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let west = parcels.at_metres(6.0, 2.0).unwrap().local_id;
+        assert_ne!(local_id, west, "the fixture holds two parcels");
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let current = read(&scene);
+        let inside = [120.0f32, 128.0, 25.0];
+        assert_ne!(current.location, inside, "the stored landing must move");
+        let look = [9.0f32, 8.0, 7.0];
+        let landing_type = current.landing_type.wrapping_add(1);
+
+        // Inside the edited parcel: the point, the look-at and the type store.
+        let mut args = echo_args(&current, current.flags);
+        args.user_location = inside;
+        args.user_look_at = look;
+        args.landing_type = landing_type;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = read(&scene);
+        assert_eq!(stored.location, inside, "a point on the parcel stores");
+        assert_eq!(stored.look_at, look);
+        assert_eq!(stored.landing_type, landing_type);
+        assert_eq!(stored.flags, current.flags, "an echo edit stores no flags");
+
+        // Inside West: the cell belongs to another parcel, so the production
+        // ContainsPoint is false and nothing about the landing moves.
+        let mut args = echo_args(&stored, stored.flags);
+        args.user_location = [6.0, 2.0, 30.0];
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = read(&scene);
+        assert_eq!(
+            stored.location, inside,
+            "a neighbouring parcel's point stores nothing"
+        );
+        assert_eq!(stored.look_at, look);
+        assert_eq!(stored.landing_type, landing_type);
+
+        // Past the region, and negative: both refuse the same way.
+        for outside in [[300.0f32, 300.0, 25.0], [-4.0, -4.0, 25.0]] {
+            let mut args = echo_args(&stored, stored.flags);
+            args.user_location = outside;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args,
+                },
+                &mut scene,
+            );
+            let stored = read(&scene);
+            assert_eq!(
+                stored.location, inside,
+                "the point {outside:?} is not on the parcel"
+            );
+        }
+    }
+
+    /// The estate row's production wiring, which the fixture replay answers
+    /// from hand-built context fields: the region installs `DenyMinors` and
+    /// `DenyAnonymous` through `set_estate_deny` and `AllowLandResell`
+    /// through the frame request, and this drives both setters and then a
+    /// real edit. The deny bits force onto whatever the edit stores
+    /// (LandObject.cs 688-699) for any actor; the sale fields stay out while
+    /// resell is off and the actor is not estate staff — the estate has moved
+    /// off the parcel's owner, so `can_resell` is the settings flag alone
+    /// (566-599, 738-743).
+    #[tokio::test]
+    async fn the_estate_wiring_forces_the_deny_bits_and_gates_the_sale() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        // Move the estate off the parcel's owner so the owner is not estate
+        // staff and the administrator gate is empty: can_resell then reads
+        // the settings flag alone.
+        parcels.set_estate(Some(Uuid::from_u128(77)), Vec::new(), false);
+        parcels.set_estate_deny(true, true);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandResell {
+                allow: false,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            current.flags & crate::parcels::edit::flags::DENY_AGE_UNVERIFIED == 0
+                || current.flags & crate::parcels::edit::flags::DENY_ANONYMOUS == 0,
+            "the fixture parcel must not already hold both deny bits, or the \
+             forcing assert proves nothing"
+        );
+        let mut args = echo_args(&current, current.flags);
+        let buyer = Uuid::from_u128(88);
+        let price = current.sale_price.wrapping_add(100);
+        assert_ne!(buyer, current.auth_buyer, "the fixture's buyer must differ");
+        assert_ne!(price, current.sale_price, "the fixture's price must differ");
+        args.auth_buyer = buyer;
+        args.sale_price = price;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.auth_buyer, current.auth_buyer,
+            "resell off keeps the buyer"
+        );
+        assert_eq!(
+            stored.sale_price, current.sale_price,
+            "resell off keeps the price"
+        );
+        assert_eq!(
+            stored.flags,
+            current.flags
+                | crate::parcels::edit::flags::DENY_AGE_UNVERIFIED
+                | crate::parcels::edit::flags::DENY_ANONYMOUS,
+            "the estate's deny row forces onto the stored flags"
+        );
+    }
+
     /// Arrival uses the same text bound as a request and a walk (D127).
     #[tokio::test]
     async fn an_oversized_arrival_is_refused() {
