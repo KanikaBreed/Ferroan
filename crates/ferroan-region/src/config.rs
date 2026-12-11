@@ -261,6 +261,13 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `RegionInfo.AgentCapacity` (`RegionInfo.cs` 293, 698). The region's own
+    /// section reads `MaxAgents`, default 100 — the same section and the same
+    /// `GetInt` as `MaxPrims`, so this is not a `[Startup]` key. The
+    /// `RegionInfo` packet sends it as `RegionInfo2.HardMaxAgents`
+    /// (`LLClientView.cs` 6660). A value that is not a signed 32-bit integer
+    /// stops startup, as `MaxPrims` does.
+    pub agent_capacity: i32,
     /// `[NPC]`: the region's NPC module and its per-scene creation cap (Q627).
     /// The default is the shipped region — the master ini's `[NPC]` section
     /// exists with every key commented (2829–2850), so the module is enabled
@@ -628,6 +635,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
             object_store: object_store(server),
             udp_capture: server
@@ -983,6 +991,17 @@ fn object_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigErro
         None => Ok(15_000),
         Some(text) => csharp_int(text)
             .ok_or_else(|| value(name, "MaxPrims", "expected a signed 32-bit integer")),
+    }
+}
+
+/// `RegionInfo.AgentCapacity` reads `MaxAgents` from the same region section,
+/// two lines below `MaxPrims` (`RegionInfo.cs` 677 and 698). Absent keeps 100.
+/// `JoltConfig.cs` 419 names both as region-section keys.
+fn agent_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigError> {
+    match regions.get(name, "MaxAgents") {
+        None => Ok(100),
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value(name, "MaxAgents", "expected a signed 32-bit integer")),
     }
 }
 
@@ -2488,6 +2507,50 @@ mod tests {
             }
         }
         out
+    }
+
+    /// `RegionInfo.cs` 698 reads `MaxAgents` from the region's own section,
+    /// the same `config` object and the same `GetInt` as `MaxPrims` at 677,
+    /// and `JoltConfig.cs` 419 names both as region-section keys. A
+    /// `[Startup]` section does not carry it, so a `[Startup] MaxAgents`
+    /// beside a region one reads the region's.
+    #[test]
+    fn max_agents_is_the_region_agent_capacity() {
+        let loaded = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert_eq!(loaded.agent_capacity, 100, "the RegionInfo.cs 698 default");
+        let mut section = regions();
+        section.set("Ferroan Test", "MaxAgents", "250");
+        assert_eq!(
+            RegionConfig::from_configs(&server(), &section)
+                .unwrap()
+                .agent_capacity,
+            250
+        );
+        section.set("Ferroan Test", "MaxAgents", "-1");
+        assert_eq!(
+            RegionConfig::from_configs(&server(), &section)
+                .unwrap()
+                .agent_capacity,
+            -1,
+            "GetInt keeps a negative; the packet's unchecked uint cast does not"
+        );
+        section.set("Ferroan Test", "MaxAgents", "not agents");
+        assert!(RegionConfig::from_configs(&server(), &section).is_err());
+        // A `[Startup] MaxAgents` beside a region one does not reach this
+        // reader: `from_configs` reads the region section only, and the region
+        // config holds exactly one section, so the startup key lives in the
+        // server config here. `MaxPrims` is untouched by either.
+        let mut with_startup = server();
+        with_startup.set("Startup", "MaxAgents", "7");
+        let mut section = regions();
+        section.set("Ferroan Test", "MaxAgents", "250");
+        let loaded = RegionConfig::from_configs(&with_startup, &section).unwrap();
+        assert_eq!(loaded.agent_capacity, 250, "the region section wins");
+        assert_eq!(loaded.object_capacity, 15_000);
+        // And with no region key, the default stands even when `[Startup]`
+        // carries one.
+        let bare = RegionConfig::from_configs(&with_startup, &regions()).unwrap();
+        assert_eq!(bare.agent_capacity, 100);
     }
 
     #[test]
