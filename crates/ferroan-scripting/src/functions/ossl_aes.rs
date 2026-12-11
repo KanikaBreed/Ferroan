@@ -520,8 +520,7 @@ fn decode_utf16(body: &[u8], little: bool) -> Vec<u8> {
             if (0xDC00..0xE000).contains(&next) {
                 i += 2;
                 // A paired surrogate is always 0x10000..=0x10FFFF.
-                let code =
-                    0x10000 + (((unit as u32) - 0xD800) << 10) + ((next as u32) - 0xDC00);
+                let code = 0x10000 + (((unit as u32) - 0xD800) << 10) + ((next as u32) - 0xDC00);
                 push_utf8_code(&mut out, code);
                 continue;
             }
@@ -1142,10 +1141,7 @@ mod tests {
         assert_eq!(stream_reader_text(&probe_bytes("FEFF00410042")), b"AB");
         // UTF-32LE and UTF-32BE.
         assert_eq!(stream_reader_text(&probe_bytes("FFFE000041000000")), b"A");
-        assert_eq!(
-            stream_reader_text(&probe_bytes("0000FEFF00000041")),
-            b"A"
-        );
+        assert_eq!(stream_reader_text(&probe_bytes("0000FEFF00000041")), b"A");
         // UTF-8 with its mark, without one, and a mark-only payload.
         assert_eq!(stream_reader_text(&probe_bytes("EFBBBF41")), b"A");
         assert_eq!(stream_reader_text(b"ABC"), b"ABC");
@@ -1210,8 +1206,8 @@ mod tests {
         let payload = probe_bytes("FFFE41004200"); // UTF-16LE "AB"
         let iv = md5_bytes(&string_to_bytes_no_term(&units(iv_string)));
         let key = sha256_bytes(&string_to_bytes_no_term(&units(secret)));
-        let encryptor =
-            cbc::Encryptor::<aes::Aes256>::new_from_slices(&key, &iv).expect("a 32-byte key and IV");
+        let encryptor = cbc::Encryptor::<aes::Aes256>::new_from_slices(&key, &iv)
+            .expect("a 32-byte key and IV");
         let cipher = encryptor.encrypt_padded_vec::<Pkcs7>(&payload);
         let mut encrypted = Vec::new();
         push_hex(&mut encrypted, &iv, UPPER_HEX);
@@ -1287,24 +1283,12 @@ mod tests {
         assert_eq!(index_of(&kill(&build(3000, lone_sur(0xDC00), b""))), "952");
         // A high surrogate in a chunk's last slot (1023) with a non-pairing
         // unit after it: the exception carries no index. The same at 2047.
-        assert_eq!(
-            index_of(&kill(&build(1023, lone_sur(0xD800), b"y"))),
-            "-1"
-        );
-        assert_eq!(
-            index_of(&kill(&build(2047, lone_sur(0xD800), b"y"))),
-            "-1"
-        );
+        assert_eq!(index_of(&kill(&build(1023, lone_sur(0xD800), b"y"))), "-1");
+        assert_eq!(index_of(&kill(&build(2047, lone_sur(0xD800), b"y"))), "-1");
         // A high surrogate that is the final chunk's last unit carries its
         // position: 1023 for a 1024-unit string and for a 2048-unit one.
-        assert_eq!(
-            index_of(&kill(&build(1023, lone_sur(0xD800), b""))),
-            "1023"
-        );
-        assert_eq!(
-            index_of(&kill(&build(2047, lone_sur(0xD800), b""))),
-            "1023"
-        );
+        assert_eq!(index_of(&kill(&build(1023, lone_sur(0xD800), b""))), "1023");
+        assert_eq!(index_of(&kill(&build(2047, lone_sur(0xD800), b""))), "1023");
         // A lone low surrogate in a chunk's last slot carries its position,
         // not -1: only a high surrogate pends across the boundary.
         assert_eq!(
