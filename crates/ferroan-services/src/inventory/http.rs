@@ -31,20 +31,41 @@
 //      HandleGetMultipleFoldersContent 356, HandleGetFolderItems 420,
 //      HandleGetItem 603, HandleGetMultipleItems 622, HandleGetFolder 661,
 //      HandleGetActiveGestures 680, HandleGetAssetPermissions 705,
-//      EncodeFolder 722, EncodeItem 736)
+//      EncodeFolder 722, EncodeItem 736; the writes: HandleCreateUserInventory
+//      234, HandleAddFolder 448, HandleUpdateFolder 458, HandleMoveFolder
+//      468, HandleDeleteFolders 485, HandlePurgeFolder 513, HandleAddItem
+//      525, HandleUpdateItem 535, HandleMoveItems 545, HandleDeleteItems
+//      583, BuildFolder 772 and BuildItem 786)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `POST /xinventory`, the read half of the pin's `XInventoryConnectorPostHandler`.
+//! `POST /xinventory`, the pin's `XInventoryConnectorPostHandler`: the eleven
+//! reads (P1.5d) and the ten writes (P1.5e).
 //!
 //! The body is trimmed and parsed as a query string, as
 //! [`parse_query_string`](ferroan_http::parse_query_string) does. A missing
 //! `METHOD`, a method the switch does not list, a key a method reads without
 //! checking and an exception from the service all answer the same Failure
 //! document, because C#'s `switch` falls through to `FailureResult()` and its
-//! `catch` does too. The write methods are P1.5e; until then they answer that
-//! document like an unknown method.
+//! `catch` does too.
+//!
+//! The writes answer `BoolResult`, the indented document with `RESULT` true
+//! or false — except `CREATEUSERINVENTORY`, which answers the compact
+//! `BuildXmlResponse` document with the string `"True"` or `"False"`, as
+//! `HandleCreateUserInventory` (234–250) builds it. Their fields are read the
+//! way the pin reads them: `BuildFolder` and `BuildItem` (772–816) take the
+//! uuid fields with the `UUID(string)` constructor, which throws on a value
+//! that is not UUID text and so answers Failure, and the numbers with
+//! `short.Parse`, `ushort.Parse`, `int.Parse`, `uint.Parse`, `byte.Parse` and
+//! `bool.Parse`, each of which throws on a value it refuses; `ExperienceID`
+//! is the one optional read, a `UUID.TryParse` that leaves the zero UUID when
+//! the key is absent or its value does not parse. `MOVEFOLDER`,
+//! `DELETEFOLDERS`, `PURGEFOLDER` and `DELETEITEMS` read their uuids with
+//! `UUID.TryParse` instead, a value that does not parse becoming the zero
+//! UUID, and `DELETEFOLDERS`, `MOVEITEMS` and `DELETEITEMS` take their lists
+//! as `List<string>` casts, so a plain key — a string — is the
+//! `InvalidCastException` the `catch` answers Failure for.
 //!
 //! The read methods answer `BuildXmlResponse`, compact, with one
 //! `folder_<i>`/`item_<i>` element per row and the `type="List"` attribute on
@@ -77,9 +98,13 @@ use axum::{
 use ferroan_http::{Field, FieldMap, MAX_QUERY_BYTES, build_xml_response, parse_query_string};
 use uuid::Uuid;
 
-use crate::dotnet::{parse_i32, parse_uuid};
+use crate::dotnet::{
+    parse_bool, parse_byte, parse_i16, parse_i32, parse_u16, parse_u32, parse_uuid, parse_uuid_ctor,
+};
 
-use super::service::{CollectionView, FolderView, InventoryService, ItemView};
+use super::service::{
+    CollectionView, FolderBase, FolderView, InventoryService, ItemBase, ItemView,
+};
 
 /// Ids one multi-id read may carry (`inventory.multi-ids`): `COUNT` for
 /// `GETMULTIPLEFOLDERSCONTENT`, which sizes the pin's `UUID[]` and its zero
@@ -105,10 +130,15 @@ pub const MAX_REPLY_ROWS: usize = 100_000;
 
 /// `Util.DocToBytes` of `BoolResult(false)`: the Failure document, indented,
 /// with a `RESULT` element and nothing else. `SuccessResult` is the same with
-/// `True`, and belongs to the write methods (P1.5e), which have no caller
-/// here.
+/// `True`, the answer the ten write methods give when the service answers
+/// true.
 pub const FAILURE_XML: &[u8] =
     b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>False</RESULT>\n</ServerResponse>";
+
+/// `Util.DocToBytes` of `BoolResult(true)`: the Success document, the
+/// Failure's with `True` in the `RESULT` element.
+pub const SUCCESS_XML: &[u8] =
+    b"<?xml version=\"1.0\"?>\n<ServerResponse>\n  <RESULT>True</RESULT>\n</ServerResponse>";
 
 #[derive(Clone)]
 pub struct InventoryHttp {
@@ -189,19 +219,28 @@ async fn post_xinventory(
 /// The handler's `ProcessRequest`. A method it does not know, a body it cannot
 /// parse, a key a method reads without checking and an exception from the
 /// service all answer the same Failure document, because C#'s `switch` falls
-/// through to it and its `catch` does too. The write methods of the pin's
-/// switch are P1.5e; until they land they fall through here as well.
+/// through to it and its `catch` does too.
 async fn dispatch(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
     let Field::Str(method) = request.get("METHOD")? else {
         return None;
     };
     match method.as_str() {
+        "CREATEUSERINVENTORY" => create_user_inventory(service, request).await,
         "GETINVENTORYSKELETON" => get_inventory_skeleton(service, request).await,
         "GETROOTFOLDER" => get_root_folder(service, request).await,
         "GETFOLDERFORTYPE" => get_folder_for_type(service, request).await,
         "GETFOLDERCONTENT" => get_folder_content(service, request).await,
         "GETMULTIPLEFOLDERSCONTENT" => get_multiple_folders_content(service, request).await,
         "GETFOLDERITEMS" => get_folder_items(service, request).await,
+        "ADDFOLDER" => add_folder(service, request).await,
+        "UPDATEFOLDER" => update_folder(service, request).await,
+        "MOVEFOLDER" => move_folder(service, request).await,
+        "DELETEFOLDERS" => delete_folders(service, request).await,
+        "PURGEFOLDER" => purge_folder(service, request).await,
+        "ADDITEM" => add_item(service, request).await,
+        "UPDATEITEM" => update_item(service, request).await,
+        "MOVEITEMS" => move_items(service, request).await,
+        "DELETEITEMS" => delete_items(service, request).await,
         "GETITEM" => get_item(service, request).await,
         "GETMULTIPLEITEMS" => get_multiple_items(service, request).await,
         "GETFOLDER" => get_folder(service, request).await,
@@ -503,6 +542,252 @@ async fn get_asset_permissions(service: &InventoryService, request: &FieldMap) -
     let mut result = FieldMap::new();
     result.insert("RESULT".into(), Field::Str(permissions.to_string()));
     build(&result)
+}
+
+// ---- the writes (P1.5e) ----
+
+/// `BoolResult` of the service's answer: the Success or the Failure document.
+fn bool_result(value: bool) -> Vec<u8> {
+    if value {
+        SUCCESS_XML.to_vec()
+    } else {
+        FAILURE_XML.to_vec()
+    }
+}
+
+/// `HandleCreateUserInventory` (234–250): the principal is required and is
+/// read with the `UUID(string)` constructor, which throws on a value that is
+/// not UUID text, so a missing key and a bad value both answer Failure. The
+/// reply is the compact `BuildXmlResponse` document with the string `"True"`
+/// or `"False"` — the service's bool's `ToString()` — and not `BoolResult`.
+async fn create_user_inventory(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let field = request.get("PRINCIPAL")?;
+    let principal = parse_uuid_ctor(&field_text(field)?)?;
+    let created = service.create_user_inventory(principal).await.ok()?;
+    let mut result = FieldMap::new();
+    result.insert(
+        "RESULT".into(),
+        Field::Str(if created { "True" } else { "False" }.to_string()),
+    );
+    build(&result)
+}
+
+/// `BuildFolder` (772–784): the six fields in the pin's read order, each a
+/// throw when the key is absent or its value does not parse, so the first
+/// one that does not answers Failure. The uuids go through the
+/// `UUID(string)` constructor and `Type` and `Version` through `short.Parse`
+/// and `ushort.Parse`; `Name` is the text, whose setter stores an empty name
+/// as the empty name.
+fn build_folder(request: &FieldMap) -> Option<FolderBase> {
+    Some(FolderBase {
+        parent_id: parse_uuid_ctor(&required_text(request, "ParentID")?)?,
+        kind: parse_i16(&required_text(request, "Type")?)?,
+        version: parse_u16(&required_text(request, "Version")?)?,
+        name: required_text(request, "Name")?,
+        owner: parse_uuid_ctor(&required_text(request, "Owner")?)?,
+        id: parse_uuid_ctor(&required_text(request, "ID")?)?,
+    })
+}
+
+/// `HandleAddFolder` (448–456) and `HandleUpdateFolder` (458–466): the built
+/// folder to the service, and its answer to `BoolResult`.
+async fn add_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let folder = build_folder(request)?;
+    let added = service.add_folder(&folder).await.ok()?;
+    Some(bool_result(added))
+}
+
+async fn update_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let folder = build_folder(request)?;
+    let updated = service.update_folder(&folder).await.ok()?;
+    Some(bool_result(updated))
+}
+
+/// `HandleMoveFolder` (468–483): the three keys are required, and each is
+/// read with `UUID.TryParse` — absent is Failure through the key, and a value
+/// that does not parse is the zero UUID. The folder the pin builds carries
+/// the id, the principal as its owner and the parent, with an empty name and
+/// the default type and version, which the service's `MoveFolder` does not
+/// read.
+async fn move_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let parent_id = parse_uuid(&required_text(request, "ParentID")?).unwrap_or_else(Uuid::nil);
+    let id = parse_uuid(&required_text(request, "ID")?).unwrap_or_else(Uuid::nil);
+    let principal = parse_uuid(&required_text(request, "PRINCIPAL")?).unwrap_or_else(Uuid::nil);
+    let folder = FolderBase {
+        parent_id,
+        kind: 0,
+        version: 0,
+        name: String::new(),
+        owner: principal,
+        id,
+    };
+    let moved = service.move_folder(&folder).await.ok()?;
+    Some(bool_result(moved))
+}
+
+/// `HandleDeleteFolders` (485–511): the principal is required and read with
+/// `UUID.TryParse`; `FOLDERS` is the `(List<string>)` cast, so a plain key —
+/// a string, however many times repeated — is the `InvalidCastException` the
+/// `catch` answers Failure for, and each list entry that does not parse is
+/// skipped. `ONLYIFTRASH` is absent as true, and present as the negation of
+/// `"0"` or a case-insensitive `"false"`: every other value, the empty one
+/// included, is true.
+async fn delete_folders(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let principal = parse_uuid(&required_text(request, "PRINCIPAL")?).unwrap_or_else(Uuid::nil);
+    let Field::List(entries) = request.get("FOLDERS")? else {
+        return None;
+    };
+    let mut ids = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Some(id) = parse_uuid(entry) {
+            ids.push(id);
+        }
+    }
+    let only_if_trash = match request.get("ONLYIFTRASH") {
+        None => true,
+        Some(field) => {
+            let text = field_text(field)?;
+            !(text == "0" || text.eq_ignore_ascii_case("false"))
+        }
+    };
+    let deleted = service
+        .delete_folders(principal, &ids, only_if_trash)
+        .await
+        .ok()?;
+    Some(bool_result(deleted))
+}
+
+/// `HandlePurgeFolder` (513–523): the id is required and read with
+/// `UUID.TryParse`; the folder the pin builds carries the id alone, its
+/// owner and parent the zero UUID.
+async fn purge_folder(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let id = parse_uuid(&required_text(request, "ID")?).unwrap_or_else(Uuid::nil);
+    let folder = FolderBase {
+        parent_id: Uuid::nil(),
+        kind: 0,
+        version: 0,
+        name: String::new(),
+        owner: Uuid::nil(),
+        id,
+    };
+    let purged = service.purge_folder(&folder).await.ok()?;
+    Some(bool_result(purged))
+}
+
+/// `BuildItem` (786–816): the twenty-one required fields in the pin's read
+/// order and the one optional one. The uuids go through the `UUID(string)`
+/// constructor, the numbers through `int.Parse`, `uint.Parse`, `byte.Parse`
+/// and `bool.Parse`, and each throw answers Failure — as does any field the
+/// request lacks, so the order between required fields is not observable on
+/// the wire and the literal keeps the pin's only so the port reads against
+/// it. `Description` runs through the `Description` setter, which stores a
+/// value that is empty or every character whitespace as the empty string,
+/// and `CreatorId` and `CreatorData` through their setters, which store the
+/// text as it is. `ExperienceID` is the optional `UUID.TryParse` read:
+/// absent, or a value that does not parse, leaves the zero UUID.
+fn build_item(request: &FieldMap) -> Option<ItemBase> {
+    Some(ItemBase {
+        asset_id: parse_uuid_ctor(&required_text(request, "AssetID")?)?,
+        asset_type: parse_i32(&required_text(request, "AssetType")?)?,
+        name: required_text(request, "Name")?,
+        owner: parse_uuid_ctor(&required_text(request, "Owner")?)?,
+        id: parse_uuid_ctor(&required_text(request, "ID")?)?,
+        inv_type: parse_i32(&required_text(request, "InvType")?)?,
+        folder: parse_uuid_ctor(&required_text(request, "Folder")?)?,
+        creator_id: required_text(request, "CreatorId")?,
+        creator_data: required_text(request, "CreatorData")?,
+        description: {
+            let description = required_text(request, "Description")?;
+            if description.chars().all(|ch| ch.is_whitespace()) {
+                String::new()
+            } else {
+                description
+            }
+        },
+        next_permissions: parse_u32(&required_text(request, "NextPermissions")?)?,
+        current_permissions: parse_u32(&required_text(request, "CurrentPermissions")?)?,
+        base_permissions: parse_u32(&required_text(request, "BasePermissions")?)?,
+        everyone_permissions: parse_u32(&required_text(request, "EveryOnePermissions")?)?,
+        group_permissions: parse_u32(&required_text(request, "GroupPermissions")?)?,
+        group_id: parse_uuid_ctor(&required_text(request, "GroupID")?)?,
+        group_owned: parse_bool(&required_text(request, "GroupOwned")?)?,
+        sale_price: parse_i32(&required_text(request, "SalePrice")?)?,
+        sale_type: parse_byte(&required_text(request, "SaleType")?)?,
+        flags: parse_u32(&required_text(request, "Flags")?)?,
+        creation_date: parse_i32(&required_text(request, "CreationDate")?)?,
+        experience_id: request
+            .get("ExperienceID")
+            .and_then(|field| parse_uuid(&field_text(field)?))
+            .unwrap_or_else(Uuid::nil),
+    })
+}
+
+/// `HandleAddItem` (525–533) and `HandleUpdateItem` (535–543): the built item
+/// to the service — `UpdateItem` through `&mut`, the invariant repair writing
+/// the request's own object as the pin's does — and the answer to
+/// `BoolResult`.
+async fn add_item(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let item = build_item(request)?;
+    let added = service.add_item(&item).await.ok()?;
+    Some(bool_result(added))
+}
+
+async fn update_item(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let mut item = build_item(request)?;
+    let updated = service.update_item(&mut item).await.ok()?;
+    Some(bool_result(updated))
+}
+
+/// `HandleMoveItems` (545–581): `IDLIST` and `DESTLIST` are the
+/// `(List<string>)` casts and come first, so a missing key or a plain one
+/// answers Failure before anything is read. The principal follows, through
+/// `UUID.TryParse`. Then the pairing: an id that does not parse consumes no
+/// destination slot, so every later pair shifts one slot back — the pin's
+/// `destlist[n++]` inside the `if` at 559 — and a slot the list does not
+/// reach is the `IndexOutOfRangeException` the inner `catch` answers Failure
+/// for, the items built so far discarded with it, `MoveItems` never called.
+/// A destination that does not parse consumes its slot and adds nothing.
+async fn move_items(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let Field::List(idlist) = request.get("IDLIST")? else {
+        return None;
+    };
+    let Field::List(destlist) = request.get("DESTLIST")? else {
+        return None;
+    };
+    let principal = parse_uuid(&required_text(request, "PRINCIPAL")?).unwrap_or_else(Uuid::nil);
+    let mut items: Vec<(Uuid, Uuid)> = Vec::new();
+    let mut slot = 0usize;
+    for id_text in idlist {
+        let Some(id) = parse_uuid(id_text) else {
+            continue;
+        };
+        let dest_text = destlist.get(slot)?;
+        slot += 1;
+        if let Some(folder) = parse_uuid(dest_text) {
+            items.push((id, folder));
+        }
+    }
+    let moved = service.move_items(principal, &items).await.ok()?;
+    Some(bool_result(moved))
+}
+
+/// `HandleDeleteItems` (583–601): the principal is required and read with
+/// `UUID.TryParse`; `ITEMS` is the `(List<string>)` cast, and each entry
+/// that does not parse is skipped. The service answers true for the whole
+/// call whatever the deletes did.
+async fn delete_items(service: &InventoryService, request: &FieldMap) -> Option<Vec<u8>> {
+    let principal = parse_uuid(&required_text(request, "PRINCIPAL")?).unwrap_or_else(Uuid::nil);
+    let Field::List(entries) = request.get("ITEMS")? else {
+        return None;
+    };
+    let mut ids = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Some(id) = parse_uuid(entry) {
+            ids.push(id);
+        }
+    }
+    let deleted = service.delete_items(principal, &ids).await.ok()?;
+    Some(bool_result(deleted))
 }
 
 /// `EncodeFolder` (722): the six fields in the pin's order, every value the
