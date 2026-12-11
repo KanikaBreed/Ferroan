@@ -143,7 +143,10 @@ namespace OpenSim.Region.Framework.Interfaces
     /// <summary>
     /// One ordered log of the module-interface calls a scenario records, so the
     /// order `SetNPCAppearance` runs them in (delete, rez, send — 132-146) is
-    /// itself a recorded verdict.
+    /// itself a recorded verdict. An entry is what the pinned code behind a
+    /// call runs, not only the call itself: the avatar-factory double logs the
+    /// pair `AvatarFactoryModule.SendAppearance` (274-282) runs, so the order
+    /// reads `send-appearance,send-anim-pack` for the one call the module makes.
     /// </summary>
     public sealed class CallLog
     {
