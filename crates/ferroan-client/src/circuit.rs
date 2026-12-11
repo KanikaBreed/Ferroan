@@ -96,14 +96,14 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
     AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
-    EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
-    ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    EconomyDataRequest, EstateOwnerMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
+    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink,
+    ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo,
+    ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -473,6 +473,11 @@ pub enum SceneCall {
     /// group for packet 387; a frame without the groups module answers
     /// [`SceneReply::Missing`] and the circuit sends nothing.
     AgentDataUpdateRequest,
+    /// `EstateOwnerMessage` with the method `setregioninfo`, the nine
+    /// arguments converted at the circuit (LLClientView.cs 11030–11038). One
+    /// post, no answer. The region gates it, writes the settings, stores the
+    /// row and fans the packet out; a refused post waits on nothing.
+    SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -2671,6 +2676,28 @@ impl State {
             // bridge runs on a spawned task, as C#'s async registration does.
             if let Ok(request) = packet.decode::<AgentDataUpdateRequest>() {
                 self.request_agent_data_update(expect, &request)?;
+            }
+        } else if packet.id == EstateOwnerMessage::ID {
+            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
+            // the method name and, for `setregioninfo`, gates on
+            // `CanIssueEstateCommand` and converts the nine parameter blocks
+            // into the `SetEstateFlagsRequest` arguments. The conversion runs
+            // here, as the pin runs it inside the client stack; the gate runs
+            // on the region side, where the staff state lives, and a gate
+            // failure is silent — no alert, no write — exactly as a post the
+            // region refuses. The packet's ids already matched this circuit:
+            // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
+            // check (LLUDPServer.cs 1327–1331) runs it before the handler. A
+            // method the pin does not act on, fewer than nine parameter
+            // blocks, or a conversion that throws posts nothing: the pin's
+            // job queue logs the exception and continues (JobEngine.cs
+            // 246–250) and the connection lives. The other method names
+            // (`getinfo`, the estate terrain and access cases) are later
+            // rows.
+            if let Ok(message) = packet.decode::<EstateOwnerMessage>()
+                && let Some(write) = crate::estate_owner_message::set_region_info(&message)
+            {
+                self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -5356,7 +5383,8 @@ mod tests {
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }
-                | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
+                | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,

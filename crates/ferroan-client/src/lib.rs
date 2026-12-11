@@ -16,6 +16,7 @@ mod chat;
 mod circuit;
 mod datagram_log;
 mod entity_feed;
+mod estate_owner_message;
 mod material;
 mod task_batch;
 pub use material::{Face, packet as material_packet};
@@ -53,6 +54,7 @@ pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert_message,
     alert_message, avatar_animation, coarse_update, kill_packets,
 };
+pub use estate_owner_message::SetRegionInfoMessage;
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
