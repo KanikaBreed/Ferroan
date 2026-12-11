@@ -307,6 +307,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
+       cargo xtask grid service-generate|service-verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -371,6 +372,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
+       cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -469,6 +471,12 @@ fn main() -> ExitCode {
         }
         ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
         ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
+        ["linkset-data", "generate"] => {
+            access_oracle::run("linkset-data", "LinksetDataOracle", true)
+        }
+        ["linkset-data", "verify"] => {
+            access_oracle::run("linkset-data", "LinksetDataOracle", false)
+        }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -634,6 +642,8 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/grid"),
             "verify",
         ),
+        ["grid", "service-generate"] => asset_oracle::grid_service(true),
+        ["grid", "service-verify"] => asset_oracle::grid_service(false),
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
