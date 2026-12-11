@@ -1106,7 +1106,9 @@ fn drop_recording_keeps_the_pinned_structure() {
     // P3.14a (Q147): the terrain-lift recording — the oracle scenario
     // (TerrainLiftOracle.cs) on the scene channel: the lift runs inside
     // `SetTerrain`, the two swaps bracket the standing avatar's sample
-    // windows, and the window sizes fall from the beats.
+    // windows, and the window sizes fall from the beats — the fall window
+    // starts on the lowering's own beat, so the swap step's fall is on the
+    // record.
     assert!(manifest.lines().any(|line| line == "terrain-lift"));
     let lift = std::fs::read_to_string(root.join("terrain-lift.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
@@ -1131,7 +1133,9 @@ fn drop_recording_keeps_the_pinned_structure() {
         "stand_raised ",
         "flyer_raised ",
         "stand_lowered ",
+        "stand_after_lower ",
         "flyer_lowered ",
+        "flyer_after_lower ",
     ] {
         assert!(lift.contains(key), "{key}");
     }
@@ -1144,7 +1148,7 @@ fn drop_recording_keeps_the_pinned_structure() {
         .filter(|line| line.starts_with("fall_sample "))
         .collect();
     assert_eq!(lift_samples.len(), lift_lower_beat - lift_swap_beat - 1);
-    assert_eq!(fall_samples.len(), lift_frames - lift_lower_beat - 1);
+    assert_eq!(fall_samples.len(), lift_frames - lift_lower_beat);
     for (offset, line) in lift_samples.iter().enumerate() {
         assert!(
             line.starts_with(&format!("lift_sample {}", lift_swap_beat + 1 + offset)),
@@ -1153,7 +1157,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     }
     for (offset, line) in fall_samples.iter().enumerate() {
         assert!(
-            line.starts_with(&format!("fall_sample {}", lift_lower_beat + 1 + offset)),
+            line.starts_with(&format!("fall_sample {}", lift_lower_beat + offset)),
             "{line}"
         );
     }

@@ -20,10 +20,11 @@
 // are buried and lifted to their 28.05 m seats inside the call — six
 // heartbeats settle them on the new surface, and at heartbeat 12 another
 // swap takes the field back down to 25 m: neither avatar is pulled, and the
-// standing one falls the 2 m to its old seat and rests. The recording
-// carries the two avatars' backend state before and after each swap, the
-// standing avatar's samples across both windows, and the swap geometry. Two
-// reads must match.
+// standing one falls the 2 m to its old seat and rests — the fall begins on
+// the lowering's own heartbeat, so the swap step's fall is on the record.
+// The recording carries the two avatars' backend state before and after each
+// swap, the standing avatar's samples across both windows (the fall window
+// starts at beat 12), and the swap geometry. Two reads must match.
 //
 // Recorder-only: it drives the pinned harness and the module, so it is
 // removed from the no-native config project like the other recorder files.
@@ -57,7 +58,8 @@ static partial class RecordOracle
     const float FlyerAbove = 2f;
 
     /// <summary>2.5 s at 11 Hz: 28 heartbeats, the raise at 5 and the
-    /// lowering at 12 leaving six settle samples and fifteen fall samples.</summary>
+    /// lowering at 12 leaving six settle samples and sixteen fall samples,
+    /// the fall window starting on the lowering's own beat.</summary>
     const float LiftDuration = 2.5f;
 
     static string TerrainLiftText()
@@ -115,7 +117,15 @@ static partial class RecordOracle
                     JoltScene scene = (JoltScene)run.PhysicsScene;
                     state.StandLowered = ReadCharacter(run, state.StandId);
                     state.FlyerLowered = ReadCharacter(run, state.FlyerId);
+                    // The lowering, the same real path: the reads after the
+                    // swap are the control that it pulled nobody — the pass
+                    // only ever lifts up — and the fall window below starts
+                    // on this beat's sample, so the swap step's own fall is
+                    // recorded: the ground hold released at the swap's step,
+                    // the avatar falling at once.
                     scene.SetTerrain(FlatMap(LiftGround));
+                    state.StandAfterLower = ReadCharacter(run, state.StandId);
+                    state.FlyerAfterLower = ReadCharacter(run, state.FlyerId);
                 }
             },
         };
@@ -192,20 +202,24 @@ static partial class RecordOracle
         text.Append("raise_to ").Append(F(LiftRaise)).Append('\n');
         text.Append("lower_to ").Append(F(LiftGround)).Append('\n');
         // The two avatars around each swap: the settle reads (inside the
-        // swap beat's Input, before `SetTerrain` runs) and the lifted reads
-        // (after it returns — the lift is synchronous inside the call).
+        // swap beat's Input, before `SetTerrain` runs) and the after reads
+        // (after it returns — the lift is synchronous inside the call, and
+        // the lowering's after reads are the control that it pulled nobody).
         text.Append("stand_before ").Append(state.StandBefore).Append('\n');
         text.Append("flyer_before ").Append(state.FlyerBefore).Append('\n');
         text.Append("stand_raised ").Append(state.StandRaised).Append('\n');
         text.Append("flyer_raised ").Append(state.FlyerRaised).Append('\n');
         text.Append("stand_lowered ").Append(state.StandLowered).Append('\n');
+        text.Append("stand_after_lower ").Append(state.StandAfterLower).Append('\n');
         text.Append("flyer_lowered ").Append(state.FlyerLowered).Append('\n');
+        text.Append("flyer_after_lower ").Append(state.FlyerAfterLower).Append('\n');
         // The standing avatar's samples across both windows: the settle on
-        // the raised surface (beats 6-11) and the fall, landing and rest
-        // after the lowering (beats 13 to the end).
+        // the raised surface (beats 6-11) and the fall, landing and rest —
+        // the fall window starts on the lowering's own beat (12), so the
+        // swap step's fall is in the recording.
         for (int at = LiftSwapBeat + 1; at < LiftLowerBeat; at++)
             AppendLiftSample(text, "lift_sample", at, result.Samples[at]);
-        for (int at = LiftLowerBeat + 1; at < result.Samples.Count; at++)
+        for (int at = LiftLowerBeat; at < result.Samples.Count; at++)
             AppendLiftSample(text, "fall_sample", at, result.Samples[at]);
         return text.ToString().Replace("\r\n", "\n");
     }
@@ -232,5 +246,7 @@ static partial class RecordOracle
         internal string FlyerRaised = "";
         internal string StandLowered = "";
         internal string FlyerLowered = "";
+        internal string StandAfterLower = "";
+        internal string FlyerAfterLower = "";
     }
 }

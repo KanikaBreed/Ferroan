@@ -20375,7 +20375,9 @@ mod tests {
                             | "stand_raised"
                             | "flyer_raised"
                             | "stand_lowered"
+                            | "flyer_after_lower"
                             | "flyer_lowered"
+                            | "stand_after_lower"
                     ) =>
                 {
                     characters.insert(key.to_string(), parse_lift_character(&words[1..]));
@@ -20401,7 +20403,7 @@ mod tests {
         let swap_beat: usize = fields["swap_beat"].parse().expect("swap_beat");
         let lower_beat: usize = fields["lower_beat"].parse().expect("lower_beat");
         let frames: usize = fields["frames"].parse().expect("frames");
-        assert_eq!(characters.len(), 6, "the six state reads");
+        assert_eq!(characters.len(), 8, "the eight state reads");
         let raise_to = hex_of(&fields, "raise_to");
         let lower_to = hex_of(&fields, "lower_to");
         let stand_x = hex_of(&fields, "stand_x");
@@ -20409,7 +20411,8 @@ mod tests {
         let flyer_x = hex_of(&fields, "flyer_x");
         let flyer_y = hex_of(&fields, "flyer_y");
         // The two windows: the settle on the raised surface between the
-        // swaps, and the fall, landing and rest after the lowering.
+        // swaps, and the fall, landing and rest — the fall window starts on
+        // the lowering's own beat, so the swap step's fall is recorded.
         assert_eq!(
             lift_samples.len(),
             lower_beat - swap_beat - 1,
@@ -20417,7 +20420,7 @@ mod tests {
         );
         assert_eq!(
             fall_samples.len(),
-            frames - lower_beat - 1,
+            frames - lower_beat,
             "the fall window"
         );
         assert_eq!(
@@ -20432,8 +20435,8 @@ mod tests {
         );
         assert_eq!(
             fall_samples.first().map(|s| s.beat),
-            Some(lower_beat + 1),
-            "the fall window starts after the lowering"
+            Some(lower_beat),
+            "the fall window starts on the lowering's own step"
         );
         assert_eq!(
             fall_samples.last().map(|s| s.beat),
@@ -20487,10 +20490,10 @@ mod tests {
         for beat in 0..frames {
             if beat == swap_beat || beat == lower_beat {
                 // The reads inside the swap beat's Input: the settle states
-                // before the swap, the real seam, and — on the raise — the
-                // lifted states after it, the lift being synchronous inside
-                // the call. The lowering's after state is the fall window's
-                // first sample: nothing pulled it.
+                // before the swap, the real seam, and the states after it on
+                // both swaps — the lift is synchronous inside the call, and
+                // the lowering's after reads are the control that it pulled
+                // nobody: the pass only ever lifts up.
                 let raise = beat == swap_beat;
                 let states = physics.scene_character_states().expect("states");
                 assert_eq!(states.len(), 2, "two characters");
@@ -20504,11 +20507,14 @@ mod tests {
                 physics
                     .set_scene_terrain(&level_map(if raise { raise_to } else { lower_to }))
                     .expect("swap");
-                if raise {
-                    let states = physics.scene_character_states().expect("states");
-                    compare_lift_character("stand_raised", &states[0], &characters["stand_raised"]);
-                    compare_lift_character("flyer_raised", &states[1], &characters["flyer_raised"]);
-                }
+                let states = physics.scene_character_states().expect("states");
+                let (after_stand, after_flyer) = if raise {
+                    ("stand_raised", "flyer_raised")
+                } else {
+                    ("stand_after_lower", "flyer_after_lower")
+                };
+                compare_lift_character(after_stand, &states[0], &characters[after_stand]);
+                compare_lift_character(after_flyer, &states[1], &characters[after_flyer]);
             }
             physics.heartbeat(f64::from(dt)).expect("beat");
             let states = physics.scene_character_states().expect("states");
