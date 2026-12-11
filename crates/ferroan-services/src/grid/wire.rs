@@ -40,11 +40,15 @@
 //! The `GridRegion` row and the two reply documents `POST /grid` answers.
 //!
 //! The dictionary constructor (`IGridService.cs` 326–409) reads one key at a
-//! time and keeps the pin's failure shapes: `uuid` and `owner_uuid` go through
-//! the OpenMetaverse `UUID(string)` constructor, which throws on anything
-//! `UUID.TryParse` refuses (braces, a URN, a tab, 31 characters), and the
-//! numbers go through `Convert.ToInt32`/`Convert.ToByte`, which throw on a
-//! non-integer and on an out-of-range value while a null cell reads as zero.
+//! time and keeps the pin's failure shapes: `uuid` (328–329) and `owner_uuid`
+//! (396–397) go through the OpenMetaverse `UUID(string)` constructor, which
+//! refuses the bodies `UUID.TryParse` refuses — braces, a URN, an empty
+//! string, a body one character short — but reads nothing past the body, so a
+//! tab, a NUL or a word after a valid uuid constructs where `UUID.TryParse`
+//! answers false. The two texture keys (387–391) do use `UUID.TryParse` and
+//! keep the previous value when it refuses. The numbers go through
+//! `Convert.ToInt32`/`Convert.ToByte`, which throw on a non-integer and on an
+//! out-of-range value while a null cell reads as zero.
 //! A `Token` or `owner_uuid` cell that is null throws a `NullReferenceException`
 //! from `.ToString()`. All of them fail the call the same way on the wire; the
 //! reason only reaches a log.
@@ -65,8 +69,10 @@ use std::collections::BTreeMap;
 use ferroan_http::{Field, FieldMap, build_xml_response};
 use uuid::Uuid;
 
+// The two texture keys read with `UUID.TryParse` and the two id keys with the
+// constructor below, which is a different rule and not an alias of it.
 use crate::agentprefs::model::parse_uuid;
-use crate::dotnet::{ConvertError, convert_i32, convert_u8, parse_i32, parse_u32};
+use crate::dotnet::{ConvertError, convert_i32, convert_u8, parse_i32, parse_u32, parse_uuid_ctor};
 use crate::regions::RegionData;
 
 /// `Constants.RegionSize`, the size both else-branches assign.
@@ -485,10 +491,17 @@ fn document(fields: &FieldMap) -> Result<Vec<u8>, GridRegionError> {
     }
 }
 
-/// `new UUID(string)`: `UUID.TryParse`'s acceptance and a `FormatException`
-/// on anything else, null included (measured on OpenMetaverse 1.2.9).
+/// `new UUID(string)` (`IGridService.cs` 329 and 397): the two bodies
+/// `UUID.TryParse` accepts and a `FormatException` on anything else, null
+/// included, but the text past the body is not read at all. Probed on .NET 10
+/// against UtopiaSkye.OpenMetaverse.Types 1.2.9, `"<uuid>\0"`, `"<uuid>\t"`,
+/// `"<uuid>\0 "` and `"<uuid> garbage"` all construct the body, where
+/// `UUID.TryParse` answers false for the first three; a leading NUL, a NUL
+/// inside the body and a body one character short throw for both. The
+/// fixture's `register a tailed uuid` and `register a tailed owner_uuid`
+/// steps record the tail never reaching the stored row.
 fn uuid_constructor(cell: Option<&str>, field: &'static str) -> Result<Uuid, GridRegionError> {
-    match cell.and_then(parse_uuid) {
+    match cell.and_then(parse_uuid_ctor) {
         Some(id) => Ok(id),
         None => Err(GridRegionError {
             kind: "FormatException",
@@ -800,9 +813,10 @@ mod tests {
     }
 
     #[test]
-    fn the_uuid_keys_refuse_what_try_parse_refuses() {
-        // The pin's UUID(string) constructor: dashed and compact forms parse,
-        // braces, a URN and a tab refuse, and so does a null cell.
+    fn the_uuid_keys_carry_the_pins_constructor_rule() {
+        // The pin's UUID(string) constructor (IGridService.cs 329, 397): dashed
+        // and compact forms parse, braces, a URN, a leading tab and a short body
+        // refuse, and so does a null cell.
         let good = cells(&[
             ("uuid", Some("6BA7B8109DAD11D180B400C04FD430C8")),
             ("owner_uuid", Some(" 6ba7b810-9dad-11d1-80b4-00c04fd430c8 ")),
@@ -813,6 +827,32 @@ mod tests {
             "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
         );
         assert_eq!(region.estate_owner, region.region_id);
+
+        // The four tails the .NET 10 probe of UtopiaSkye.OpenMetaverse.Types
+        // 1.2.9 measured: `UUID.TryParse` answers false for all four and the
+        // constructor builds the body, so a port that reads these two keys with
+        // the TryParse rule answers the communication failure for a registration
+        // the pin takes. Each case asserts the parsed value and not only the
+        // absence of an error, so a tail kept instead of dropped cannot pass,
+        // and the first assertion below fails the case if the TryParse rule ever
+        // starts accepting a tail, which would make it prove nothing.
+        for tail in ["\t", "\0", "\0 ", " garbage"] {
+            let text = format!("6ba7b810-9dad-11d1-80b4-00c04fd430c8{tail}");
+            assert!(
+                parse_uuid(&text).is_none(),
+                "TryParse must refuse a {tail:?} tail for the case to mean anything"
+            );
+            let region = GridRegion::from_cells(&cells(&[
+                ("uuid", Some(text.as_str())),
+                ("owner_uuid", Some(text.as_str())),
+            ]))
+            .unwrap_or_else(|error| panic!("the constructor takes a {tail:?} tail: {error:?}"));
+            assert_eq!(
+                region.region_id.to_string(),
+                "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+            );
+            assert_eq!(region.estate_owner, region.region_id);
+        }
 
         for bad in [
             cells(&[("uuid", Some("{6ba7b810-9dad-11d1-80b4-00c04fd430c8}"))]),
@@ -827,6 +867,19 @@ mod tests {
             cells(&[("owner_uuid", None)]),
         ] {
             assert!(GridRegion::from_cells(&bad).is_err(), "cells {bad:?}");
+        }
+
+        // The other half of the rule: the two texture keys keep `UUID.TryParse`
+        // (IGridService.cs 387–391), so the same tails refuse there and the
+        // blank default stays. A port that read them with the constructor would
+        // store the id instead, and no fixture step below could tell the two
+        // apart from a registration alone.
+        for tail in ["\t", "\0", " garbage"] {
+            let text = format!("6ba7b810-9dad-11d1-80b4-00c04fd430c8{tail}");
+            let region =
+                GridRegion::from_cells(&cells(&[("regionMapTexture", Some(text.as_str()))]))
+                    .unwrap();
+            assert_eq!(region.terrain_image, Uuid::nil(), "a {tail:?} tail");
         }
     }
 

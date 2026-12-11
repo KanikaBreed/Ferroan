@@ -109,7 +109,12 @@ and the `get_*` methods answer the compact `BuildXmlResponse` document, all
 shapes: the `sizeY` else-branch that forces `RegionSizeX` to 256 and stores
 `RegionSizeY` zero (TB303), the `serverPort` null reference in
 `ToKeyValuePairs`, and the conversion refusals that answer `Error
-communicating with grid service`. The registration refusals keep the pin's
+communicating with grid service`. The `uuid` and `owner_uuid` keys read through
+the OpenMetaverse `UUID(string)` constructor, which builds the body and reads
+nothing past it, where `UUID.TryParse` — the rule the two texture keys use, and
+the one the scope and region-id parsers in the handler use — refuses a tab, a
+NUL or a word after the body; a tailed id therefore registers and stores the
+body alone. The registration refusals keep the pin's
 order and words: the zero UUID, the Y bound, the overlap box, the reservation
 and authentication rules, and the duplicate name. A `X-SecondLife-Shard`
 header is an empty 403 unless `AllowllHTTPRequestIn` is true, as

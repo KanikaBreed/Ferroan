@@ -53,6 +53,12 @@ static class ServiceMode
     const string Scope = "dddddddd-dddd-4000-8000-0000000000f1";
     const string OtherScope = "dddddddd-dddd-4000-8000-0000000000f2";
 
+    /// The estate owner every registration and seed row carries. One constant
+    /// because the tailed-owner step splices a tail onto this text: a second
+    /// copy of the literal in the step would drift from `Register` and the
+    /// splice would match nothing.
+    const string Owner = "00000000-0000-4000-8000-0000000000ff";
+
     static UUID Id(int suffix) => UUID.Parse($"dddddddd-dddd-4000-8000-{suffix:x12}");
 
     public static int Run(string mode, string action, string pin, uint port, string path)
@@ -331,6 +337,25 @@ static class ServiceMode
         post("register without a uuid key", Register(Id(144), "No Id", 28672, 8192).Replace("uuid=" + Id(144) + "&", ""));
         post("register without a server port", Register(Id(244), "No Port", 45056, 8448).Replace("&serverPort=8002", ""));
 
+        // The constructor's tail, the other half of the rule above. `new UUID`
+        // (IGridService.cs 329, 397) reads nothing past the 36- or 32-character
+        // body, so a tab after a valid uuid constructs it and the stored row
+        // carries the body alone; `UUID.TryParse`, which the two texture keys
+        // use (387–391) and which a wrong port would use here, answers false for
+        // the same text and the registration would then answer the communication
+        // failure. The read-backs are what pin the tail as dropped rather than
+        // stored. Neither position nor name reaches a later step's overlap box,
+        // name search or move read.
+        var tailed = Id(150);
+        post("register a tailed uuid",
+            Splice(Register(tailed, "Tail Id", 28672, 8704), "uuid=" + tailed,
+                "uuid=" + tailed + "%09"));
+        post("read back the tailed uuid", "METHOD=get_region_by_uuid&REGIONID=" + tailed);
+        post("register a tailed owner uuid",
+            Splice(Register(Id(151), "Tail Owner", 28672, 8960), "owner_uuid=" + Owner,
+                "owner_uuid=" + Owner + "%09"));
+        post("read back the tailed owner uuid", "METHOD=get_region_by_uuid&REGIONID=" + Id(151));
+
         // The `sizeY` else-branch (TB303): the request's sizeX is dropped and
         // sizeY stays zero.
         post("register without a sizeY", Register(Id(49), "No Size Y", 40960, 8192).Replace("&sizeY=256", "").Replace("sizeX=256", "sizeX=512"));
@@ -387,6 +412,18 @@ static class ServiceMode
         post("empty body", "");
     }
 
+    /// Splice one spelling into a registration body, and refuse the splice when
+    /// the text is not there. A `Replace` that matches nothing records a step
+    /// that proves nothing — the pin answers the plain registration and the
+    /// replay posts the same plain body — so the run fails here instead of
+    /// writing a fixture whose new case is a duplicate of an old one.
+    static string Splice(string body, string from, string to)
+    {
+        if (!body.Contains(from))
+            throw new InvalidOperationException("the registration body carries no " + from);
+        return body.Replace(from, to);
+    }
+
     /// One registration form: the fields a viewer's handshake carries, minus
     /// whatever the step drops. The field order carries no meaning; the pin's
     /// parser keys every field.
@@ -396,7 +433,7 @@ static class ServiceMode
            "&locX=" + x + "&locY=" + y + "&sizeX=256&sizeY=256&regionName=" + Uri.EscapeDataString(name) +
            "&serverIP=192.0.2.10&serverHttpPort=9000&serverURI=" + Uri.EscapeDataString("http://192.0.2.10:9000/") +
            "&serverPort=8002&regionMapTexture=" + Nil + "&parcelMapTexture=" + Nil +
-           "&access=13&regionSecret=register-secret&owner_uuid=00000000-0000-4000-8000-0000000000ff&" + token;
+           "&access=13&regionSecret=register-secret&owner_uuid=" + Owner + "&" + token;
 
     static RegionData Row(UUID id, string name, int x, int y, string? flags,
         params (string, string?)[] extra)
@@ -417,7 +454,7 @@ static class ServiceMode
             ["parcelMapTexture"] = Nil,
             ["access"] = "13",
             ["regionSecret"] = "seed-secret",
-            ["owner_uuid"] = "00000000-0000-4000-8000-0000000000ff",
+            ["owner_uuid"] = Owner,
             ["Token"] = "token-" + name.Replace(' ', '-'),
             ["regionHandle"] = (((ulong)(uint)x) << 32 | (uint)y).ToString(),
             ["last_seen"] = "1700000000",
