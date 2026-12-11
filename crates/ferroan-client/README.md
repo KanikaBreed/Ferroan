@@ -10,7 +10,7 @@ The region starts at a 1000 ms retransmission timeout, samples ping round trips 
 
 The region's immediate `UseCircuitCode` ACK has sequence zero; established ACKs use ordinary sequence numbers. Its handshake announces configured region name/type/owner and typed region settings matching C#'s fresh-region defaults. A valid `CompleteAgentMovement` triggers reliable `AgentMovementComplete`, using the accepted login position and region identity. A Default-flag child stays unclamped at the posted start, with no physics actor, and that packet does not send `AgentMovementComplete`, mark the session root, or notify Presence.
 
-Terrain adjustment remains planned. Datagram errors do not tear down the listener. Same-agent re-login cancels the old serving future and replaces its generation-scoped CAPS lease; a different agent still encounters the one-login bound. Logout sends C#'s reliable, zero-coded reply without waiting for an ACK.
+Terrain adjustment remains planned. Datagram errors do not tear down the listener. Same-agent re-login cancels the old serving future and replaces its generation-scoped CAPS lease; a different agent still encounters the one-login bound. Logout sends C#'s reliable, zero-coded reply without waiting for an ACK. A presence's `HealthMessage` — the heal tick, `setHealthWithUpdate` and the damage door's answer — leaves on the task outbox reliable and flagged zerocoded as the template declares, the drain keeping the plain form when the coded one is not shorter, which for one float it is not, the way `LLClientView.SendHealth` writes it through `OutPacket` (`LLClientView.cs` 3439–3445). `the_health_packet_leaves_the_outbox_as_the_captured_packet` drives that arm and compares what reaches the outbox with the oracle's capture of the packet, past a second health one step away so an arm that hardcoded the capture's number cannot pass.
 
 ## Teleports and animations
 
@@ -30,7 +30,7 @@ The seed answers a POST of capability names with `EventQueueGet`. The event queu
 
 ## Throttles
 
-The `AgentThrottle` category buckets gate resends, land and task sends under one scene bucket per listener, with the `[ClientStack.LindenUDP]` client and scene caps. A child `AgentPosition` scales that circuit's buckets by the distance factor. An arriving `AgentData` keeps its blob on the child slot, and the serve applies that blob at factor one when it publishes the tree, before a viewer `AgentThrottle`. The root packs `GetThrottlesPacked(1)` onto child positions and the hop `AgentData`.
+The `AgentThrottle` category buckets gate resends, land, task and wind sends under one scene bucket per listener, with the `[ClientStack.LindenUDP]` client and scene caps. The wind bucket is the pin's `ThrottleOutPacketType.Wind` slot at the shipped 1750 B/s default; its `LayerData` leaves reliable and zero-coded, waits in the retry window like the land path's, and a newer wind update replaces one still waiting. A child `AgentPosition` scales that circuit's buckets by the distance factor. An arriving `AgentData` keeps its blob on the child slot, and the serve applies that blob at factor one when it publishes the tree, before a viewer `AgentThrottle`. The root packs `GetThrottlesPacked(1)` onto child positions and the hop `AgentData`.
 
 ## Name lookups
 
