@@ -230,7 +230,17 @@ fn write_osd_json(value: &Llsd, out: &mut String) {
         Llsd::Undef => out.push_str("null"),
         Llsd::Boolean(b) => out.push_str(if *b { "true" } else { "false" }),
         Llsd::Integer(n) => out.push_str(&n.to_string()),
-        Llsd::Real(r) => out.push_str(&format_real(*r)),
+        // SimpleJSON's JsonWriter.Write(double) appends ".0" to a double whose
+        // text carries no '.', 'e' or 'E' (JsonWriter.cs 310-322), so a real
+        // of 1.0 writes "1.0" in the pin's JSON — the recording's own
+        // base_color array carries it.
+        Llsd::Real(r) => {
+            let text = format_real(*r);
+            out.push_str(&text);
+            if !text.contains(['.', 'e', 'E']) {
+                out.push_str(".0");
+            }
+        }
         Llsd::String(s) | Llsd::Uri(s) => push_json_string(s, out),
         Llsd::Uuid(u) => push_json_string(&u.to_string(), out),
         Llsd::Date(ticks) => push_json_string(&ticks.to_string(), out),
@@ -1346,6 +1356,13 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
     },
+    /// The stored render-material state of one part, for the scene-call
+    /// replay test (Q505). Test-only.
+    #[cfg(test)]
+    PartMaterials {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartMaterialsState>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -1365,6 +1382,20 @@ enum Request {
     ScheduleRezFollow {
         reply: oneshot::Sender<()>,
     },
+}
+
+/// One part's render-material state as the recording's state lines carry it
+/// (Q505): whether the part carries a materials object at all — the
+/// `MatOvrd` column's presence, the pin's `RenderMaterials ??= new` — the
+/// per-face entries of the `0x80` block, and the stored overrides in order.
+/// Tests only: the scene-call replay reads it back through the frame after
+/// the writes the script made landed.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PartMaterialsState {
+    pub materials: bool,
+    pub entries: Vec<(u8, Uuid)>,
+    pub overrides: Option<Vec<(u8, String)>>,
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -3738,6 +3769,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One part's render-material state, read the way the recording's state
+    /// lines carry it (Q505). Tests only: the scene-call replay drives the
+    /// script through the real path and reads the part's materials back
+    /// through the frame, on the frame thread, after the writes the script
+    /// made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_materials(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartMaterialsState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartMaterials { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -4704,6 +4750,25 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartMaterials { local_id, reply } => {
+            let materials = scene.objects.script_part(local_id).map(|part| PartMaterialsState {
+                materials: part.shape.materials.is_some(),
+                entries: crate::xml::material_entries(&part.shape.extra_params),
+                overrides: part
+                    .shape
+                    .materials
+                    .as_ref()
+                    .and_then(|materials| materials.overrides.as_ref())
+                    .map(|overrides| {
+                        overrides
+                            .iter()
+                            .map(|entry| (entry.te_index, entry.data.clone()))
+                            .collect()
+                    }),
+            });
+            let _ = reply.send(materials);
         }
         Request::RezScript {
             id,
@@ -10201,6 +10266,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod gltf_replay;
     mod health_damage;
     mod probes;
     mod scale_replay;
