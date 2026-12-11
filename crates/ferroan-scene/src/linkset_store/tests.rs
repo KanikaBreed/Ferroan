@@ -170,11 +170,20 @@ fn replay(store: &mut LinksetStore, step: &Value) -> Value {
         }),
         "escape" => json!({ "op": "escape", "escaped": escaped(text(step, "text")) }),
         "json" => {
-            let blob = linkset_json(&store.to_payload());
+            // The pin logs its document twice: once in its own cultural key
+            // order and once re-serialised with `StringComparer.Ordinal`, which
+            // is the order this store already holds its keys in. Both are the
+            // same text here. [`normalise`] rewrites only the first, so the
+            // second reaches [`the_recorded_steps_match_the_pin`] and
+            // [`ferroan_writes_the_same_document_as_the_pin`] as bytes.
+            let document = linkset_json(&store.to_payload());
+            let ordinal = document.as_deref().map(str::to_owned);
+            let reloaded = ordinal.as_deref().map(reload);
             json!({
                 "op": "json",
-                "document": blob,
-                "reload": blob.as_deref().map(reload),
+                "document": document,
+                "ordinal": ordinal,
+                "reload": reloaded,
             })
         }
         "json-length" => {
@@ -279,12 +288,21 @@ fn reload_account(blob: &str) -> Value {
 ///
 /// The pin holds its keys in a `SortedList`, whose comparer is
 /// `Comparer<string>.Default` and therefore culture-sensitive. Ferroan holds
-/// them in a `BTreeMap`, ordinally. The two orders differ and the membership
-/// does not (`docs/found/Q600.md`), so the key lists are sorted here and a
+/// them in a `BTreeMap`, ordinally. For every key in the recording but the
+/// four control characters below the two orders differ and the membership is
+/// the same (`docs/found/Q600.md`), so the key lists are sorted here and a
 /// recorded document is rewritten through the parser and the writer, which
 /// sorts ordinally too. `the_recorded_key_order_is_the_pins_and_not_ordinals`
 /// holds the two orders apart instead of letting this hide them, and
-/// [`ferroan_writes_the_same_document_as_the_pin`] compares the bytes.
+/// [`ferroan_writes_the_same_document_as_the_pin`] compares the bytes of the
+/// `ordinal` field, which [`normalise`] leaves alone.
+///
+/// Under the invariant culture the pin's comparer treats U+001C, U+001D, U+001E
+/// and U+001F as equal to one another, so its `SortedList` holds one entry for
+/// keys built from them while this store holds four. No recorded case writes
+/// two of them, and the one that writes U+001C alone is a single key on both
+/// sides; the divergence is measured and recorded, not reproduced, because
+/// nothing depends on it.
 fn normalise(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -408,51 +426,70 @@ fn the_pinned_blob_is_the_blob_the_existing_parser_accepts() {
     assert!(documents > 0, "the recording holds no document to parse");
 }
 
-/// Ferroan's writer and the pin's writer produce the same document. For a
-/// store of one key the two texts are byte-identical, which is what fixes the
-/// escaping, the property order and the member names; for a larger store the
-/// key order is the pin's cultural one (see [`normalise`]), so the two
-/// documents are compared as the parser reads them.
+/// Ferroan's writer and the pin's writer produce the same document.
+///
+/// The pin logs each document twice. Its `document` field is in its own
+/// cultural key order, which differs from this store's ordinal one, so it is
+/// compared as the parser reads them. Its `ordinal` field is the same entries
+/// re-serialised with `StringComparer.Ordinal`, and that is compared byte for
+/// byte for every document in the recording: it fixes the escaping, the
+/// property order, the member names and the separators without either side
+/// going through the writer under test. A recording whose documents were all
+/// single-key would fix the escaping and nothing else, so the test counts the
+/// multi-entry ones and requires some.
 #[test]
 fn ferroan_writes_the_same_document_as_the_pin() {
     let fixture = fixture();
-    let mut single_key = 0usize;
     let mut compared = 0usize;
+    let mut multi_entry = 0usize;
     for case in cases(&fixture) {
         let name = text(case, "name");
         let mut store = LinksetStore::new();
         let steps = case["steps"].as_array().unwrap();
         let log = case["log"].as_array().unwrap();
         for (step, recorded) in steps.iter().zip(log) {
-            if text(step, "op") == "json" {
-                let blob = linkset_json(&store.to_payload());
-                let pinned = recorded["document"].as_str();
-                if let (Some(blob), Some(pinned)) = (blob.as_deref(), pinned) {
-                    compared += 1;
-                    if store.keys().count() == 1 {
-                        single_key += 1;
-                        assert_eq!(
-                            blob, pinned,
-                            "case {name}: the single-key document is not the pin's bytes"
-                        );
-                    }
-                    let mine = parse_linkset(blob)
-                        .unwrap_or_else(|| panic!("case {name}: Ferroan's blob does not parse"));
-                    let theirs = parse_linkset(pinned)
-                        .unwrap_or_else(|| panic!("case {name}: the pin's blob does not parse"));
-                    assert_eq!(
-                        mine, theirs,
-                        "case {name}: the two documents are not the same store"
-                    );
-                }
-            }
             replay(&mut store, step);
+            if text(step, "op") != "json" {
+                continue;
+            }
+            let written = linkset_json(&store.to_payload());
+            let Some(pinned_ordinal) = recorded["ordinal"].as_str() else {
+                // An empty store: the pin's `SerializeLinksetData` answers null.
+                assert!(
+                    written.is_none(),
+                    "case {name}: the store wrote a document for an empty store"
+                );
+                continue;
+            };
+            compared += 1;
+            let Some(blob) = written.as_deref() else {
+                panic!("case {name}: the pin logged a document and the store wrote none");
+            };
+            assert_eq!(
+                blob, pinned_ordinal,
+                "case {name}: the ordinal document is not the pin's bytes"
+            );
+            if store.keys().count() > 1 {
+                multi_entry += 1;
+            }
+            let mine = parse_linkset(blob)
+                .unwrap_or_else(|| panic!("case {name}: Ferroan's blob does not parse"));
+            let Some(pinned) = recorded["document"].as_str() else {
+                panic!("case {name}: the pin logged an ordinal and no document");
+            };
+            let theirs = parse_linkset(pinned)
+                .unwrap_or_else(|| panic!("case {name}: the pin's blob does not parse"));
+            assert_eq!(
+                mine, theirs,
+                "case {name}: the two documents are not the same store"
+            );
         }
     }
     assert!(compared > 0, "the recording holds no document");
     assert!(
-        single_key > 0,
-        "the recording holds no single-key document to compare byte for byte"
+        multi_entry > 0,
+        "every recorded document holds one key, so no byte comparison covered \
+         more than one entry"
     );
 }
 

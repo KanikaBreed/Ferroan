@@ -19,7 +19,7 @@ documents and the escapes, and checks the fixture's own `revision` against
 The header carries the pin, the culture the run was in — the invariant
 culture, whose empty name is what the oracle pins rather than inherits, so
 the key orders and the name are the same on any host — whether that runtime
-had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the fourteen
+had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the fifteen
 cases is a `name`, the `steps` that were run and the `log` the pin answered for
 them, so the steps are the input both sides replay and the log is the evidence.
 
@@ -27,10 +27,18 @@ them, so the steps are the input both sides replay and the log is the evidence.
 records `bytes_used` and `bytes_free` beside its return code, and every step
 that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
-Ferroan's is ordinal, so the two differ on seven of the 42 key-listing steps
-while holding the same keys. [docs/found/Q600.md](../../docs/found/Q600.md)
-records the measurement; the two full stores' documents run to 131176 and
-135387 bytes, so their `json-length` steps record the lengths, which the key
-order does not change, and their `json-reload` steps record the pin's own
-`DeserializeLinksetData` verdict on each: `bytes_used` 131073 and 131414
-with `bytes_free` clamped at 0, and 2 and 131 entries.
+Ferroan's is ordinal, so the two differ on seven of the 44 key-listing
+steps, and the membership differs only for a key built from U+001C–U+001F,
+which the pin's comparer makes one key and this store keeps four. Every
+`json` step records the document twice, in that cultural order and
+re-serialised with `StringComparer.Ordinal`, so a document of more than one
+entry is compared byte for byte rather than only through the writer under
+test. [docs/found/Q600.md](../../docs/found/Q600.md) records both
+measurements. The `empty-store` case runs its `json`, `json-length`,
+`json-reload` and `over-limit` steps before the first write and records the
+pin's null document and its full 131072 bytes free. The two full stores'
+documents run to 131176 and 135387 bytes, so their `json-length` steps
+record the lengths, which the key order does not change, and their
+`json-reload` steps record the pin's own `DeserializeLinksetData` verdict on
+each: `bytes_used` 131073 and 131414 with `bytes_free` clamped at 0, and 2
+and 131 entries.

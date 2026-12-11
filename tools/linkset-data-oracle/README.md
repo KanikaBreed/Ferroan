@@ -47,7 +47,7 @@ identical bytes.
 
 ## What the recording holds
 
-Fourteen cases, each a fresh store and a list of steps, with the pin's answer
+Fifteen cases, each a fresh store and a list of steps, with the pin's answer
 to every step recorded beside it. `crates/ferroan-scene/src/linkset_store/tests.rs`
 replays the steps and compares the whole log, so a wrong order of the pin's
 four tests is a difference in the comparison rather than a number copied out
@@ -55,8 +55,9 @@ of the C#. The cases that carry the row's evidence:
 
 | Case | What it decides |
 | --- | --- |
+| `empty-store` | an empty store's `json` is `null`, its `json-length` is −1 and its account is the whole 131072 bytes free |
 | `new-key` | a new key answers 0 and is charged its UTF-8 cost; an empty stored password accepts any pass |
-| `blank-key` | `""`, `" "`, `"\t\n"`, U+00A0, U+2003 + U+3000 and U+000B answer 2 and move the account not at all; U+200B is not whitespace, so `"k<U+200B>"` is stored |
+| `blank-key` | `""`, `" "`, `"\t\n"`, U+00A0, U+2003 + U+3000 and U+000B answer 2 and move the account not at all; U+200B is not whitespace, so `"k<U+200B>"` is stored, and neither is U+001C, which is stored and charged 2 bytes |
 | `unchanged-value` | the stored password is tested before the value, so a wrong pass answers −1 and the right one 2; an unchanged value does not store the new password |
 | `bad-password` | a wrong pass refuses a write and a read alike |
 | `password-change` | a stored password is immutable; the only transition is from an empty one, and the old cost leaves before the new one is charged |
@@ -77,6 +78,12 @@ write different bytes on a runner whose locale is not this host's and
 with nothing to do with the store. Pinning changes no byte here, and
 `globalization` stays a measurement of the runtime rather than a choice:
 it answers `full` when `new CultureInfo("en-US")` succeeds.
+
+Every `json` step logs its document twice: `document` in the pin's cultural
+key order and `ordinal` re-serialised with `StringComparer.Ordinal`, which is
+the order Ferroan's `BTreeMap` holds. The second is what a document of more
+than one entry is compared byte for byte against, since the first is
+re-written by the writer under test when it is read back.
 
 Two things the recording states rather than decides. The key order of a
 document is the order of the pin's `SortedList<string, LinksetDataEntry>`,

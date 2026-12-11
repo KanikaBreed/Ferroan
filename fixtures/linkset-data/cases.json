@@ -3,6 +3,80 @@
     {
       "log": [
         {
+          "document": null,
+          "op": "json",
+          "ordinal": null,
+          "reload": null
+        },
+        {
+          "length": -1,
+          "op": "json-length"
+        },
+        {
+          "length": -1,
+          "op": "json-reload",
+          "reload": null
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 0,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "keys": [
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131070,\u0022BytesUsed\u0022:2}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131070,\u0022BytesUsed\u0022:2}",
+          "reload": {
+            "bytes_free": 131070,
+            "bytes_used": 2,
+            "entries": [
+              {
+                "key": "k",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "empty-store",
+      "steps": [
+        {
+          "op": "json"
+        },
+        {
+          "op": "json-length"
+        },
+        {
+          "op": "json-reload"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
           "bytes_free": 131064,
           "bytes_used": 8,
           "keys": [
@@ -28,6 +102,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
           "reload": {
             "bytes_free": 131064,
             "bytes_used": 8,
@@ -121,18 +196,37 @@
           "ret": 2
         },
         {
-          "bytes_free": 131069,
-          "bytes_used": 3,
+          "bytes_free": 131070,
+          "bytes_used": 2,
           "keys": [
+            "\u001C"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "cost": 2,
+          "op": "cost"
+        },
+        {
+          "cost": 2,
+          "op": "cost"
+        },
+        {
+          "bytes_free": 131067,
+          "bytes_used": 5,
+          "keys": [
+            "\u001C",
             "k "
           ],
           "op": "write",
           "ret": 0
         },
         {
-          "bytes_free": 131064,
-          "bytes_used": 8,
+          "bytes_free": 131062,
+          "bytes_used": 10,
           "keys": [
+            "\u001C",
             "k\u200B",
             "k "
           ],
@@ -140,18 +234,24 @@
           "ret": 0
         },
         {
-          "bytes_free": 131064,
-          "bytes_used": 8,
+          "bytes_free": 131062,
+          "bytes_used": 10,
           "op": "over-limit",
           "over": false
         },
         {
-          "document": "{\u0022Data\u0022:{\u0022k\\u200B\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k \u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "document": "{\u0022Data\u0022:{\u0022\\u001C\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k\\u200B\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k \u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131062,\u0022BytesUsed\u0022:10}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022\\u001C\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k \u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022k\\u200B\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131062,\u0022BytesUsed\u0022:10}",
           "reload": {
-            "bytes_free": 131064,
-            "bytes_used": 8,
+            "bytes_free": 131062,
+            "bytes_used": 10,
             "entries": [
+              {
+                "key": "\u001C",
+                "password": "",
+                "value": "v"
+              },
               {
                 "key": "k ",
                 "password": "",
@@ -203,6 +303,24 @@
           "key": "\u000B",
           "value": "v",
           "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u001C",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "cost",
+          "key": "\u001C",
+          "value": "v",
+          "password": ""
+        },
+        {
+          "op": "cost",
+          "key": "k",
+          "value": "\u001C",
+          "password": ""
         },
         {
           "op": "write",
@@ -281,6 +399,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u0022w\u0022}},\u0022BytesFree\u0022:131038,\u0022BytesUsed\u0022:34}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u0022w\u0022}},\u0022BytesFree\u0022:131038,\u0022BytesUsed\u0022:34}",
           "reload": {
             "bytes_free": 131038,
             "bytes_used": 34,
@@ -395,6 +514,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022secret\u0022:{\u0022Password\u0022:\u0022pass\u0022,\u0022Value\u0022:\u0022value\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022secret\u0022:{\u0022Password\u0022:\u0022pass\u0022,\u0022Value\u0022:\u0022value\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
           "reload": {
             "bytes_free": 131029,
             "bytes_used": 43,
@@ -516,6 +636,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0022,\u0022Value\u0022:\u0022v2\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0022,\u0022Value\u0022:\u0022v2\u0022}},\u0022BytesFree\u0022:131029,\u0022BytesUsed\u0022:43}",
           "reload": {
             "bytes_free": 131029,
             "bytes_used": 43,
@@ -635,6 +756,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022open\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131067,\u0022BytesUsed\u0022:5}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022open\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131067,\u0022BytesUsed\u0022:5}",
           "reload": {
             "bytes_free": 131067,
             "bytes_used": 5,
@@ -1040,6 +1162,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022 \u0022}},\u0022BytesFree\u0022:131071,\u0022BytesUsed\u0022:1}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022 \u0022}},\u0022BytesFree\u0022:131071,\u0022BytesUsed\u0022:1}",
           "reload": {
             "bytes_free": 131071,
             "bytes_used": 1,
@@ -1108,6 +1231,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022esc\u0022:{\u0022Password\u0022:\u0022p\\u0022q\\\\r\u0022,\u0022Value\u0022:\u0022a\\u0022b\\\\c\\u003Cd\\u003E\\u0026e\\u0027f\\u0060g\\u002Bh\u0022}},\u0022BytesFree\u0022:131021,\u0022BytesUsed\u0022:51}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022esc\u0022:{\u0022Password\u0022:\u0022p\\u0022q\\\\r\u0022,\u0022Value\u0022:\u0022a\\u0022b\\\\c\\u003Cd\\u003E\\u0026e\\u0027f\\u0060g\\u002Bh\u0022}},\u0022BytesFree\u0022:131021,\u0022BytesUsed\u0022:51}",
           "reload": {
             "bytes_free": 131021,
             "bytes_used": 51,
@@ -1196,6 +1320,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022esc\\u0001\\u007F\\u00E9\u0022:{\u0022Password\u0022:\u0022p\\u0022q\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131032,\u0022BytesUsed\u0022:40}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022esc\\u0001\\u007F\\u00E9\u0022:{\u0022Password\u0022:\u0022p\\u0022q\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131032,\u0022BytesUsed\u0022:40}",
           "reload": {
             "bytes_free": 131032,
             "bytes_used": 40,
@@ -1812,6 +1937,7 @@
         {
           "document": "{\u0022Data\u0022:{\u0022a_b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00227\u0022},\u0022a-b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00226\u0022},\u0022Alpha\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u00222\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022\u0022},\u0022\\u00E9\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00223\u0022},\u0022k0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00225\u0022},\u0022K0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022}},\u0022BytesFree\u0022:131008,\u0022BytesUsed\u0022:64}",
           "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022Alpha\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u00222\u0022},\u0022K0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022},\u0022a-b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00226\u0022},\u0022a_b\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00227\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022\u0022},\u0022k0\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00225\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022\\u00E9\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00223\u0022}},\u0022BytesFree\u0022:131008,\u0022BytesUsed\u0022:64}",
           "reload": {
             "bytes_free": 131008,
             "bytes_used": 64,

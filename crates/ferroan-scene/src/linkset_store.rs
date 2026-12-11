@@ -96,10 +96,12 @@
 //! The keys are held in a [`BTreeMap`], so they are ordered ordinally. The
 //! pin's `SortedList<string, LinksetDataEntry>` orders them with
 //! `Comparer<string>.Default`, which is `String.CompareTo` and therefore
-//! culture-sensitive; the two orders differ (`docs/found/Q600.md`). The order
-//! reaches only the key sequence inside the stored JSON document, whose
-//! members are the same either way, and the pin's own read path re-sorts on
-//! deserialize.
+//! culture-sensitive; the two orders differ, and for a key built from
+//! U+001C–U+001F only so does the membership, because that culture makes the
+//! four compare equal and so `SortedList` holds one entry for them
+//! (`docs/found/Q600.md`). Otherwise the difference reaches only the key
+//! sequence inside the stored JSON document, whose members are the same either
+//! way, and the pin's own read path re-sorts on deserialize.
 
 use std::collections::BTreeMap;
 
@@ -311,6 +313,13 @@ impl Default for LinksetStore {
 
 /// `string.IsNullOrWhiteSpace` (134, 444, 448): null, empty, or every
 /// character Unicode whitespace. A Rust `&str` is never null.
+///
+/// `char.IsWhiteSpace` and Rust's `char::is_whitespace` answer true for exactly
+/// the same 25 code points, dumped from both sides and identical, so `trim` is
+/// the pin's predicate and no second one is needed. U+001C–U+001F are not among
+/// them: .NET Framework's `Char.IsWhiteSpace` treated them as whitespace and
+/// .NET 10's does not, so the pin stores and charges a key built from them
+/// rather than refusing it (`docs/found/Q600.md`).
 fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }

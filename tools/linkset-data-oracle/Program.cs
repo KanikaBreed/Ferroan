@@ -184,6 +184,18 @@ static class Program
     /// </summary>
     static IEnumerable<(string Name, List<Step> Steps)> Cases()
     {
+        // A fresh store, serialized before anything is written: the pin answers
+        // null, and the account is whole.
+        yield return ("empty-store",
+        [
+            S("json"),
+            S("json-length"),
+            S("json-reload"),
+            S("over-limit"),
+            W("k", "v", ""),
+            S("json"),
+        ]);
+
         yield return ("new-key",
         [
             W("alpha", "one", ""),
@@ -202,6 +214,9 @@ static class Program
             W("\u00a0", "v", ""),
             W("\u2003\u3000", "v", ""),
             W("\u000b", "v", ""),
+            W("\u001c", "v", ""),
+            C("\u001c", "v", ""),
+            C("k", "\u001c", ""),
             W("k ", "v", ""),
             W("k\u200b", "v", ""),
             S("over-limit"),
@@ -486,6 +501,11 @@ static class Program
                     {
                         ["op"] = "json",
                         ["document"] = text,
+                        // The same serialiser over the same store with the key
+                        // collection replaced by an ordinal one, so a document
+                        // of more than one key can be compared byte for byte
+                        // instead of as the parser reads it.
+                        ["ordinal"] = Ordinal(store),
                         ["reload"] = Reload(text),
                     });
                     break;
@@ -579,6 +599,35 @@ static class Program
             ["bytes_free"] = back.BytesFree,
             ["entries"] = entries,
         };
+    }
+
+    /// <summary>
+    /// What <c>SerializeLinksetData</c> 60–67 answers for the same store when
+    /// its key collection is an ordinal one. The pin's <c>SortedList</c> is
+    /// built with no comparer, so it orders with
+    /// <c>Comparer&lt;string&gt;.Default</c>, which is culture-sensitive;
+    /// replacing the collection leaves the serialiser, the member names, the
+    /// property order and the escapes the pin's own, and gives a document of
+    /// more than one key a fixed order to be compared byte for byte against.
+    /// The store is put back before the step finishes, so no later step sees it.
+    /// </summary>
+    static string Ordinal(LinksetData store)
+    {
+        SortedList<string, LinksetDataEntry> cultural = store.Data;
+        try
+        {
+            var ordinal = new SortedList<string, LinksetDataEntry>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, LinksetDataEntry> pair in cultural)
+            {
+                ordinal.Add(pair.Key, pair.Value);
+            }
+            store.Data = ordinal;
+            return store.SerializeLinksetData();
+        }
+        finally
+        {
+            store.Data = cultural;
+        }
     }
 
     /// <summary>

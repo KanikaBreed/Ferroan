@@ -147,12 +147,12 @@ a password. `to_payload` hands the store to the payload the object XML writer
 already serialises and the region-store reader already parses, so the JSON a
 later read sees is the blob that parser accepts; the pin orders its keys
 culturally and this one ordinally, which changes the key sequence inside the
-document and nothing else ([docs/found/Q600.md](../../docs/found/Q600.md)).
+document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
 `Clear`, `Count`, the delete, find, list and count-matches methods and the
 merge are P5.49 and P5.50, and the `llLinksetData*` functions and the
 `linkset_data` event are P4.G4.1 and P4.G4.2. The
 [linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-fourteen cases under `fixtures/linkset-data`, and
+fifteen cases under `fixtures/linkset-data`, and
 `cargo xtask linkset-data generate|verify` rebuilds and compares them.
 
 ## Terrain
