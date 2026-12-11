@@ -116,6 +116,7 @@ mod events;
 mod executor;
 mod functions;
 mod json;
+mod link_message;
 mod mindelay;
 mod number;
 mod object;
