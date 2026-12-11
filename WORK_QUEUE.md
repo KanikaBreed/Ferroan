@@ -637,6 +637,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q374 | P4.F3.10: HTTP response and content type | READY after Q232, Q253, Q256, Q334 and Q373 |
 | Q375 | P4.F3.11: async notecard reads | READY after Q232, Q234, Q256 and Q271 |
 | Q376 | P4.F3.12: synchronous and `os` notecard reads | READY after Q232, Q253, Q256, Q270, Q273 and Q327 |
+| Q432c | Phase 4: the script-to-scene bridge for generated bindings, the third part after Q432 and Q432b | IN PROGRESS (refactor/q432c-scene-bridge) |
 | Q440 | P4.G4.1: Write, read, count and reset | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256 and Q432 |
 | Q441 | P4.G4.2: Protected entries and delete | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256, Q432 and Q440 |
 | Q442 | P4.G4.3: Find, list and delete found | BLOCKED (waits on P5.49 (Q601)); then READY after Q232, Q256, Q432, Q325 and Q440 |
@@ -692,22 +693,22 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q492 | P4.G10.6: Prim URL and particle bursts | READY after Q232, Q256, Q432 and Q65 |
 | Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239, Q242 and Q272 |
 | Q494 | P4.G11.2: Detected pose and touch geometry | READY after Q232, Q256, Q432, Q239 and Q272 |
-| Q495 | P4.G12.1: Names, keys and link numbers | READY after Q232, Q256, Q432, Q53, Q208 and Q74 |
-| Q496 | P4.G12.2: Object details, permission masks and bounds | READY after Q232, Q256, Q432 and Q211 |
-| Q497 | P4.G12.3: Position and rotation | READY after Q232, Q256, Q432, Q69 and Q123 |
-| Q498 | P4.G12.4: Scale | READY after Q232, Q256, Q432, Q210 and Q122 |
-| Q499 | P4.G12.5: Colour and alpha | READY after Q232, Q256, Q432 and Q210 |
-| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210 and Q54 |
-| Q501 | P4.G12.7a: Prim params: the walk, pose, size, name and text | READY after Q232, Q256, Q432, Q69, Q210, Q211, Q122 and Q123 |
-| Q502 | P4.G12.7b: Prim params: shape | READY after Q232, Q256, Q432, Q501 and Q210 |
-| Q503 | P4.G12.7c: Prim params: faces and materials | READY after Q232, Q256, Q432, Q501, Q210 and Q65c3b |
-| Q504 | P4.G12.7d: Prim params: physics, sit and behaviour | READY after Q232, Q256, Q432, Q501, Q121, Q131, Q198 and Q474 |
-| Q505 | P4.G12.8: GLTF and render materials | READY after Q232, Q256, Q432, Q65c3b and Q210 |
-| Q506 | P4.G12.9: Text, sit and touch text, click action and particles | READY after Q232, Q256, Q432, Q208 and Q210 |
-| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71 and Q246 |
-| Q508 | P4.G12.11: Die, pass touches, HUD position and start parameters | READY after Q232, Q256, Q432, Q213 and Q450 |
-| Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235 and Q238 |
-| Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432 and Q237 |
+| Q495 | P4.G12.1: Names, keys and link numbers | READY after Q232, Q256, Q432, Q53, Q208, Q74 and Q432c |
+| Q496 | P4.G12.2: Object details, permission masks and bounds | READY after Q232, Q256, Q432, Q211 and Q432c |
+| Q497 | P4.G12.3: Position and rotation | READY after Q232, Q256, Q432, Q69, Q123 and Q432c |
+| Q498 | P4.G12.4: Scale | READY after Q232, Q256, Q432, Q210, Q122 and Q432c |
+| Q499 | P4.G12.5: Colour and alpha | READY after Q232, Q256, Q432, Q210 and Q432c |
+| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210, Q54 and Q432c |
+| Q501 | P4.G12.7a: Prim params: the walk, pose, size, name and text | READY after Q232, Q256, Q432, Q69, Q210, Q211, Q122, Q123 and Q432c |
+| Q502 | P4.G12.7b: Prim params: shape | READY after Q232, Q256, Q432, Q501, Q210 and Q432c |
+| Q503 | P4.G12.7c: Prim params: faces and materials | READY after Q232, Q256, Q432, Q501, Q210, Q65c3b and Q432c |
+| Q504 | P4.G12.7d: Prim params: physics, sit and behaviour | READY after Q232, Q256, Q432, Q501, Q121, Q131, Q198, Q474 and Q432c |
+| Q505 | P4.G12.8: GLTF and render materials | READY after Q232, Q256, Q432, Q65c3b, Q210 and Q432c |
+| Q506 | P4.G12.9: Text, sit and touch text, click action and particles | READY after Q232, Q256, Q432, Q208, Q210 and Q432c |
+| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71, Q246 and Q432c |
+| Q508 | P4.G12.11: Die, pass touches, HUD position and start parameters | READY after Q232, Q256, Q432, Q213, Q450 and Q432c |
+| Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235, Q238 and Q432c |
+| Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432, Q237 and Q432c |
 | Q511 | P4.G14.1: Teleports | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q18c |
 | Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q571a, Q571c, Q571d and Q571e |
 | Q513 | P4.G14.3: Kick, avatar animation and forced sit | BLOCKED (waits on P5.19 (Q726)); then READY after Q232, Q256, Q432, Q253, Q418, Q50 and Q198 |
@@ -804,6 +805,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q614 | P5.36a: Which money module, economy data, balance | READY |
 | Q615 | P5.36b: Pay price reply | READY after Q614 |
 | Q616 | P5.13: Viewer region-info write | READY after Q14 |
+| Q616a | P5.13a: Live estate model, region flags and the RegionInfo packet | IN PROGRESS (feat/q616a-live-estate-regioninfo) |
 | Q617 | P5.14: Estate managers | READY after Q616 |
 | Q618 | P5.15: Estate bans | READY after Q617 |
 | Q619 | P5.16a: Estate allow list | READY after Q618 |

@@ -1344,6 +1344,24 @@ impl State {
                 // `encode_payload` gives — reliable, plain coding — is the
                 // wire's, as the capture records.
                 AvatarPacket::PayPriceReply(packet) => encode_payload(packet)?,
+                // `SendRegionInfoToEstateMenu` ends with
+                // `OutPacket(rinfopack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6676), which is the task outbox and
+                // reliable, and the template marks 142 `Zerocoded`, so
+                // `encode_payload`'s two rules both apply as written.
+                // `AgentData.SessionID` is `SessionId` (6640), the
+                // circuit's own session, which the frame does not hold;
+                // `viewer_session` is seated at `UseCircuitCode` from
+                // `CircuitExpect.session_id`, and the frame only queues this
+                // packet for a viewer whose circuit is open.
+                AvatarPacket::RegionInfo(packet) => {
+                    // The arm binds a shared reference, so this clones the
+                    // message and not the box: `**packet` is the `RegionInfo`
+                    // and `encode_payload` takes `&M`.
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {

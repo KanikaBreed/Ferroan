@@ -1103,6 +1103,64 @@ fn drop_recording_keeps_the_pinned_structure() {
             "{line}"
         );
     }
+    // P3.14a (Q147): the terrain-lift recording — the oracle scenario
+    // (TerrainLiftOracle.cs) on the scene channel: the lift runs inside
+    // `SetTerrain`, the two swaps bracket the standing avatar's sample
+    // windows, and the window sizes fall from the beats — the fall window
+    // starts on the lowering's own beat, so the swap step's fall is on the
+    // record.
+    assert!(manifest.lines().any(|line| line == "terrain-lift"));
+    let lift = std::fs::read_to_string(root.join("terrain-lift.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!lift.contains(banned), "{banned}");
+    }
+    assert!(lift.len() < 65_536);
+    assert_eq!(value(&lift, "format "), "1");
+    assert_eq!(value(&lift, "channel "), "scene");
+    assert_eq!(value(&lift, "scenario "), "terrain-lift");
+    assert_eq!(value(&lift, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&lift, "reads "), "2");
+    assert_eq!(value(&lift, "heartbeat "), "1/11");
+    assert_eq!(value(&lift, "raise_to "), "41D80000");
+    assert_eq!(value(&lift, "lower_to "), "41C80000");
+    let lift_swap_beat: usize = value(&lift, "swap_beat ").parse().unwrap();
+    let lift_lower_beat: usize = value(&lift, "lower_beat ").parse().unwrap();
+    let lift_frames: usize = value(&lift, "frames ").parse().unwrap();
+    assert!(lift_lower_beat > lift_swap_beat && lift_frames > lift_lower_beat);
+    for key in [
+        "stand_before ",
+        "flyer_before ",
+        "stand_raised ",
+        "flyer_raised ",
+        "stand_lowered ",
+        "stand_after_lower ",
+        "flyer_lowered ",
+        "flyer_after_lower ",
+    ] {
+        assert!(lift.contains(key), "{key}");
+    }
+    let lift_samples: Vec<&str> = lift
+        .lines()
+        .filter(|line| line.starts_with("lift_sample "))
+        .collect();
+    let fall_samples: Vec<&str> = lift
+        .lines()
+        .filter(|line| line.starts_with("fall_sample "))
+        .collect();
+    assert_eq!(lift_samples.len(), lift_lower_beat - lift_swap_beat - 1);
+    assert_eq!(fall_samples.len(), lift_frames - lift_lower_beat);
+    for (offset, line) in lift_samples.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("lift_sample {}", lift_swap_beat + 1 + offset)),
+            "{line}"
+        );
+    }
+    for (offset, line) in fall_samples.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("fall_sample {}", lift_lower_beat + offset)),
+            "{line}"
+        );
+    }
     // P3.88 (Q575): the float-on-water recording. The probes are the
     // no-op setter facts the pin measured at runtime, the schedule is the
     // calls the called runs executed, and both geometries carry the
@@ -1498,6 +1556,75 @@ fn drop_recording_keeps_the_pinned_structure() {
         .split_whitespace()
         .collect();
     assert_eq!(torque.len(), 3);
+
+    // The P3.51 shape-type channel: PRIM_PHYSICS_SHAPE_TYPE through the scene
+    // setter in a real group (ShapeTypeOracle.cs). The recording's shape is
+    // fixed: two parts, one lone re-cook, two welded re-cooks, one child
+    // removal and re-add, one link, three answered camera rounds.
+    assert!(manifest.lines().any(|line| line == "shape-type"));
+    let shape = std::fs::read_to_string(root.join("shape-type.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!shape.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&shape, "format "), "1");
+    assert_eq!(value(&shape, "scenario "), "shape-type");
+    assert_eq!(value(&shape, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&shape, "terrain "), "41C80000");
+    assert_eq!(value(&shape, "rate_hz "), "11");
+    assert_eq!(value(&shape, "physics_rate_hz "), "0");
+    assert_eq!(value(&shape, "heartbeats "), "12");
+    assert_eq!(
+        value(&shape, "heartbeat ").trim(),
+        format!("{:08X}", ((1.0 / 11.0) as f32).to_bits()),
+        "the pin's heartbeat, 1/11 s"
+    );
+    // The C# lines each delivery follows, at the pin.
+    assert!(shape.contains(
+        "source setter SceneObjectPart.cs 1857-1866 1929-1976 2335-2367 5039-5157 5166-5182\n"
+    ));
+    assert!(shape.contains(
+        "source prim JoltPrim.cs 246-277 369-370 410-425 497-511 962-985 986-1020 1223-1241 1346-1352 1784-1819 2044-2056 2070-2131 2240-2257\n"
+    ));
+    assert!(shape.contains("source scene JoltScene.cs 215-217 1134-1183 2681-2741 2752-2811\n"));
+    assert!(shape.contains("source enum ExtraPhysicsData.cs 30-38\n"));
+    let count = |prefix: &str| {
+        shape
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Two parts placed, one each of the Setup cook facts, the link, the three
+    // re-cooks, the child's removal and re-add, and the three rounds with
+    // their two rays and replies each.
+    assert_eq!(count("shape "), 2);
+    assert_eq!(count("mass "), 2);
+    assert_eq!(count("link "), 1);
+    assert_eq!(count("recok "), 3);
+    assert_eq!(count("none "), 1);
+    assert_eq!(count("gone "), 1);
+    assert_eq!(count("readded "), 1);
+    assert_eq!(count("round "), 3);
+    assert_eq!(count("ray "), 6);
+    assert_eq!(count("reply "), 6);
+    // The lone re-cook keeps its body; the two welded ones do not, and the
+    // child's re-add is a new body.
+    assert!(shape.contains("recok 1 7601 from 2 to 0 linked 0 same_body 1 "));
+    assert!(shape.contains("recok 8 7601 from 0 to 2 linked 1 same_body 0 "));
+    assert!(shape.contains("recok 10 7601 from 2 to 0 linked 1 same_body 0 "));
+    assert!(shape.contains("gone 4 7602 in_scene 0"));
+    assert!(shape.contains("readded 6 7602 7601 new_body 1 "));
+    // The gone ray misses: the terrain stays out of the camera filter, so the
+    // reply is the all-zero miss the camera-cast recording answers with.
+    assert!(shape.contains("reply gone hit 0 pos 00000000 00000000 00000000 id 0 "));
+    // The state lines at the settled beats: nine of the twelve, every part
+    // the scene holds at its beat, none at the mid-drain beats 4, 8 and 10.
+    // The counts are ten lines — beat 2 records the lone pair and the linked
+    // pair, the deferral as numbers.
+    assert_eq!(count("state "), 19);
+    assert_eq!(count("counts "), 10);
+    assert!(!shape.contains("state 4 "));
+    assert!(!shape.contains("state 8 "));
+    assert!(!shape.contains("state 10 "));
 }
 
 fn read(dir: &Path, name: &str) -> String {
