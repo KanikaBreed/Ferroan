@@ -12,8 +12,18 @@
 // exception `Initialise` threw, for each variant. The cap-gate variants then run
 // the pinned `CreateNPC` and record whether the cap test at 162-166 refused it,
 // which is what makes the row's "a configured 0 is unlimited, and so is a
-// negative value" evidence rather than a reading of five lines. A create it
-// admits is not ported: the move, sit and chat paths are P5.41 to P5.44.
+// negative value" evidence rather than a reading of five lines.
+//
+// Q628 (P5.41) adds the second fixture, create.txt: the pinned
+// `CreateNPC` (151-244), `SetNPCAppearance` (121-149) and `DeleteNPC`
+// (417-449) run whole over the Q628 doubles in Stubs.cs, and each scenario
+// records what the module decided and what the doubled world was left with —
+// the seat and its identity, owner, group title and appearance, the circuit,
+// the arrival's two `CompleteMovement` facts, the attachments and factory calls
+// in order, the collision refusal and the delete's cleanup. Every recorded
+// value is deterministic or relational: the drawn agent ids, circuit codes and
+// born instants are inputs the scenarios do not control, so the fixture
+// records that they are nonzero, distinct or matching, never their values.
 //
 // It writes fixtures/npc/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
@@ -33,6 +43,8 @@ static class NpcOracle
 {
     const string ConfigFile = "config.txt";
     const string DigestFile = "digest.txt";
+    const string CreateFile = "create.txt";
+    const string CreateDigestFile = "create-digest.txt";
 
     static int Main(string[] args)
     {
@@ -66,24 +78,37 @@ static class NpcOracle
 
     static void Generate(string directory, string revision)
     {
-        string text = Render(revision);
+        string config = Render(revision);
+        string create = RenderCreate(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, text);
+        WriteAll(scratch, config, create);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
-        Console.WriteLine("generate: " + Variants().Count + " NPC configuration variants");
+        Console.WriteLine(
+            "generate: " + Variants().Count + " NPC configuration variants, "
+            + CreateScenarios().Count + " create and delete scenarios");
     }
 
     static void Verify(string directory, string revision)
     {
-        string expected = ReadAll(directory);
-        string actual = Render(revision);
+        Compare(directory, ConfigFile, DigestFile, ReadAll(directory), Render(revision));
+        Compare(directory, CreateFile, CreateDigestFile, ReadCreate(directory), RenderCreate(revision));
+        Console.WriteLine(
+            "verify: " + Variants().Count + " NPC configuration variants and "
+            + CreateScenarios().Count + " create and delete scenarios match the pin");
+    }
+
+    /// <summary>
+    /// One fixture file against what this run recorded: the committed bytes,
+    /// then the digest, naming the first differing line so a drift is findable.
+    /// </summary>
+    static void Compare(string directory, string file, string digestFile, string expected, string actual)
+    {
         if (expected != actual)
         {
-            // Name the first differing line so a drift is findable.
             string[] left = expected.Split('\n');
             string[] right = actual.Split('\n');
             for (int index = 0; index < Math.Min(left.Length, right.Length); index++)
@@ -91,21 +116,22 @@ static class NpcOracle
                 if (left[index] != right[index])
                 {
                     throw new InvalidOperationException(
-                        $"{ConfigFile} line {index + 1} differs\ncommitted: {left[index]}\nrecorded:  {right[index]}");
+                        $"{file} line {index + 1} differs\ncommitted: {left[index]}\nrecorded:  {right[index]}");
                 }
             }
-            throw new InvalidOperationException($"{ConfigFile} length differs");
+            throw new InvalidOperationException($"{file} length differs");
         }
-        string digest = File.ReadAllText(Path.Combine(directory, DigestFile));
+        string digest = File.ReadAllText(Path.Combine(directory, digestFile));
         if (digest != Sha256Line(actual))
-            throw new InvalidOperationException($"{DigestFile} does not match {ConfigFile}");
-        Console.WriteLine("verify: " + Variants().Count + " NPC configuration variants match the pin");
+            throw new InvalidOperationException($"{digestFile} does not match {file}");
     }
 
-    static void WriteAll(string directory, string text)
+    static void WriteAll(string directory, string config, string create)
     {
-        File.WriteAllText(Path.Combine(directory, ConfigFile), text);
-        File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(text));
+        File.WriteAllText(Path.Combine(directory, ConfigFile), config);
+        File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
+        File.WriteAllText(Path.Combine(directory, CreateFile), create);
+        File.WriteAllText(Path.Combine(directory, CreateDigestFile), Sha256Line(create));
     }
 
     static string Sha256Line(string text)
@@ -119,10 +145,15 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, ConfigFile));
     }
 
+    static string ReadCreate(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, CreateFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
-        foreach (string name in new[] { ConfigFile, DigestFile })
+        foreach (string name in new[] { ConfigFile, DigestFile, CreateFile, CreateDigestFile })
         {
             string from = Path.Combine(scratch, name);
             string to = Path.Combine(directory, name);
@@ -174,6 +205,548 @@ static class NpcOracle
         text.Append("section <the pin's RegionServerDefaults.ini, embedded>\n");
         AppendOutcome(text, Run(shipped, null));
         return text.ToString();
+    }
+
+    /// <summary>
+    /// The Q628 fixture text: the stack, the doubled world, the sender, and one
+    /// block per scenario. Every block records what the pinned module decided
+    /// and what the doubled world was left with; the drawn ids, circuit codes
+    /// and born instants are recorded as relations (nonzero, distinct,
+    /// matching, below the bound), never as values, so the bytes are stable.
+    /// </summary>
+    static string RenderCreate(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog\n");
+        text.Append("sender NPCModule.CreateNPC NPCModule.SetNPCAppearance NPCModule.DeleteNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in CreateScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>One scenario's recorded verdicts, one `key value` line each.</summary>
+    sealed class CreateRun
+    {
+        public List<string> Lines { get; } = new();
+
+        public void Set(string key, string value) => Lines.Add(key + " " + value);
+
+        public void Flag(string key, bool value) => Lines.Add(key + (value ? " true" : " false"));
+
+        public void Num(string key, int value) => Lines.Add(key + " " + value);
+    }
+
+    static readonly Vector3 ScenarioPosition = new(128, 128, 25);
+
+    /// <summary>The module as the shipped region registers it: the bare
+    /// `[NPC]` section, enabled at the field-initial cap of 40 (Q627's
+    /// `bare` variant).</summary>
+    static NPCModule ShippedModule()
+    {
+        var module = new NPCModule();
+        module.Initialise(new IniConfigSource(new StringReader("[NPC]\n")));
+        return module;
+    }
+
+    /// <summary>A doubled scene with the avatar factory registered — which
+    /// `SetNPCAppearance` (145-146) dereferences without a null check — and,
+    /// when asked, a recording attachments module (`scene.AttachmentsModule`,
+    /// read directly at 132 and 142).</summary>
+    static Scene ScenarioScene(CallLog log, bool attachments)
+    {
+        var scene = new Scene();
+        if (attachments)
+            scene.AttachmentsModule = new RecordingAttachmentsModule(log);
+        scene.RegisterModuleInterface<IAvatarFactoryModule>(new RecordingAvatarFactoryModule(log));
+        return scene;
+    }
+
+    /// <summary>Runs one probe with the logger capturing, and returns a
+    /// snapshot of the module's lines: the next probe clears the shared list,
+    /// and a scenario that probes twice reads the first probe's lines after
+    /// the second ran.</summary>
+    static IReadOnlyList<string> Probe(Action action)
+    {
+        LoggerProvider.Clear();
+        LoggerProvider.Capture = true;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            LoggerProvider.Capture = false;
+        }
+        return LoggerProvider.Messages().ToArray();
+    }
+
+    static NPCAvatar StandinViewer(Scene scene, UUID agentId, out AvatarAppearance appearance)
+    {
+        // A viewer stand-in: the circuit a login registers and the User-type
+        // presence `AddNewAgent` (3382-3445) seats from it.
+        var client = new NPCAvatar("Viewer", "Standin", agentId, ScenarioPosition, UUID.Random(), false, scene);
+        client.CircuitCode = (uint)Random.Shared.Next(0, int.MaxValue);
+        appearance = new AvatarAppearance();
+        scene.AuthenticateHandler.AddNewCircuit(new AgentCircuitData
+        {
+            circuitcode = client.CircuitCode,
+            AgentID = agentId,
+            firstname = "Viewer",
+            lastname = "Standin",
+            ServiceURLs = new Dictionary<string, object>(),
+            Appearance = appearance,
+        });
+        scene.AddNewAgent(client, PresenceType.User);
+        return client;
+    }
+
+    /// <summary>
+    /// The Q628 scenarios. Each runs the pinned module's real create,
+    /// appearance-change and delete over the doubled world and records what it
+    /// decided; the ids, circuit codes and born instants are drawn per run, so
+    /// every recorded value is deterministic or relational.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> CreateScenarios() => new()
+    {
+        // The chosen-id create (158-244): the id comes back, the seat holds
+        // the owner, the sense flag, the born instant and the active group,
+        // the group title is stored after the arrival, the appearance is the
+        // copy `AddNewAgent`'s circuit data carries (204-212, Scene.cs 3425),
+        // and the arrival ran with `ground` false (234).
+        ("create-chosen", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var owner = UUID.Random();
+            var groupId = UUID.Random();
+            var input = new AvatarAppearance();
+            UUID returned = UUID.Zero;
+            Probe(() => returned = module.CreateNPC(
+                "Probe", "Npc", ScenarioPosition, agentId, owner, "- NPC -", groupId, true,
+                scene, input));
+            AppendCreateVerdicts(run, scene, log, agentId, returned, owner, groupId, input, chosen: true);
+        }),
+
+        // The zero-id overload (151-156): the module draws the id (NPCAvatar.cs
+        // 80) and the delegation's empty title and zero group are what the seat
+        // stores.
+        ("create-random", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var owner = UUID.Random();
+            var input = new AvatarAppearance();
+            UUID returned = UUID.Zero;
+            Probe(() => returned = module.CreateNPC(
+                "Probe", "Npc", ScenarioPosition, owner, true, scene, input));
+            AppendCreateVerdicts(run, scene, log, returned, returned, owner, UUID.Zero, input, chosen: false);
+        }),
+
+        // Two chosen creates: both ids come back, both seat, two circuits.
+        ("create-two-chosen", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var first = UUID.Random();
+            var second = UUID.Random();
+            UUID returnedFirst = UUID.Zero;
+            UUID returnedSecond = UUID.Zero;
+            Probe(() =>
+            {
+                returnedFirst = module.CreateNPC(
+                    "First", "Npc", ScenarioPosition, first, UUID.Random(), "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+                returnedSecond = module.CreateNPC(
+                    "Second", "Npc", ScenarioPosition, second, UUID.Random(), "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+            });
+            run.Flag("first_returned", returnedFirst == first);
+            run.Flag("second_returned", returnedSecond == second);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("both_seated",
+                scene.GetScenePresence(first) != null && scene.GetScenePresence(second) != null);
+            run.Flag("both_npc_roots",
+                scene.GetScenePresence(first)?.IsNPC == true
+                && !scene.GetScenePresence(first).IsChildAgent
+                && scene.GetScenePresence(second)?.IsNPC == true
+                && !scene.GetScenePresence(second).IsChildAgent);
+        }),
+
+        // Two zero-id creates: the drawn ids differ (the pin's comment at
+        // 168-170 says a drawn id never collides).
+        ("create-two-random", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            UUID first = UUID.Zero;
+            UUID second = UUID.Zero;
+            Probe(() =>
+            {
+                first = module.CreateNPC(
+                    "First", "Npc", ScenarioPosition, UUID.Random(), true, scene, new AvatarAppearance());
+                second = module.CreateNPC(
+                    "Second", "Npc", ScenarioPosition, UUID.Random(), true, scene, new AvatarAppearance());
+            });
+            run.Flag("ids_differ", first != second);
+            run.Flag("both_nonzero", first != UUID.Zero && second != UUID.Zero);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("both_seated",
+                scene.GetScenePresence(first) != null && scene.GetScenePresence(second) != null);
+        }),
+
+        // The collision refusal (171-176): a presence holds the chosen id, so
+        // the second create logs the refusal and returns zero, the first seat
+        // is untouched, no second circuit registers, and the first record is
+        // still the module's to delete.
+        ("create-collision", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var firstOwner = UUID.Random();
+            UUID returnedFirst = UUID.Zero;
+            UUID returnedSecond = UUID.Zero;
+            IReadOnlyList<string> messages = Probe(() =>
+            {
+                returnedFirst = module.CreateNPC(
+                    "First", "Npc", ScenarioPosition, agentId, firstOwner, "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+                returnedSecond = module.CreateNPC(
+                    "Second", "Npc", ScenarioPosition, agentId, UUID.Random(), "- OTHER -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+            });
+            var sp = scene.GetScenePresence(agentId);
+            // The circuit count is read before the delete below runs: the
+            // delete's cleanup removes the one circuit the first create
+            // registered, and the verdict is about what the refusal left.
+            int circuitsAfterCreates = scene.AuthenticateHandler.Circuits;
+            run.Flag("first_returned", returnedFirst == agentId);
+            run.Flag("second_returned_zero", returnedSecond == UUID.Zero);
+            run.Flag("refusal_logged", messages.Any(m => m.Contains("refusing to create NPC")));
+            run.Flag("refusal_names_first", messages.Any(m => m.Contains("First Npc")));
+            run.Num("circuits", circuitsAfterCreates);
+            run.Flag("seated_untouched",
+                sp != null && sp.Grouptitle == "- NPC -" && sp.ControllingClient.OwnerID == firstOwner);
+            bool deleted = false;
+            Probe(() => deleted = module.DeleteNPC(agentId, scene));
+            run.Flag("first_still_deletable", deleted);
+        }),
+
+        // The collision check reads every presence (171), so a plain seated
+        // presence — a viewer stand-in, not the module's — refuses the create
+        // too, and the refusal names it.
+        ("create-collision-viewer", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            int circuitsBefore = scene.AuthenticateHandler.Circuits;
+            UUID returned = UUID.Zero;
+            IReadOnlyList<string> messages = Probe(() => returned = module.CreateNPC(
+                "Cloner", "Npc", ScenarioPosition, viewerId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            var sp = scene.GetScenePresence(viewerId);
+            run.Flag("returned_zero", returned == UUID.Zero);
+            run.Flag("refusal_logged", messages.Any(m => m.Contains("refusing to create NPC")));
+            run.Flag("refusal_names_viewer", messages.Any(m => m.Contains("Viewer Standin")));
+            run.Num("circuits_before", circuitsBefore);
+            run.Num("circuits_after", scene.AuthenticateHandler.Circuits);
+            run.Flag("viewer_survives", sp != null);
+            run.Flag("viewer_not_npc", sp != null && !sp.IsNPC);
+        }),
+
+        // `SetNPCAppearance` (121-149) with both modules present: the delete
+        // runs with `silent` false (132-133), the look is replaced by the copy
+        // (137-139), the rez follows (142-143), `SendAppearance` carries the
+        // NPC's id (145-146), and the name, title and owner beside the
+        // appearance stay.
+        ("set-appearance-full", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var owner = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Looks", "Npc", ScenarioPosition, agentId, owner, "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            var sp = scene.GetScenePresence(agentId);
+            AvatarAppearance before = sp.Appearance;
+            var next = new AvatarAppearance();
+            log.Reset();
+            var factory = (RecordingAvatarFactoryModule)scene.RequestModuleInterface<IAvatarFactoryModule>();
+            bool changed = false;
+            Probe(() => changed = module.SetNPCAppearance(agentId, next, scene));
+            run.Flag("changed", changed);
+            run.Set("call_order", log.Order);
+            run.Flag("appearance_replaced", !ReferenceEquals(sp.Appearance, before));
+            run.Flag("copy_flag", sp.Appearance.CopiedVisualParams);
+            run.Flag("copy_source_is_input", ReferenceEquals(sp.Appearance.Source, next));
+            run.Flag("name_kept", sp.Name == "Looks Npc");
+            run.Flag("grouptitle_kept", sp.Grouptitle == "- NPC -");
+            run.Flag("owner_kept", sp.ControllingClient.OwnerID == owner);
+            run.Num("send_appearance_calls", factory.Sent.Count);
+            run.Flag("send_appearance_id_matches", factory.Sent.Count == 1 && factory.Sent[0] == agentId);
+        }),
+
+        // With no attachments module the change still completes: the two gated
+        // calls (132-133, 142-143) do not run and only the send remains.
+        ("set-appearance-no-attachments", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Looks", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            var sp = scene.GetScenePresence(agentId);
+            AvatarAppearance before = sp.Appearance;
+            log.Reset();
+            bool changed = false;
+            Probe(() => changed = module.SetNPCAppearance(agentId, new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Set("call_order", log.Order);
+            run.Num("delete_calls", log.CountOf("delete-silent-false"));
+            run.Num("rez_calls", log.CountOf("rez"));
+            run.Num("send_appearance_calls", log.CountOf("send-appearance"));
+            run.Flag("appearance_replaced", !ReferenceEquals(sp.Appearance, before));
+        }),
+
+        // The three refusals (123-129): a presence the module does not know, a
+        // child presence, and a missing one. None runs a module-interface call.
+        ("set-appearance-not-npc", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            var client = StandinViewer(scene, viewerId, out AvatarAppearance standin);
+            // Promoted to root, so the child test (124) passes and the module's
+            // dictionary (127-129) is what refuses.
+            scene.GetScenePresence(viewerId).CompleteMovement(client, false);
+            bool changed = true;
+            Probe(() => changed = module.SetNPCAppearance(viewerId, new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Num("call_count", log.Calls.Count);
+            run.Flag("appearance_untouched",
+                ReferenceEquals(scene.GetScenePresence(viewerId).Appearance, standin));
+        }),
+
+        ("set-appearance-child", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            bool changed = true;
+            Probe(() => changed = module.SetNPCAppearance(viewerId, new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Num("call_count", log.Calls.Count);
+        }),
+
+        ("set-appearance-missing", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            bool changed = true;
+            Probe(() => changed = module.SetNPCAppearance(UUID.Random(), new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Num("call_count", log.Calls.Count);
+        }),
+
+        // `DeleteNPC` (417-449): the close runs `CloseAgent(agentID, false)`
+        // (435) — `RemoveClient` (Scene.cs 4009-4128): the root's attachments
+        // derez (4083) and the kill of the local id on every client
+        // (4085-4091) — and the record goes after (436-439), the removal
+        // logged (444).
+        ("delete-full", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var observer = new KillObserver();
+            scene.KillObservers.Add(observer);
+            Probe(() => module.CreateNPC(
+                "Gone", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            uint localId = scene.GetScenePresence(agentId).LocalId;
+            log.Reset();
+            bool deleted = false;
+            IReadOnlyList<string> messages = Probe(() => deleted = module.DeleteNPC(agentId, scene));
+            run.Flag("deleted", deleted);
+            run.Flag("presence_gone", scene.GetScenePresence(agentId) == null);
+            run.Flag("circuit_gone", scene.AuthenticateHandler.GetAgentCircuitData(agentId) == null);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("client_gone", !scene.Clients.ContainsKey(agentId));
+            run.Num("kill_calls", observer.Killed.Count);
+            run.Flag("kill_id_matches_seat",
+                observer.Killed.Count == 1 && observer.Killed[0].Count == 1 && observer.Killed[0][0] == localId);
+            run.Flag("kill_id_nonzero",
+                observer.Killed.Count == 1 && observer.Killed[0][0] != 0);
+            run.Set("call_order", log.Order);
+            run.Flag("removed_logged", messages.Any(m => m.Contains("Removed NPC")));
+        }),
+
+        // An id the module does not know (421-431): false, nothing closed,
+        // nothing logged.
+        ("delete-unknown", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            bool deleted = true;
+            IReadOnlyList<string> messages = Probe(() => deleted = module.DeleteNPC(UUID.Random(), scene));
+            run.Flag("deleted", deleted);
+            run.Flag("removed_logged", messages.Any(m => m.Contains("Removed NPC")));
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Num("presence_count", scene.Presences.Count);
+        }),
+
+        // The second delete finds the record gone (421-431) and answers false.
+        ("delete-twice", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Twice", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            bool first = false;
+            bool second = true;
+            Probe(() =>
+            {
+                first = module.DeleteNPC(agentId, scene);
+                second = module.DeleteNPC(agentId, scene);
+            });
+            run.Flag("first_deleted", first);
+            run.Flag("second_deleted", second);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("presence_gone", scene.GetScenePresence(agentId) == null);
+        }),
+
+        // The collision check reads the presences, so after the delete freed
+        // the id a create with the same id is admitted again.
+        ("delete-recreate", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Again", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            bool deleted = false;
+            UUID recreated = UUID.Zero;
+            Probe(() =>
+            {
+                deleted = module.DeleteNPC(agentId, scene);
+                recreated = module.CreateNPC(
+                    "Again", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+            });
+            var sp = scene.GetScenePresence(agentId);
+            run.Flag("first_deleted", deleted);
+            run.Flag("recreated_returned", recreated == agentId);
+            run.Flag("recreated_seated", sp != null);
+            run.Flag("recreated_npc_root", sp != null && sp.IsNPC && !sp.IsChildAgent);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+        }),
+
+        // A presence the module does not know is not the module's to close:
+        // the record check comes first, so the viewer stand-in survives with
+        // its circuit and no kill runs.
+        ("delete-non-npc-presence", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            var client = StandinViewer(scene, viewerId, out _);
+            scene.GetScenePresence(viewerId).CompleteMovement(client, false);
+            var observer = new KillObserver();
+            scene.KillObservers.Add(observer);
+            bool deleted = true;
+            Probe(() => deleted = module.DeleteNPC(viewerId, scene));
+            run.Flag("deleted", deleted);
+            run.Flag("presence_survives", scene.GetScenePresence(viewerId) != null);
+            run.Flag("circuit_survives", scene.AuthenticateHandler.GetAgentCircuitData(viewerId) != null);
+            run.Num("kill_calls", observer.Killed.Count);
+        }),
+    };
+
+    /// <summary>
+    /// The verdicts every admitted create records, chosen id or drawn: the
+    /// seat and its identity, the stored owner, group and appearance, the
+    /// circuit's shape, and the arrival's two facts.
+    /// </summary>
+    static void AppendCreateVerdicts(
+        CreateRun run,
+        Scene scene,
+        CallLog log,
+        UUID checkedId,
+        UUID returned,
+        UUID owner,
+        UUID groupId,
+        AvatarAppearance input,
+        bool chosen)
+    {
+        var sp = scene.GetScenePresence(checkedId);
+        if (chosen)
+            run.Flag("returned_matches_chosen", returned == checkedId);
+        else
+            run.Flag("returned_nonzero", returned != UUID.Zero);
+        run.Num("circuits", scene.AuthenticateHandler.Circuits);
+        run.Flag("seated", sp != null);
+        run.Flag("presence_type_npc", sp != null && sp.IsNPC);
+        run.Flag("root_after_create", sp != null && !sp.IsChildAgent);
+        run.Flag("owner_stored", sp != null && sp.ControllingClient.OwnerID == owner);
+        run.Flag("sense_as_agent", sp != null && sp.ControllingClient.SenseAsAgent);
+        run.Flag("born_nonempty", sp != null && !string.IsNullOrEmpty(sp.ControllingClient.Born));
+        if (chosen)
+            run.Flag("active_group_matches", sp != null && sp.ControllingClient.ActiveGroupId == groupId);
+        else
+            run.Flag("active_group_zero", sp != null && sp.ControllingClient.ActiveGroupId == UUID.Zero);
+        if (chosen)
+            run.Set("grouptitle", sp?.Grouptitle ?? "<null>");
+        else
+            run.Flag("grouptitle_empty", sp != null && sp.Grouptitle == "");
+        run.Flag("name_matches", sp != null && sp.Name == "Probe Npc");
+        run.Flag("appearance_copy", sp != null && sp.Appearance != null && !ReferenceEquals(sp.Appearance, input));
+        run.Flag("appearance_copy_flag", sp != null && sp.Appearance != null && sp.Appearance.CopiedVisualParams);
+        run.Flag("appearance_source_is_input", sp != null && sp.Appearance != null && ReferenceEquals(sp.Appearance.Source, input));
+        run.Num("movement_calls", sp?.MovementCalls ?? 0);
+        run.Flag("movement_ground_false", sp != null && !sp.LastMovementGround);
+        run.Num("attachments_rez_calls", log.CountOf("rez"));
+        run.Flag("local_id_nonzero", sp != null && sp.LocalId != 0);
+        AgentCircuitData acd = scene.AuthenticateHandler.GetAgentCircuitData(checkedId);
+        run.Flag("circuit_matches_acd",
+            acd != null && sp != null && sp.ControllingClient.CircuitCode == acd.circuitcode);
+        run.Flag("circuit_below_int_max", acd != null && acd.circuitcode <= int.MaxValue);
+        run.Num("send_appearance_calls", log.CountOf("send-appearance"));
     }
 
     /// <summary>
@@ -397,8 +970,8 @@ static class NpcOracle
                 // The cap test is CreateNPC's first statement (162-166), so a
                 // refusal returns before the circuit is registered (227). The
                 // registered-circuit count is the discriminator: the returned id
-                // cannot be one, because the stub avatar draws none and the real
-                // constructor draws a random id the pin never repeats.
+                // cannot be one, because the zero-id constructor draws a random
+                // id the pin never repeats (NPCAvatar.cs 80).
                 var scene = new Scene { RootNPCCount = count };
                 LoggerProvider.Clear();
                 LoggerProvider.Capture = true;
