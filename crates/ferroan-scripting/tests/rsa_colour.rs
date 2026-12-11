@@ -30,7 +30,11 @@
 //! trailing text, and as two blocks in one argument, which the runtime
 //! refuses; the replay compares all ten against the pin's own answers, and
 //! `docs/found/Q344.md` records what .NET 10.0.15 was measured to answer for
-//! each layout.
+//! each layout. The four PKCS#1-label cases of the second first-pass review
+//! round - the same pair under `RSA PRIVATE KEY` and `RSA PUBLIC KEY`, two on
+//! each side - are compared the same way: the pin signs the same deterministic
+//! signature under the private label, refuses the public label on the sign
+//! side, and verifies 1 under both.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -231,11 +235,12 @@ fn the_recording_covers_every_name_of_the_row() {
             "no case names the algorithm {algorithm}"
         );
     }
-    // Both key forms the pin's `ImportFromPem` reads, the one it refuses, and
-    // the six layout variants the PEM FIX round added: a one-line body, a
-    // 76-column wrap and an indented body of each block. Each name is matched
-    // as a whole identifier, so every one of them has to be called by its own
-    // name in a case expression.
+    // Both key forms the pin's `ImportFromPem` reads, the one it refuses, the
+    // six layout variants the PEM FIX round added: a one-line body, a
+    // 76-column wrap and an indented body of each block, and the two PKCS#1
+    // blocks the label round added. Each name is matched as a whole
+    // identifier, so every one of them has to be called by its own name in a
+    // case expression.
     for pem in [
         "privKey",
         "pubKey",
@@ -246,6 +251,8 @@ fn the_recording_covers_every_name_of_the_row() {
         "pubKeyOneLine",
         "pubKeyWidth76",
         "pubKeyIndented",
+        "privKeyPkcs1",
+        "pubKeyPkcs1",
     ] {
         assert!(
             called.iter().any(|expr| uses_name(expr, pem)),

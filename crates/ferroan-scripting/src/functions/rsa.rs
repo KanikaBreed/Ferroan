@@ -94,7 +94,7 @@ use base64::engine::general_purpose::STANDARD;
 use ferroan_diag::{Kind, SCRIPT_RSA_KEY_BITS, SCRIPT_RSA_KEY_BYTES, refuse};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
 use rsa::pkcs1v15::Pkcs1v15Sign;
-use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey};
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
@@ -418,8 +418,10 @@ fn single_candidate(text: &str) -> Option<PemBlock<'_>> {
 /// enum: a private label gives a key with its public half, a public label gives
 /// a public key only, and a PEM the runtime cannot read throws — which the
 /// caller's catch turns into `""` or `0`. The four labels are the ones .NET's
-/// `ImportFromPem` reads; an encrypted PKCS#8 is not among them and answers
-/// `None`, as the pin's does.
+/// `ImportFromPem` reads — measured on .NET 10.0.15 over the recording's own
+/// pair, and pinned by the recording's four `*_pkcs1_*` cases and the unit
+/// test `the_pkcs1_labels_parse_and_answer_what_the_pin_answers`; an encrypted
+/// PKCS#8 is not among them and answers `None`, as the pin's does.
 ///
 /// The block is located the way the pin locates it - [`pem_blocks`] and
 /// [`single_candidate`] - and then the label decides the DER format, as it did
@@ -697,6 +699,50 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
 -----END PRIVATE KEY-----
 "#;
 
+    /// The recording's throwaway 2048-bit pair under the private PKCS#1 label, as
+    /// .NET 10.0.15's `ExportRSAPrivateKeyPem` exported it. The unit test below
+    /// reads both PKCS#1 labels through the port's public API; the pin's own
+    /// answers for the same blocks are the recording's four `*_pkcs1_*` cases,
+    /// and `docs/found/Q344.md` records the probe that measured them.
+    const PKCS1_PRIV_PEM: &str = r#"-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEAqdYxtRz5lVy+cqKjepXRst1AE2avUjrJvcb1WdPJm9F/U2JL
+m3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06D7ZIrwOPmE+zK40Il3PKEv6pekYL
++VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+MGaRoyWM2BqnG0gENMb9A0SGRsZJ
+yr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHTWX25b+kuQZAq5dn8xMZ1VGoWY31V
+6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc1zNXk4Xn4vLWnMf2QSCHOEod4sVV
+jUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQABAoIBAAXubExkkQ+qVLkw
+/OY3FtyMS/fH4+LKf5xlHZ4TGD0DRmyyR7myLzEFqPtHU2PbpANF3ouMJejtrig9
+KnCrFFZs8BtMoImaBV14zqgB0mwMM/1u0AdxKxncgJ7qDsx9dmV6vFqMU9ehaAmX
+00+1KfbYXi9SDGbJTefuzlbMuRSRrWPpdDfF1A6xEoDX0hlNaLb0DuQ1GdCwFCDu
+nXu8cZyHWbHbIV7RwZDlOhSU98fNbfmDBZOsEMTTaVMeS6YyfadS2RppmCz3sw8v
+pGjkMAICHn/698IWf+YWLA+RvRfTtfA5eCOYt6WE2v9WiEt69NziSPwq0NLiZ6QR
+eQVA8oECgYEA7hUFkrsKG3z7VAu+FMYh66Z/nw6m9rVT8hOCl4Xm8UuvA3llr66B
+n8jO0L3YIxWs9lnsc6qwRW/n+676CkhPZpVkN2RCmhaY8SEW3YAwve91+T7ZQS4C
+Qxvp2MVSRXrYbxVglS1h6bEE49av08Gb02ZZLie9jUaBEXfUXTP8msMCgYEAtp5U
+svyudJIGsMgcEw8rEtD8GmBKwPluMiPRucF7loOiK35AM//IQla2uotJo5XBlEy+
+LDi1wPSAM+LPJZZNdtJk8kQDgc6BIebwXoRXx91kAuqoBwwbwFs71AFgNngvzsDu
+xvdcj9RDI0+ApijqGm755RbbTdyvStYr/SUAUdECgYEAmcw6rW7mOJukP8bWI9Va
+VEBacQWmFflNITQ5SGjXp0ic5kGlzreMRQwTjgUVepSmBv5QIOhCtphz48JFBB9y
+K3KWKrI51BCE/D/D5ZLJ6eim7TwMXG68R13g0oelffy9lATbP4LxnWUdI5GsQ77u
+SsHzGj3R1VGWTxJ5vTu4EsECgYBhxcNzUPXWU5hhbcIaMjTNjjZrqMJdLy5giezv
+lzekDjX1M1MMhBWj7ulGVuzGOJe73pqy8mndNQquvPBLH3258Es7qk52YSmiDRME
+h7a3u0CgjyIHI+R3yGDv0QzCHPb7qzAsNqPIHc0USqyGScGNBX2luecQeOchGinT
+DsxtAQKBgQC98EKayJQ9GkIsYsFjdUo72sXYjO7TipblC7GJa94CXm95VJwJjDPs
+f6K4nqa8GIb91+/7FVfCQq13Jsg98INjHlRasX+UNtExElG6zKofNtJZ2a8uL/SB
+dVO9lqnxiCQbQKqq5tCwKtrUuH/aydJOB3e7OrQQnWCX4/1J2E3tMA==
+-----END RSA PRIVATE KEY-----"#;
+
+    /// The same pair under the public PKCS#1 label, as .NET 10.0.15's
+    /// `ExportRSAPublicKeyPem` exported it.
+    const PKCS1_PUB_PEM: &str = r#"-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEAqdYxtRz5lVy+cqKjepXRst1AE2avUjrJvcb1WdPJm9F/U2JLm3XD
+sRXJ4W63QGf121hXIdseXUftsUWlYj06D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVh
+EN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N
++CNZa7CbvrJrrAEqS94UUJHTFQH/lDHTWX25b+kuQZAq5dn8xMZ1VGoWY31V6/5H
+Rly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMW
+cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
+-----END RSA PUBLIC KEY-----"#;
+
     /// The bound refuses a key past `RSA_KEY_MAX_BYTES`, and the refusal is
     /// visible: `ferroan_diag::metrics` counts every hit by id, so the test
     /// asserts the answer is the type's zero - which is what the pin's catch
@@ -774,7 +820,7 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
     /// The control - that a key inside both caps is not refused - is not here but
     /// in the replay: `tests/rsa_colour.rs` signs and verifies with the
     /// recording's own 2,048-bit key and compares every said line, so a bound
-    /// that refused every key would empty the forty-five RSA cases and fail.
+    /// that refused every key would empty the forty-nine RSA cases and fail.
     #[test]
     fn a_key_past_the_bit_bound_is_refused_and_reported() {
         let pem = WIDE_KEY_PEM.as_bytes();
@@ -818,6 +864,72 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
                 "the fixture is not the 6,144-bit key the measurement says"
             );
         }
+    }
+
+    /// The two PKCS#1 labels the module doc claims `ImportFromPem` reads, on
+    /// both sides, against what the probe measured on .NET 10.0.15 and the
+    /// recording now carries: `import_private` parses `RSA PRIVATE KEY` as
+    /// PKCS#1 and `import_public` parses `RSA PUBLIC KEY` and the public half
+    /// of `RSA PRIVATE KEY`; the sign path answers the signature the PKCS#8
+    /// label answers byte for byte - the same key, datum and algorithm under
+    /// PKCS#1 v1.5 is deterministic - and the empty string from a public
+    /// label, which is what the pin's `SignData` refusal becomes; and both
+    /// public forms verify the chained signature 1. The recording's four
+    /// `*_pkcs1_*` cases pin the same four answers against the pin itself.
+    #[test]
+    fn the_pkcs1_labels_parse_and_answer_what_the_pin_answers() {
+        // The parse: the private label imports, and the public half of the
+        // private label is the same key the public label carries.
+        let priv_key = import_private(PKCS1_PRIV_PEM.as_bytes())
+            .expect("the PKCS#1 private label does not import");
+        assert_eq!(
+            priv_key.n().bits(),
+            2048,
+            "the fixture is not the 2,048-bit key the probe measured"
+        );
+        let pub_key = import_public(PKCS1_PUB_PEM.as_bytes())
+            .expect("the PKCS#1 public label does not import");
+        assert_eq!(pub_key.n(), priv_key.n());
+        let priv_public = import_public(PKCS1_PRIV_PEM.as_bytes())
+            .expect("the private label's public half does not import");
+        assert_eq!(priv_public.n(), pub_key.n());
+
+        // The sign side: the private label answers a signature, and the same
+        // key under the PKCS#8 label - re-encoded from the imported key -
+        // answers the same bytes. A public label answers the empty string,
+        // the pin's own refusal for a key with no private half.
+        let sig = sign_rsa(b"data", PKCS1_PRIV_PEM.as_bytes(), b"SHA256");
+        assert!(!sig.is_empty(), "the PKCS#1 private label did not sign");
+        let pkcs8 = priv_key.to_pkcs8_der().expect("re-encode as PKCS#8");
+        let pkcs8_pem = pem_of("PRIVATE KEY", pkcs8.as_bytes());
+        assert_eq!(
+            sign_rsa(b"data", pkcs8_pem.as_bytes(), b"SHA256"),
+            sig,
+            "the PKCS#8 label answers a different signature than the PKCS#1 one"
+        );
+        assert!(
+            sign_rsa(b"data", PKCS1_PUB_PEM.as_bytes(), b"SHA256").is_empty(),
+            "a public label signed on the sign side"
+        );
+
+        // The verify side: the chained signature verifies against both public
+        // forms, the public block directly and the private block through its
+        // public half.
+        assert_eq!(verify_rsa(b"data", &sig, PKCS1_PUB_PEM.as_bytes(), b"SHA256"), 1);
+        assert_eq!(verify_rsa(b"data", &sig, PKCS1_PRIV_PEM.as_bytes(), b"SHA256"), 1);
+    }
+
+    /// One PEM block: the label between the markers and the DER base64-encoded
+    /// under it at 64 columns. The scan in [`pem_blocks`] reads any layout, so
+    /// the wrap is the canonical form and not a requirement.
+    fn pem_of(label: &str, der: &[u8]) -> String {
+        let mut out = format!("-----BEGIN {label}-----\n");
+        for chunk in STANDARD.encode(der).as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
+            out.push('\n');
+        }
+        out.push_str(&format!("-----END {label}-----\n"));
+        out
     }
 
     // The byte-exact comparison against the pin is the recording replay in

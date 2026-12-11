@@ -23,6 +23,10 @@
 // the recording reproducible. `ImportFromPem` reads four PEM labels; the prelude builds
 // the PKCS#8 private block and the SubjectPublicKeyInfo block the cases name, plus a
 // third that carries the public body under a private label, which the pin refuses.
+// The two PKCS#1 blocks - the same pair under `RSA PRIVATE KEY` and
+// `RSA PUBLIC KEY`, the encodings .NET 10.0.15's own exporters write, measured in
+// `docs/found/Q344.md` - join them for the four label cases the second
+// first-pass review asked for.
 // Each block is held as its 64-character lines joined with `+` and a `\n` between them,
 // which is the form a PEM is written in. The pin's compiler was measured to accept a
 // single 1216-character string literal, so the split is the readable form and not a way
@@ -135,6 +139,47 @@ internal static partial class Program
         "1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM",
         "MwIDAQAB"
     };
+    /// <summary>The private body's PKCS#1 (`RSA PRIVATE KEY`) 64-character lines, last one shorter. .NET 10.0.15's `ExportRSAPrivateKeyPem` over the pair above; `docs/found/Q344.md` records the probe that wrote them.</summary>
+    private static readonly string[] PrivPkcs1Body =
+    {
+        "MIIEpAIBAAKCAQEAqdYxtRz5lVy+cqKjepXRst1AE2avUjrJvcb1WdPJm9F/U2JL",
+        "m3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06D7ZIrwOPmE+zK40Il3PKEv6pekYL",
+        "+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+MGaRoyWM2BqnG0gENMb9A0SGRsZJ",
+        "yr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHTWX25b+kuQZAq5dn8xMZ1VGoWY31V",
+        "6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc1zNXk4Xn4vLWnMf2QSCHOEod4sVV",
+        "jUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQABAoIBAAXubExkkQ+qVLkw",
+        "/OY3FtyMS/fH4+LKf5xlHZ4TGD0DRmyyR7myLzEFqPtHU2PbpANF3ouMJejtrig9",
+        "KnCrFFZs8BtMoImaBV14zqgB0mwMM/1u0AdxKxncgJ7qDsx9dmV6vFqMU9ehaAmX",
+        "00+1KfbYXi9SDGbJTefuzlbMuRSRrWPpdDfF1A6xEoDX0hlNaLb0DuQ1GdCwFCDu",
+        "nXu8cZyHWbHbIV7RwZDlOhSU98fNbfmDBZOsEMTTaVMeS6YyfadS2RppmCz3sw8v",
+        "pGjkMAICHn/698IWf+YWLA+RvRfTtfA5eCOYt6WE2v9WiEt69NziSPwq0NLiZ6QR",
+        "eQVA8oECgYEA7hUFkrsKG3z7VAu+FMYh66Z/nw6m9rVT8hOCl4Xm8UuvA3llr66B",
+        "n8jO0L3YIxWs9lnsc6qwRW/n+676CkhPZpVkN2RCmhaY8SEW3YAwve91+T7ZQS4C",
+        "Qxvp2MVSRXrYbxVglS1h6bEE49av08Gb02ZZLie9jUaBEXfUXTP8msMCgYEAtp5U",
+        "svyudJIGsMgcEw8rEtD8GmBKwPluMiPRucF7loOiK35AM//IQla2uotJo5XBlEy+",
+        "LDi1wPSAM+LPJZZNdtJk8kQDgc6BIebwXoRXx91kAuqoBwwbwFs71AFgNngvzsDu",
+        "xvdcj9RDI0+ApijqGm755RbbTdyvStYr/SUAUdECgYEAmcw6rW7mOJukP8bWI9Va",
+        "VEBacQWmFflNITQ5SGjXp0ic5kGlzreMRQwTjgUVepSmBv5QIOhCtphz48JFBB9y",
+        "K3KWKrI51BCE/D/D5ZLJ6eim7TwMXG68R13g0oelffy9lATbP4LxnWUdI5GsQ77u",
+        "SsHzGj3R1VGWTxJ5vTu4EsECgYBhxcNzUPXWU5hhbcIaMjTNjjZrqMJdLy5giezv",
+        "lzekDjX1M1MMhBWj7ulGVuzGOJe73pqy8mndNQquvPBLH3258Es7qk52YSmiDRME",
+        "h7a3u0CgjyIHI+R3yGDv0QzCHPb7qzAsNqPIHc0USqyGScGNBX2luecQeOchGinT",
+        "DsxtAQKBgQC98EKayJQ9GkIsYsFjdUo72sXYjO7TipblC7GJa94CXm95VJwJjDPs",
+        "f6K4nqa8GIb91+/7FVfCQq13Jsg98INjHlRasX+UNtExElG6zKofNtJZ2a8uL/SB",
+        "dVO9lqnxiCQbQKqq5tCwKtrUuH/aydJOB3e7OrQQnWCX4/1J2E3tMA=="
+    };
+
+    /// <summary>The public body's PKCS#1 (`RSA PUBLIC KEY`) 64-character lines, last one shorter. .NET 10.0.15's `ExportRSAPublicKeyPem` over the pair above.</summary>
+    private static readonly string[] PubPkcs1Body =
+    {
+        "MIIBCgKCAQEAqdYxtRz5lVy+cqKjepXRst1AE2avUjrJvcb1WdPJm9F/U2JLm3XD",
+        "sRXJ4W63QGf121hXIdseXUftsUWlYj06D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVh",
+        "EN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N",
+        "+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHTWX25b+kuQZAq5dn8xMZ1VGoWY31V6/5H",
+        "Rly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMW",
+        "cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB"
+    };
+
 
     /// <summary>
     /// The LSL value of one PEM block: the begin marker, the body literals as
@@ -171,7 +216,8 @@ internal static partial class Program
 
     /// <summary>
     /// The LSL prelude: the two canonical blocks, the third that carries the
-    /// public body under the private label, and the six layout variants the
+    /// public body under the private label, the two PKCS#1 blocks of the same
+    /// pair, and the six layout variants the
     /// PEM FIX cases name - one-line bodies, a 76-column wrap and two-space
     /// indented bodies of each block. The trailing-text and two-keys cases
     /// concatenate at run time instead, so they need no literal of their own.
@@ -190,6 +236,8 @@ internal static partial class Program
         sb.Append("        string pubKeyOneLine = ").Append(PemValue("PUBLIC KEY", OneLineChunks(pubJoined))).Append(";\n");
         sb.Append("        string pubKeyWidth76 = ").Append(PemValue("PUBLIC KEY", WrappedLines(pubJoined, 76))).Append(";\n");
         sb.Append("        string pubKeyIndented = ").Append(PemValue("PUBLIC KEY", PubBody.Select(l => BodyLine("  " + l)))).Append(";\n");
+        sb.Append("        string privKeyPkcs1 = ").Append(PemValue("RSA PRIVATE KEY", PrivPkcs1Body.Select(BodyLine))).Append(";\n");
+        sb.Append("        string pubKeyPkcs1 = ").Append(PemValue("RSA PUBLIC KEY", PubPkcs1Body.Select(BodyLine))).Append(";\n");
         sb.Append("        string data = \"Ferroan Q344 RSA test data\";\n");
         sb.Append("        string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n");
         sb.Append("        string lone = iwInt2Char(55296);\n");
@@ -197,8 +245,9 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The 157 cases, in the order the script says them: 45 for the two RSA functions (23 sign, 22
-    /// verify - the ten the PEM-layout FIX added are five on each side), 23 for the sRGB conversions
+    /// The 161 cases, in the order the script says them: 49 for the two RSA functions (25 sign, 24
+    /// verify - the ten the PEM-layout FIX added are five on each side, and the four the
+    /// PKCS#1-label round added are two on each side), 23 for the sRGB conversions
     /// and the round trip between them (12 linear, 9 sRGB, 2 round trip), 11 for the blackbody fit,
     /// 34 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
@@ -255,6 +304,13 @@ internal static partial class Program
         ("sign_trailing_text", "llSignRSA(data, privKey + \"\\ntrailing text after the block\\n\", \"SHA256\")"),
         ("sign_indented_body", "llSignRSA(data, privKeyIndented, \"SHA256\")"),
         ("sign_two_keys", "llSignRSA(data, privKey + pubKey, \"SHA256\")"),
+        // The two PKCS#1 labels on the sign side, the four-label claim's own
+        // cases: .NET 10.0.15's ImportFromPem reads `RSA PRIVATE KEY` as PKCS#1
+        // and signs the same deterministic signature `sign_sha256` answers, and
+        // reads `RSA PUBLIC KEY` and then fails in SignData on a key with no
+        // private half, which the body's catch turns into "".
+        ("sign_pkcs1_private", "llSignRSA(data, privKeyPkcs1, \"SHA256\")"),
+        ("sign_pkcs1_public", "llSignRSA(data, pubKeyPkcs1, \"SHA256\")"),
         ("verify_sha1", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA1\"), pubKey, \"SHA1\")"),
         ("verify_sha256", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
         ("verify_sha384", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA384\"), pubKey, \"SHA384\")"),
@@ -285,6 +341,12 @@ internal static partial class Program
         ("verify_trailing_text", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey + \"\\ntrailing text\\n\", \"SHA256\")"),
         ("verify_indented_body", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyIndented, \"SHA256\")"),
         ("verify_two_keys", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey + privKey, \"SHA256\")"),
+        // The two PKCS#1 labels on the verify side: a chained signature under
+        // the canonical private key must verify against both, the public block
+        // directly and the private block through its public half - which is
+        // what the pin's ImportFromPem gives VerifyData from either label.
+        ("verify_pkcs1_public", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyPkcs1, \"SHA256\")"),
+        ("verify_pkcs1_private", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), privKeyPkcs1, \"SHA256\")"),
         ("linear2srgb_zero", "V(llLinear2sRGB(<0.0,0.0,0.0>))"),
         ("linear2srgb_one", "V(llLinear2sRGB(<1.0,1.0,1.0>))"),
         ("linear2srgb_at_threshold", "V(llLinear2sRGB(<0.0031308,0.0031308,0.0031308>))"),
