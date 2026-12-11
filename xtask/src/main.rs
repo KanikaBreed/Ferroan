@@ -391,6 +391,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
+       cargo xtask vector-render generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
@@ -502,6 +503,12 @@ fn main() -> ExitCode {
         }
         ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
         ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
+        ["vector-render", "generate"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", true)
+        }
+        ["vector-render", "verify"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }

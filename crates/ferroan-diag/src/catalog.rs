@@ -180,6 +180,9 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
+/// Most bytes a `prims.linksetdata` cell can carry and still load into a
+/// store (Q667).
+pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -483,6 +486,19 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+
+/// Bytes in one draw command's extra-parameters string.
+pub const DRAW_PARAMS_BYTES: &str = "modules.draw-params-bytes";
+
+/// Bytes in one image body a dynamic texture's `Image` command fetches.
+pub const IMAGE_FETCHED_BYTES: &str = "modules.image-fetched-bytes";
+
+/// The largest edge of one image a dynamic texture's `Image` command decodes.
+pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
+
+/// Bytes in the URL one image fetch is asked for.
+pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
