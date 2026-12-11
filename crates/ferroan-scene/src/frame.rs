@@ -6276,15 +6276,17 @@ impl Scene {
         // after this call, so the lookup succeeds. A presence that is somehow
         // already gone aborts the removal with the pin's error (4030–4043) and
         // only the record goes.
-        let closing = self.presences.remove(&agent);
-        if let Some(avatar) = &closing
+        //
+        // The root branch (4080–4091) runs while the presence is still in the
+        // graph — the pin removes it only in the cleanup (4111), after the
+        // derez (4083) and the kill (4085–4089) — so the seat is read, not
+        // taken: `DeRezAttachments`, gated on the door as every attachments
+        // call is, then `SendKillObject([LocalId])` to every client. The
+        // NPC's own client answers with a no-op (`NPCAvatar.cs` 690–692), so
+        // the recipients are the viewers.
+        if let Some(avatar) = self.presences.get(&agent)
             && !avatar.body.is_child()
         {
-            // The root branch (4080–4091): `DeRezAttachments` — gated on the
-            // door, as every attachments call is — then
-            // `SendKillObject([LocalId])` to every client. The NPC's own client
-            // answers with a no-op (`NPCAvatar.cs` 690–692), so the recipients
-            // are the viewers.
             if let Some(attachments) = &self.npc_attachments {
                 attachments.derez_attachments(agent);
             }
@@ -6292,13 +6294,14 @@ impl Scene {
                 self.kill_everywhere(seat.local_id);
             }
         }
-        // The cleanup (4104–4117): the presence left the graph above, the
-        // circuit is the record removed below, and the client record — an NPC
-        // has none. An NPC keeps its caps untouched (4113–4117); Ferroan's NPC
-        // never had any. `RemoveUser` (5348–5349) is the user management
-        // module's in-memory table, which Ferroan does not hold, and
-        // `FlushAppearanceSaveOnClose` (AvatarFactoryModule.cs 132) finds no
-        // queued row: an NPC's
+        // The cleanup (4104–4117), in the pin's order: `RemoveCircuit` (4110)
+        // is the record removed first and `RemoveScenePresence` (4111) the
+        // presence after, both after the derez and the kill above. The client
+        // record (`clientManager.Remove`, 4112) — an NPC has none. An NPC keeps
+        // its caps untouched (4113–4117); Ferroan's NPC never had any.
+        // `RemoveUser` (5348–5349) is the user management module's in-memory
+        // table, which Ferroan does not hold, and `FlushAppearanceSaveOnClose`
+        // (AvatarFactoryModule.cs 132) finds no queued row: an NPC's
         // appearance change queues no save.
         //
         // `m_avatars.Remove(agentID)` (436–439), after the close: the
@@ -6306,6 +6309,7 @@ impl Scene {
         // — the pin's `CreateNPC`, `DeleteNPC`, `CloseAgent` and `RemoveClient`
         // contain no persistence call.
         self.npcs.remove(&agent);
+        self.presences.remove(&agent);
         true
     }
 

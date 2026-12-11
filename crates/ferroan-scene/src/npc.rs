@@ -362,7 +362,11 @@ pub trait NpcAttachments: Send + Sync {
     fn rez_attachments(&self, agent: Uuid);
     /// `IAttachmentsModule.DeRezAttachments` (`IAttachmentsModule.cs` 62–71):
     /// the closing presence's attachments, changes saved. `RemoveClient`
-    /// calls it for a leaving root (`Scene.cs` 4083).
+    /// calls it for a leaving root (`Scene.cs` 4083) while the presence is
+    /// still seated — the removals follow (4110–4111). Ferroan's frame keeps
+    /// that order, but the door takes the agent id, not a live
+    /// `IScenePresence`, so an implementation cannot resolve the presence
+    /// itself.
     fn derez_attachments(&self, agent: Uuid);
     /// `IAttachmentsModule.DeleteAttachmentsFromScene` (`IAttachmentsModule.cs`
     /// 73–84): every attachment out of the scene. `SetNPCAppearance` calls it
