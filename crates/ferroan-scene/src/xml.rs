@@ -634,7 +634,7 @@ fn materials_bin(materials: &RenderMaterials) -> Vec<u8> {
     out
 }
 
-fn linkset_json(data: &LinksetData) -> Option<String> {
+pub(crate) fn linkset_json(data: &LinksetData) -> Option<String> {
     let entries = data
         .entries
         .as_ref()
@@ -1425,7 +1425,7 @@ fn push_json_option(value: Option<&str>, out: &mut String) {
     }
 }
 
-fn push_json_string(text: &str, out: &mut String) {
+pub(crate) fn push_json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {

@@ -212,10 +212,11 @@ pub use mesh_cache::{
     same_asset, wants_mesh_asset,
 };
 pub use native::{
-    AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
-    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneCharacterState,
-    SceneContactPhase, SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState,
-    SceneRayHit, ShapeId, ShapeStore,
+    AnalyticKind, CarriedPose, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT,
+    JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind, PrimDynamics,
+    PrimToggle, ProfilePrim, SceneBodyState, SceneCharacterState, SceneContactPhase,
+    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
+    ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

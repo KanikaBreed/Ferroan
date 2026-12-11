@@ -128,6 +128,33 @@ The scene aggregates the root's permission masks with every linked part's invent
 
 `money.rs` is the region's money module: a shipped region registers `BetaGridLikeMoneyModule`, Tranquillity's free module, and registers nothing under any other name — `None` included — so a named-elsewhere module answers no economy packet and no balance reply. The module keeps no money: `get_balance`, `upload_charge` and `group_creation_charge` are 0, `upload_covered`, `amount_covered` and `do_money_transfer` are true, and the balance reply carries balance 0 with success and empty description fields. `economy_data` advertises the resolved prices — `PriceUpload` 0, `PriceGroupCreate` −1 and `PricePublicObjectDecay` 4 on the shipped region — with the parcel region's object capacity. A balance request whose agent or session does not match the client's answers the mismatch alert `Unable to send your money balance to you!`; that branch is unreachable from the wire, because the UDP gate drops a `MoneyBalanceRequest` whose ids disagree before the event fires, and it stays as the module's own behaviour, driven directly as the oracle drives the C#. `ferroan-region` resolves the `[Economy]` section into the module's config and the frame thread holds the installed module, answering `economy_data_request` and `money_balance_request` on it. The [money oracle](../../tools/money-oracle/README.md) records the configuration verdicts and the four captured datagrams the circuit test compares byte for byte (docs/found/Q614.md).
 
+## Linkset data
+
+`linkset_store.rs` is the root prim's live key-value store (Q600):
+`add_or_update_key`, `read_key`, `over_limit`, the byte account and the entry
+cost, ported from `LinksetData.cs` at Pin10, where that file is byte-identical
+to Pin9. The order of the four tests in a write is the pin's — the full-store
+test first, then the blank key, then the stored password, then the unchanged
+value — and only then does the old cost leave and the new one arrive. So a
+write that still sees a positive `BytesFree` is stored and can carry
+`BytesUsed` past `LINKSETDATA_MAX` 131072 while `BytesFree` clamps at 0, and
+every later write is refused even when it would shrink an entry (TB224,
+section 5 item 6 of the plan, decided by the maintainer on 10 December 2026).
+An entry whose stored password is empty accepts any supplied pass, and a
+stored password cannot be changed without knowing it. `GetCost` counts UTF-8
+bytes, charges a whitespace-only value nothing and applies a 32-byte floor to
+a password. `to_payload` hands the store to the payload the object XML writer
+already serialises and the region-store reader already parses, so the JSON a
+later read sees is the blob that parser accepts; the pin orders its keys
+culturally and this one ordinally, which changes the key sequence inside the
+document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
+`Clear`, `Count`, the delete, find, list and count-matches methods and the
+merge are P5.49 and P5.50, and the `llLinksetData*` functions and the
+`linkset_data` event are P4.G4.1 and P4.G4.2. The
+[linkset data oracle](../../tools/linkset-data-oracle/README.md) records
+fifteen cases under `fixtures/linkset-data`, and
+`cargo xtask linkset-data generate|verify` rebuilds and compares them.
+
 ## Terrain
 
 A height change sets the 16 m patch taint. `check_terrain_updates` clears those patches and raises the save flag only when one was set. `save_terrain_on_tick` clears that flag and stores the live terrain row; a clear flag writes nothing. After a merge, `store_loaded_baked_terrain` stores a clean copy as the baked row and leaves the live map tainted.

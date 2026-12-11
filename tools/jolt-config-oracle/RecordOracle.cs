@@ -53,6 +53,10 @@
 // record it was placed with takes no density — the mass sum the welded
 // linkset carries, and rays whose answers name the struck child while the cut
 // hole stays open inside the compound (LinksetCellsOracle.cs).
+// It also writes toggle-cells.txt: the physical toggle that re-cooks a cut
+// prim, static then dynamic then static for three hollow boxes, with the
+// collision topology, the preserved pose and the layer precedence of each
+// phase (ToggleCellsOracle.cs).
 // It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
 // JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
 // (CutRayOracle.cs).
@@ -233,6 +237,7 @@ static partial class RecordOracle
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
         manifest.Append("linkset-cells").Append('\n');
+        manifest.Append("toggle-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
@@ -346,6 +351,9 @@ static partial class RecordOracle
         string linksetCells = LinksetCellsText();
         RejectMachinePaths(linksetCells, reference);
         File.WriteAllText(Path.Combine(directory, "linkset-cells.txt"), linksetCells);
+        string toggleCells = ToggleCellsText();
+        RejectMachinePaths(toggleCells, reference);
+        File.WriteAllText(Path.Combine(directory, "toggle-cells.txt"), toggleCells);
         string cutRay = CutRayText();
         RejectMachinePaths(cutRay, reference);
         File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
