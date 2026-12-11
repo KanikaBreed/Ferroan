@@ -1441,6 +1441,60 @@ mod tests {
         memberships(&ferroan_http::parse_xml_response(xml).unwrap()).unwrap()
     }
 
+    /// One recorded agent of the Pin10 membership recording: what the pinned
+    /// C# answers locally for the seeded store, and what the pinned remote
+    /// connector posts and reads back over the wire.
+    struct RecordedAgent {
+        agent: Uuid,
+        label: String,
+        local: Option<ActiveMembership>,
+        request: String,
+        response: String,
+        parsed: Option<ActiveMembership>,
+    }
+
+    impl RecordedAgent {
+        fn from_value(value: &serde_json::Value) -> Self {
+            let membership = |row: &serde_json::Value| {
+                if row.is_null() {
+                    None
+                } else {
+                    Some(ActiveMembership {
+                        group_id: row["group_id"].as_str().unwrap().parse().unwrap(),
+                        group_name: row["group_name"].as_str().unwrap().to_owned(),
+                        group_title: row["group_title"].as_str().unwrap().to_owned(),
+                        group_powers: row["group_powers"].as_str().unwrap().parse().unwrap(),
+                    })
+                }
+            };
+            Self {
+                agent: value["agent"].as_str().unwrap().parse().unwrap(),
+                label: value["label"].as_str().unwrap().to_owned(),
+                local: membership(&value["local"]),
+                request: value["remote"]["request"].as_str().unwrap().to_owned(),
+                response: value["remote"]["response"].as_str().unwrap().to_owned(),
+                parsed: membership(&value["remote"]["parsed"]),
+            }
+        }
+    }
+
+    /// The recording `cargo xtask groups membership-generate` takes at the
+    /// pin: the three seed agents' active-membership answers, Local and
+    /// Remote, with the request and reply bytes of the wire read.
+    fn membership_recording() -> Vec<RecordedAgent> {
+        let recording: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/group-memberships/active-membership.json"
+        ))
+        .unwrap();
+        assert!(recording["pin"].as_str().unwrap().starts_with("7dbaf74dd6"));
+        recording["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(RecordedAgent::from_value)
+            .collect()
+    }
+
     #[tokio::test]
     async fn local_group_record_follows_the_seeded_row() {
         let scratch = Scratch::new();
@@ -1462,6 +1516,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_active_membership_reads_the_seeded_store() {
+        let recording = membership_recording();
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
         apply_sql(
@@ -1473,27 +1528,23 @@ mod tests {
         let east = Uuid::from_u128(10);
         assert!(client.registered());
         assert!(client.notices_enabled());
-        let agent1 = Uuid::from_u128(1);
-        assert_eq!(
-            client.active_membership(agent1).await.unwrap(),
-            Some(ActiveMembership {
-                group_id: east,
-                group_name: "East".to_owned(),
-                group_title: "Member".to_owned(),
-                group_powers: 33554440,
-            })
-        );
-        // Agent two holds East's owners role but has no principal row, and
-        // agent three is in neither group: both read as no active group.
-        let agent2 = Uuid::from_u128(2);
-        assert_eq!(client.active_membership(agent2).await.unwrap(), None);
-        assert_eq!(
-            client.active_membership(Uuid::from_u128(3)).await.unwrap(),
-            None
-        );
+        // Every recorded agent reads what the pinned C# answered for this
+        // seed: the member gets East as Member with 33,554,440, and the
+        // owner and the non-member hold no principal row, so both answer no
+        // active group.
+        for recorded in &recording {
+            assert_eq!(
+                client.active_membership(recorded.agent).await.unwrap(),
+                recorded.local,
+                "agent {} ({})",
+                recorded.agent,
+                recorded.label
+            );
+        }
         // With a principal row agent two reads East as an owner. The owners
         // role's stored mask is zero and its holders get every bit, the
-        // `owner.xml` capture's 18,446,744,073,709,551,615.
+        // `owner.xml` capture's 18,446,744,073,709,551,615. This state is
+        // past the recorded seed, so it stays a Ferroan-side check.
         apply_sql(
             &db,
             "INSERT INTO os_groups_principals(PrincipalID,ActiveGroupID)
@@ -1501,7 +1552,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            client.active_membership(agent2).await.unwrap(),
+            client.active_membership(Uuid::from_u128(2)).await.unwrap(),
             Some(ActiveMembership {
                 group_id: east,
                 group_name: "East".to_owned(),
@@ -1513,7 +1564,10 @@ mod tests {
         let shipped = GroupsClient::default();
         assert!(!shipped.registered());
         assert!(shipped.notices_enabled());
-        assert_eq!(shipped.active_membership(agent1).await.unwrap(), None);
+        assert_eq!(
+            shipped.active_membership(Uuid::from_u128(1)).await.unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1547,6 +1601,7 @@ mod tests {
     #[tokio::test]
     async fn remote_active_membership_posts_the_same_agent_twice() {
         use axum::{Router, http::StatusCode, routing::post};
+        let recording = membership_recording();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = Config::parse(
             "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\n",
@@ -1557,44 +1612,54 @@ mod tests {
             "GroupsServerURI",
             &format!("http://{}/", socket.local_addr().unwrap()),
         );
-        let east = Uuid::from_u128(10);
+        // The server answers each recorded request with its recorded reply,
+        // and captures what the reader actually posted.
+        let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let posts_to_handler = std::sync::Arc::clone(&posts);
+        let replies: Vec<(String, String)> = recording
+            .iter()
+            .map(|recorded| (recorded.request.clone(), recorded.response.clone()))
+            .collect();
         let app = Router::new().route(
             "/groups",
-            post(move |body: String| async move {
-                let agent = Uuid::from_u128(1);
-                let expected = format!("AgentID={agent}&RequestingAgentID={agent}&METHOD=GETMEMBERSHIP");
-                if body == expected {
-                    (
-                        StatusCode::OK,
-                        format!(
-                            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>{east}</GroupID><GroupName>East</GroupName><GroupPowers>33554440</GroupPowers><GroupTitle>Member</GroupTitle></RESULT></ServerResponse>"
+            post(move |body: String| {
+                let posts = std::sync::Arc::clone(&posts_to_handler);
+                let replies = replies.clone();
+                async move {
+                    posts.lock().unwrap().push(body.clone());
+                    match replies.iter().find(|(request, _)| *request == body) {
+                        Some((_, response)) => (StatusCode::OK, response.clone()),
+                        None => (
+                            StatusCode::OK,
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>NULL</RESULT></ServerResponse>"
+                                .to_owned(),
                         ),
-                    )
-                } else {
-                    (
-                        StatusCode::OK,
-                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>NULL</RESULT></ServerResponse>"
-                            .to_owned(),
-                    )
+                    }
                 }
             }),
         );
         let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
         let client = GroupsClient::from_config(&config).unwrap();
-        assert_eq!(
-            client.active_membership(Uuid::from_u128(1)).await.unwrap(),
-            Some(ActiveMembership {
-                group_id: east,
-                group_name: "East".to_owned(),
-                group_title: "Member".to_owned(),
-                group_powers: 33554440,
-            })
-        );
-        // Any other body answers NULL, which reads as no active group.
-        assert_eq!(
-            client.active_membership(Uuid::from_u128(2)).await.unwrap(),
-            None
-        );
+        // Every recorded agent reads back what the pinned C# connector read,
+        // the member's East membership and the two NULL answers alike.
+        for recorded in &recording {
+            assert_eq!(
+                client.active_membership(recorded.agent).await.unwrap(),
+                recorded.parsed,
+                "agent {} ({})",
+                recorded.agent,
+                recorded.label
+            );
+        }
+        // The bytes the reader posted are the bytes the pinned connector
+        // posted: the same agent as both AgentID and RequestingAgentID,
+        // METHOD last, one request per agent in the recording's order.
+        let posted: Vec<String> = recording
+            .iter()
+            .map(|recorded| recorded.request.clone())
+            .collect();
+        assert_eq!(*posts.lock().unwrap(), posted);
         task.abort();
     }
 
