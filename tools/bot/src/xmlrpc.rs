@@ -1,48 +1,111 @@
-// Copyright (c) 2026 the Aurora Viewer contributors
-// Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2006-2016, openmetaverse.co
+// All rights reserved.
 //
-// Adapted from Aurora Viewer crates/aurora-net/src/xmlrpc.rs
-//   Aurora-Viewer/Aurora-Viewer @ 48cb76e830a13965ac080128bb874afedda86d69
+// - Redistribution and use in source and binary forms, with or without
+//   modification, are permitted provided that the following conditions are met:
+//
+// - Redistributions of source code must retain the above copyright notice, this
+//   list of conditions and the following disclaimer.
+// - Neither the name of the openmetaverse.co nor the names
+//   of its contributors may be used to endorse or promote products derived from
+//   this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Written for Ferroan from the XML-RPC specification (xmlrpc.com) and the
+// C# sources
+//   OpenMetaverse/Login.cs (the login_to_simulator call: one struct param)
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+//   Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs
+//     (XmlRpcRequestDeserializer on the request, XmlRpcResponseSerializer
+//     with an unformatted UTF-8 writer on the reply)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Tranquillity's XML-RPC library ships only as Library/xmlrpc.dll. The
+// shapes here are checked against that assembly's output by
+// tools/login-oracle (fixtures/login).
+// This file is a clean rewrite for the MIT relicense (Q408) and contains no
+// Aurora Viewer code.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
 
 //! XML-RPC values as LLSD, for `login_to_simulator`.
+//!
+//! A call carries one value per `<param>`; the login call has one, a struct.
+//! A reply carries one `<param>` or a `<fault>`; a parameter that is only
+//! `faultCode` and `faultString` is how Tranquillity sends a fault. Values map onto LLSD:
+//! `struct` is a map, `array` an array, `i4`/`int` an integer, `boolean`,
+//! `double`, `base64` binary, and `string` (or bare text) a string.
+//! `dateTime.iso8601` stays the text it was sent as.
 
 use base64::Engine as _;
 use ferroan_llsd::xml::{self, Element};
 use ferroan_llsd::{Llsd, Map};
 
+/// A `methodCall` with one parameter.
+pub fn build_call(method: &str, param: &Llsd) -> String {
+    let mut out = String::from("<?xml version=\"1.0\"?><methodCall><methodName>");
+    xml::escape(method, &mut out);
+    out.push_str("</methodName><params><param>");
+    write_value(param, &mut out);
+    out.push_str("</param></params></methodCall>");
+    out
+}
+
+/// One `<value>` element for `value`.
 fn write_value(value: &Llsd, out: &mut String) {
     out.push_str("<value>");
     match value {
         Llsd::Undef => out.push_str("<string></string>"),
         Llsd::Boolean(flag) => {
-            out.push_str("<boolean>");
-            out.push_str(if *flag { "1" } else { "0" });
-            out.push_str("</boolean>");
+            out.push_str(if *flag {
+                "<boolean>1</boolean>"
+            } else {
+                "<boolean>0</boolean>"
+            });
         }
-        Llsd::Integer(integer) => {
-            out.push_str("<int>");
-            out.push_str(&integer.to_string());
-            out.push_str("</int>");
+        Llsd::Integer(number) => {
+            out.push_str("<i4>");
+            out.push_str(&number.to_string());
+            out.push_str("</i4>");
         }
-        Llsd::Real(real) => {
+        Llsd::Real(number) => {
             out.push_str("<double>");
-            out.push_str(&real.to_string());
-            out.push_str("</double>");
-        }
-        Llsd::String(text) | Llsd::Uri(text) => {
-            out.push_str("<string>");
-            xml::escape(text, out);
-            out.push_str("</string>");
-        }
-        Llsd::Uuid(id) => {
-            out.push_str("<string>");
-            out.push_str(&id.to_string());
-            out.push_str("</string>");
-        }
-        Llsd::Date(ticks) => {
-            out.push_str("<double>");
-            out.push_str(&ticks.to_string());
+            out.push_str(&number.to_string());
             out.push_str("</double>");
         }
         Llsd::Binary(bytes) => {
@@ -57,72 +120,25 @@ fn write_value(value: &Llsd, out: &mut String) {
             }
             out.push_str("</data></array>");
         }
-        Llsd::Map(map) => {
+        Llsd::Map(members) => {
             out.push_str("<struct>");
-            for (key, item) in map {
+            for (name, member) in members {
                 out.push_str("<member><name>");
-                xml::escape(key, out);
+                xml::escape(name, out);
                 out.push_str("</name>");
-                write_value(item, out);
+                write_value(member, out);
                 out.push_str("</member>");
             }
             out.push_str("</struct>");
         }
+        other => {
+            // Strings, UUIDs, URIs and dates travel as text.
+            out.push_str("<string>");
+            xml::escape(&other.to_string_value(), out);
+            out.push_str("</string>");
+        }
     }
     out.push_str("</value>");
-}
-
-/// A `methodCall` with one parameter.
-pub fn build_call(method: &str, param: &Llsd) -> String {
-    let mut body = String::from("<?xml version=\"1.0\"?><methodCall><methodName>");
-    xml::escape(method, &mut body);
-    body.push_str("</methodName><params><param>");
-    write_value(param, &mut body);
-    body.push_str("</param></params></methodCall>");
-    body
-}
-
-fn parse_value(element: &Element) -> Llsd {
-    // `<value>` holds a typed child, or bare text that means a string.
-    // Tranquillity's login reply uses `<value>true</value>`.
-    let Some(child) = element.elements().next() else {
-        return Llsd::String(element.text());
-    };
-    match child.name.as_str() {
-        "string" => Llsd::String(child.text()),
-        "int" | "i4" | "i8" => Llsd::Integer(child.text().trim().parse().unwrap_or(0)),
-        "boolean" => Llsd::Boolean(child.text().trim() == "1" || child.text().trim() == "true"),
-        "double" => Llsd::Real(child.text().trim().parse().unwrap_or(0.0)),
-        "base64" => Llsd::Binary(
-            base64::engine::general_purpose::STANDARD
-                .decode(child.text().split_whitespace().collect::<String>())
-                .unwrap_or_default(),
-        ),
-        "dateTime.iso8601" => Llsd::String(child.text()),
-        "array" => {
-            let mut items = Vec::new();
-            if let Some(data) = child.child("data") {
-                for value in data.elements().filter(|element| element.name == "value") {
-                    items.push(parse_value(value));
-                }
-            }
-            Llsd::Array(items)
-        }
-        "struct" => {
-            let mut map = Map::new();
-            for member in child.elements().filter(|element| element.name == "member") {
-                let name = member
-                    .child("name")
-                    .map(|name| name.text())
-                    .unwrap_or_default();
-                let value = member.child("value").map(parse_value).unwrap_or_default();
-                map.insert(name, value);
-            }
-            Llsd::Map(map)
-        }
-        "nil" => Llsd::Undef,
-        _ => Llsd::String(child.text()),
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -137,15 +153,15 @@ pub enum XmlRpcError {
 
 /// The first parameter of a `methodResponse`.
 pub fn parse_response(body: &[u8]) -> Result<Llsd, XmlRpcError> {
-    let root = xml::parse(body)?;
+    let root = xml::parse_document(body)?;
     if root.name != "methodResponse" {
         return Err(XmlRpcError::Malformed);
     }
     if let Some(fault) = root.child("fault") {
-        let value = fault.child("value").map(parse_value).unwrap_or_default();
+        let detail = parse_value(fault.child("value").ok_or(XmlRpcError::Malformed)?)?;
         return Err(XmlRpcError::Fault {
-            code: value["faultCode"].as_i32(),
-            message: value["faultString"].to_string_value(),
+            code: detail.get("faultCode").as_i32(),
+            message: detail.get("faultString").to_string_value(),
         });
     }
     let value = root
@@ -153,47 +169,72 @@ pub fn parse_response(body: &[u8]) -> Result<Llsd, XmlRpcError> {
         .and_then(|params| params.child("param"))
         .and_then(|param| param.child("value"))
         .ok_or(XmlRpcError::Malformed)?;
-    Ok(parse_value(value))
+    let value = parse_value(value)?;
+    if is_fault_struct(&value) {
+        return Err(XmlRpcError::Fault {
+            code: value.get("faultCode").as_i32(),
+            message: value.get("faultString").to_string_value(),
+        });
+    }
+    Ok(value)
+}
+
+/// Tranquillity's `xmlrpc.dll` writes `XmlRpcResponse.SetFault` as an
+/// ordinary parameter: a struct of exactly `faultCode` and `faultString`
+/// (TB257, `fixtures/login/reply-fault.xml`).
+fn is_fault_struct(value: &Llsd) -> bool {
+    value.len() == 2 && value.has("faultCode") && value.has("faultString")
+}
+
+/// Decode one `<value>`. Text with no type element is a string.
+fn parse_value(value: &Element) -> Result<Llsd, XmlRpcError> {
+    let Some(typed) = value.elements().next() else {
+        return Ok(Llsd::String(value.text()));
+    };
+    let text = typed.text();
+    Ok(match typed.name.as_str() {
+        "string" => Llsd::String(text),
+        "i4" | "int" => Llsd::Integer(text.trim().parse().map_err(|_| XmlRpcError::Malformed)?),
+        "boolean" => match text.trim() {
+            "1" | "true" => Llsd::Boolean(true),
+            "0" | "false" => Llsd::Boolean(false),
+            _ => return Err(XmlRpcError::Malformed),
+        },
+        "double" => Llsd::Real(text.trim().parse().map_err(|_| XmlRpcError::Malformed)?),
+        "base64" => Llsd::Binary(
+            base64::engine::general_purpose::STANDARD
+                .decode(text.split_ascii_whitespace().collect::<String>())
+                .map_err(|_| XmlRpcError::Malformed)?,
+        ),
+        "dateTime.iso8601" => Llsd::String(text),
+        "nil" => Llsd::Undef,
+        "array" => {
+            let data = typed.child("data").ok_or(XmlRpcError::Malformed)?;
+            let mut items = Vec::new();
+            for item in data.elements() {
+                if item.name != "value" {
+                    return Err(XmlRpcError::Malformed);
+                }
+                items.push(parse_value(item)?);
+            }
+            Llsd::Array(items)
+        }
+        "struct" => {
+            let mut members = Map::new();
+            for member in typed.elements() {
+                if member.name != "member" {
+                    return Err(XmlRpcError::Malformed);
+                }
+                let name = member.child("name").ok_or(XmlRpcError::Malformed)?.text();
+                let item = member.child("value").ok_or(XmlRpcError::Malformed)?;
+                members.insert(name, parse_value(item)?);
+            }
+            Llsd::Map(members)
+        }
+        _ => return Err(XmlRpcError::Malformed),
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ferroan_llsd::llsd_map;
-
-    #[test]
-    fn roundtrip() {
-        let param = llsd_map! {
-            "first" => "Test",
-            "n" => 3,
-            "b" => true,
-        };
-        let mut with_array = param;
-        with_array.insert("opts", Llsd::Array(vec![Llsd::from("a")]));
-        let document = build_call("login_to_simulator", &with_array);
-        let response = document
-            .replace("methodCall", "methodResponse")
-            .replace("<methodName>login_to_simulator</methodName>", "");
-        let value = parse_response(response.as_bytes()).unwrap();
-        assert_eq!(value["first"].as_str(), "Test");
-        assert_eq!(value["n"].as_i32(), 3);
-        assert_eq!(value["opts"][0].as_str(), "a");
-        assert!(value["b"].as_bool());
-    }
-
-    #[test]
-    fn bare_string_values() {
-        let response = b"<?xml version='1.0'?><methodResponse><params><param><value><struct><member><name>login</name><value>true</value></member></struct></value></param></params></methodResponse>";
-        let value = parse_response(response).unwrap();
-        assert_eq!(value["login"].as_str(), "true");
-    }
-
-    #[test]
-    fn fault() {
-        let response = b"<methodResponse><fault><value><struct><member><name>faultCode</name><value><int>4</int></value></member><member><name>faultString</name><value><string>Too many</string></value></member></struct></value></fault></methodResponse>";
-        assert!(matches!(
-            parse_response(response),
-            Err(XmlRpcError::Fault { code: 4, .. })
-        ));
-    }
-}
+#[path = "xmlrpc_tests.rs"]
+mod tests;

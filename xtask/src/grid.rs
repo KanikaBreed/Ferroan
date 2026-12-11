@@ -32,7 +32,7 @@
 // The configuration files carry the repository's OpenSimulator BSD notice above.
 // Process management and capture orchestration are new Ferroan code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Grid mode: `cargo xtask live run <scenario>|all|neighbour|report grid`.
 //!
@@ -82,6 +82,8 @@ mod avatars_capture;
 mod bakes_capture;
 #[path = "child_capture.rs"]
 mod child_capture;
+#[path = "child_teleport_capture.rs"]
+mod child_teleport_capture;
 #[path = "edit_linkset.rs"]
 mod edit_linkset;
 #[path = "edit_transform.rs"]
@@ -105,12 +107,16 @@ mod parcel_hide_capture;
 mod parcel_properties;
 #[path = "parcel_timing.rs"]
 mod parcel_timing;
+#[path = "perm_deny_capture.rs"]
+mod perm_deny_capture;
 #[path = "prim_arrival.rs"]
 mod prim_arrival;
 #[path = "rez_prim.rs"]
 mod rez_prim;
 #[path = "rez_ray.rs"]
 mod rez_ray;
+#[path = "set_appearance_capture.rs"]
+mod set_appearance_capture;
 #[cfg(target_os = "linux")]
 use parcel_capture::Seed as ParcelSeed;
 
@@ -507,8 +513,9 @@ fn robust_ini(
     };
     let auth_section = if let Some(uri) = remote_auth_uri {
         // start_grid copies the fixture to auth.db beside robust.db. Keep the
-        // separator in the string: Path::with_file_name rewrites `/tmp/...` on
-        // Windows, and this ini is built in tests there. BusyTimeout only.
+        // separator in the string: Path::with_file_name would rewrite a
+        // slash-separated path on Windows, and this ini is built in tests
+        // there. BusyTimeout only.
         // Journal Mode=Wal would try to change the mode while Ferroan already
         // holds the file.
         let auth_path = shared_auth_path(database);
@@ -724,7 +731,7 @@ fn assignment_name(trimmed: &str) -> Option<&str> {
 /// `auth.db` in the same directory as Robust's database path.
 ///
 /// The separator stays as written. Live runs are Linux. The unit test passes
-/// a `/tmp/...` string on Windows, where `Path` would emit a backslash.
+/// a slash-separated string on Windows, where `Path` would emit a backslash.
 fn shared_auth_path(database: &str) -> String {
     match database.rfind(['/', '\\']) {
         Some(index) => format!("{}auth.db", &database[..=index]),
@@ -1395,6 +1402,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .block_on(crate::ferrobot::run_with(&harness, &config, companion_udp))
             .map(|lines| BotReport {
                 child: None,
+                teleport: None,
+                perm: None,
                 lines,
                 // Read the complete proxy evidence after grid.stop drains it.
                 http: Vec::new(),
@@ -1421,6 +1430,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ))?;
         Ok(BotReport {
             child: None,
+            teleport: None,
+            perm: None,
             lines: line,
             http: Vec::new(),
         })
@@ -1626,11 +1637,21 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let properties = parcel_properties::extract(&root, ferroan)?;
         Ok(format!("{}\n{properties}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectCross {
-        let capture = login_capture::object_cross::extract(&root)?;
+        let capture = if ferroan {
+            login_capture::object_cross::compare_ferroan(&root)?
+        } else {
+            login_capture::object_cross::extract(&root)?
+        };
         Ok(format!("{}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::SeatedCross {
         let capture = login_capture::seated_cross::extract(&root)?;
         Ok(format!("{}\n{capture}", report.lines))
+    } else if let Some(trace) = report.perm {
+        let line = perm_deny_capture::finish(&root, &trace, ferroan)?;
+        Ok(format!("{}\n{line}", report.lines))
+    } else if let Some(seen) = report.teleport {
+        let line = child_teleport_capture::finish(&root, &seen, ferroan)?;
+        Ok(format!("{}\n{line}", report.lines))
     } else if let Some(observation) = report.child {
         let line = child_capture::finish(&root, &observation, ferroan, row.name == "child-mirror")?;
         Ok(format!("{}\n{line}", report.lines))
@@ -1723,6 +1744,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ))
     } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
         let comparison = parcel_hide_capture::compare(&root)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{comparison}\n{capture}\n{proxy_report}",
+            report.lines
+        ))
+    } else if ferroan && compare == ferroan_bot::register::Compare::SetAppearance {
+        let comparison = set_appearance_capture::compare(&root)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,
@@ -1957,6 +1989,8 @@ struct ProxyPaths {
 #[cfg(target_os = "linux")]
 struct BotReport {
     child: Option<ferroan_bot::scenario::child_view::Observation>,
+    teleport: Option<ferroan_bot::scenario::child_teleport::ChildTeleport>,
+    perm: Option<ferroan_bot::scenario::perm_deny::Trace>,
     lines: String,
     http: Vec<ferroan_capture::Record>,
 }
@@ -2157,6 +2191,7 @@ fn run_bot(
     harness.require_logout_reply = strict_logout;
     harness.after_login = after_login;
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
+    harness.home_ferroan = ferroan;
     if ferroan_bot::register::get(scenario).is_some_and(|row| row.pass_metrics) {
         harness.metrics = status.map(|(_, metrics)| metrics.to_string());
     }
@@ -2198,6 +2233,45 @@ fn run_bot(
             ),
             http: Vec::new(),
             child: Some(evidence),
+            teleport: None,
+            perm: None,
+        });
+    }
+    if ferroan_bot::register::get(scenario)
+        .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ChildTeleport)
+    {
+        let seen = runtime.block_on(async {
+            let seen =
+                ferroan_bot::scenario::child_teleport::run(&harness, HOME_NAME, NEIGHBOUR_NAME)
+                    .await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            Ok::<_, String>(seen)
+        })?;
+        return Ok(BotReport {
+            lines: ferroan_bot::scenario::child_teleport::line(&seen)?,
+            http: Vec::new(),
+            child: None,
+            teleport: Some(seen),
+            perm: None,
+        });
+    }
+    if ferroan_bot::register::get(scenario)
+        .is_some_and(|row| row.bot == ferroan_bot::register::Bot::PermDeny)
+    {
+        let trace = runtime.block_on(async {
+            let http = ferroan_bot::login::http_client().map_err(|e| e.to_string())?;
+            let trace = ferroan_bot::scenario::perm_deny::observe(&http, &harness).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            Ok::<_, String>(trace)
+        })?;
+        return Ok(BotReport {
+            lines: trace.line.clone(),
+            http: Vec::new(),
+            child: None,
+            teleport: None,
+            perm: Some(trace),
         });
     }
     let harness_ref = &harness;
@@ -2260,6 +2334,8 @@ fn run_bot(
     ))?;
     Ok(BotReport {
         child: None,
+        teleport: None,
+        perm: None,
         lines,
         http: harness.http_trace.records(),
     })
@@ -3894,14 +3970,12 @@ mod tests {
         let extra = format!("{row} ;; {row}");
         assert!(compare_griduser_observations(&row, &extra, user).is_err());
         assert_eq!(HOP_LAST_Z_TOLERANCE.to_bits(), 0.05f32.to_bits());
-        let dir = std::env::temp_dir().join(format!("ferroan-q26f-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("observation.txt");
+        let dir = ferroan_testkit::TempDir::new("ferroan-q26f");
+        let path = dir.path().join("observation.txt");
         std::fs::write(&path, "abcde").unwrap();
         let error = read_capped_text(&path, 4).unwrap_err();
         assert!(error.contains("http.query-bytes"), "{error}");
         assert_eq!(read_capped_text(&path, 5).unwrap(), "abcde");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stand-in server whose stop finds its upstream gone, as the C#
@@ -4117,7 +4191,7 @@ mod tests {
             advertised: ADVERTISED,
             udp_bind: ADVERTISED,
             http_port: 9000,
-            regions_dir: "/tmp/ferroan-regions",
+            regions_dir: "ferroan-regions",
             public_proxy: 8002,
             private_proxy: 8003,
             password: "generated-password",
@@ -4162,13 +4236,13 @@ mod tests {
 
     #[test]
     fn the_region_ini_points_services_at_the_proxy_and_listens_elsewhere() {
-        let ini = region_server_ini(&sample_region(Some("/tmp/ferroan-capture.cap"))).unwrap();
+        let ini = region_server_ini(&sample_region(Some("ferroan-capture.cap"))).unwrap();
         assert!(ini.contains("Include-Architecture = \"config-include/Grid.ini\""));
         assert!(ini.contains("bind_ip_address = \"127.0.0.2\""));
         assert!(ini.contains("http_listener_port = 9000"));
         assert!(ini.contains("PublicPort = \"8002\""));
         assert!(ini.contains("PrivatePort = \"8003\""));
-        assert!(ini.contains("CaptureFile = \"/tmp/ferroan-capture.cap\""));
+        assert!(ini.contains("CaptureFile = \"ferroan-capture.cap\""));
         assert!(!ini.contains("physics ="));
         assert!(!ini.contains("ServiceProbe"));
         let mut basic = sample_region(None);
@@ -4212,9 +4286,9 @@ mod tests {
             ROBUST_BIND,
             robust_public,
             robust_private,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris::local(),
         )
         .unwrap();
@@ -4237,9 +4311,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris::local(),
         )
         .unwrap();
@@ -4248,21 +4322,21 @@ mod tests {
         assert!(ini.contains("GridServiceConnector = \"8003/"));
         assert!(ini.contains("Region_Ferroan_Test = \"DefaultRegion\""));
         assert!(ini.contains(
-            "Data Source=/tmp/ferroan-robust.db;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
+            "Data Source=ferroan-robust.db;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
         ));
         assert!(ini.contains(
-            "Data Source=/tmp/ferroan-robust.db.assets;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
+            "Data Source=ferroan-robust.db.assets;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
         ));
         assert!(ini.contains(
-            "Data Source=/tmp/ferroan-robust.db.auth;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
+            "Data Source=ferroan-robust.db.auth;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
         ));
         assert_eq!(ini.matches("OpenSim.Data.Null.dll").count(), 2);
         assert!(ini.contains("StorageProvider = \"OpenSim.Data.SQLite.dll\""));
-        assert!(ini.contains("DefaultLibrary = \"/tmp/Libraries.xml\""));
+        assert!(ini.contains("DefaultLibrary = \"Libraries.xml\""));
         assert!(!ini.contains("password"));
         assert!(plain("bad;path", "database").is_err());
         assert!(ini.contains("AssetServiceConnector"));
-        assert!(ini.contains("AssetLoaderArgs = \"/tmp/AssetSets.xml\""));
+        assert!(ini.contains("AssetLoaderArgs = \"AssetSets.xml\""));
     }
 
     #[test]
@@ -4271,9 +4345,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 asset: Some("http://127.0.0.1:9"),
                 ..ServiceUris::local()
@@ -4285,15 +4359,15 @@ mod tests {
         assert!(!ini.contains("OpenSim.Services.AssetService.dll:AssetService"));
         assert!(!ini.contains("ferroan-robust.db.assets"));
         assert!(ini.contains("InventoryInConnector"));
-        assert!(ini.contains("DefaultLibrary = \"/tmp/Libraries.xml\""));
+        assert!(ini.contains("DefaultLibrary = \"Libraries.xml\""));
         assert!(
             robust_ini(
                 ROBUST_BIND,
                 8002,
                 8003,
-                "/tmp/ferroan-robust.db",
-                "/tmp/Libraries.xml",
-                "/tmp/AssetSets.xml",
+                "ferroan-robust.db",
+                "Libraries.xml",
+                "AssetSets.xml",
                 ServiceUris {
                     asset: Some("http://bad uri"),
                     ..ServiceUris::local()
@@ -4328,9 +4402,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 account: Some("http://127.0.0.1:9"),
                 ..ServiceUris::local()
@@ -4367,9 +4441,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 asset: Some("http://127.0.0.1:9"),
                 account: Some("http://127.0.0.1:9"),
@@ -4389,9 +4463,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "scratch/ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 auth: Some("http://127.0.0.1:9"),
                 ..ServiceUris::local()
@@ -4405,7 +4479,7 @@ mod tests {
         assert!(ini.contains(
             "AuthenticationService = \"OpenSim.Services.Connectors.dll:AuthenticationServicesConnector\""
         ));
-        assert!(ini.contains("Data Source=/tmp/auth.db;Version=3;BusyTimeout=15000;"));
+        assert!(ini.contains("Data Source=scratch/auth.db;Version=3;BusyTimeout=15000;"));
         assert!(!ini.contains("AuthenticationServiceConnector"));
         assert!(!ini.contains("LocalServiceModule = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\""));
         assert!(!ini.contains("AllowSetPassword"));
@@ -4422,9 +4496,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "scratch/ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 account: Some("http://127.0.0.1:9"),
                 auth: Some("http://127.0.0.1:9"),
@@ -4437,7 +4511,7 @@ mod tests {
         assert!(both.contains(
             "AuthenticationService = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\""
         ));
-        assert!(both.contains("Data Source=/tmp/auth.db;Version=3;BusyTimeout=15000;"));
+        assert!(both.contains("Data Source=scratch/auth.db;Version=3;BusyTimeout=15000;"));
         assert!(!both.contains("AllowSetPassword"));
         assert!(!both.contains("AuthenticationServicesConnector"));
     }
@@ -4448,9 +4522,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 griduser: Some("http://127.0.0.1:9"),
                 agentprefs: Some("http://127.0.0.1:9"),
@@ -4494,9 +4568,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 presence: Some("http://127.0.0.1:9"),
                 ..ServiceUris::local()
@@ -4516,9 +4590,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris::local(),
         )
         .unwrap();
@@ -4534,9 +4608,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 avatar: Some("http://127.0.0.1:9"),
                 ..ServiceUris::local()
@@ -4584,9 +4658,9 @@ mod tests {
             ROBUST_BIND,
             8002,
             8003,
-            "/tmp/ferroan-robust.db",
-            "/tmp/Libraries.xml",
-            "/tmp/AssetSets.xml",
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
             ServiceUris {
                 account: Some("http://127.0.0.1:9"),
                 avatar: Some("http://127.0.0.1:9"),
@@ -4623,9 +4697,9 @@ mod tests {
                 bind,
                 8002,
                 8003,
-                "/tmp/grid.db",
-                "/tmp/library.xml",
-                "/tmp/assets.xml",
+                "grid.db",
+                "library.xml",
+                "assets.xml",
                 ServiceUris::local(),
             )
             .unwrap();

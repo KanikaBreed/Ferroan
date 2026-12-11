@@ -9,16 +9,17 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.8"
+ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 indexmap = "2.11.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 
 [dev-dependencies]
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "test-util"] }
 
 [lints]
 workspace = true

@@ -9,7 +9,7 @@
 // Identity mappings are omitted. A scalar never expands.
 //
 // The ordinal map remains available under the MIT license. It forms part of
-// Ferroan's GPL-3.0-or-later work.
+// Ferroan's MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MIT
 

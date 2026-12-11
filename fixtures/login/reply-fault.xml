@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="utf-8"?><methodResponse><params><param><value><struct><member><name>faultCode</name><value><i4>-32603</i4></value></member><member><name>faultString</name><value><string>Requested method [login_to_simulator] from 192.0.2.10 threw exception: fixture</string></value></member></struct></value></param></params></methodResponse>

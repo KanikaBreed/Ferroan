@@ -27,7 +27,7 @@
 //   Source/OpenSim.Services.UserAccountService/AgentPreferencesService.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `AgentPreferencesService`. A missing row is `None`. `GetLang` is `en-us`
 //! when the row is missing or the language is not public.
@@ -58,6 +58,10 @@ impl AgentPreferencesService {
 
     pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
         self.store.pool_occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.store.closer()
     }
 
     pub async fn get(&self, principal_id: Uuid) -> Result<Option<AgentPrefs>, ServiceError> {

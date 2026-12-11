@@ -37,7 +37,7 @@
 // uses this same seat queue and the 20 m say range. Distances are the
 // ChatModule defaults (whisper 10 m, say 20 m, shout 100 m), not INI keys.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Public and debug chat from avatars connected to one region.
 //!
@@ -198,6 +198,12 @@ impl RegionChat {
 
     /// Keep the actual circuits present when the line was spoken. A replacement
     /// can have the same agent id while the frame is answering the pose query.
+    ///
+    /// This locks the seat map and copies it. The lock is module-private and
+    /// no holder of it survives this call: a caller that held the map's lock
+    /// across `audience()` would block forever, a `std` `Mutex` not being
+    /// reentrant (F002). `publish` and `publish_object` work on the copy and
+    /// take no lock.
     pub(crate) fn audience(&self) -> ChatAudience {
         ChatAudience(
             self.hub
@@ -214,7 +220,17 @@ impl RegionChat {
 pub struct ChatAudience(Arc<HashMap<Uuid, Seat>>);
 
 impl ChatAudience {
-    pub(crate) fn seated_ids(&self) -> Vec<Uuid> {
+    /// An audience with no seats. A fresh region start delivers its says
+    /// before any viewer circuit exists: the object-say path still builds
+    /// the prim's packet, and the empty seat map means nobody receives it.
+    /// The chat wiring that supplies the seats from live circuits is a
+    /// later row.
+    pub fn empty() -> Self {
+        ChatAudience(Arc::new(HashMap::new()))
+    }
+
+    /// The agents seated in this audience, for the caller's pose lookup.
+    pub fn seated_ids(&self) -> Vec<Uuid> {
         self.0.keys().copied().collect()
     }
 
@@ -292,6 +308,49 @@ impl ChatAudience {
                 seat.send(ViewerBound::Chat(packet.clone()));
             }
         }
+    }
+}
+
+/// Where a caller outside the circuit serves reads the region's chat
+/// audience when it delivers: the seats of the live circuits at that moment,
+/// not a snapshot taken earlier. A say made later than the region start
+/// (a script resumed after a sleep) reaches a viewer who arrived in between,
+/// as the pin's `ChatModule` checks each present avatar when the say is
+/// made (`ChatModule.cs` 451-456).
+pub type AudienceSource = Arc<dyn Fn() -> ChatAudience + Send + Sync>;
+
+/// One listener seated on its own seat map, outside any circuit serve. A
+/// region's seats come from its live circuits; this is for a caller that
+/// checks what an object say delivered without a viewer circuit (tests in
+/// the crates that deliver object says).
+#[doc(hidden)]
+pub struct ChatListener {
+    seat: ChatSeat,
+}
+
+#[doc(hidden)]
+impl ChatListener {
+    /// Seat `agent` under `name` on a new seat map.
+    pub fn seat(agent: Uuid, name: &str) -> Self {
+        ChatListener {
+            seat: RegionChat::new().seat(agent, name.to_owned()),
+        }
+    }
+
+    /// The seat map's audience now: this listener alone.
+    pub fn audience(&self) -> ChatAudience {
+        self.seat.hub.audience()
+    }
+
+    /// The chat packets that reached this listener so far, in order.
+    pub fn take(&mut self) -> Vec<ChatFromSimulator> {
+        let mut packets = Vec::new();
+        while let Ok(bound) = self.seat.rx.try_recv() {
+            if let ViewerBound::Chat(packet) = bound {
+                packets.push(packet);
+            }
+        }
+        packets
     }
 }
 
@@ -384,7 +443,8 @@ fn freeze_alert(agent: Uuid) -> AgentAlertMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_protocol::{Msg, field_str};
+    use ferroan_protocol::{Msg, field_str, str_field};
+    use std::sync::TryLockError;
 
     fn take(rx: &mut mpsc::Receiver<ViewerBound>) -> Vec<ViewerBound> {
         let mut out = Vec::new();
@@ -594,6 +654,49 @@ mod tests {
             ferroan_diag::metrics().lines().any(|line| line
                 == r#"ferroan_limit_hits_total{limit="client.chat-queue",action="drop"} 1"#)
         );
+    }
+
+    /// F002: the generated test held the seat map's lock across
+    /// `hub.audience()`, which locks the same mutex. A `std` `Mutex` is not
+    /// reentrant, so that closure blocked forever before it reached
+    /// `publish`; the input bytes never ran. `publish` completes on the
+    /// finding's input through the normal seat API.
+    ///
+    /// The outbound assertion follows the viewer path: `field_str` stops at
+    /// the first NUL, so the finding's message field decodes to the empty
+    /// text, and the empty text publishes a zero-byte message field. Pin9
+    /// writes the same zero bytes from the other direction: its inbound
+    /// `BytesToString` (LLClientView.cs:9077) yields a string whose first
+    /// character is the NUL, and `StringToBytes1024` in `SendChatMessage`
+    /// (LLClientView.cs:1137) breaks at that first NUL character, so the
+    /// length is 0 and the field carries no message bytes (probe: the f002
+    /// chain, BytesToString -> StringToBytes1024, length 0). The lossy
+    /// decode of the saved bytes is not what the viewer path publishes.
+    #[test]
+    fn f002_chat_publish() {
+        let input = [0x00u8, 0x00, 0xb7, 0xb7];
+        // The viewer path decodes the packet's message field with field_str.
+        let text = field_str(&input);
+        assert!(
+            text.is_empty(),
+            "the leading NUL decodes to empty: {text:?}"
+        );
+        let (hub, mut speaker, mut listener, from, to) = seat_pair();
+        let here = places(&[(from, [0.0; 3]), (to, [0.0; 3])]);
+        hub.audience().publish(from, SAY, 0, &text, &here);
+        for rx in [&mut speaker.rx, &mut listener.rx] {
+            let items = take(rx);
+            let heard = chat_of(&items);
+            assert_eq!(heard.len(), 1);
+            assert!(heard[0].chat_data.message.is_empty());
+        }
+        // The seat map's lock is module-private and no caller holds it across
+        // `audience()`. This shows why holding it there would block.
+        let _seats = hub.hub.seats.lock().unwrap();
+        assert!(matches!(
+            hub.hub.seats.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
     }
 
     #[test]
@@ -834,12 +937,10 @@ mod tests {
     #[tokio::test]
     async fn the_default_script_matches_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
-        assert_eq!(
-            sha256_hex(format!("{text}{flood}").as_bytes()),
-            digest.trim()
-        );
+        // The digest is this set's own (`default.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/default.sha256");
+        assert_eq!(sha256_hex(text.as_bytes()), digest.trim());
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let recording = parse_default_recording(text);
         assert_eq!(recording.script, sha256_hex(lsl));
@@ -933,5 +1034,60 @@ mod tests {
         for (which, seat) in &mut quiet {
             assert!(take(&mut seat.rx).is_empty(), "viewer {which}");
         }
+    }
+
+    /// The fresh region start delivers its says before any viewer circuit
+    /// exists: the empty audience still builds the prim's packet through
+    /// the object-say path, carrying the source prim, and queues it
+    /// nowhere. A channel other than 0 is not a viewer packet.
+    #[tokio::test]
+    async fn an_empty_audience_builds_the_start_packet_and_queues_nothing() {
+        let source = Uuid::from_u128(0x5555);
+        let owner = Uuid::from_u128(0x6666);
+        let prim_at = [1.0_f32, 2.0, 3.0];
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = "StartPrim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+        let packet = deliver_script_say(
+            &frame,
+            &ChatAudience::empty(),
+            &HashMap::new(),
+            source,
+            0,
+            "entered",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.source_type, 2);
+        assert_eq!(packet.chat_data.chat_type, 1);
+        assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
+        // The wire form is NUL-terminated, as `message_field` writes it.
+        assert_eq!(packet.chat_data.message, b"entered\0");
+        assert!(
+            deliver_script_say(
+                &frame,
+                &ChatAudience::empty(),
+                &HashMap::new(),
+                source,
+                1,
+                "entered",
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 }

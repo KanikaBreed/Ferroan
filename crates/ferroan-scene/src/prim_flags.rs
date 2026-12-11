@@ -43,7 +43,7 @@
 //   Source/OpenSim.Framework/Util.cs (PermissionMask)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Physical, temporary, phantom and volume-detect flags, extra physics columns,
 //! and permission-mask edits.
@@ -106,6 +106,12 @@ pub enum PrimFlagEdit {
     },
     /// `ApplyNextOwnerPermissions` on an owner change. Not a viewer packet.
     Transfer { local_id: u32 },
+    /// `DeRezObjects` runs `AdjustChildPrimPermissions(false)` on every
+    /// admitted candidate before the Take and TakeCopy checks
+    /// (`Scene.Inventory.cs` 2924). The root always schedules its full update
+    /// and advances its wire CRC once; a child schedules when one of the four
+    /// broadcast masks changes (`ClonePermissions`). Not a viewer packet.
+    Adjust { local_id: u32 },
 }
 
 impl PrimFlagEdit {
@@ -113,7 +119,8 @@ impl PrimFlagEdit {
         match *self {
             Self::Flags { local_id, .. }
             | Self::Permissions { local_id, .. }
-            | Self::Transfer { local_id } => local_id,
+            | Self::Transfer { local_id }
+            | Self::Adjust { local_id } => local_id,
         }
     }
 }
@@ -199,6 +206,10 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             apply_next_owner(parts);
             (false, false, false)
         }
+        PrimFlagEdit::Adjust { .. } => {
+            adjust_children(parts);
+            (false, false, false)
+        }
     };
     let updated: Vec<u32> = parts
         .iter()
@@ -265,6 +276,20 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
             .enumerate()
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
             .collect(),
+        // `ScheduleFullUpdate` runs on the root whatever changed, and
+        // `ClonePermissions` schedules a child only on a mask change.
+        PrimFlagEdit::Adjust { .. } => parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let steps = if index == 0 || broadcast_masks_changed(&before[index], part) {
+                    1
+                } else {
+                    0
+                };
+                (part.local_id, steps)
+            })
+            .collect(),
     }
 }
 
@@ -313,7 +338,7 @@ fn apply_flags(
     update_extra_physics(part, extra, part.local_id == root_id);
 }
 
-fn update_prim_flags(
+pub(crate) fn update_prim_flags(
     part: &mut ObjectPart,
     use_physics: bool,
     set_temporary: bool,
@@ -342,7 +367,7 @@ fn update_prim_flags(
     set_flag(part, TEMPORARY_ON_REZ, set_temporary);
 }
 
-fn volume_on(part: &ObjectPart) -> bool {
+pub(crate) fn volume_on(part: &ObjectPart) -> bool {
     part.volume_detect || part.flags & VOLUME_DETECT != 0
 }
 
@@ -507,7 +532,7 @@ fn apply_god_inventory(part: &mut ObjectPart, perms: u32) {
 
 /// `SceneObjectPart.ApplyNextOwnerPermissions` and the inventory fold.
 /// `AggregateInnerPerms` does not change these masks.
-fn apply_next_owner(parts: &mut [ObjectPart]) {
+pub(crate) fn apply_next_owner(parts: &mut [ObjectPart]) {
     for part in parts {
         part.base_mask &= part.next_owner_mask | PERM_EXPORT;
         part.owner_mask &= part.next_owner_mask;
@@ -754,7 +779,9 @@ mod tests {
                 assert_eq!(effect.physics, valid, "{name}");
                 assert!(!effect.root_always && !effect.properties, "{name}");
             }
-            Some("transfer") => {
+            // `AdjustChildPrimPermissions` schedules through `crc_delta`
+            // alone: no root-always offer flag, no physics, no properties.
+            Some("transfer") | Some("adjust") => {
                 assert!(
                     !effect.root_always && !effect.physics && !effect.properties,
                     "{name}"
@@ -941,6 +968,7 @@ mod tests {
             group_permissions: json_u32(&value["group"]),
             flags: 0,
             experience_id: uuid::Uuid::nil(),
+            running: true,
         }
     }
 
@@ -955,6 +983,9 @@ mod tests {
         let local_id = json_u32(&value["local_id"]);
         if value["kind"].as_str() == Some("transfer") {
             return PrimFlagEdit::Transfer { local_id };
+        }
+        if value["kind"].as_str() == Some("adjust") {
+            return PrimFlagEdit::Adjust { local_id };
         }
         if value["kind"].as_str() == Some("permissions") {
             return PrimFlagEdit::Permissions {

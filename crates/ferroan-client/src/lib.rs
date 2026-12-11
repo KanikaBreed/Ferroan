@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The region side of one LLUDP circuit, the seed capability and an event queue.
 //!
@@ -41,17 +41,17 @@ pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
     CapsServer, UploaderRoutes,
 };
-pub use chat::{ChatAudience, deliver_script_say};
+pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_script_say};
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
-    CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, LoginPose, LoginReservation,
-    LoginScene, MAX_NAME_REPLIES, ObjectEdit, PENDING_LOGINS, ParcelQuery, PermissionUpdate,
-    RootArrival, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneRefused, SceneReply,
-    SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
+    CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
+    LoginReservation, LoginScene, MAX_NAME_REPLIES, ObjectEdit, PENDING_LOGINS, ParcelQuery,
+    PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall, SceneDeparture,
+    SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
 };
 pub use entity_feed::{
-    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, alert_message,
-    avatar_animation, coarse_update, kill_packets,
+    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert_message,
+    alert_message, avatar_animation, coarse_update, kill_packets,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};

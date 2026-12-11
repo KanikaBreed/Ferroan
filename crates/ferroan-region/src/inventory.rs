@@ -27,8 +27,10 @@
 //   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
 //   Source/OpenSim.Server.Handlers/Inventory/XInventoryInConnector.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
+// and, for GetItem and DeleteItems (Q73), re-read at
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Robust `xinventory` client. The region keeps no inventory store of its own.
 //! A non-success HTTP status is a transport failure. `CheckReturn` false is a
@@ -76,6 +78,9 @@ pub struct InvItem {
     pub group_permissions: u32,
     pub flags: u32,
     pub creator_id: String,
+    /// `CreatorData`, the `home_url;name` form. C#'s default is the empty
+    /// string (`SceneObjectPart.cs` 573), never null.
+    pub creator_data: String,
     pub owner: Uuid,
     pub group_id: Uuid,
     pub group_owned: bool,
@@ -184,12 +189,63 @@ impl InventoryClient {
         Ok(Some(slots))
     }
 
+    /// `GetItem` (`XInventoryServicesConnector.cs` 536–560): one item of the
+    /// principal. `Ok(None)` is the service answering null, a refusal or an
+    /// exception the connector catches; `Err` is a transport failure the
+    /// caller treats the same way, as the pin's caught exception does.
+    pub async fn get_item(
+        &self,
+        principal: Uuid,
+        id: Uuid,
+    ) -> Result<Option<InvItem>, InventoryError> {
+        let body = format!("METHOD=GETITEM&ID={id}&PRINCIPAL={principal}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        Ok(match reply.get("item") {
+            Some(Field::Map(map)) => Some(build_item(map)),
+            _ => None,
+        })
+    }
+
     pub async fn folder(
         &self,
         principal: Uuid,
         folder: Uuid,
     ) -> Result<Option<InvFolder>, InventoryError> {
         let body = format!("METHOD=GETFOLDER&ID={folder}&PRINCIPAL={principal}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        Ok(match reply.get("folder") {
+            Some(Field::Map(map)) => Some(build_folder(map)),
+            _ => None,
+        })
+    }
+
+    /// `GetFolderForType` (`XInventoryServicesConnector.cs` 190–199): the
+    /// principal's folder of a type, or `Ok(None)` when the service has none.
+    pub async fn folder_for_type(
+        &self,
+        principal: Uuid,
+        type_code: i32,
+    ) -> Result<Option<InvFolder>, InventoryError> {
+        let body = format!("METHOD=GETFOLDERFORTYPE&PRINCIPAL={principal}&TYPE={type_code}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        Ok(match reply.get("folder") {
+            Some(Field::Map(map)) => Some(build_folder(map)),
+            _ => None,
+        })
+    }
+
+    /// `GetRootFolder` (180–188): the principal's root folder.
+    pub async fn root_folder(&self, principal: Uuid) -> Result<Option<InvFolder>, InventoryError> {
+        let body = format!("METHOD=GETROOTFOLDER&PRINCIPAL={principal}");
         let reply = self.post_raw(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
@@ -214,7 +270,7 @@ impl InventoryClient {
         put("InvType", item.inv_type.to_string());
         put("Folder", item.folder.to_string());
         put("CreatorId", item.creator_id.clone());
-        put("CreatorData", String::new());
+        put("CreatorData", item.creator_data.clone());
         put("Description", item.description.clone());
         put("NextPermissions", item.next_permissions.to_string());
         put("CurrentPermissions", item.current_permissions.to_string());
@@ -231,6 +287,27 @@ impl InventoryClient {
         put("Flags", item.flags.to_string());
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", Uuid::nil().to_string());
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `DeleteItems` (`XInventoryServicesConnector.cs` 516–534): the ids are
+    /// a list, which `ServerUtils.BuildQueryString` encodes as repeated
+    /// `ITEMS[]=` pairs. The answer is the service's `RESULT`; the pin's rez
+    /// ignores it, and its only caller here logs a refusal.
+    pub async fn delete_items(
+        &self,
+        principal: Uuid,
+        ids: &[Uuid],
+    ) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_owned(), Field::Str("DELETEITEMS".to_owned()));
+        fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));
+        fields.insert(
+            "ITEMS".to_owned(),
+            Field::List(ids.iter().map(Uuid::to_string).collect()),
+        );
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
         let reply = self.post_raw(&body).await?;
         Ok(check_return(&reply))
@@ -344,6 +421,9 @@ fn build_item(data: &FieldMap) -> InvItem {
         inv_type: int_field(data, "InvType").unwrap_or(0),
         folder: uuid_field(data, "Folder").unwrap_or(Uuid::nil()),
         creator_id: text_field(data, "CreatorId").unwrap_or_default().to_owned(),
+        creator_data: text_field(data, "CreatorData")
+            .unwrap_or_default()
+            .to_owned(),
         next_permissions: uint_field(data, "NextPermissions"),
         current_permissions: uint_field(data, "CurrentPermissions"),
         base_permissions: uint_field(data, "BasePermissions"),

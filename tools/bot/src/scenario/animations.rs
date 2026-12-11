@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `animations`: the second bot watches the first walk, stop, then start and
 //! stop an animation of its own (`AgentAnimation`). Every `AvatarAnimation`

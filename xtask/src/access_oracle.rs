@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Run the admission, object-permissions, OAR-owner and OAR-parcel oracles against the pinned modules.
 //! The script oracle (P4.19) runs the same way.

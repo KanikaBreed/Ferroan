@@ -30,8 +30,11 @@
 //     (CloseChildAgents, closeAllChildAgents, knowsNeighbourRegion)
 //   Source/OpenSim.Framework/CapsUtil.cs (GetCapsSeedPath, GetRandomCapsObjectPath)
 //   OpenSim-NGC/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   The EnableChildAgents seed-store merge (2202–2228) rechecked at
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a, unchanged at
+//   41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One owner for each child destination of a root circuit generation.
 //!
@@ -68,7 +71,12 @@
 //! (`ScenePresence.cs` 5002–5058). The view uses that child's stored
 //! footprint, or 256 m when the size was unknown
 //! (`m_knownChildRegionsSizeInfo`, `ScenePresence.cs` 5036–5044). A child
-//! that stays in view is forgotten. Ferroan sends no `children_seeds`.
+//! that stays in view is forgotten. The admission POST sends no
+//! `children_seeds`, as the pin nulls it there (`EntityTransferModule.cs`
+//! 2226); the hop's `CreateAgent` packs the merged store
+//! ([`ChildBook::claimed_seeds`] and [`ChildBook::enabled`], merged by
+//! [`SimulationState::seed_dictionary`]), so the destination can hand the
+//! same seed back on a hop home.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -180,6 +188,12 @@ struct Generation {
     /// The session that attached this generation. Closes use this id.
     session: Uuid,
     by_region: HashMap<Uuid, Destination>,
+    /// An enable pass stored a claim for this generation. `EnableChildAgents`
+    /// adds this region's own circuit path to the seed store in the same pass
+    /// (`EntityTransferModule.cs` 2207–2208), and a claim the destination
+    /// later refuses or closes leaves that entry stored, so the flag outlives
+    /// the claim.
+    enabled: bool,
 }
 
 /// How the neighbour POST finished. A timeout and a transport failure both
@@ -555,6 +569,9 @@ impl ChildBook {
                 size: known_region_size(size),
             },
         );
+        // `EnableChildAgents` stores the claim and this region's own circuit
+        // path in one pass; the flag outlives the claim (see `Generation`).
+        generation_book.enabled = true;
         Claim::New { seed }
     }
 
@@ -974,6 +991,49 @@ impl ChildBook {
             .by_region
             .get(&region)?;
         Some(destination.seed.clone())
+    }
+
+    /// Whether an enable pass of the current generation stored a claim. The
+    /// pin adds this region's own circuit path to the seed store in that same
+    /// pass (`EntityTransferModule.cs` 2207–2208), and the entry stays stored
+    /// after the claim is refused, closed or promoted.
+    pub fn enabled(&self, agent: Uuid) -> bool {
+        let books = self.lock();
+        let Some(book) = books.agents.get(&agent) else {
+            return false;
+        };
+        book.generations
+            .get(&book.current)
+            .is_some_and(|generation| generation.enabled)
+    }
+
+    /// The wire seed entries the current generation's claims stored: each
+    /// claim's seed under its destination's region handle, in handle order.
+    /// An enable pass stores the seed before its POST
+    /// (`EntityTransferModule.cs` 2222–2224), so a pending claim is listed.
+    pub fn claimed_seeds(&self, agent: Uuid) -> Vec<(u64, String)> {
+        let books = self.lock();
+        let Some(book) = books.agents.get(&agent) else {
+            return Vec::new();
+        };
+        let Some(generation) = book.generations.get(&book.current) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(u64, String)> = generation
+            .by_region
+            .values()
+            .map(|destination| {
+                (
+                    crate::simulation_client::wire_handle(
+                        destination.end.loc_x >> 8,
+                        destination.end.loc_y >> 8,
+                    ),
+                    destination.seed.clone(),
+                )
+            })
+            .collect();
+        entries.sort_unstable_by_key(|(handle, _)| *handle);
+        entries
     }
 
     /// The hop reached this neighbour. Logout does not close it while it is

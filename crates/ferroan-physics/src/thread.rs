@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The physics thread and its request queue.
 //!
@@ -179,11 +179,12 @@ pub struct StockBox {
     pub velocity_bits: [u32; 3],
 }
 
-/// A ray answered on the physics thread.
+/// A script ray answered on the physics thread.
 ///
-/// Pin8 `RayCast` returns no hit when `_system` is null
-/// (`JoltPhysicsBackend.cs` 4604–4605). This thread has no system until a later
-/// row creates bodies, so both rays miss.
+/// The script `llCastRay` cast is a later row, so this misses. Pin8 `RayCast`
+/// returns no hit when `_system` is null (`JoltPhysicsBackend.cs`
+/// 4604–4605). The arrival landing ray answers [`crate::LandingHit`]s through
+/// [`Physics::arrival_ray`] instead (Q154).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RayReply {
     pub hit: bool,
@@ -281,8 +282,65 @@ enum Job {
     ScriptRay {
         reply: Sender<Result<RayReply, Refusal>>,
     },
+    /// One arrival landing ray, answered by the crate's landing cast (Q154):
+    /// the start, the length and the hit count `MakeRootAgent` asks for.
     ArrivalRay {
-        reply: Sender<Result<RayReply, Refusal>>,
+        origin: [f32; 3],
+        length: f32,
+        count: u32,
+        reply: Sender<Result<Vec<crate::LandingHit>, Refusal>>,
+    },
+    /// One rez placement ray, answered by the crate's rez cast (Q155): the
+    /// start, the direction and the length `GetNewRezLocation` casts, and the
+    /// hit count its `physcount` asks for.
+    RezRay {
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        reply: Sender<Result<Vec<crate::RezHit>, Refusal>>,
+    },
+    /// The four-argument `RaycastWorld`, the script's entry
+    /// (`JoltScene.cs` 2274–2281), charged to `RayCastBudget.Script`.
+    WorldScriptRay {
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        reply: Sender<Result<crate::ray_casts::ScriptRayCast, Refusal>>,
+    },
+    /// The five-argument `RaycastWorld`, the filtered entry
+    /// (`JoltScene.cs` 2283–2284), charged through `BudgetFor`.
+    WorldFilteredRay {
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+        reply: Sender<Result<crate::ray_casts::WorldCast, Refusal>>,
+    },
+    /// `RaycastActor` (`JoltScene.cs` 2293–2337): a ray against one part only.
+    ActorRay {
+        local: u32,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+        reply: Sender<Result<crate::ray_casts::WorldCast, Refusal>>,
+    },
+    /// `SitAvatar` (`JoltScene.cs` 2345–2354): the untargeted sit ray against
+    /// one part and the callback's answer (P3.25).
+    SitRay {
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+        reply: Sender<Result<crate::sit_ray::SitResponse, Refusal>>,
+    },
+    /// Both budgets' counters, as the capacity report reads them.
+    RayBudgetReport {
+        reply: Sender<Result<crate::ray_budget::RayBudgetReport, Refusal>>,
     },
     CreateBody {
         placed: Option<crate::body_flags::PlacedBody>,
@@ -349,6 +407,11 @@ pub enum BodyEdit {
     Rotation([f32; 4]),
     /// Independent hold for a physical root.
     HoldStill(bool),
+    /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1221). The body is made again
+    /// where the object is, carrying the velocity the actor has, and a series of
+    /// plain sets survives it: the prim is kinematic again as soon as it is not
+    /// physical (`JoltPrim.Kinematic.cs` 137–139, `JoltPrim.cs` 558).
+    Physical(bool),
     /// One child of this root. The child has no body of its own.
     Link {
         /// World position, metres.
@@ -434,9 +497,19 @@ struct Engine {
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
     camera_budget_ms: f64,
-    /// `RayCastMaxHits`, `RayCastMaxTestedHits` and `RayCastSimulatorBudgetMs`
-    /// for the camera's `CastAll`.
-    camera_limits: CastLimits,
+    /// `RayCastMaxHits`, `RayCastMaxTestedHits`, `RayCastSimulatorBudgetMs`
+    /// and `RayCastBudgetMs` for the camera's, the arrival ray's and the two
+    /// `RaycastWorld` entries' `CastAll`.
+    ray_limits: CastLimits,
+    /// The clock the ray-cast budgets read and charge on
+    /// (`PhysicsBackendSettings.RayCastClock`, `JoltScene.cs` 2367–2370). The
+    /// wall clock in production; a test drives its own so what the budgets admit,
+    /// refuse and charge does not depend on the machine's load.
+    clock: Arc<dyn crate::ray_budget::RayClock>,
+    /// Both budgets' spent time and counters for this heartbeat
+    /// (`JoltPhysicsBackend.RayCasts.cs` 183–187). `BeginRayCastBudget` starts
+    /// them again at the top of every simulate (`JoltScene.cs` 2794).
+    budgets: crate::ray_budget::RayBudgets,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -451,6 +524,23 @@ struct Engine {
     stock_cache: Option<StockBox>,
     /// The drop box was placed and then removed. Later heartbeats do not place another.
     stock_gone: bool,
+}
+
+/// The data `PhysicsActor.SetInertiaData` receives: the counterpart of
+/// `PhysicsInertiaData` (`PhysicsInertia.cs`) — the linkset's total mass, its
+/// centre of mass relative to the root part, the diagonal moments of inertia
+/// relative to the centre of mass and the principal axes, and the principal
+/// axis rotation (or the upper triangle of the inertia tensor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InertiaData {
+    /// `TotalMass`.
+    pub mass: f32,
+    /// `CenterOfMass`, relative to the root part.
+    pub center: [f32; 3],
+    /// `Inertia`: Ixx, Iyy and Izz.
+    pub inertia: [f32; 3],
+    /// `InertiaRotation`: the principal axis rotation, XYZW.
+    pub rotation: [f32; 4],
 }
 
 /// One region's physics thread.
@@ -504,14 +594,35 @@ impl Physics {
     ) -> Result<Self, SpawnError> {
         let mut loaded = jolt_config::load(config, heartbeat_seconds);
         loaded.config.camera_ray_budget_ms = f32::MAX;
-        Self::open_loaded(loaded, false)
+        Self::open_loaded(loaded, false, None)
     }
 
     fn open(config: &Config, heartbeat_seconds: f32, stock: bool) -> Result<Self, SpawnError> {
-        Self::open_loaded(jolt_config::load(config, heartbeat_seconds), stock)
+        Self::open_loaded(jolt_config::load(config, heartbeat_seconds), stock, None)
     }
 
-    fn open_loaded(loaded: jolt_config::JoltLoad, stock: bool) -> Result<Self, SpawnError> {
+    /// [`Self::start`] with the clock the ray-cast budgets read and charge on
+    /// (`PhysicsBackendSettings.RayCastClock`, forwarded at `JoltScene.cs` 475 and
+    /// set by the module at 2367–2370). [`SystemClock`] is the production clock;
+    /// a test drives its own, so what the budgets admit, refuse and charge does
+    /// not depend on the machine's load.
+    pub fn start_with_clock(
+        config: &Config,
+        heartbeat_seconds: f32,
+        clock: Arc<dyn crate::ray_budget::RayClock>,
+    ) -> Result<Self, SpawnError> {
+        Self::open_loaded(
+            jolt_config::load(config, heartbeat_seconds),
+            false,
+            Some(clock),
+        )
+    }
+
+    fn open_loaded(
+        loaded: jolt_config::JoltLoad,
+        stock: bool,
+        clock: Option<Arc<dyn crate::ray_budget::RayClock>>,
+    ) -> Result<Self, SpawnError> {
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
         let (camera_tx, camera_rx) = mpsc::sync_channel(CAMERA_RAY_BACKLOG);
@@ -532,7 +643,7 @@ impl Physics {
             .name("ferroan-physics".to_owned())
             .spawn(move || {
                 run(
-                    Engine::from_load(&loaded, stopping, stock),
+                    Engine::from_load(&loaded, stopping, stock, clock),
                     heartbeats_rx,
                     requests_rx,
                     camera_rx,
@@ -610,14 +721,144 @@ impl Physics {
         self.share.sample()
     }
 
-    /// A script ray. Misses until a later row has a system.
+    /// A script ray. The `llCastRay` cast is a later row, so this misses.
     pub fn script_ray(&self) -> Result<RayReply, Refusal> {
-        self.share.ray(true)
+        self.share.script_ray()
     }
 
-    /// The arrival ray. Misses until a later row has a system.
-    pub fn arrival_ray(&self) -> Result<RayReply, Refusal> {
-        self.share.ray(false)
+    /// The arrival landing ray (P3.16): `ScenePresence.MakeRootAgent`'s
+    /// `RayCastFiltered` (`Scene.cs` 2488–2493) through
+    /// `JoltScene.RaycastWorld`'s five-argument entry (`JoltScene.cs`
+    /// 2283–2284) and `CastAll` (2415–2448). The direction is the fixed
+    /// `(0, 0, -1)` `MakeRootAgent` casts, the filter is
+    /// `ToQueryFilter(BackFaceCull | PrimsNonPhantomAgents)`, and `count` is
+    /// what the caller passes (`PHYS_NUMBER_COLLISIONS` in production),
+    /// clamped to `[Jolt] RayCastMaxHits`.
+    ///
+    /// The request goes on the P3.3 queue and is answered on the physics
+    /// thread, as the C# cast takes `_simLock`. A cast the simulator's ray
+    /// budget refuses or cuts short, and a worker with no region scene,
+    /// answer no hits, as the five-argument entry gives those callers no
+    /// hits. [`crate::arrival_landing`] turns the hits into a landing height.
+    pub fn arrival_ray(
+        &self,
+        origin: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::LandingHit>, Refusal> {
+        self.share.arrival_ray(origin, length, count)
+    }
+
+    /// The rez placement ray (P3.16b): `Scene.GetNewRezLocation`'s
+    /// `RayCastFiltered` (`Scene.cs` 2488–2493) through
+    /// `JoltScene.RaycastWorld`'s five-argument entry (`JoltScene.cs`
+    /// 2283–2284) and `CastAll` (2415–2448). The caller supplies the start,
+    /// the unit direction and the length `GetNewRezLocation` computes
+    /// (`Scene.cs` 2528–2533, one metre past the segment), `count` is its
+    /// `physcount` (`REZ_HIT_COUNT` in production), clamped to
+    /// `[Jolt] RayCastMaxHits`, and the filter is
+    /// `ToQueryFilter(BackFaceCull | land | physical | nonphysical
+    /// | LSLPhantom)` (`REZ_FILTER_BITS`), which includes the terrain layer.
+    ///
+    /// The request goes on the P3.3 queue and is answered on the physics
+    /// thread, as the C# cast takes `_simLock`. A cast the simulator's ray
+    /// budget refuses or cuts short, and a worker with no region scene, both
+    /// answer no hits, as the five-argument entry gives those callers no
+    /// hits. What the hits become is the caller's: the selection
+    /// `GetNewRezLocation` does with them is `rez_placement` in this crate,
+    /// and the terrain rule a miss keeps is P2.8a's `rez_position` in
+    /// `ferroan-scene`.
+    pub fn rez_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::RezHit>, Refusal> {
+        self.share.rez_ray(origin, direction, length, count)
+    }
+
+    /// The four-argument `RaycastWorld` (P3.17b): the script's `llCastRay` entry,
+    /// charged to `[Jolt] RayCastBudgetMs`. A cast the region had no time left
+    /// for, or that ran out of it, answers
+    /// [`ScriptRayCast::exceeded`](crate::ray_casts::ScriptRayCast) instead of
+    /// hits, as the C# entry throws `RayCastTimeExceededException` and the script
+    /// engine reports Second Life's `RCERR_CAST_TIME_EXCEEDED`
+    /// (`JoltScene.cs` 2262–2264 and 2274–2281).
+    pub fn raycast_world_script(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<crate::ray_casts::ScriptRayCast, Refusal> {
+        self.share
+            .world_script_ray(origin, direction, length, count)
+    }
+
+    /// The five-argument `RaycastWorld` (P3.17b): the filtered entry the
+    /// simulator's rez placement, its landing ray and OpenSim's `llCastRay` use.
+    /// It is charged through `BudgetFor`, so today every such cast goes to
+    /// `[Jolt] RayCastSimulatorBudgetMs`, and a refused or cut-short cast answers
+    /// no hits (`JoltScene.cs` 2266–2271 and 2283–2284).
+    pub fn raycast_world_filtered(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+    ) -> Result<crate::ray_casts::WorldCast, Refusal> {
+        self.share
+            .world_filtered_ray(origin, direction, length, count, flags)
+    }
+
+    /// `RaycastActor` (P3.17b): a ray against one part only, as ubODE's is. The
+    /// part's kind must be in `flags`, back faces count unless
+    /// `FILTER_BACK_FACE_CULL` is set, and the depth is from the caller's start
+    /// (`JoltScene.cs` 2286–2337). A part welded into its linkset is answered on
+    /// its root's compound and keeps the hits on its own sub-shape alone, and
+    /// the root on sub-shape 0 alone (P3.25; the recording is
+    /// `fixtures/jolt-record/sit-ray.txt`).
+    pub fn raycast_actor(
+        &self,
+        local: u32,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+    ) -> Result<crate::ray_casts::WorldCast, Refusal> {
+        self.share
+            .actor_ray(local, origin, direction, length, count, flags)
+    }
+
+    /// `SitAvatar` (P3.25): where an avatar sits on a part with no sit target —
+    /// the untargeted actor ray and the callback's statuses, run through the
+    /// queue as the pin runs it off the caller's thread
+    /// (`JoltScene.cs` 2345–2354, `JoltSitAvatar.cs` 68–348). `local` is the
+    /// part's local id and 0 for no actor; `camera` the avatar's camera
+    /// position; `offset` the clicked point relative to the part's position;
+    /// `av_offset` the avatar's sit offset, core's `(0.35, 0, 0.65)`
+    /// (`ScenePresence.cs` 3695 at Pin10). The answer is what
+    /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
+    /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
+    /// gate and core's own seating are the sit rows' (P3.78, P3.79).
+    pub fn sit_ray(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Result<crate::sit_ray::SitResponse, Refusal> {
+        self.share.sit_ray(local, camera, offset, av_offset)
+    }
+
+    /// Both ray-cast budgets' counters, as `GetCapacityStats`' ray fields answer
+    /// them: the casts made, refused and cut short on each, their time, and the
+    /// most one heartbeat spent on both together.
+    pub fn ray_budget_report(&self) -> Result<crate::ray_budget::RayBudgetReport, Refusal> {
+        self.share.ray_budget_report()
     }
 
     /// Body create with no descriptor. Nothing is stored.
@@ -701,7 +942,11 @@ impl Physics {
         self.share.body(false)
     }
 
-    /// Install the row-major terrain samples for one 256 m region on the owner thread.
+    /// Install the row-major terrain samples for one 256 m region on the owner
+    /// thread. A second call swaps the held field live: the previous terrain body
+    /// is removed and its shape handle released once the new body holds the new
+    /// shape, as Pin9's `SetTerrain` does when the terrain module re-fires on a
+    /// tainted edit (`JoltScene.cs` 3552-3615).
     pub fn set_scene_terrain(&self, heights: &[f32]) -> Result<(), NativeError> {
         let cells = crate::native::REGION_METRES.pow(2);
         if heights.len() != cells {
@@ -721,6 +966,27 @@ impl Physics {
         self.with_scene(move |scene| scene.set_height_map(&heights))
     }
 
+    /// The region water plane in metres for the same scene, as `SetWaterLevel`
+    /// (`JoltScene.cs` 3691-3695) pushes it to the backend's `SetWaterHeight`
+    /// (`JoltPhysicsBackend.cs` 4604-4609). A non-finite height is refused and
+    /// the stored height stays.
+    pub fn set_scene_water(&self, height: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_water_height(height))
+    }
+
+    /// The water plane height in metres the worker's scene stores: the backend's
+    /// `_waterHeight`, kept for buoyancy and queries.
+    pub fn scene_water_height(&self) -> Result<f32, NativeError> {
+        self.with_scene(|scene| Ok(scene.water_height()))
+    }
+
+    /// The bilinear terrain height at region XY from the field the worker's
+    /// scene retained when it cooked the heightfield, as `TerrainHeightAt`
+    /// (`JoltScene.cs` 195-210) reads it. A scene with no field reads 0.
+    pub fn scene_terrain_height_at(&self, x: f32, y: f32) -> Result<f32, NativeError> {
+        self.with_scene(move |scene| Ok(scene.terrain_height_at(x, y)))
+    }
+
     /// Add a wood box to the same native scene that the frame heartbeat advances.
     pub fn add_scene_box(
         &self,
@@ -730,6 +996,67 @@ impl Physics {
         gravity_factor: f32,
     ) -> Result<usize, NativeError> {
         self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
+    }
+
+    /// Add a character controller (an avatar) to the same native scene, and
+    /// return its handle. `CreateCharacter`
+    /// (`JoltPhysicsBackend.cs` 3024); a non-finite position or an unusable
+    /// orientation is refused. A character past 256 live characters is
+    /// refused before any allocation and reported as
+    /// `physics.scene-characters`; removal frees the slot.
+    pub fn add_scene_character(&self, desc: crate::MarkerDesc) -> Result<u32, NativeError> {
+        self.with_scene(move |scene| scene.add_character(&desc))
+    }
+
+    /// `SetCharacterMovement` (3954): the intent the character's next step
+    /// reads. C# drops a non-finite desired velocity; the thread API refuses
+    /// it.
+    pub fn set_scene_character_movement(
+        &self,
+        handle: u32,
+        desired: [f32; 3],
+        jump: bool,
+        flying: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
+    }
+
+    /// `SetCharacterBuoyancy` (4428): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1 - buoyancy)`, 4118). C# counts a non-finite value and
+    /// leaves the stored one; the thread API refuses it and leaves the scene
+    /// unchanged.
+    pub fn set_scene_character_buoyancy(
+        &self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
+    }
+
+    /// The drain's character readout (`BuildCharacterState`, 4079) in step
+    /// order after any preceding heartbeat.
+    pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
+        self.with_scene(|scene| scene.character_states())
+    }
+
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` before its first step. The pin stores no copy of them, so the
+    /// avatar recordings compare their `ext_*` fields against this read-out
+    /// instead of against a second derivation of 4249 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Result<Option<oxijolt_sys::JPH_ExtendedUpdateSettings>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
+    }
+
+    /// `RemoveCharacter` (3760): the query marker, the controller and the
+    /// two shapes leave the scene.
+    pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.remove_character(handle))
     }
 
     /// Put the frame's restored prims in the region scene the camera ray
@@ -744,14 +1071,28 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.sync_prims(&remove, &place)))
     }
 
+    /// Re-cook the prims the frame changed: `PhysicsActor.Size` and `Shape`
+    /// (`JoltPrim.cs` 1141–1168). A part the scene holds keeps what holds it —
+    /// a lone part's body and handle, a welded part's place in its root's
+    /// compound — and takes the new shape, whose old contacts the engine drops
+    /// with the swap. A part the scene does not hold is placed. Returns how
+    /// many were applied.
+    pub fn recook_scene_prims(&self, place: Vec<crate::ScenePrim>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| Ok(scene.recook_prims(&place)))
+    }
+
     /// Give placed prims a new friction and restitution in place, keeping
     /// each body's pose and velocity. Each entry is a part's local id, its
-    /// friction and its restitution. Returns how many had a body.
+    /// friction and its restitution. Returns how many had a body. A batch
+    /// past `physics.material-batch`, the scene's box slots, is refused
+    /// before any setter runs — a non-physical part's entry runs the
+    /// `WakeWhatRestsOn` collide query, as the five setter batches' do.
     pub fn set_scene_prim_materials(
         &self,
         materials: Vec<(u32, f32, f32)>,
     ) -> Result<usize, NativeError> {
         self.with_scene(move |scene| {
+            scene.admit_batch(materials.len())?;
             Ok(materials
                 .iter()
                 .filter(|(local, friction, restitution)| {
@@ -759,6 +1100,223 @@ impl Physics {
                 })
                 .count())
         })
+    }
+
+    /// `SceneObjectPart.SetFloatOnWater` (`SceneObjectPart.cs` 3791–3797)
+    /// forwarded to the actor: the flag goes to the actor only. Under Jolt
+    /// the actor's `FloatOnWater` setter is the base virtual that does
+    /// nothing (`PhysicsActor.cs` 541), so the call stores the flag nowhere
+    /// and leaves every body bit-identical, submerged or not, at any water
+    /// level (P3.88, Q575; the recording is
+    /// `fixtures/jolt-record/float-on-water.txt`). The pin's
+    /// `floatYN == 1` conversion, the script gate and the refusals are
+    /// P4.G18.4's (Q533), which wires this seam.
+    pub fn set_scene_prim_float_on_water(&self, local: u32, on: bool) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_float_on_water(local, on);
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.Friction` (`JoltPrim.cs` 1382–1390) per entry: a part's
+    /// local id and its friction. A non-finite value is refused and the
+    /// stored one stays; a finite one clamps to 0..=255. Returns how many
+    /// entries found their prim. A batch past `physics.material-batch`, the
+    /// scene's box slots, is refused before any setter runs.
+    pub fn set_scene_prim_friction(&self, changes: Vec<(u32, f32)>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_batch(changes.len())?;
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_friction(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// `JoltPrim.Restitution` (`JoltPrim.cs` 1392–1400) per entry: a part's
+    /// local id and its restitution. A non-finite value is refused and the
+    /// stored one stays; a finite one clamps to 0..=1. Returns how many
+    /// entries found their prim. A batch past `physics.material-batch`, the
+    /// scene's box slots, is refused before any setter runs.
+    pub fn set_scene_prim_restitution(
+        &self,
+        changes: Vec<(u32, f32)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_batch(changes.len())?;
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_restitution(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// `JoltPrim.SetMaterial` (`JoltPrim.cs` 1402–1410) per entry: a part's
+    /// local id and its `PRIM_MATERIAL` index, which the scene's
+    /// `[Jolt] BasicForcesBehaviour` table selects. An index outside the
+    /// table is ignored. Returns how many entries found their prim. A batch
+    /// past `physics.material-batch`, the scene's box slots, is refused
+    /// before any setter runs.
+    pub fn set_scene_prim_presets(&self, changes: Vec<(u32, i32)>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_batch(changes.len())?;
+            Ok(changes
+                .iter()
+                .filter(|(local, material)| scene.set_prim_preset(*local, *material).found())
+                .count())
+        })
+    }
+
+    /// The scene's `[Jolt] BasicForcesBehaviour`, which its `SetMaterial`
+    /// table reads (`MaterialTableFor`, `JoltPrim.cs` 113–114). The materials
+    /// recording switches the behaviour between the two preset tables; the C#
+    /// scene reads its config field on every call, so this takes between
+    /// calls too.
+    pub fn set_scene_basic_forces(&self, behaviour: crate::BasicForces) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_basic_forces(behaviour);
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.Density` (`JoltPrim.cs` 1292–1309) per entry: a part's local
+    /// id and its density in simulator units. A non-finite value is refused
+    /// and the stored one stays; a finite one clamps to 1..=22587. A child or
+    /// a compound root marks its root for the next simulate's rebuild; any
+    /// other body takes the new mass now. Returns how many entries found
+    /// their prim. A batch past `physics.material-batch`, the scene's box
+    /// slots, is refused before any setter runs.
+    pub fn set_scene_prim_density(&self, changes: Vec<(u32, f32)>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_batch(changes.len())?;
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_density(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// `JoltPrim.GravModifier` (`JoltPrim.cs` 1436–1447) per entry: a part's
+    /// local id and its gravity multiplier. A non-finite value is refused and
+    /// the stored one stays; a finite one clamps to −1..=28. A child stores
+    /// the value and writes nothing; a root or lone body writes the script
+    /// gravity factor to its body. Returns how many entries found their prim.
+    /// A batch past `physics.material-batch`, the scene's box slots, is
+    /// refused before any setter runs.
+    pub fn set_scene_prim_gravity_modifiers(
+        &self,
+        changes: Vec<(u32, f32)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_batch(changes.len())?;
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_gravity_modifier(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// One placed part's state for the recording replay: see
+    /// [`crate::native::RegionScene::prim_read`].
+    #[cfg(test)]
+    pub(crate) fn scene_prim_reads(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::native::PrimRead>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_read(*l)).collect()))
+    }
+
+    /// One part's actor readouts: the pose, velocity and spin its `JoltPrim`
+    /// cache holds, its own mass and the mass its body's record holds, and its
+    /// centre of mass (`JoltPrim.cs` 1046–1075, 1228–1237, 1453–1502). None
+    /// for a local the scene does not hold.
+    pub fn scene_prim_state(
+        &self,
+        local: u32,
+    ) -> Result<Option<crate::ScenePrimState>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_state(local)))
+    }
+
+    /// `GetShapeDensity` for the shape one part holds
+    /// (`JoltPhysicsBackend.cs` 2744–2756): a hull compound answers its
+    /// first hull's density, a convex shape its own, and every other shape
+    /// zero. None for a local the scene does not hold.
+    pub fn scene_shape_density(&self, local: u32) -> Result<Option<f32>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.shape_density(local)))
+    }
+
+    /// Several placed parts' actor readouts in one worker round trip, the
+    /// results in `locals` order. The computed branch of
+    /// `SceneObjectGroup.GetInertiaData` reads every part's mass and centre of
+    /// mass, so a linkset read must not cost one round trip per part. A local
+    /// the scene does not hold is `None`, as in the single read above.
+    pub fn scene_prim_states(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::ScenePrimState>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_state(*l)).collect()))
+    }
+
+    /// `PhysicsActor.SetInertiaData` (`PhysicsActor.cs` 643–645), which the
+    /// Jolt module does not override: the base virtual is empty, so the call
+    /// is accepted and writes nothing. A stored override never reaches the
+    /// body — its mass, centre of mass and inertia tensor stay the ones it was
+    /// created with. The machinery a module that applied the override would
+    /// reach for is `SetBodyMass` (`JoltPhysicsBackend.cs` 2372–2396), and
+    /// nothing on this path calls it. An unknown local is accepted the way
+    /// C#'s `pa?.SetInertiaData` skips a part with no actor.
+    pub fn set_inertia_data(&self, _local: u32, _data: &InertiaData) -> Result<(), NativeError> {
+        Ok(())
+    }
+
+    /// The two live counts `Run.Capacity` reports
+    /// (`JoltPhysicsBackend.cs` 4995–4996): the system's body count and the
+    /// shape handle table's live count.
+    pub fn scene_counts(&self) -> Result<crate::SceneCounts, NativeError> {
+        self.with_scene(|scene| Ok(scene.scene_counts()))
+    }
+
+    /// `link` on a part (`JoltPrim.cs` 1993–1996 and 2028–2042): the child
+    /// records its root and the root is marked dirty, so the weld waits for the
+    /// next heartbeat and the child keeps the body, pose and velocity it has
+    /// until then. False for a part the scene does not hold, a root that is
+    /// gone, a part that is not dynamic, and one already welded.
+    pub fn link_scene_prim(&self, child: u32, root: u32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.link_prim(child, root)))
+    }
+
+    /// `delink` on a welded part (`JoltPrim.cs` 2001–2020): it takes its own
+    /// body where its root has carried it, at the root's velocity plus the
+    /// cross of the root's spin and its offset from the root, and with the
+    /// root's spin. The root's compound is released at the next heartbeat. A
+    /// part whose `link` the drain has not run yet cancels the pending link
+    /// instead and keeps the body it has (2003–2016). False for a part that is
+    /// not welded and not pending, and for one the body table will not admit.
+    pub fn delink_scene_prim(&self, local: u32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.delink_prim(local)))
+    }
+
+    /// `RotationalVelocity` on a part (`JoltPrim.cs` 1594–1605): a script's
+    /// spin reaches the body the engine steps. A spin that is not a number is
+    /// refused and leaves the last one. False for a local the scene does not
+    /// hold.
+    pub fn set_scene_prim_angular(
+        &self,
+        local: u32,
+        angular: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
+    }
+
+    /// The speed a script's `llSetVelocity` reaches a placed part
+    /// (`SetBodyLinearVelocity`, `JoltPhysicsBackend.cs` 2380–2392, Pin9):
+    /// Jolt wakes a sleeping body whose new speed is not near zero. A speed
+    /// that is not a number is refused and leaves the last one. False for a
+    /// local the scene does not hold.
+    pub fn set_scene_prim_linear(&self, local: u32, linear: [f32; 3]) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_linear(local, linear)))
     }
 
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
@@ -770,6 +1328,21 @@ impl Physics {
                 .map(|(pose, _)| pose)
                 .collect())
         })
+    }
+
+    /// The backend contact reports the region scene pushed during the
+    /// heartbeats since the last drain, in push order (`PushContact`,
+    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
+    /// a report past its cap is counted as `physics.contacts` and not held.
+    pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
+        self.with_scene(|scene| Ok(scene.drain_contacts()))
+    }
+
+    /// The begins the fast-body sensor sweep has raised that the engine did
+    /// not (`SensorCrossingsRaised`, `JoltPhysicsBackend.cs` 3483–3485,
+    /// Pin9): the counter the `fast-body` recording reads per beat.
+    pub fn scene_sensor_crossings(&self) -> Result<u64, NativeError> {
+        self.with_scene(|scene| Ok(scene.sensor_crossings()))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
@@ -885,19 +1458,36 @@ impl Drop for Physics {
 }
 
 impl Engine {
-    fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>, stock: bool) -> Self {
+    fn from_load(
+        loaded: &JoltLoad,
+        stopping: Arc<AtomicBool>,
+        stock: bool,
+        clock: Option<Arc<dyn crate::ray_budget::RayClock>>,
+    ) -> Self {
+        // `JoltScene.CollisionSteps`, measured on the effective rate: a region
+        // that substeps takes fewer solver slices per step. One backend step
+        // gives every body this count (`JoltPhysicsBackend.cs` 5152), so the body
+        // table and the region scene must not disagree about it.
+        let collision_steps = crate::native::collision_steps_at(
+            loaded.effective_step_rate,
+            loaded.config.collision_steps,
+            loaded.config.physics_step_collision_steps,
+        );
         Self {
             scene: None,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
                 .ok()
                 .map(|settings| {
-                    settings.with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
+                    settings
+                        .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
+                        .with_basic_forces(loaded.config.basic_forces_behaviour)
+                        .with_avatar(
+                            loaded.config.avatar_enhanced_edge_removal,
+                            loaded.config.avatar_push_max_speed,
+                            loaded.config.avatar_push_recovery,
+                        )
                 }),
-            collision_steps: crate::native::collision_steps_at(
-                loaded.effective_step_rate,
-                loaded.config.collision_steps,
-                loaded.config.physics_step_collision_steps,
-            ),
+            collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
             total_steps: 0,
             last_count: 0,
@@ -906,13 +1496,15 @@ impl Engine {
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
             camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
-            camera_limits: CastLimits::from_config(&loaded.config),
+            ray_limits: CastLimits::from_config(&loaded.config),
+            clock: clock.unwrap_or_else(|| Arc::new(crate::ray_budget::SystemClock::new())),
+            budgets: crate::ray_budget::RayBudgets::new(),
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
                     loaded.config.prim_linear_damping,
                     loaded.heartbeat_seconds,
-                    u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+                    u32::try_from(collision_steps).unwrap_or(0),
                     body_budget(loaded.config.max_bodies),
                 );
                 owner.jolt = loaded.config.clone();
@@ -1031,6 +1623,16 @@ impl Engine {
             None => self.heartbeat_seconds,
         }
     }
+
+    /// Both budgets' counters with the clock they are measured on, as
+    /// `GetCapacityStats`' ray fields answer them (`JoltPhysicsBackend.RayCasts.cs`
+    /// 368–377).
+    fn budget_report(&self) -> crate::ray_budget::RayBudgetReport {
+        crate::ray_budget::RayBudgetReport {
+            stats: self.budgets.stats(),
+            frequency: self.clock.frequency(),
+        }
+    }
 }
 
 /// `MaxBodies`, with zero meaning the Pin9 default of 65536.
@@ -1132,12 +1734,112 @@ impl Share {
         self.call(|reply| Job::Sample { reply })
     }
 
-    fn ray(&self, script: bool) -> Result<RayReply, Refusal> {
-        if script {
-            self.call(|reply| Job::ScriptRay { reply })
-        } else {
-            self.call(|reply| Job::ArrivalRay { reply })
-        }
+    fn script_ray(&self) -> Result<RayReply, Refusal> {
+        self.call(|reply| Job::ScriptRay { reply })
+    }
+
+    fn arrival_ray(
+        &self,
+        origin: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::LandingHit>, Refusal> {
+        self.call(|reply| Job::ArrivalRay {
+            origin,
+            length,
+            count,
+            reply,
+        })
+    }
+
+    fn world_script_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<crate::ray_casts::ScriptRayCast, Refusal> {
+        self.call(|reply| Job::WorldScriptRay {
+            origin,
+            direction,
+            length,
+            count,
+            reply,
+        })
+    }
+
+    fn world_filtered_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+    ) -> Result<crate::ray_casts::WorldCast, Refusal> {
+        self.call(|reply| Job::WorldFilteredRay {
+            origin,
+            direction,
+            length,
+            count,
+            flags,
+            reply,
+        })
+    }
+
+    fn actor_ray(
+        &self,
+        local: u32,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+    ) -> Result<crate::ray_casts::WorldCast, Refusal> {
+        self.call(|reply| Job::ActorRay {
+            local,
+            origin,
+            direction,
+            length,
+            count,
+            flags,
+            reply,
+        })
+    }
+
+    fn sit_ray(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Result<crate::sit_ray::SitResponse, Refusal> {
+        self.call(|reply| Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply,
+        })
+    }
+
+    fn ray_budget_report(&self) -> Result<crate::ray_budget::RayBudgetReport, Refusal> {
+        self.call(|reply| Job::RayBudgetReport { reply })
+    }
+
+    fn rez_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::RezHit>, Refusal> {
+        self.call(|reply| Job::RezRay {
+            origin,
+            direction,
+            length,
+            count,
+            reply,
+        })
     }
 
     fn body(&self, create: bool) -> Result<BodyReply, Refusal> {
@@ -1270,6 +1972,28 @@ fn drain(
     crate::camera_ray::teardown(|| camera.try_recv().ok());
 }
 
+/// The scene, the `[Jolt]` values and the budget account one cast reads, all
+/// borrowed from the engine the physics thread owns.
+fn worker_cast(
+    engine: &mut Engine,
+) -> (
+    Option<&mut RegionScene>,
+    CastLimits,
+    crate::ray_casts::RayCastAccount<'_>,
+) {
+    let limits = engine.ray_limits;
+    let config = limits.config(engine.clock.frequency());
+    (
+        engine.scene.as_mut(),
+        limits,
+        crate::ray_casts::RayCastAccount {
+            clock: &*engine.clock,
+            budgets: &mut engine.budgets,
+            config,
+        },
+    )
+}
+
 fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
     match job {
         Job::Heartbeat {
@@ -1277,20 +2001,40 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             hold,
             mut reply,
         } => {
+            // `backend.BeginRayCastBudget()` is the first thing `Simulate` does
+            // (`JoltScene.cs` 2794), before the linkset drain and the camera
+            // rays, and at every `PhysicsStepRate`: both budgets' spent time and
+            // the combined total start again, so a cast the last heartbeat
+            // refused is admitted here.
+            engine.budgets.begin_heartbeat();
             let held = reply.take_held();
+            // `DrainDirtyLinksets` runs before `DrainCameraRays` and the step
+            // (`JoltScene.cs` 2802–2803): a link or a delink recorded since the
+            // last heartbeat welds or releases here, so a ray this heartbeat
+            // casts meets the compound or the parts the recording has them in.
+            if let Some(scene) = engine.scene.as_mut() {
+                scene.drain_dirty_links();
+            }
             // `DrainCameraRays` runs before the pending activation and the
             // step (`JoltScene.cs` 2803 and 3110), so each ray is cast against
             // the region scene as the last heartbeat left it.
             let start = Instant::now();
             let budget_ms = engine.camera_budget_ms;
-            let limits = engine.camera_limits;
+            let limits = engine.ray_limits;
             let scene = &mut engine.scene;
+            let budgets = &mut engine.budgets;
+            let config = limits.config(engine.clock.frequency());
+            let mut account = crate::ray_casts::RayCastAccount {
+                clock: &*engine.clock,
+                budgets,
+                config,
+            };
             crate::camera_ray::drain(
                 || camera.try_recv().ok(),
                 budget_ms,
                 || i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX),
                 1_000_000_000,
-                |ray| crate::camera_ray::cast(scene.as_mut(), ray, limits),
+                |ray| crate::camera_ray::cast(scene.as_mut(), ray, limits, &mut account),
             );
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);
@@ -1303,6 +2047,11 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             let bodies = accept_held(engine, held);
             let mut step = engine.take_steps(frame_seconds);
             let owner_dt = engine.step_seconds();
+            if step.count > 0 {
+                // JoltScene.cs 3148 counts the heartbeat once it has taken a step,
+                // and IsRegionLoading is that count at zero.
+                engine.owner.mark_stepped();
+            }
             if engine.owner.has_target() {
                 if step.count <= 0 {
                     engine.owner.simulate(0, owner_dt);
@@ -1337,9 +2086,155 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // dispatches one job at a time, and a sample waits behind it.
             let _ = reply.send(Ok(engine.pose()));
         }
-        Job::ScriptRay { reply } | Job::ArrivalRay { reply } => {
+        Job::ScriptRay { reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(RayReply { hit: false }));
+        }
+        Job::ArrivalRay {
+            origin,
+            length,
+            count,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            // The gone region scene and a cast the budget refuses or cuts
+            // short both answer no hits, as the five-argument entry gives
+            // them (`JoltScene.cs` 2283–2284, `RayCasts.cs` 320–330).
+            let scene = engine.scene.as_mut();
+            let limits = engine.ray_limits;
+            let config = limits.config(engine.clock.frequency());
+            let mut account = crate::ray_casts::RayCastAccount {
+                clock: &*engine.clock,
+                budgets: &mut engine.budgets,
+                config,
+            };
+            let hits = crate::landing_ray::landing_cast(
+                scene,
+                origin,
+                length,
+                count,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(hits));
+        }
+        Job::RezRay {
+            origin,
+            direction,
+            length,
+            count,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            // The same two answers as the arrival ray: the gone region scene
+            // and a cast the budget refuses or cuts short both answer no
+            // hits, as the five-argument entry gives them (`JoltScene.cs`
+            // 2283–2284, `RayCasts.cs` 320–330).
+            let (scene, limits, mut account) = worker_cast(engine);
+            let hits = crate::rez_ray::rez_cast(
+                scene,
+                origin,
+                direction,
+                length,
+                count,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(hits));
+        }
+        Job::WorldScriptRay {
+            origin,
+            direction,
+            length,
+            count,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let (scene, limits, mut account) = worker_cast(engine);
+            // The four-argument caller is told a cast the region had no time left
+            // for, or that ran out of it, as Second Life's
+            // `RCERR_CAST_TIME_EXCEEDED`; the hits of a cast that did not run are
+            // not reported (`JoltScene.cs` 2262–2264 and 2278–2279).
+            let cast = crate::ray_casts::raycast_world_script(
+                scene,
+                origin,
+                direction,
+                length,
+                count,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(cast));
+        }
+        Job::WorldFilteredRay {
+            origin,
+            direction,
+            length,
+            count,
+            flags,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let (scene, limits, mut account) = worker_cast(engine);
+            let cast = crate::ray_casts::raycast_world_filtered(
+                scene,
+                origin,
+                direction,
+                length,
+                count,
+                flags,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(cast));
+        }
+        Job::ActorRay {
+            local,
+            origin,
+            direction,
+            length,
+            count,
+            flags,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let (scene, limits, mut account) = worker_cast(engine);
+            let cast = crate::ray_casts::raycast_actor(
+                scene,
+                local,
+                origin,
+                direction,
+                length,
+                count,
+                flags,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(cast));
+        }
+        Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let (scene, limits, mut account) = worker_cast(engine);
+            let answer = crate::sit_ray::sit_scene(
+                scene,
+                local,
+                camera,
+                offset,
+                av_offset,
+                limits,
+                &mut account,
+            );
+            let _ = reply.send(Ok(answer));
+        }
+        Job::RayBudgetReport { reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.budget_report()));
         }
         Job::CreateBody { placed, reply } => {
             debug_assert!(on_physics_thread());
@@ -1423,6 +2318,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 BodyEdit::Sphere => engine.owner.set_sphere(index),
                 BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
                 BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),
+                BodyEdit::Physical(physical) => engine.owner.set_physical(index, physical),
                 BodyEdit::Link {
                     position,
                     rotation,
@@ -1664,6 +2560,46 @@ mod tests {
         }
     }
 
+    /// The float-on-water forward dispatches. The scene setter it forwards
+    /// to is the measured no-op (`PhysicsActor.FloatOnWater`,
+    /// `PhysicsActor.cs` 523), and the recording replay drives the scene
+    /// seam directly, so the post is the only observable
+    /// `Physics::set_scene_prim_float_on_water` has — the access point
+    /// P4.G18.4 (Q533) wires. With the worker held mid-step and the request
+    /// queue full, the seam must answer the worker's refusal instead of
+    /// `Ok(())`: a forward whose body skipped the post would pass every
+    /// other float-on-water test and fail here (mutation (e) of the Q575
+    /// found record).
+    #[test]
+    fn the_float_on_water_forward_answers_the_workers_refusal() {
+        let physics = Physics::for_frame(0.0909).expect("thread");
+        let share = physics.share.clone();
+        let (hold, gates) = hold_pair();
+        let worker = thread::spawn(move || share.heartbeat(f64::from(0.0909f32), Some(hold)));
+        gates
+            .entered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("entered");
+        let mut waiting = Vec::with_capacity(REQUEST_QUEUE);
+        for _ in 0..REQUEST_QUEUE {
+            waiting.push(physics.share.enqueue_ray().expect("queued"));
+        }
+        // The worker cannot take the post, so the seam answers its refusal.
+        let refused = physics
+            .set_scene_prim_float_on_water(1, true)
+            .expect_err("the full queue refuses the post");
+        assert!(
+            matches!(refused, NativeError::Refused(Refusal::Full)),
+            "{refused:?}"
+        );
+        gates.release.send(()).expect("release");
+        worker.join().expect("worker").expect("step");
+        for rx in waiting {
+            let reply = rx.recv_timeout(Duration::from_secs(2)).expect("ray");
+            assert_eq!(reply, Ok(RayReply { hit: false }));
+        }
+    }
+
     #[test]
     fn the_heartbeat_is_served_before_a_full_request_queue() {
         let physics = Physics::for_frame(0.0909).expect("thread");
@@ -1804,7 +2740,11 @@ mod tests {
     fn rays_and_body_requests_are_answered_on_the_thread() {
         let physics = Physics::for_frame(0.0909).expect("thread");
         assert_eq!(physics.script_ray(), Ok(RayReply { hit: false }));
-        assert_eq!(physics.arrival_ray(), Ok(RayReply { hit: false }));
+        // The worker has no region scene yet: the arrival ray answers no hits.
+        assert_eq!(
+            physics.arrival_ray([128.0, 128.0, 300.0], 275.0, 30),
+            Ok(Vec::new())
+        );
         assert_eq!(physics.create_body(), Ok(BodyReply { changed: false }));
         assert_eq!(physics.remove_body(), Ok(BodyReply { changed: false }));
         let placed = crate::PlacedBody {

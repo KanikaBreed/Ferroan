@@ -34,7 +34,7 @@
 // The no-handler content-type branch and the root dispatch follow
 // BaseHttpServer.cs at KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Seed discovery and bounded long-poll queues for one accepted agent.
 //! Seed method/type checks and OSD.AsString capability lookup follow C#.

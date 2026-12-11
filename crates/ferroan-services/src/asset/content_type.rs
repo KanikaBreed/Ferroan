@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `SLUtil.SLAssetTypeToContentType` at Tranquillity
 //! `713857f10b8e91a639a967d4354a4682b080793c`.

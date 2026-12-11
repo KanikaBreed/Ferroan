@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! A target directory whose path contains a space still combines archives.
 //!
@@ -19,14 +19,11 @@ include!("../archive_mri.rs");
 
 #[test]
 fn a_spaced_target_directory_combines_archives() {
-    let root =
-        std::env::temp_dir().join(format!("ferroan-mri-{}-target space", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    let left = archive(&root, "a", "int ferroan_mri_a;");
-    let right = archive(&root, "b", "int ferroan_mri_b;");
-    let combined = root.join("libferroan_slua.a");
-    combine_mri(&root, &combined, &[left, right]).unwrap();
+    let root = ferroan_testkit::TempDir::new("ferroan-mri-target space");
+    let left = archive(root.path(), "a", "int ferroan_mri_a;");
+    let right = archive(root.path(), "b", "int ferroan_mri_b;");
+    let combined = root.path().join("libferroan_slua.a");
+    combine_mri(root.path(), &combined, &[left, right]).unwrap();
     let listed = Command::new("nm")
         .arg(&combined)
         .output()
@@ -35,7 +32,6 @@ fn a_spaced_target_directory_combines_archives() {
     let text = String::from_utf8_lossy(&listed.stdout);
     assert!(text.contains("ferroan_mri_a"), "{text}");
     assert!(text.contains("ferroan_mri_b"), "{text}");
-    let _ = fs::remove_dir_all(&root);
 }
 
 fn archive(dir: &Path, name: &str, source: &str) -> PathBuf {

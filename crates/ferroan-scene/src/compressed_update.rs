@@ -27,7 +27,7 @@
 // SceneObjectGroup.IsViewerCachable at Tranquillity
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `ObjectUpdateCompressed` data for one restored part.
 //!

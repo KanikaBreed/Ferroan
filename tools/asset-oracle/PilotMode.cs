@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Records the filesystem loader, the StoreAsset update the loader uses, and
 // the text of show/dump/delete asset. The C# types are not copied here.

@@ -28,7 +28,7 @@
 //   Source/OpenSim.Services.AssetService/XAssetServiceBase.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `XAssetService` on the asset plugins.
 //!
@@ -73,6 +73,13 @@ impl XAssetService {
             let _ = chain.pool_occupancy();
         }
         self.store.pool_occupancy()
+    }
+
+    /// Closers for the store's pool and, when configured, the chain's.
+    pub fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        let mut closers = vec![self.store.closer()];
+        closers.extend(self.chain.as_ref().map(AssetStore::closer));
+        closers
     }
 
     /// `Get`. A local error is a miss and does not read the chain.
@@ -185,13 +192,8 @@ mod tests {
         // The chained table accepts a value the XAsset table rejects: SQLite
         // keeps a four-byte name and a 129-character creator. MySQL `utf8mb3`
         // rejects the name. PostgreSQL rejects the creator.
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-qr2-chain-{}-{}",
-            label,
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp");
-        let path = dir.join("AssetStore.db");
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-qr2-chain-{label}"));
+        let path = dir.path().join("AssetStore.db");
         let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/AssetStore.db");
         std::fs::copy(&source, &path).expect("copy fixture");
@@ -236,7 +238,6 @@ mod tests {
             chain.delete(id).await.expect("forget");
             chain.close().await;
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn check_service(
@@ -494,10 +495,15 @@ mod tests {
             "DefaultAssetLoader",
             "OpenSim.Framework.AssetLoader.Filesystem.dll",
         );
+        let loader_dir = ferroan_testkit::TempDir::new("ferroan-q22b");
         config.set(
             "AssetService",
             "AssetLoaderArgs",
-            "/tmp/ferroan-q22b-missing-library.xml",
+            &loader_dir
+                .path()
+                .join("missing-library.xml")
+                .display()
+                .to_string(),
         );
         config.set(
             "AssetService",

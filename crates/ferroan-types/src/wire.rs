@@ -35,7 +35,7 @@
 //   OpenMetaverse.Types/UtilsConversions.cs
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Packet bytes for the OpenMetaverse value types.
 //!
@@ -109,10 +109,6 @@ pub(crate) fn need(src: &[u8], n: usize) -> Result<(), WireError> {
 
 pub(crate) fn put_f32(dest: &mut [u8], value: f32) {
     dest[..4].copy_from_slice(&value.to_le_bytes());
-}
-
-pub(crate) fn put_i16(dest: &mut [u8], value: i16) {
-    dest[..2].copy_from_slice(&value.to_le_bytes());
 }
 
 fn put_f64(dest: &mut [u8], value: f64) {

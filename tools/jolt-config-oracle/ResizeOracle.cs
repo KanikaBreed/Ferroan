@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // An uncut resize and a sphere reshape, then Halcyon's size hold.
 // Two sides under 0.009 m, and two sides over 128 m, leave the physical

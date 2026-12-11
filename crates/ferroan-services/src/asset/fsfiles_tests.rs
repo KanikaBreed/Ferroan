@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! File layout and spool writer. The C# cross-read runs when
 //! `cargo xtask asset fsassets-files` sets `FERROAN_FSASSET_FILES`.
@@ -68,11 +68,7 @@ fn writer_interval_backs_off_and_resets() {
 #[test]
 fn a_temporary_spool_warns_and_another_path_does_not() {
     let dir = Scratch::new();
-    let temporary = std::env::temp_dir().join(format!(
-        "ferroan-fs-temp-spool-{}-{}",
-        std::process::id(),
-        unique()
-    ));
+    let temporary = dir.root().join("temporary-spool");
     let _files = FsFiles::new(dir.base(), &temporary, false);
     let text = ferroan_diag::render();
     assert!(
@@ -248,7 +244,7 @@ fn new_directory_entries_are_synced_and_the_spool_outlives_gzip_publication() {
     assert_eq!(
         SYNCS.replace(Some(Vec::new())).unwrap(),
         [
-            Sync::Directory(dir.root.clone()),
+            Sync::Directory(dir.root().to_path_buf()),
             Sync::Directory(dir.spool()),
             Sync::File,
             Sync::Directory(dir.spool()),
@@ -266,8 +262,8 @@ fn new_directory_entries_are_synced_and_the_spool_outlives_gzip_publication() {
     let mut expected: Vec<_> = leaf
         .ancestors()
         .skip(1)
-        .take_while(|path| *path != dir.root)
-        .chain([dir.root.as_path()])
+        .take_while(|path| *path != dir.root())
+        .chain([dir.root()])
         .map(|dir| Sync::Directory(dir.to_owned()))
         .collect();
     expected.reverse();
@@ -301,10 +297,10 @@ fn either_writer_may_have_already_removed_the_spool_copy() {
 fn overlapping_publications_have_independent_temporary_files() {
     use std::io::Write;
     let dir = Scratch::new();
-    let dest = dir.root.join("same.gz");
-    super::publish_file(&dir.root, &dest, |mut first| {
+    let dest = dir.root().join("same.gz");
+    super::publish_file(dir.root(), &dest, |mut first| {
         first.write_all(b"first")?;
-        super::publish_file(&dir.root, &dest, |mut second| {
+        super::publish_file(dir.root(), &dest, |mut second| {
             second.write_all(b"second")?;
             second.sync_all()
         })?;
@@ -313,7 +309,7 @@ fn overlapping_publications_have_independent_temporary_files() {
     })
     .unwrap();
     assert_eq!(fs::read(dest).unwrap(), b"first");
-    assert_eq!(fs::read_dir(dir.root.as_path()).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(dir.root()).unwrap().count(), 1);
 }
 
 #[test]
@@ -532,10 +528,10 @@ fn fsassets_files_cross_read() {
 
     let from_csharp = b"from-csharp-gzip";
     let csharp_hash = sha256_hex(from_csharp);
-    let bytes_path = dir.root.join("csharp-bytes");
+    let bytes_path = dir.root().join("csharp-bytes");
     fs::write(&bytes_path, from_csharp).unwrap();
-    let cs_base = dir.root.join("cs-base");
-    let cs_spool = dir.root.join("cs-spool");
+    let cs_base = dir.root().join("cs-base");
+    let cs_spool = dir.root().join("cs-spool");
     csharp(
         &oracle,
         "write",
@@ -661,26 +657,26 @@ fn unique() -> String {
 }
 
 struct Scratch {
-    root: PathBuf,
+    dir: ferroan_testkit::TempDir,
 }
 
 impl Scratch {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "ferroan-fsfiles-{}-{}",
-            std::process::id(),
-            unique()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        Self { root }
+        Self {
+            dir: ferroan_testkit::TempDir::new("ferroan-fsfiles"),
+        }
+    }
+
+    fn root(&self) -> &std::path::Path {
+        self.dir.path()
     }
 
     fn base(&self) -> PathBuf {
-        self.root.join("base")
+        self.dir.path().join("base")
     }
 
     fn spool(&self) -> PathBuf {
-        self.root.join("spool")
+        self.dir.path().join("spool")
     }
 
     fn base_arg(&self) -> String {
@@ -689,11 +685,5 @@ impl Scratch {
 
     fn spool_arg(&self) -> String {
         self.spool().display().to_string()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }

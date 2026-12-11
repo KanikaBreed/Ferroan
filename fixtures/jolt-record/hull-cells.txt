@@ -1,0 +1,248 @@
+format 1
+method hull JoltPhysicsBackend.cs 1743-1756
+method mesh JoltPhysicsBackend.cs 1758-1790
+method linkset-compound JoltPhysicsBackend.cs 1792-1834
+method hull-compound JoltPhysicsBackend.cs 1836-1864
+method volume JoltPhysicsBackend.cs 2693-2701
+source PrimHullCells.cs 393-413 445-473
+source build PrimHullCells.cs 123-179 416-438
+source assess PrimHullCells.cs 483-540 680-696
+source whole JoltScene.cs 1625-1640
+source rings Meshmerizer.cs 786-814
+byte_order little-endian
+two_sided 0
+cases 8
+case box
+profile_curve 1
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 0
+size 40000000 40400000 40800000
+lod 16
+cells 1
+cells_digest 118527BF396F60C4FDE40429A2C6A87D9EE274612ABA2AD22739073FD69580EF
+hull 0 points 8
+hull 0 volume 41C00008
+compound_volume 41C00008
+failed 0
+build mesh_volume 40380000F8000340
+build assess trusted 1 reason -
+build rim 0 0000000000000000
+build signed_volume 40380000F8000340
+build success 1 failure -
+build pairs_cooked 1
+build coarsened 0
+build winner sector 403E000000000000 span 403E000000000000 pieces 1 spans 1 cells 1
+build cells_digest 118527BF396F60C4FDE40429A2C6A87D9EE274612ABA2AD22739073FD69580EF
+build cells_volume 4038000100000000 mesh_volume 40380000F8000340 volume_ratio 3FF00000055552F4
+case cut-box
+profile_curve 1
+profile_begin 9375
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 0
+size 40000000 40400000 40800000
+lod 16
+cells 2
+cells_digest F81CB63E6B49EF60C36687CE45CDBBE0172215E73D2F0BE6EB44BEF5D41EA63A
+hull 0 points 8
+hull 0 volume 40F00009
+hull 1 points 8
+hull 1 volume 41400008
+compound_volume 419C0006
+native_children 2
+native_child 0 position 3F184988 BEDC8DC8 B1FC0FB8
+native_child 0 orientation 00000000 00000000 00000000 3F800000
+native_child 0 user_data 0
+native_child 1 position BEBE5BE9 3E89D89E 319D89D2
+native_child 1 orientation 00000000 00000000 00000000 3F800000
+native_child 1 user_data 0
+failed 0
+build mesh_volume 40338000CB0002A8
+build assess trusted 1 reason -
+build rim 0 0000000000000000
+build signed_volume 40338000CB0002A8
+build success 1 failure -
+build pairs_cooked 1
+build coarsened 0
+build winner sector 403E000000000000 span 403E000000000000 pieces 2 spans 1 cells 2
+build cells_digest F81CB63E6B49EF60C36687CE45CDBBE0172215E73D2F0BE6EB44BEF5D41EA63A
+build cells_volume 40338000C0000000 mesh_volume 40338000CB0002A8 volume_ratio 3FEFFFFFEDF2DB8E
+case box-hollow
+profile_curve 1
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+cells 4
+cells_digest 8F9261A0C481850E32D35625538B639447E6D1D27F800949772D995060D90158
+hull 0 points 8
+hull 0 volume 4085EB8A
+hull 1 points 8
+hull 1 volume 4085EB8B
+hull 2 points 8
+hull 2 volume 4085EB8A
+hull 3 points 8
+hull 3 volume 4085EB8B
+compound_volume 4185EB8A
+native_children 4
+native_child 0 position 33D6190D BF98FB10 B2231F46
+native_child 0 orientation 00000000 00000000 00000000 3F800000
+native_child 0 user_data 0
+native_child 1 position 3F4BF968 343953C1 32231F46
+native_child 1 orientation 00000000 00000000 00000000 3F800000
+native_child 1 user_data 0
+native_child 2 position B3D6190D 3F98FB10 B2231F46
+native_child 2 orientation 00000000 00000000 00000000 3F800000
+native_child 2 user_data 0
+native_child 3 position BF4BF968 B4214EB3 32231F46
+native_child 3 orientation 00000000 00000000 00000000 3F800000
+native_child 3 user_data 0
+failed 0
+build mesh_volume 4030BD71475C2B20
+build assess trusted 1 reason -
+build rim 0 0000000000000000
+build signed_volume 4030BD71475C2B1E
+build success 1 failure -
+build pairs_cooked 1
+build coarsened 0
+build winner sector 403E000000000000 span 403E000000000000 pieces 4 spans 1 cells 4
+build cells_digest F5D11BE628BA909C915290863330B58221D9B5C4AEFC9978A542F5796FF4DAFB
+build cells_volume 4030BD7140000000 mesh_volume 4030BD71475C2B20 volume_ratio 3FEFFFFFF1EE3F13
+case circle-square-hollow
+profile_curve 32
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+build mesh_volume 402CBD70886434A0
+build assess trusted 1 reason -
+build rim 0 0000000000000000
+build signed_volume 402CBD70886434A0
+build success 1 failure -
+build pairs_cooked 1
+build coarsened 0
+build winner sector 403E000000000000 span 403E000000000000 pieces 12 spans 1 cells 12
+build cells_digest 4BDA5EB773E9A833CE5ACAE33F7BA576F67624482A68FEA1020EE20BBBE55A72
+build cells_volume 402CBD7060000000 mesh_volume 402CBD70886434A0 volume_ratio 3FEFFFFFD306E57C
+case torus-hollow
+profile_curve 0
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 32
+path_scale_x 100
+path_scale_y 150
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+build mesh_volume 40237F30E03A1C52
+build assess trusted 1 reason -
+build rim 24 3D20000000000000
+build signed_volume 40237F30E03A1C52
+build success 1 failure -
+build pairs_cooked 6
+build coarsened 1
+build winner sector 404E000000000000 span 4046800000000000 pieces 6 spans 8 cells 48
+build cells_digest FFA83FE74517471BACEE091A4951CB43141D4F13B715B9902DB0420A9EC09C76
+build cells_volume 402681F200000000 mesh_volume 40237F30E03A1C52 volume_ratio 3FF27884311DAFCD
+case mesh
+vertices 8
+vertex 0 00000000 00000000 00000000
+vertex 1 3F800000 00000000 00000000
+vertex 2 3F800000 3F800000 00000000
+vertex 3 00000000 3F800000 00000000
+vertex 4 00000000 00000000 3F800000
+vertex 5 3F800000 00000000 3F800000
+vertex 6 3F800000 3F800000 3F800000
+vertex 7 00000000 3F800000 3F800000
+triangles 12
+triangle 0 0 1 2
+triangle 1 0 2 3
+triangle 2 4 6 5
+triangle 3 4 7 6
+triangle 4 0 5 1
+triangle 5 0 4 5
+triangle 6 1 6 2
+triangle 7 1 5 6
+triangle 8 2 7 3
+triangle 9 2 6 7
+triangle 10 3 4 0
+triangle 11 3 7 4
+volume 00000000
+case linkset-compound
+child 0 points 4
+point 00000000 00000000 00000000
+point 3F800000 00000000 00000000
+point 00000000 3F800000 00000000
+point 00000000 00000000 3F800000
+position 00000000 00000000 00000000
+orientation 00000000 00000000 00000000 3F800000
+user_data 1001
+child 1 points 4
+point 00000000 00000000 00000000
+point 3F800000 00000000 00000000
+point 00000000 3F800000 00000000
+point 00000000 00000000 3F800000
+position 40000000 00000000 00000000
+orientation 00000000 00000000 00000000 3F800000
+user_data 1002
+index_bits 1
+wrapper true
+ref_count 1
+child_user_data 1001 1002
+native_children 2
+native_child 0 position BF7FFFFE 00000000 00000000
+native_child 0 orientation 00000000 00000000 00000000 3F800000
+native_child 0 user_data 1001
+native_child 1 position 3F800001 00000000 00000000
+native_child 1 orientation 00000000 00000000 00000000 3F800000
+native_child 1 user_data 1002
+volume 3EAAAAAB
+case linkset-compound-rotated
+child 0 points 4
+point 00000000 00000000 00000000
+point 3F800000 00000000 00000000
+point 00000000 3F800000 00000000
+point 00000000 00000000 3F800000
+position 00000000 00000000 00000000
+orientation 00000000 00000000 00000000 3F800000
+user_data 1001
+child 1 points 4
+point 00000000 00000000 00000000
+point 3F800000 00000000 00000000
+point 00000000 3F800000 00000000
+point 00000000 00000000 3F800000
+position 40000000 00000000 00000000
+orientation 00000000 00000000 3F3504F3 3F3504F3
+user_data 1002
+native_children 2
+native_child 0 position BF400000 00000000 00000000
+native_child 0 orientation 00000000 00000000 00000000 3F800000
+native_child 0 user_data 1001
+native_child 1 position 3F400000 00000000 00000000
+native_child 1 orientation 00000000 00000000 3F3504F3 3F3504F3
+native_child 1 user_data 1002
+volume 3EAAAAAB

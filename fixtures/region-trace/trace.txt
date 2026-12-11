@@ -1,0 +1,42 @@
+# Region-start execution trace, captured from the pinned scheduler.
+# Generator: tools/region-trace-oracle. The start is the region start's own call, SceneObjectPartInventory.CreateScriptInstance(item, 0, false, engine, 0).
+# The harness is the pin's Tests/InWorldz.Phlox.Tests SchedulerHarness: a real PhloxEngine on a test scene, DoWork pumped by hand. It is referenced, not copied.
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+scenario fresh-both
+source default { state_entry() { llSay(0, "entered"); } changed(integer change) { llSay(1, (string)change); } touch_start(integer num) { llSay(0, "touched"); } }
+said 0:entered
+said 1:1024
+lifetime interpreter=created all-scripts=1 general-enable=True run-state=Waiting
+touch-reaches-instance yes
+scenario state-change
+source default { state_entry() { llSay(0, "first"); state second; } changed(integer change) { llSay(1, (string)change); } } state second { state_entry() { llSay(0, "second-entry"); } }
+said 0:first
+said 0:second-entry
+changed-dropped yes
+scenario stopped
+source default { state_entry() { llSay(0, "entered"); } }
+said
+lifetime interpreter=created all-scripts=1 general-enable=False run-state=Waiting
+scenario parcel-paused
+source default { state_entry() { llSay(0, "entered"); } changed(integer change) { llSay(1, (string)change); } }
+paused yes
+local-disable Parcel
+said
+queued-events 1
+lifetime interpreter=created all-scripts=1 general-enable=True run-state=Running
+scenario sleep-park
+source default { state_entry() { llSay(0, "a"); llSleep(0.05); llSay(0, "b"); } }
+said 0:a
+said 0:b
+resumed yes
+scenario changed-sleep
+source default { state_entry() { llSay(0, "entry"); } changed(integer change) { llSay(0, "a"); llSleep(0.05); llSay(0, "b"); } }
+said 0:entry
+said 0:a
+said 0:b
+changed-runs 1
+scenario long-start
+source default { state_entry() { integer i; integer n; for (i = 0; i < 200000; i++) { n += i; } llSay(0, "done"); } changed(integer change) { llSay(1, (string)change); } }
+said 0:done
+said 1:1024
+finished yes

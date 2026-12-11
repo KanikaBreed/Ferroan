@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Three physical boxes under the gravity law, before they meet the ground.
 // Buoyancy 0.977 is stored as 1 (HalcyonBasicForces.LegacyBuoyancy). The

@@ -1,0 +1,1594 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "backend": "mysql",
+  "suite": "friends",
+  "steps": [
+    {
+      "label": "clear 11111111-1111-4111-8111-111111111111",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002711111111-1111-4111-8111-111111111111\u0027"
+    },
+    {
+      "label": "clear 22222222-2222-4222-8222-222222222222",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002722222222-2222-4222-8222-222222222222\u0027"
+    },
+    {
+      "label": "clear 33333333-3333-4333-8333-333333333333",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "clear 44444444-4444-4444-8444-444444444444",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002744444444-4444-4444-8444-444444444444\u0027"
+    },
+    {
+      "label": "clear 11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002711111111-1111-4111-8111-111111111111;http://grid.example/;Name\u0027"
+    },
+    {
+      "label": "clear 44444444-4444-4444-8444-444444444444%junk",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002744444444-4444-4444-8444-444444444444%junk\u0027"
+    },
+    {
+      "label": "clear 44444444-4444-4444-8444-444444444444_junk",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u002744444444-4444-4444-8444-444444444444_junk\u0027"
+    },
+    {
+      "label": "clear not-a-uuid-at-all-junk-principal-head",
+      "kind": "sql",
+      "sql": "delete from Friends where \u0060PrincipalID\u0060 = \u0027not-a-uuid-at-all-junk-principal-head\u0027"
+    },
+    {
+      "label": "get friends of nobody",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get friends string of nobody",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "no method",
+      "kind": "post",
+      "route": "/friends",
+      "body": "PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "unknown method",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=nope\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "missing principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "missing principal string",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal not a uuid",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=not-a-uuid",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal braced",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID={11111111-1111-4111-8111-111111111111}",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal uppercase",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal 32 hex",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111111141118111111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal with a leading space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=%2011111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal with a trailing space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store the first pair",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=7",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get the first pair",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the first pair as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store the second pair",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=22222222-2222-4222-8222-222222222222\u0026Friend=11111111-1111-4111-8111-111111111111\u0026MyFlags=3",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get after the second pair",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a braced principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID={11111111-1111-4111-8111-111111111111}",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get an uppercase principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a 32 hex principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111111141118111111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with a leading space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=%2011111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with a trailing space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a 32 hex principal as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111111141118111111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with a space at each end",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=%2011111111-1111-4111-8111-111111111111%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with two spaces at each end",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=%20%2011111111-1111-4111-8111-111111111111%20%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with a trailing tab",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111%09",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with a leading tab",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=%0911111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a principal with a space and a letter",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111%20x",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a 32 hex principal with a trailing space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111111141118111111111111111%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal repeated",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=22222222-2222-4222-8222-222222222222\u0026PRINCIPALID=33333333-3333-4333-8333-333333333333",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f5072696e636970616c49443e3c467269656e643e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f467269656e643e3c4d79466c6167733e333c2f4d79466c6167733e3c5468656972466c6167733e373c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal as a list",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID%5B%5D=22222222-2222-4222-8222-222222222222\u0026PRINCIPALID%5B%5D=33333333-3333-4333-8333-333333333333",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "principal as a list, as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID%5B%5D=22222222-2222-4222-8222-222222222222",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store the third pair without flags",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=33333333-3333-4333-8333-333333333333",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get after the third pair",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c667269656e643120747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e33333333333333332d333333332d343333332d383333332d3333333333333333333333333c2f467269656e643e3c4d79466c6167733e303c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64313e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store flags that do not parse",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=abc",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get after flags that do not parse",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e303c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c667269656e643120747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e33333333333333332d333333332d343333332d383333332d3333333333333333333333333c2f467269656e643e3c4d79466c6167733e303c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64313e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store flags that overflow",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=99999999999",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store flags with a leading non-breaking space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=%C2%A07",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store flags with a trailing NUL",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=7%00",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store flags with a space then a NUL",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=7%20%00",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store flags with a NUL then a space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=7%00%20",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store flags with a leading NUL",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=%007",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "0",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get after the whitespace and NUL flags",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e303c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c667269656e643120747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e33333333333333332d333333332d343333332d383333332d3333333333333333333333333c2f467269656e643e3c4d79466c6167733e303c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64313e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "seed a flag that does not convert",
+      "kind": "sql",
+      "sql": "update Friends set Flags = \u0027abc\u0027 where PrincipalID = \u002711111111-1111-4111-8111-111111111111\u0027 and Friend = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "get a flag that does not convert",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a flag that does not convert as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "seed a flag that overflows",
+      "kind": "sql",
+      "sql": "update Friends set Flags = \u002799999999999\u0027 where PrincipalID = \u002711111111-1111-4111-8111-111111111111\u0027 and Friend = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "get a flag that overflows",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "seed a blank flag",
+      "kind": "sql",
+      "sql": "update Friends set Flags = \u0027\u0027 where PrincipalID = \u002711111111-1111-4111-8111-111111111111\u0027 and Friend = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "get a blank flag",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "seed a grouped flag",
+      "kind": "sql",
+      "sql": "update Friends set Flags = \u00271,024\u0027 where PrincipalID = \u002711111111-1111-4111-8111-111111111111\u0027 and Friend = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "get a grouped flag",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a grouped flag as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "seed a flag with a leading non-breaking space",
+      "kind": "sql",
+      "sql": "update Friends set Flags = \u0027\u00A07\u0027 where PrincipalID = \u002711111111-1111-4111-8111-111111111111\u0027 and Friend = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "get a flag with a leading non-breaking space",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get a flag with a leading non-breaking space as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "seed an offered row",
+      "kind": "sql",
+      "sql": "update Friends set Offered = \u00271\u0027 where PrincipalID = \u002711111111-1111-4111-8111-111111111111\u0027 and Friend = \u002722222222-2222-4222-8222-222222222222\u0027",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "0",
+          "Offered": "1"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "\u00A07",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get the offered row",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store over the offered row",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=7",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "\u00A07",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get after storing over the offered row",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store a hypergrid row",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=11111111-1111-4111-8111-111111111111%3Bhttp%3A%2F%2Fgrid.example%2F%3BName\u0026Friend=33333333-3333-4333-8333-333333333333\u0026MyFlags=5",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get the hypergrid id as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111%3Bhttp%3A%2F%2Fgrid.example%2F%3BName",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e33333333333333332d333333332d343333332d383333332d3333333333333333333333333c2f467269656e643e3c4d79466c6167733e353c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the bare uuid as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c667269656e643120747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e33333333333333332d333333332d343333332d383333332d3333333333333333333333333c2f467269656e643e3c4d79466c6167733e353c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64313e3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get the bare uuid",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e373c2f4d79466c6167733e3c5468656972466c6167733e333c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store the plain prefix row",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=44444444-4444-4444-8444-444444444444\u0026Friend=11111111-1111-4111-8111-111111111111\u0026MyFlags=1",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store a percent principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=44444444-4444-4444-8444-444444444444%25junk\u0026Friend=11111111-1111-4111-8111-111111111111\u0026MyFlags=1",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store an underscore principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=44444444-4444-4444-8444-444444444444_junk\u0026Friend=22222222-2222-4222-8222-222222222222\u0026MyFlags=1",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get the prefix as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=44444444-4444-4444-8444-444444444444",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e34343434343434342d343434342d343434342d383434342d3434343434343434343434343c2f5072696e636970616c49443e3c467269656e643e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f467269656e643e3c4d79466c6167733e313c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c667269656e643120747970653d224c697374223e3c5072696e636970616c49443e34343434343434342d343434342d343434342d383434342d3434343434343434343434343c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e313c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64313e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the percent prefix as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=44444444-4444-4444-8444-444444444444%25",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e34343434343434342d343434342d343434342d383434342d3434343434343434343434343c2f5072696e636970616c49443e3c467269656e643e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f467269656e643e3c4d79466c6167733e313c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the underscore prefix as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=44444444-4444-4444-8444-444444444444%5F",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e34343434343434342d343434342d343434342d383434342d3434343434343434343434343c2f5072696e636970616c49443e3c467269656e643e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f467269656e643e3c4d79466c6167733e313c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "store a junk principal",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=not-a-uuid-at-all-junk-principal-head\u0026Friend=11111111-1111-4111-8111-111111111111\u0026MyFlags=9",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "9",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "seed a junk flag that does not convert",
+      "kind": "sql",
+      "sql": "update Friends set Flags = \u0027abc\u0027 where PrincipalID = \u0027not-a-uuid-at-all-junk-principal-head\u0027 and Friend = \u002711111111-1111-4111-8111-111111111111\u0027"
+    },
+    {
+      "label": "get the junk principal as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends_string\u0026PRINCIPALID=not-a-uuid-at-all-junk-principal-head",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete the third pair",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111\u0026FRIEND=33333333-3333-4333-8333-333333333333",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "delete a pair that is gone",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111\u0026FRIEND=33333333-3333-4333-8333-333333333333",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "7",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "delete by text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111\u0026FRIEND=22222222-2222-4222-8222-222222222222",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get after the deletes",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete with a principal that is not a uuid, as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend_string\u0026PRINCIPALID=not-a-uuid\u0026FRIEND=22222222-2222-4222-8222-222222222222",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "delete with a principal that is not a uuid",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend\u0026PRINCIPALID=not-a-uuid\u0026FRIEND=22222222-2222-4222-8222-222222222222",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "store an empty friend",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=storefriend\u0026PrincipalID=33333333-3333-4333-8333-333333333333\u0026Friend=\u0026MyFlags=2",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "33333333-3333-4333-8333-333333333333",
+          "Friend": "",
+          "Flags": "2",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "get the empty friend",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=33333333-3333-4333-8333-333333333333",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c667269656e643020747970653d224c697374223e3c5072696e636970616c49443e33333333333333332d333333332d343333332d383333332d3333333333333333333333333c2f5072696e636970616c49443e3c467269656e643e3c2f467269656e643e3c4d79466c6167733e323c2f4d79466c6167733e3c5468656972466c6167733e2d313c2f5468656972466c6167733e3c2f667269656e64303e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete the empty friend",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend_string\u0026PRINCIPALID=33333333-3333-4333-8333-333333333333\u0026FRIEND=",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "delete with no friend",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "delete with no friend, as text",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=deletefriend_string\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+          "Friend": "33333333-3333-4333-8333-333333333333",
+          "Flags": "5",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "22222222-2222-4222-8222-222222222222",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "3",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+          "Friend": "22222222-2222-4222-8222-222222222222",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "1",
+          "Offered": "0"
+        },
+        {
+          "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+          "Friend": "11111111-1111-4111-8111-111111111111",
+          "Flags": "abc",
+          "Offered": "0"
+        }
+      ]
+    },
+    {
+      "label": "shard refused",
+      "kind": "post",
+      "route": "/friends",
+      "body": "METHOD=getfriends\u0026PRINCIPALID=11111111-1111-4111-8111-111111111111",
+      "shard": true,
+      "status": 403,
+      "contentType": "text/plain",
+      "reply": ""
+    },
+    {
+      "label": "empty body",
+      "kind": "post",
+      "route": "/friends",
+      "body": "",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a20203c4d6573736167653e0a20203c2f4d6573736167653e0a3c2f536572766572526573706f6e73653e"
+    }
+  ],
+  "rows": [
+    {
+      "PrincipalID": "11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+      "Friend": "33333333-3333-4333-8333-333333333333",
+      "Flags": "5",
+      "Offered": "0"
+    },
+    {
+      "PrincipalID": "22222222-2222-4222-8222-222222222222",
+      "Friend": "11111111-1111-4111-8111-111111111111",
+      "Flags": "3",
+      "Offered": "0"
+    },
+    {
+      "PrincipalID": "44444444-4444-4444-8444-444444444444_junk",
+      "Friend": "22222222-2222-4222-8222-222222222222",
+      "Flags": "1",
+      "Offered": "0"
+    },
+    {
+      "PrincipalID": "44444444-4444-4444-8444-444444444444%junk",
+      "Friend": "11111111-1111-4111-8111-111111111111",
+      "Flags": "1",
+      "Offered": "0"
+    },
+    {
+      "PrincipalID": "not-a-uuid-at-all-junk-principal-head",
+      "Friend": "11111111-1111-4111-8111-111111111111",
+      "Flags": "abc",
+      "Offered": "0"
+    }
+  ]
+}

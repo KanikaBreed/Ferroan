@@ -1,0 +1,26 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+lsl-item-type 10
+region-start sog.CreateScriptInstances(0, false, DefaultScriptEngine, 0);
+state-source RegionStart = 0
+running-flag TaskInventoryItem.ScriptRunning default true, never stored
+events state_entry changed
+on-rez posted only if req.PostOnRez
+changed-posted only when the state has changed()
+arrival-change CHANGED_REGION_START = 1024
+parcel EvaluateParcelRule after AddToRunQueue
+parcel-pause PauseForParcel: Pause, never stop or reset
+rule sog.CreateScriptInstances(0, false, DefaultScriptEngine, 0);
+rule RegionStart = 0,
+rule if (item.InvType == (int)InventoryType.LSL)
+rule LSL = 10,
+rule ScriptRunning = true;
+rule if (invItem != null && !invItem.ScriptRunning)
+rule lock (m_AllScriptsLock) m_HeldFresh.Add(req.ItemID);
+rule if (req.PostOnRez)
+rule (int)SupportedEventList.Events.CHANGED) != null
+rule const int CHANGED_REGION = 0x100, CHANGED_TELEPORT = 0x200, CHANGED_REGION_START = 0x400;
+rule case StateSource.RegionStart:
+rule return CHANGED_REGION_START;
+rule EvaluateParcelRule(req.ItemID);
+rule bool allowed = m_Engine.ScriptMayRunHere(part, itemId, out bool onlyByControls);
+rule Pause, never stop or reset

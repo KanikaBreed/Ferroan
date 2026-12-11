@@ -46,7 +46,7 @@
 //   (lines 170-179 and 219-228)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // The actor set remains available under MPL-2.0. The sound gate remains
-// available under BSD-3-Clause. Both form part of Ferroan's GPL-3.0-or-later
+// available under BSD-3-Clause. Both form part of Ferroan's MIT-licensed
 // work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
@@ -170,6 +170,14 @@ impl ActorSets {
 
     /// Replay one `DispatchContacts` call. Avatar delivery is P3.18c. Volume
     /// detect on these actors is false.
+    ///
+    /// The allocations follow the admitted actors and contacts, never
+    /// `capacity`: a larger cap only admits more of what the frame already
+    /// holds. A production frame comes from the Jolt contact buffer that
+    /// `physics.contacts` bounds (`JoltScene._contactBufMax`). Finding F107's
+    /// 6,442,450,944-byte allocation was the harness's own vector: it read a
+    /// contact count of 1,160,192,605 from mutated bytes and pushed that many
+    /// 48-byte reports before this call ran.
     pub fn dispatch(&mut self, frame: &FrameInput) -> FrameOutput {
         self.begin_frame();
         self.now = frame.time;
@@ -825,9 +833,11 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The crate's shared limit lock: this module's `physics.contacts` drop
+    /// id is counted by the contact-log and scene-ring tests in `native.rs`,
+    /// and their deltas are exact only while one lock serializes all three.
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::terrain::test_refusal_lock()
     }
 
     fn score(output: &FrameOutput, id: u32) -> i32 {
@@ -1009,5 +1019,63 @@ mod tests {
         text.lines()
             .find_map(|line| line.strip_prefix(prefix))
             .expect("prefix")
+    }
+
+    /// F107: 4096 stored bytes. The harness read a contact count of
+    /// 1,160,192,605 at offset 25 and pushed that many 48-byte reports from
+    /// fixed offsets into its own vector before calling `dispatch`; the
+    /// first allocation that does not fit is 2^27 × 48 = 6,442,450,944
+    /// bytes, the size the finding reported. `dispatch` allocates with the
+    /// admitted actors and contacts, never with `capacity`, and a production
+    /// frame comes from the Jolt contact buffer `physics.contacts` bounds.
+    /// No packet, HTTP body, LLSD value, database row, archive,
+    /// configuration file or script call reaches this module yet.
+    #[test]
+    fn f107_collision_dispatch() {
+        let bytes = include_bytes!("../tests/findings/F107.bin");
+        assert_eq!(bytes.len(), 4096);
+        let contact_count = u32::from_le_bytes(bytes[25..29].try_into().unwrap());
+        assert_eq!(contact_count, 1_160_192_605);
+        assert_eq!(std::mem::size_of::<ContactReport>(), 48);
+        assert_eq!(
+            (1usize << 27) * std::mem::size_of::<ContactReport>(),
+            6_442_450_944
+        );
+        // The decoded cap is 649 and the frame holds one actor and one
+        // contact. A capacity past every `usize` admits the same small
+        // frame: the output follows the frame, not the cap.
+        let capacity = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
+        assert_eq!(capacity, 649);
+        let actor = Actor {
+            id: 1,
+            subscribed: true,
+            physical: true,
+            awake: true,
+        };
+        for cap in [capacity as usize, usize::MAX] {
+            let frame = FrameInput {
+                time: 1.0,
+                merge_substeps: false,
+                overflow: false,
+                capacity: cap,
+                actors: vec![actor],
+                contacts: vec![ContactReport {
+                    phase: ContactPhase::Begin,
+                    child_a: 1,
+                    user_a: 2,
+                    child_b: 2,
+                    user_b: 1,
+                    point: [0.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    relative_speed: 0.5,
+                }],
+            };
+            let mut sets = ActorSets::new();
+            let output = sets.dispatch(&frame);
+            assert_eq!(output.sends.len(), 1, "cap {cap}");
+            assert_eq!(output.sends[0].prim, 1, "cap {cap}");
+            assert_eq!(output.sends[0].colliders.len(), 1, "cap {cap}");
+            assert_eq!(output.scores.len(), 1, "cap {cap}");
+        }
     }
 }

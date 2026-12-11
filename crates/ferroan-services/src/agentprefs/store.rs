@@ -33,7 +33,7 @@
 //   Source/OpenSim.Data.PGSQL/PGSQLAgentPreferencesData.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `IAgentPreferencesData` for the three SQL plugins.
 //!
@@ -90,6 +90,10 @@ impl AgentPrefsStore {
 
     pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
         self.pool.occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
     }
 
     pub async fn get_prefs(

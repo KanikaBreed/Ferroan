@@ -1,0 +1,109 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "login_service_args": {
+    "channel": "Ferroan Bot",
+    "clientVersion": "Ferroan Bot 0.1.0",
+    "firstName": "Fixture",
+    "id0": "48c037d88d22c5ee0d6dc1eb95091145",
+    "lastName": "Resident",
+    "mac": "0f5a39cc9a19df5fbd6964023ad37534",
+    "passwd": "$1$c8bb92c7cea0c507b569cf2ddc73896c",
+    "scopeID": "00000000-0000-0000-0000-000000000000",
+    "startLocation": "last"
+  },
+  "members": {
+    "agree_to_tos": {
+      "type": "System.String",
+      "value": "true"
+    },
+    "channel": {
+      "type": "System.String",
+      "value": "Ferroan Bot"
+    },
+    "first": {
+      "type": "System.String",
+      "value": "Fixture"
+    },
+    "id0": {
+      "type": "System.String",
+      "value": "48c037d88d22c5ee0d6dc1eb95091145"
+    },
+    "last": {
+      "type": "System.String",
+      "value": "Resident"
+    },
+    "last_exec_event": {
+      "type": "System.Int32",
+      "value": "0"
+    },
+    "mac": {
+      "type": "System.String",
+      "value": "0f5a39cc9a19df5fbd6964023ad37534"
+    },
+    "options": {
+      "type": "System.Collections.ArrayList",
+      "items": [
+        {
+          "type": "System.String",
+          "value": "inventory-root"
+        },
+        {
+          "type": "System.String",
+          "value": "inventory-skeleton"
+        },
+        {
+          "type": "System.String",
+          "value": "inventory-lib-root"
+        },
+        {
+          "type": "System.String",
+          "value": "inventory-lib-owner"
+        },
+        {
+          "type": "System.String",
+          "value": "inventory-skel-lib"
+        },
+        {
+          "type": "System.String",
+          "value": "gestures"
+        },
+        {
+          "type": "System.String",
+          "value": "display_names"
+        },
+        {
+          "type": "System.String",
+          "value": "login-flags"
+        },
+        {
+          "type": "System.String",
+          "value": "global-textures"
+        }
+      ]
+    },
+    "passwd": {
+      "type": "System.String",
+      "value": "$1$c8bb92c7cea0c507b569cf2ddc73896c"
+    },
+    "platform": {
+      "type": "System.String",
+      "value": "lnx"
+    },
+    "platform_version": {
+      "type": "System.String",
+      "value": "0.1.0"
+    },
+    "read_critical": {
+      "type": "System.String",
+      "value": "true"
+    },
+    "start": {
+      "type": "System.String",
+      "value": "last"
+    },
+    "version": {
+      "type": "System.String",
+      "value": "Ferroan Bot 0.1.0"
+    }
+  }
+}

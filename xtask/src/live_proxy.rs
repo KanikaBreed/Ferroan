@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Owned capture proxies: drain exchanges and reject any failed exchange.
 #![cfg(target_os = "linux")]

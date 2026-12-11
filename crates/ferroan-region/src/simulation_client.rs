@@ -35,21 +35,23 @@
 //   Source/OpenSim.Framework/Animation.cs
 //   Source/OpenSim.Framework/VersionInfo.cs
 //   Source/OpenSim.Framework/WebUtil.cs (ServiceOSDRequest)
+//   Source/OpenSim.Framework/Util.cs (RegionGridLocToHandle)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (CopyTo, CopyFrom)
 //   Source/OpenSim.Region.Framework/Scenes/GodController.cs (State)
 //   Source/OpenSim.Region.Framework/Scenes/Animation/{AnimationSet,ScenePresenceAnimator}.cs
 //   OpenMetaverse.StructuredData/JSON/OSDJson.cs @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   RegionGridLocToHandle rechecked at 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Outbound simulation connector.
 //!
-//! Asks a neighbour `QueryAccess`, posts `CreateAgent`, puts `AgentData`, and
-//! deletes with `CloseAgent`. JSON omits default scalars the way the neighbour
-//! parser expects, and a compressed create that does not complete is posted
-//! again uncompressed. This module does not send viewer packets or change
-//! presence.
+//! Asks a neighbour `QueryAccess`, posts `CreateAgent`, puts `AgentData`,
+//! deletes with `CloseAgent`, and posts a crossing object with `CreateObject`.
+//! JSON omits default scalars the way the neighbour parser expects, and a
+//! compressed create that does not complete is posted again uncompressed. This
+//! module does not send viewer packets or change presence.
 
 mod child;
 pub use child::{AgentPosition, ChildIdentity, child_circuit};
@@ -57,7 +59,7 @@ pub use child::{AgentPosition, ChildIdentity, child_circuit};
 use std::io::Write;
 use std::time::Duration;
 
-use ferroan_diag::{self, HTTP_POST_BODY, HTTP_RESPONSE_BODY, Kind};
+use ferroan_diag::{self, HTTP_POST_BODY, HTTP_RESPONSE_BODY, Kind, REGION_CROSS_POST_BYTES};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use reqwest::Method;
@@ -71,6 +73,10 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(200);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// `PostObjectMessage(uri, args, 40000)`.
+const OBJECT_TIMEOUT: Duration = Duration::from_secs(40);
+/// `region.cross-post-bytes`: the `object.xml-bytes` ceiling. C# posts any size.
+pub const MAX_OBJECT_POST: usize = 50_000_000;
 const LEGACY_WEARABLES: i32 = 15;
 const PV7_WEARABLES: usize = 16;
 const PV7_BAKES: usize = 6;
@@ -110,6 +116,13 @@ impl TransferContext {
 pub struct ChildSeed {
     pub handle: u64,
     pub seed: String,
+}
+
+/// `Util.RegionGridLocToHandle`: map tiles to the wire region handle. A
+/// `children_seeds` entry is keyed by it, and `GetChildSeed` reads the entry
+/// back by the destination's `RegionHandle` (`EntityTransferModule.cs` 1060).
+pub fn wire_handle(grid_x: u32, grid_y: u32) -> u64 {
+    (u64::from(grid_x) << 40) | (u64::from(grid_y) << 8)
 }
 
 /// One worn item. A wearable slot is a list of these.
@@ -410,6 +423,22 @@ struct Outbound {
     timeout: Duration,
 }
 
+/// One `CreateObject` body (`SimulationServiceConnector.cs` 499–533 at Pin10).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectPost {
+    /// `sog.ToXml2()`.
+    pub xml2: String,
+    /// `sog.ExtraToXmlString()`.
+    pub extra: String,
+    /// `sog.HasGroupChanged`.
+    pub modified: bool,
+    /// The entry position in the destination's coordinates.
+    pub new_position: [f32; 3],
+    /// `sog.GetStateSnapshot()`. Empty sends no `state` (D39 passes a state
+    /// through; nothing in Ferroan has one yet).
+    pub state: String,
+}
+
 /// Posts simulation JSON to one neighbour.
 #[derive(Clone, Debug)]
 pub struct SimulationClient {
@@ -571,6 +600,65 @@ impl SimulationClient {
             })
             .await?;
         Ok(http_success(&plain))
+    }
+
+    /// `CreateObject`: one uncompressed JSON POST to `object/{id}/`, with
+    /// `Connection: close`. `PostToService` makes the answer: a non-2xx
+    /// status, a dropped connection or a timeout is a failure, and a 2xx body
+    /// is a success unless it is `false` in any case (`WebUtil.cs`
+    /// `CanonicalizeResults`). A body over [`MAX_OBJECT_POST`] is refused
+    /// before it is built — [`object_post_bound`] over the stored strings
+    /// decides, so the copy the limit bounds is never made — and a reply
+    /// over the response limit is a failure: both keep the source.
+    pub async fn create_object(
+        &self,
+        destination: &RegionEnd,
+        object_id: Uuid,
+        post: &ObjectPost,
+    ) -> bool {
+        let bound = object_post_bound(destination, post);
+        if bound > MAX_OBJECT_POST {
+            ferroan_diag::refuse(
+                REGION_CROSS_POST_BYTES,
+                Kind::Hard,
+                MAX_OBJECT_POST as u64,
+                bound as u64,
+                "object crossing",
+            );
+            return false;
+        }
+        let body = pack_object(destination, post);
+        if body.len() > MAX_OBJECT_POST {
+            // Backstop: the bound is sound for the current `pack_object`,
+            // but a future change to it must not lift the ceiling.
+            ferroan_diag::refuse(
+                REGION_CROSS_POST_BYTES,
+                Kind::Hard,
+                MAX_OBJECT_POST as u64,
+                body.len() as u64,
+                "object crossing",
+            );
+            return false;
+        }
+        let url = format!(
+            "{}/object/{}/",
+            trim_uri(&destination.server_uri),
+            object_id
+        );
+        let attempt = self
+            .execute(Outbound {
+                method: Method::POST,
+                url,
+                body: Some(body),
+                compress: false,
+                keepalive: false,
+                timeout: OBJECT_TIMEOUT,
+            })
+            .await;
+        match attempt {
+            Ok(Attempt::Responded(text)) => object_reply_success(&text),
+            Ok(Attempt::Failed(_) | Attempt::TimedOut) | Err(_) => false,
+        }
     }
 
     /// `CloseAgent`. A non-2xx status or a dropped connection is an error
@@ -1296,6 +1384,148 @@ fn pack_attachment(item: &Attachment) -> Osd {
     ])
 }
 
+/// `CanonicalizeResults` (`Source/OpenSim.Framework/WebUtil.cs` 706–725 at
+/// Pin10): the refusal is the response equal to `false` under
+/// `StringComparison.OrdinalIgnoreCase` — an exact, case-insensitive match,
+/// not a boolean parse, so `0` and `1` keep the default `Success = true`
+/// like every other answer. The response is read through a `StreamReader`
+/// (WebUtil.cs 658–659), which drops one UTF-8 byte-order mark before the
+/// comparison.
+fn object_reply_success(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    !text.eq_ignore_ascii_case("false")
+}
+
+/// The `CreateObject` map in its insertion order, written by
+/// `OSDParser.SerializeJsonToBytes`: default scalars are left out and strings
+/// are escaped by `appendJsonString`. No sample age is sent: the receiving
+/// region then reads it as the message an older region sends
+/// (`SimulationServiceConnector.cs` 539–563 at Pin10).
+fn pack_object(destination: &RegionEnd, post: &ObjectPost) -> Vec<u8> {
+    let new_position = format!(
+        "<{}, {}, {}>",
+        dotnet_single(post.new_position[0]),
+        dotnet_single(post.new_position[1]),
+        dotnet_single(post.new_position[2])
+    );
+    let mut map = JsonMap::with_capacity(post.xml2.len() + post.state.len() + 512);
+    map.string("sog", &post.xml2);
+    map.string("extra", &post.extra);
+    if post.modified {
+        map.raw("modified", "true");
+    }
+    map.string("new_position", &new_position);
+    map.string("state", &post.state);
+    map.string("destination_x", &destination.loc_x.to_string());
+    map.string("destination_y", &destination.loc_y.to_string());
+    map.string("destination_name", &destination.name);
+    map.string("destination_uuid", &destination.region_id.to_string());
+    map.finish()
+}
+
+/// An upper bound on [`pack_object`]'s length, computed before the copy
+/// exists so [`MAX_OBJECT_POST`] can be enforced without building the body.
+/// Each stored string costs exactly what [`json_string_bound`] says, and
+/// the fixed keys, the `true`, the position vector, the destination
+/// coordinates and the UUID add at most 246 bytes, so the 512 slack covers
+/// them with room for a wider position rendering.
+fn object_post_bound(destination: &RegionEnd, post: &ObjectPost) -> usize {
+    json_string_bound(&post.xml2)
+        + json_string_bound(&post.extra)
+        + json_string_bound(&post.state)
+        + json_string_bound(&destination.name)
+        + 512
+}
+
+/// The byte length [`csharp_json_string`] writes for a stored string: the
+/// two quotes plus, per UTF-16 unit, the same cost the writer gives it —
+/// two for the five control escapes and quote/backslash, one for printable
+/// ASCII, six for the `\uXXXX` escape. No allocation, so the ceiling is
+/// enforced before the body copy exists.
+fn json_string_bound(text: &str) -> usize {
+    let mut bound = 2;
+    for unit in text.encode_utf16() {
+        bound += match unit {
+            0x0a | 0x0d | 0x09 | 0x22 | 0x5c | 0x0c | 0x08 => 2,
+            32..=126 => 1,
+            _ => 6,
+        };
+    }
+    bound
+}
+
+/// `SerializeJsonMapNoDefaults` for the string and boolean members a
+/// `CreateObject` map holds: an empty string is left out.
+struct JsonMap {
+    out: Vec<u8>,
+    count: usize,
+}
+
+impl JsonMap {
+    fn with_capacity(capacity: usize) -> Self {
+        let mut out = Vec::with_capacity(capacity);
+        out.push(b'{');
+        Self { out, count: 0 }
+    }
+
+    fn key(&mut self, name: &str) {
+        if self.count > 0 {
+            self.out.push(b',');
+        }
+        self.count += 1;
+        csharp_json_string(&mut self.out, name);
+        self.out.push(b':');
+    }
+
+    fn string(&mut self, name: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        self.key(name);
+        csharp_json_string(&mut self.out, value);
+    }
+
+    fn raw(&mut self, name: &str, value: &str) {
+        self.key(name);
+        self.out.extend_from_slice(value.as_bytes());
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.out.push(b'}');
+        self.out
+    }
+}
+
+/// `OSDJson.appendJsonString`: quote and backslash escaped, the five
+/// control escapes, printable ASCII as is, and every other UTF-16 unit as an
+/// upper-case `\uXXXX`.
+fn csharp_json_string(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
+    for unit in text.encode_utf16() {
+        match unit {
+            0x0a => out.extend_from_slice(b"\\n"),
+            0x0d => out.extend_from_slice(b"\\r"),
+            0x09 => out.extend_from_slice(b"\\t"),
+            0x22 => out.extend_from_slice(b"\\\""),
+            0x5c => out.extend_from_slice(b"\\\\"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            32..=126 => out.extend_from_slice(&unit.to_le_bytes()[..1]),
+            _ => out.extend_from_slice(format!("\\u{unit:04X}").as_bytes()),
+        }
+    }
+    out.push(b'"');
+}
+
+/// `float.ToString(CultureInfo.InvariantCulture)` on .NET Core 3.0 and later,
+/// which keeps the sign of negative zero.
+fn dotnet_single(value: f32) -> String {
+    if value == 0.0 && value.is_sign_negative() {
+        return "-0".to_owned();
+    }
+    crate::instant_message::format_single(value)
+}
+
 fn object(entries: Vec<(&'static str, Osd)>) -> Value {
     let map = Osd::Map(
         entries
@@ -1535,6 +1765,201 @@ mod tests {
     const NEIGHBOUR_CAP: &[u8] =
         include_bytes!("../../../fixtures/neighbour-teleport/proxy-neighbour.cap");
     const LANDING: &str = "<128, 128, 30>";
+
+    /// The eastbound object POST a Pin8 C# region sent in the riderless
+    /// crossing capture (`fixtures/object-cross`), headers removed.
+    fn eastbound_body() -> &'static str {
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        request.split_once("\r\n\r\n").unwrap().1
+    }
+
+    fn capture_neighbour() -> RegionEnd {
+        RegionEnd {
+            server_uri: "http://127.0.0.1:9000/".to_string(),
+            region_id: Uuid::parse_str("c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33").unwrap(),
+            name: "Ferroan Neighbour".to_string(),
+            loc_x: 256_256,
+            loc_y: 256_000,
+        }
+    }
+
+    #[test]
+    fn the_object_post_is_the_pin8_eastbound_body_byte_for_byte() {
+        let body = eastbound_body();
+        let fields: Value = serde_json::from_str(body).unwrap();
+        let xml = fields["sog"].as_str().unwrap();
+        // The group goes through Ferroan's reader and XML2 writer, then the
+        // body is packed the way `CreateObject` packs it.
+        let group = ferroan_scene::from_xml2(xml).expect("captured XML2 reads");
+        // Home is at tiles (1000, 1000): `Util.RegionGridLocToHandle`.
+        let home = (256_000u64 << 32) | 256_000;
+        assert_eq!(home, 1_099_511_628_032_000);
+        let post = ObjectPost {
+            xml2: ferroan_scene::to_xml2_in_region(&group, home),
+            extra: group.extra_to_xml_string(),
+            modified: true,
+            new_position: [8.0, 128.0, 40.0],
+            state: String::new(),
+        };
+        let packed = pack_object(&capture_neighbour(), &post);
+        assert_eq!(String::from_utf8(packed).unwrap(), body);
+    }
+
+    #[test]
+    fn an_unmodified_object_and_an_empty_name_leave_their_keys_out() {
+        let mut destination = capture_neighbour();
+        destination.name = String::new();
+        let post = ObjectPost {
+            xml2: "<a b=\"c\">\u{e9}\u{1f600}\\\t\u{7f}</a>".to_string(),
+            extra: String::new(),
+            modified: false,
+            new_position: [-0.0, 0.25, 1.0e-5],
+            state: "s".to_string(),
+        };
+        let packed = String::from_utf8(pack_object(&destination, &post)).unwrap();
+        assert_eq!(
+            packed,
+            "{\"sog\":\"<a b=\\\"c\\\">\\u00E9\\uD83D\\uDE00\\\\\\t\\u007F</a>\",\
+             \"new_position\":\"<-0, 0.25, 1E-05>\",\"state\":\"s\",\
+             \"destination_x\":\"256256\",\"destination_y\":\"256000\",\
+             \"destination_uuid\":\"c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33\"}"
+        );
+    }
+
+    /// The refusal rule as the pin spells it: `WebUtil.cs` 706–725 at Pin10
+    /// compares the response to `false` under `StringComparison.OrdinalIgnoreCase`
+    /// — an exact match — and every other answer keeps the default
+    /// `Success = true`; the `StreamReader` at 658–659 drops one UTF-8
+    /// byte-order mark before the comparison, and only that one. Every
+    /// expected value below is that rule read off the cited lines, not the
+    /// port's own answer.
+    #[test]
+    fn only_false_refuses_an_object_post() {
+        for text in [
+            "True",
+            "true",
+            "",
+            "garbage",
+            "\u{feff}True",
+            " False",
+            "False ",
+            "false\r",
+            "0",
+            "1",
+            "\u{feff}\u{feff}False",
+        ] {
+            assert!(object_reply_success(text), "{text:?}");
+        }
+        for text in [
+            "False",
+            "false",
+            "FALSE",
+            "falsE",
+            "\u{feff}False",
+            "\u{feff}false",
+        ] {
+            assert!(!object_reply_success(text), "{text:?}");
+        }
+    }
+
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn a_post_over_the_ceiling_is_refused_before_it_is_built() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = SimulationClient::new().unwrap();
+        let post = ObjectPost {
+            xml2: "a".repeat(MAX_OBJECT_POST + 1),
+            extra: String::new(),
+            modified: false,
+            new_position: [8.0, 128.0, 40.0],
+            state: String::new(),
+        };
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_POST_BYTES);
+        assert!(
+            !client
+                .create_object(&bound_region(addr), Uuid::from_u128(3), &post)
+                .await,
+            "the oversized post must keep the source"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_POST_BYTES),
+            before + 1,
+            "the refusal must be reported"
+        );
+        // The bound decides before the body exists, so nothing reaches the
+        // listener: the accept never arrives.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "the oversized body was posted anyway"
+        );
+    }
+
+    #[test]
+    fn the_post_bound_never_underestimates_a_packed_body() {
+        let mut destination = capture_neighbour();
+        let strings = [
+            String::new(),
+            "<a b=\"c\">\\\t\u{7f}\u{e9}\u{1f600}</a>".to_string(),
+            "\u{0000}\u{0008}\u{000c}\n\r\u{22}\u{5c}".to_string(),
+            "x".repeat(4096),
+            "\u{1f600}".repeat(500),
+        ];
+        let positions = [
+            [0.0, 128.0, 40.0],
+            [-0.0, 1.0e-5, -1.0e-5],
+            [f32::MAX, f32::MIN, f32::from_bits(1)],
+            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+            [999_999_936.0, 123_456_784.0, 0.0001],
+            [1.0e38, -3.4028235e38, 6.02e23],
+        ];
+        let names = ["", "Ferroan Neighbour", "\u{1f600} name \"quoted\" \\\t"];
+        for name in names {
+            destination.name = name.to_string();
+            for xml2 in &strings {
+                for extra in &strings {
+                    for state in &strings {
+                        for position in positions {
+                            for modified in [false, true] {
+                                let post = ObjectPost {
+                                    xml2: xml2.clone(),
+                                    extra: extra.clone(),
+                                    modified,
+                                    new_position: position,
+                                    state: state.clone(),
+                                };
+                                let packed = pack_object(&destination, &post).len();
+                                assert!(
+                                    object_post_bound(&destination, &post) >= packed,
+                                    "the bound must cover the {packed} packed bytes"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A large but fitting body still passes the pre-check: the bound
+        // tracks the packed length, not a six-bytes-per-unit worst case.
+        let mut fitting = ObjectPost {
+            xml2: String::new(),
+            extra: String::new(),
+            modified: false,
+            new_position: [0.0; 3],
+            state: String::new(),
+        };
+        fitting.xml2 = "a".repeat(9_000_000);
+        assert!(object_post_bound(&destination, &fitting) <= MAX_OBJECT_POST);
+    }
 
     fn transfer_fixture() -> Value {
         serde_json::from_str(include_str!(
@@ -2814,6 +3239,231 @@ mod tests {
             &[]
         };
         (header, body)
+    }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same answers and a finding names its iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    /// A destination reply body: a token from the shapes the parsers
+    /// special-case, JSON at a random depth past any recursion limit, a huge
+    /// number, a truncated document, control-character soup, or lossy random
+    /// bytes.
+    fn fuzz_answer(rng: &mut FuzzRng) -> String {
+        match rng.below(10) {
+            0 => rng
+                .pick(&[
+                    "true", "false", "True", "FALSE", " true", "\u{feff}false",
+                    "\u{feff}true", "", " ", "fals e", "FALSEX",
+                ])
+                .to_string(),
+            1 => rng
+                .pick(&[
+                    "{}",
+                    "{\"success\":true}",
+                    "{\"success\":1,\"service_session_id\":\"tok\"}",
+                    "{\"success\":\"false\",\"service_session_id\":\"\"}",
+                    "{\"success\":true,\"service_session_id\":123}",
+                    "{\"reason\":null,\"success\":true}",
+                    "{\"negotiated_inbound_version\":0.3,\"negotiated_outbound_version\":0.3,\"success\":true}",
+                    "{\"negotiated_inbound_version\":0.0,\"negotiated_outbound_version\":0.3,\"success\":true}",
+                    "{\"version\":\"SIMULATION/0.3\",\"success\":true}",
+                    "{\"version\":\"SIMULATION/junk\",\"success\":true}",
+                    "{\"features\":[\"00000000-0000-0000-0000-000000000000\",\"junk\",123,null,true],\"success\":true,\"carried_riders\":\"yes\"}",
+                    "{\"features\":{},\"carried_riders\":true}",
+                    "{\"carried_riders\":0}",
+                ])
+                .to_string(),
+            2 => {
+                // Nesting past serde_json's recursion limit: the parser must
+                // refuse the document, not the stack.
+                let depth = 1 + rng.below(400);
+                let open = if rng.below(2) == 0 { "[" } else { "{" };
+                let close = if open == "[" { "]" } else { "}" };
+                let inner = if rng.below(2) == 0 {
+                    String::new()
+                } else {
+                    "\"k\":".repeat(depth)
+                };
+                format!(
+                    "{}{}{}",
+                    open.repeat(depth),
+                    inner,
+                    close.repeat(depth)
+                )
+            }
+            3 => rng
+                .pick(&[
+                    "1e999",
+                    "-1e-999",
+                    "123456789012345678901234567890",
+                    "[1e999]",
+                    "{\"a\":1e999}",
+                ])
+                .to_string(),
+            4 => {
+                let whole = rng.pick(&[
+                    "{\"success\":true,\"reason\":\"ok\",\"features\":[]}",
+                    "[1,2,3]",
+                    "{\"a\":{\"b\":{\"c\":[1,2,{\"d\":true}]}}}",
+                ]);
+                let cut = rng.below(whole.chars().count() + 1);
+                whole.chars().take(cut).collect()
+            }
+            5 => (0..rng.below(200))
+                .map(|_| char::from(rng.next() as u8))
+                .collect(),
+            6 => {
+                let mut bytes = vec![0u8; rng.below(512)];
+                for byte in &mut bytes {
+                    *byte = rng.next() as u8;
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            7 => {
+                let mut out = String::from("{\"success\":");
+                for _ in 0..rng.below(8) {
+                    out.push_str(rng.pick(&["true", "0", "\"x\"", "[", "{", "]", "}", ",", " "]));
+                }
+                out
+            }
+            8 => (0..rng.below(100))
+                .map(|_| {
+                    char::from_u32((rng.next() % 0x0000_FFFF) as u32)
+                        .unwrap_or('\u{FFFD}')
+                })
+                .collect(),
+            _ => {
+                let mut out = String::new();
+                for _ in 0..rng.below(64) {
+                    out.push_str(rng.pick(&["success", "reason", "features", ":", ",", "true", "false", "null", "1.5", "\"\"]{}["]));
+                }
+                out
+            }
+        }
+    }
+
+    /// Seeded fuzz (Q579): the reply parsers under bodies a neighbour region
+    /// or a failed connection can produce. `parse_create` and `parse_query`
+    /// answer a structured outcome or refuse; `object_reply_success` answers
+    /// one boolean. None of them may panic, and the boolean keeps the pin's
+    /// rule: only `false`, in any case and behind at most one BOM, refuses.
+    /// The expected value below restates that rule; `only_false_refuses_an_object_post`
+    /// records it from the pin's cited `WebUtil.cs` lines on a fixed corpus,
+    /// and this loop checks the port against the rule on every random body,
+    /// so a change the fixed table does not reach still fails here.
+    #[test]
+    fn the_reply_parsers_survive_fuzzed_answers() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0005);
+        let context = TransferContext {
+            inbound: 0.3,
+            outbound: 0.3,
+            wearables_count: -1,
+        };
+        for iteration in 0..5_000usize {
+            let body = fuzz_answer(&mut rng);
+            let expected_refusal = body
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&body)
+                .eq_ignore_ascii_case("false");
+            assert_eq!(
+                object_reply_success(&body),
+                !expected_refusal,
+                "iteration {iteration}: object_reply_success({body:?})"
+            );
+            let attempt = match rng.below(4) {
+                0 => Attempt::Failed("Service request failed: [404].".to_string()),
+                1 => Attempt::TimedOut,
+                _ => Attempt::Responded(body.clone()),
+            };
+            let parsed = parse_create(attempt);
+            assert!(
+                parsed.done || !parsed.success,
+                "iteration {iteration}: a refusal arrived undecorated: done={}, success={}",
+                parsed.done,
+                parsed.success
+            );
+            if parsed.success {
+                assert!(
+                    parsed.done,
+                    "iteration {iteration}: success without an answer"
+                );
+            }
+            let outcome = parse_query(Attempt::Responded(body.clone()), &context);
+            assert!(
+                !outcome.success
+                    || (outcome.inbound_version != 0.0 && outcome.outbound_version != 0.0),
+                "iteration {iteration}: a success escaped the version gate: {outcome:?}"
+            );
+            parse_query(Attempt::Failed("failed".to_string()), &context);
+            parse_query(Attempt::TimedOut, &context);
+        }
+    }
+
+    /// Random valid `String` text: controls, quotes, backslashes, ASCII,
+    /// Latin-1, CJK and astral characters, in runs and alone.
+    fn fuzz_unicode(rng: &mut FuzzRng) -> String {
+        let mut out = String::new();
+        for _ in 0..rng.below(300) {
+            let scalar: u32 = match rng.below(6) {
+                0 => (rng.next() % 0x0020) as u32,
+                1 => *rng.pick(&[0x22u32, 0x5c, 0x2f, 0x08, 0x09, 0x0a, 0x0c, 0x0d, 0x7f]),
+                2 => 0x20 + (rng.next() % 0x60) as u32,
+                3 => 0x00a0 + (rng.next() % 0x0080) as u32,
+                4 => 0x4e00 + (rng.next() % 0x1000) as u32,
+                _ => 0x1f300 + (rng.next() % 0x100) as u32,
+            };
+            out.push(char::from_u32(scalar).unwrap_or('\u{FFFD}'));
+        }
+        out
+    }
+
+    /// Seeded fuzz (Q579): the crossing writer's two halves must agree on
+    /// every string. `object_post_bound` charges `json_string_bound` per
+    /// stored string and refuses a post whose bound passes
+    /// [`MAX_OBJECT_POST`](super::MAX_OBJECT_POST) before the body is built;
+    /// `csharp_json_string` writes the body. If the bound ever undercounted
+    /// the writer — a new escape, a wider one — an oversized post would reach
+    /// the wire past the ceiling the bound exists to hold. The written value
+    /// must also be a JSON string that decodes back to the input, surrogate
+    /// pairs included.
+    #[test]
+    fn the_json_writer_matches_the_bound_and_round_trips_on_fuzzed_strings() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0006);
+        for iteration in 0..5_000usize {
+            let text = fuzz_unicode(&mut rng);
+            let bound = json_string_bound(&text);
+            let mut out = Vec::new();
+            csharp_json_string(&mut out, &text);
+            assert!(
+                bound >= out.len(),
+                "iteration {iteration}: the bound {bound} undercounts the \
+                 {} bytes written for {text:?}",
+                out.len()
+            );
+            let written = String::from_utf8(out).expect("the writer emits ASCII");
+            let decoded: String = serde_json::from_str(&written)
+                .unwrap_or_else(|error| panic!("iteration {iteration}: {error}: {written}"));
+            assert_eq!(decoded, text, "iteration {iteration}");
+        }
     }
 
     fn leak(text: String) -> &'static str {

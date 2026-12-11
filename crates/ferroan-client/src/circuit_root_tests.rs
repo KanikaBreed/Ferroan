@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Root-transition ordering and cancellation through the actual circuit handler.
 //! C# sources and their licences are recorded in circuit.rs.

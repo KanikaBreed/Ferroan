@@ -33,7 +33,7 @@
 //   Source/OpenSim.Data.PGSQL/PGSQLGenericTableHandler.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Avatar key/value service and Pin8's `POST /avatar` forms. The store supports
 //! SQLite, MySQL and PostgreSQL.
