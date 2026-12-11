@@ -59,8 +59,9 @@
 //!   not from the stored value: `char`, `varchar` and `text` give a `String`,
 //!   `int` and its variants give an `Int32`, and `binary(1)` gives a `Byte[]`.
 //!   [`text_cell`] and [`int_cell`] ask for the declared type. A BLOB in one of
-//!   those text columns is measured to be a `String` there, and sqlx asks for the
-//!   stored type and refuses it; [`ends_the_fill`] carries that divergence.
+//!   those text columns is measured to be a `String` there, and sqlx asks for
+//!   the stored type, so [`text_cell`] and [`any_cell`] read the bytes for
+//!   either class and decode them the way the driver does; the read carries on.
 //! * `(string)x.ToString()` at 358-359, 927, 941, 957-958 is a cast of the
 //!   *text*, because member access binds tighter than the cast, and so never
 //!   throws on an integer column. The bare `(string)x` casts at 348-357 and
@@ -216,8 +217,10 @@ impl ProfilesStore {
     /// Measured, that is not what the pin does for the one storage class that
     /// reaches the branch: `System.Data.SQLite` materialises a BLOB in a
     /// declared-text column as `System.String`, so the cast cannot throw there,
-    /// the catch is never reached and the pin answers every row. See
-    /// [`ends_the_fill`], which carries the measurement and the divergence.
+    /// the catch is never reached and the pin answers every row. [`text_cell`]
+    /// reads the bytes for either class and decodes them the same way, so this
+    /// store answers every row too; what is left of the branch is the SQL NULL
+    /// the pin's hard cast does throw on.
     pub async fn get_avatar_picks(&self, avatar_id: Uuid) -> Result<Vec<PickRecord>, StoreError> {
         let pool = self.sqlite()?;
         let sql = list_sql(USERPICKS, "pickuuid", "name", "creatoruuid");
@@ -1005,8 +1008,8 @@ fn bool_cell(row: &SqliteRow, name: &str) -> Result<bool, StoreError> {
 /// and `NOT NULL` do not stop it. The driver materialises such a column as a
 /// `String`, decoding the bytes as UTF-8 with U+FFFD for an invalid byte. sqlx
 /// asks for the *stored* type and reports `ColumnDecode` for a `String`, so the
-/// bytes are read here and converted the same way; [`ends_the_fill`] carries the
-/// measurement.
+/// bytes are read here and converted the same way, and the read carries on as
+/// the pin's does.
 fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
     match row.try_get::<Option<i64>, _>(name) {
         Ok(Some(value)) => Ok(Cell::Int(value)),
@@ -1027,16 +1030,23 @@ fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
 /// queries. So a row whose value the plugin cannot cast or convert ends that read
 /// and the caller's value stands, and Ferroan answers what the pin answers.
 ///
-/// One class of input reaches this and the pin does not throw on it, and both
-/// sides were measured at Pin10 `7dbaf74dd6` through `tools/profiles-oracle`.
-/// `System.Data.SQLite` picks the CLR type from the *declared* column type, so a
-/// BLOB in a `varchar`, `char` or `text` column is materialised as
-/// `System.String` — `x'c3a9'` as `é`, `x'41c3a9'` as `Aé`, `x'ff'` as U+FFFD —
-/// the hard cast cannot throw, the catch is never reached and the pin reads on.
-/// sqlx checks the *stored* type, reports `ColumnDecode`, and this store ends the
-/// read with the rows it had. `docs/found/Q34a.md` divergence 5 carries the
-/// measurement, the test that pins it, and why the faithful fix is left to the
-/// manager.
+/// One class of input used to reach this and the pin does not throw on it, and
+/// both sides were measured at Pin10 `7dbaf74dd6` through
+/// `tools/profiles-oracle`. `System.Data.SQLite` picks the CLR type from the
+/// *declared* column type, so a BLOB in a `varchar`, `char` or `text` column is
+/// materialised as `System.String` — `x'c3a9'` as `é`, `x'41c3a9'` as `Aé`,
+/// `x'ff'` as U+FFFD — the hard cast cannot throw, the catch is never reached
+/// and the pin reads on. This store reads the bytes for either storage class
+/// and decodes them the same way, so a BLOB no longer ends a read. That is
+/// divergence 5 of `docs/found/Q34a.md`, and it is closed:
+/// `a_blob_in_a_text_column_reads_as_the_pins_lossy_text` pins the decode and
+/// the cross-read's declared-type phase compares it with the plugin's own
+/// answer on the same file.
+///
+/// What still reaches it is a refusal the pin makes and this store reports
+/// rather than hides: a SQL NULL through a hard `(string)`, which
+/// `Cell::cast_string` answers with `StoreError::Cast`, and a stored class
+/// neither that nor `int_cell` renders, which sqlx reports as a decode error.
 ///
 /// A query that never ran is not that. Ferroan reports it as [`StoreError::Db`]
 /// rather than logging it and answering as though the row had simply not been
