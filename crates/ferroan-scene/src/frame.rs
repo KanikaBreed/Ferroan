@@ -13256,12 +13256,16 @@ mod tests {
         // The arrival made it root: `arrive_at_rest` cleared the child flag.
         assert!(!avatar.body.is_child());
         assert_eq!(avatar.pose.position, [130.0, 130.0, 25.0]);
-        // The arrival's turn to the pin's fallback look: the probe over the
-        // pin's OpenMetaverse.Types 1.2.9 and the pin's `RotateToLookAt`
-        // formula (`ScenePresence.cs` 2298–2315) records (0, 0, 0.021197397,
-        // 0.9997753). The tolerance is the f32 chain's: `acos` near 1
-        // amplifies a few ulps of the cosine into a few 1e-7 of the angle,
-        // and a wrong look or a missing turn moves the z by 0.01 or more.
+        // The arrival's turn to the pin's fallback look: the pin's look chain
+        // (`ScenePresence.cs` 2357–2367) and `RotateToLookAt` formula
+        // (2298–2315) over the pin's OpenMetaverse.Types 1.2.9 record
+        // (0, 0, 0.021197397, 0.9997753) — the values
+        // `fixtures/npc/create.txt` carries as `arrival_rotation`, which
+        // `cargo xtask npc-oracle generate` reproduces and the comparison
+        // test checks the doors' output against. The tolerance is the f32
+        // chain's: `acos` near 1 amplifies a few ulps of the cosine into a
+        // few 1e-7 of the angle, and a wrong look or a missing turn moves
+        // the z by 0.01 or more.
         assert!((avatar.pose.rotation[2] - 0.021197397).abs() < 1e-5);
         assert!((avatar.pose.rotation[3] - 0.9997753).abs() < 1e-5);
         let seat = avatar.npc.as_ref().expect("the NPC seat state");
@@ -14066,9 +14070,13 @@ mod tests {
     /// pin's `AvatarAppearance` copy, and Ferroan's counterpart is the value
     /// comparison; `movement_calls` is a call count Ferroan's arrival layer
     /// keeps no tally of (the promotion is `root_after_create`, and the turn
-    /// is the unit test's); `send_appearance_calls` on a create — the oracle's
-    /// create scenarios hold no viewer, and Ferroan's create sends its
-    /// announcement to the viewers it holds (the unit test above).
+    /// is the unit test's); `movement_ground_false` is the `ground` flag
+    /// of that same call — the pin's `CompleteMovement(npcAvatar, false)` —
+    /// and Ferroan keeps no tally of it either, the create's position being
+    /// asserted under its own name in each block; `send_appearance_calls` on
+    /// a create — the oracle's create scenarios hold no viewer, and Ferroan's
+    /// create sends its announcement to the viewers it holds (the unit test
+    /// above).
     #[test]
     fn create_verdicts_match_the_create_oracle() {
         let rows = create_fixture();
@@ -14164,10 +14172,13 @@ mod tests {
                 values,
                 "{s}: appearance_source_is_input"
             );
+            // The pin's movement call carries the false `ground` flag, and
+            // Ferroan's arrival layer keeps no tally of it (the skip list);
+            // the create's position is kept, under its own name.
             assert_eq!(
-                flag(s, "movement_ground_false"),
-                avatar.pose.position == [128.0, 128.0, 25.0],
-                "{s}: movement_ground_false (the position is kept)"
+                avatar.pose.position,
+                [128.0, 128.0, 25.0],
+                "{s}: the create's position is kept"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
@@ -14264,10 +14275,13 @@ mod tests {
                     && seat.look.hover == appearance.hover,
                 "{s}: appearance_copy"
             );
+            // The pin's movement call carries the false `ground` flag, and
+            // Ferroan's arrival layer keeps no tally of it (the skip list);
+            // the create's position is kept, under its own name.
             assert_eq!(
-                flag(s, "movement_ground_false"),
-                avatar.pose.position == [128.0, 128.0, 25.0],
-                "{s}: movement_ground_false"
+                avatar.pose.position,
+                [128.0, 128.0, 25.0],
+                "{s}: the create's position is kept"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
@@ -14462,7 +14476,14 @@ mod tests {
     /// rebuilt from the attachments recorder plus that packet. The object-
     /// identity verdicts (`appearance_replaced`, `copy_flag`,
     /// `copy_source_is_input`) compare on the look's values, Ferroan's
-    /// counterpart.
+    /// counterpart. The pin's module-interface call counts have no
+    /// one-to-one Ferroan counterpart and are skipped with the reason:
+    /// `call_count` — the refusals' counterpart is the empty feed, asserted
+    /// under its own name beside the untouched look and record;
+    /// `send_appearance_calls` — the pin counts the factory call once per
+    /// NPC where Ferroan sends one appearance packet per other open viewer,
+    /// and these scenarios hold one; the packet's kind and id carry the
+    /// behavior.
     #[test]
     fn set_appearance_verdicts_match_the_create_oracle() {
         let rows = create_fixture();
@@ -14540,11 +14561,9 @@ mod tests {
                 scene.npcs[&npc].owner == Uuid::from_u128(62800),
                 "{s}: owner_kept"
             );
-            assert_eq!(
-                number(s, "send_appearance_calls"),
-                kinds.iter().filter(|(kind, _)| *kind == 'A').count() as i64,
-                "{s}: send_appearance_calls"
-            );
+            // `send_appearance_calls` — the pin's factory count, one per NPC
+            // where Ferroan sends one packet per other open viewer (the skip
+            // list); the kind and id asserts above carry the send.
             assert_eq!(
                 flag(s, "send_appearance_id_matches"),
                 kinds
@@ -14582,10 +14601,13 @@ mod tests {
             assert_eq!(text(s, "call_order"), order.join(","), "{s}: call_order");
             assert_eq!(number(s, "delete_calls"), 0, "{s}: delete_calls");
             assert_eq!(number(s, "rez_calls"), 0, "{s}: rez_calls");
+            // The pin's factory call counted once; Ferroan's counterpart is
+            // the appearance packet to the other open viewer (the skip
+            // list), asserted by kind and id.
             assert_eq!(
-                number(s, "send_appearance_calls"),
-                kinds.iter().filter(|(kind, _)| *kind == 'A').count() as i64,
-                "{s}: send_appearance_calls"
+                kinds,
+                vec![('A', npc.as_u128())],
+                "{s}: the send reaches the viewer alone"
             );
             let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
             assert_eq!(
@@ -14612,10 +14634,12 @@ mod tests {
             let _ = feed.take_avatar_packets(usize::MAX);
             let changed = set_npc_appearance(&mut scene, standin, &small_appearance());
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
-            assert_eq!(
-                number(s, "call_count"),
-                packet_kinds(&feed).len() as i64,
-                "{s}: call_count"
+            // The pin's refusal runs no module-interface call; `call_count`
+            // is its count, with no Ferroan counterpart (the skip list).
+            // What the refusal must not queue is asserted under its own name.
+            assert!(
+                packet_kinds(&feed).is_empty(),
+                "{s}: the refusal queued nothing"
             );
             let avatar = scene.presences.get(&standin).unwrap();
             assert_eq!(
@@ -14650,10 +14674,12 @@ mod tests {
             let _ = feed.take_avatar_packets(usize::MAX);
             let changed = set_npc_appearance(&mut scene, child, &small_appearance());
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
-            assert_eq!(
-                number(s, "call_count"),
-                packet_kinds(&feed).len() as i64,
-                "{s}: call_count"
+            // The pin's refusal runs no module-interface call; `call_count`
+            // is its count, with no Ferroan counterpart (the skip list).
+            // What the refusal must not queue is asserted under its own name.
+            assert!(
+                packet_kinds(&feed).is_empty(),
+                "{s}: the refusal queued nothing"
             );
         }
         {
@@ -14667,10 +14693,12 @@ mod tests {
             let changed =
                 set_npc_appearance(&mut scene, Uuid::from_u128(72019), &small_appearance());
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
-            assert_eq!(
-                number(s, "call_count"),
-                packet_kinds(&feed).len() as i64,
-                "{s}: call_count"
+            // The pin's refusal runs no module-interface call; `call_count`
+            // is its count, with no Ferroan counterpart (the skip list).
+            // What the refusal must not queue is asserted under its own name.
+            assert!(
+                packet_kinds(&feed).is_empty(),
+                "{s}: the refusal queued nothing"
             );
         }
     }
