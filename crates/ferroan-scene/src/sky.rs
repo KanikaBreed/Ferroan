@@ -154,8 +154,11 @@ pub enum FrameError {
     /// `new() { null, null, null, null }`, so the third case leaves a C# `null`
     /// in the slot.
     ///
-    /// Measured against OpenMetaverse 1.2.9 rather than read: every serializer
-    /// raises `NullReferenceException` on such an array.
+    /// Recorded in `fixtures/regionstore/environment-cell.json`: the
+    /// orphan-water case carries the array's shape — four slots, slot 3 `null`
+    /// — and each serializer's answer, measured against OpenMetaverse 1.2.9 and
+    /// the pin's framework rather than read: every serializer raises
+    /// `NullReferenceException` on such an array.
     /// `SerializeLLSDNotation`, `SerializeLLSDNotationFull`,
     /// `SerializeLLSDXmlToBytes`, `SerializeLLSDXmlString`, `SerializeJsonString`
     /// and `SerializeLLSDBinary` were each called on it and each threw; the same

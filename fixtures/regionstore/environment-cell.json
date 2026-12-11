@@ -3526,6 +3526,18 @@
       ],
       "name": "missing-frames",
       "input": "\u003C? llsd/notation ?\u003E{\u0027day_cycle\u0027:{\u0027frames\u0027:{\u0027Alpha\u0027:{\u0027type\u0027:\u0027sky\u0027,\u0027name\u0027:\u0027Alpha\u0027,\u0027cloud_scale\u0027:r0.5,\u0027sun_rotation\u0027:[r0,r-0.3826833963394165,r0,r0.9238795042037964],\u0027moon_rotation\u0027:[r0,r0.9238795042037964,r0,r0.3826833963394165]},\u0027Beta\u0027:{\u0027type\u0027:\u0027sky\u0027,\u0027name\u0027:\u0027Beta\u0027,\u0027cloud_scale\u0027:r2.5,\u0027sun_rotation\u0027:[r0,r0,r0.7071068286895752,r0.7071068286895752],\u0027moon_rotation\u0027:[r0,r0.7071068286895752,r0,r-0.7071068286895752]}},\u0027name\u0027:\u0027cell-missing-frames\u0027,\u0027tracks\u0027:[[],[{\u0027key_keyframe\u0027:r0.5,\u0027key_name\u0027:\u0027Alpha\u0027},{\u0027key_keyframe\u0027:r0.75,\u0027key_name\u0027:\u0027Ghost\u0027}],[{\u0027key_keyframe\u0027:r0.5,\u0027key_name\u0027:\u0027G1\u0027},{\u0027key_keyframe\u0027:r0.75,\u0027key_name\u0027:\u0027Alpha\u0027}],[{\u0027key_keyframe\u0027:r0.10000000149011612,\u0027key_name\u0027:\u0027G1\u0027},{\u0027key_keyframe\u0027:r0.20000000298023224,\u0027key_name\u0027:\u0027Alpha\u0027},{\u0027key_keyframe\u0027:r0.8999999761581421,\u0027key_name\u0027:\u0027Ghost2\u0027}],[{\u0027key_keyframe\u0027:r0.5,\u0027key_name\u0027:\u0027Alpha\u0027},{\u0027key_keyframe\u0027:r0.8999999761581421,\u0027key_name\u0027:\u0027Ghost2\u0027},{\u0027key_keyframe\u0027:r1.5,\u0027key_name\u0027:\u0027Beta\u0027}]],\u0027type\u0027:\u0027daycycle\u0027},\u0027day_length\u0027:i14400,\u0027day_offset\u0027:i57600,\u0027flags\u0027:i0,\u0027env_version\u0027:i9,\u0027track_altitudes\u0027:[r1000,r2000,r3000]}"
+    },
+    {
+      "name": "orphan-water",
+      "input": "\u003C? llsd/notation ?\u003E{\u0027day_cycle\u0027:{\u0027frames\u0027:{},\u0027name\u0027:\u0027cell-orphan-water\u0027,\u0027tracks\u0027:[[{\u0027key_keyframe\u0027:r0,\u0027key_name\u0027:\u0027WLWater\u0027}],[],[],[],[]],\u0027type\u0027:\u0027daycycle\u0027},\u0027day_length\u0027:i14400,\u0027day_offset\u0027:i57600,\u0027flags\u0027:i0,\u0027env_version\u0027:i9,\u0027track_altitudes\u0027:[r1000,r2000,r3000]}",
+      "to_wlosd_array_count": 4,
+      "to_wlosd_slot3": "null",
+      "serialize_llsd_notation": "threw NullReferenceException: Object reference not set to an instance of an object.",
+      "serialize_llsd_notation_full": "threw NullReferenceException: Object reference not set to an instance of an object.",
+      "serialize_llsd_xml_to_bytes": "threw NullReferenceException: Object reference not set to an instance of an object.",
+      "serialize_llsd_xml_string": "threw NullReferenceException: Object reference not set to an instance of an object.",
+      "serialize_json_string": "threw NullReferenceException: Object reference not set to an instance of an object.",
+      "serialize_llsd_binary": "threw NullReferenceException: Object reference not set to an instance of an object."
     }
   ],
   "slerp": [

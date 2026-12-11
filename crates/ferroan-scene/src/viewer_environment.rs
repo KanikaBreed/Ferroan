@@ -3287,11 +3287,17 @@ mod tests {
         let dump = cell_fixture();
         let pin = recorded_str(&dump["pin"], "the fixture pin");
         assert!(pin.starts_with("7dbaf74dd6"), "the fixture is at {pin}");
-        let cases = dump["cases"].as_array().expect("three cases");
-        assert_eq!(cases.len(), 3);
+        let cases = dump["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 4);
 
         for case in cases {
             let name = recorded_str(&case["name"], "the case name");
+            if name == "orphan-water" {
+                // The refusal case carries no observations: the pin cannot
+                // serialize this cell, so there is no text to compare. The
+                // dedicated test below consumes it.
+                continue;
+            }
             let environment = fixture_cell(case);
             let want = recorded_str(&case["text"], "the recorded text");
 
@@ -3398,8 +3404,13 @@ mod tests {
     #[test]
     fn find_track_answers_the_track_the_pin_answers() {
         let dump = cell_fixture();
-        for case in dump["cases"].as_array().expect("three cases") {
+        for case in dump["cases"].as_array().expect("the cases") {
             let name = recorded_str(&case["name"], "the case name");
+            if name == "orphan-water" {
+                // The refusal case carries no observations: the pin cannot
+                // serialize this cell, so the recording holds none.
+                continue;
+            }
             let environment = fixture_cell(case);
             let want = case["find_track"].as_array().expect("the find_track rows");
             assert!(!want.is_empty(), "{name}: the recording holds rows");
@@ -3443,8 +3454,13 @@ mod tests {
         let mut rows = 0;
         let mut refused = 0;
         let mut thrown = 0;
-        for case in dump["cases"].as_array().expect("three cases") {
+        for case in dump["cases"].as_array().expect("the cases") {
             let name = recorded_str(&case["name"], "the case name");
+            if name == "orphan-water" {
+                // The refusal case carries no observations: the pin cannot
+                // serialize this cell, so the recording holds none.
+                continue;
+            }
             let environment = fixture_cell(case);
             let want = case["geometry"].as_array().expect("the geometry rows");
             assert!(!want.is_empty(), "{name}: the recording holds rows");
@@ -3621,7 +3637,7 @@ mod tests {
         let dump = cell_fixture();
         let case = dump["cases"]
             .as_array()
-            .expect("three cases")
+            .expect("the cases")
             .iter()
             .find(|one| one["name"].as_str() == Some("windlight"))
             .expect("the windlight case");
@@ -3650,7 +3666,9 @@ mod tests {
     /// array as `new() { null, null, null, null }`, so the other two are an
     /// empty track, which writes the empty map 136 assigns, and a non-empty
     /// track naming a frame the dictionary lacks, which leaves a C# `null` in
-    /// the slot for every serializer to throw on.
+    /// the slot for every serializer to throw on. The fixture's orphan-water
+    /// case records that refusal from the pin, and the test after this one
+    /// replays it.
     #[test]
     fn a_water_track_naming_a_missing_frame_refuses_and_an_empty_one_writes_a_map() {
         let message =
@@ -3713,5 +3731,83 @@ mod tests {
             Llsd::Map(Map::new()),
             "slot 3 is the frame, not the empty map"
         );
+    }
+
+    /// The recorded orphan-water case, and the origin the refusal above now
+    /// has.
+    ///
+    /// The fixture's fourth case is a cell whose `tracks[0]` names a frame
+    /// `frames` does not hold. The pin's `FromOSD` accepts it — the state
+    /// comment above says why — and `ToWLOSD` answers the array with slot 3
+    /// still the `null` `ViewerEnvironment.cs` 125 initialized it to, because
+    /// `ViewerDaycycle.cs` 129-137 assigns nothing when the lookup at 132
+    /// misses, and every serializer the pin has throws on that array. The row
+    /// records the array's shape and each serializer's answer, so the port's
+    /// `MissingWaterFrame` refusal is an answer to a recording rather than to
+    /// the port itself: the measurement it rests on used to live only in an
+    /// uncommitted scratch probe, which the self-review of 11 December 2026
+    /// named, and `docs/found/Q569b.md` records the move.
+    #[test]
+    fn the_recorded_orphan_water_cell_refuses_as_every_pin_serializer_refuses() {
+        let dump = cell_fixture();
+        let case = dump["cases"]
+            .as_array()
+            .expect("the cases")
+            .iter()
+            .find(|one| one["name"].as_str() == Some("orphan-water"))
+            .expect("the fixture carries the orphan-water case");
+        let environment =
+            ViewerEnvironment::from_osd_string(recorded_str(&case["input"], "the recorded input"))
+                .expect("the pin's FromOSD accepts the document, so the port's must");
+        // The state the document leaves behind: a water track naming a frame
+        // the cell holds none of.
+        assert_eq!(
+            environment.cycle.water_track.len(),
+            1,
+            "the track's one element"
+        );
+        assert_eq!(
+            environment.cycle.water_track[0].frame_name, "WLWater",
+            "naming WLWater"
+        );
+        assert!(
+            environment.cycle.water_frames.is_empty(),
+            "and the cell holding no frame"
+        );
+        // The pin's array: four slots, slot 3 the null.
+        assert_eq!(
+            case["to_wlosd_array_count"].as_i64(),
+            Some(4),
+            "the array is four slots"
+        );
+        assert_eq!(
+            recorded_str(&case["to_wlosd_slot3"], "the slot"),
+            "null",
+            "slot 3 is the C# null"
+        );
+        // Every serializer the pin has threw on it — all six of the recording.
+        for field in [
+            "serialize_llsd_notation",
+            "serialize_llsd_notation_full",
+            "serialize_llsd_xml_to_bytes",
+            "serialize_llsd_xml_string",
+            "serialize_json_string",
+            "serialize_llsd_binary",
+        ] {
+            let answer = recorded_str(&case[field], field);
+            assert!(
+                answer.starts_with("threw NullReferenceException"),
+                "{field}: the pin's serializer answered {answer}"
+            );
+        }
+        // The port refuses at the same point: writing this array is what the
+        // pin cannot do, and `MissingWaterFrame` is the port's name for it.
+        let message =
+            uuid::Uuid::parse_str("22222222-2222-2222-2222-222222222222").expect("a uuid");
+        let region = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("a uuid");
+        let error = environment
+            .to_wlosd(message, region)
+            .expect_err("the recorded cell is one the pin cannot serialize");
+        assert!(matches!(error, FrameError::MissingWaterFrame), "{error:?}");
     }
 }

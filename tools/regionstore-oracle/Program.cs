@@ -2789,6 +2789,53 @@ static OSDMap CellMissingFramesMap()
     return map;
 }
 
+/// A cell `FromOSD` accepts and no serializer can write: `tracks[0]` names a
+/// frame `frames` does not hold, so `DayCycle.ToWLOSD` 129-137 assigns no
+/// slot 3 and `ViewerEnvironment.ToWLOSD` 125 leaves the `null` its array
+/// initializer put there. The row records that refusal — the array's slot 3
+/// and what each serializer does with it — so the port's `MissingWaterFrame`
+/// refusal answers a recording rather than a scratch probe.
+static OSDMap CellOrphanWaterMap()
+{
+    OSDArray water = new();
+    water.Add(CellKeyframe(0.0f, "WLWater"));
+
+    OSDArray tracks = new();
+    tracks.Add(water);
+    for (int i = 1; i < 5; i++)
+        tracks.Add(new OSDArray());
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = new OSDMap();
+    dayCycle["name"] = "cell-orphan-water";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 0;
+    map["env_version"] = 9;
+    map["track_altitudes"] = new OSDArray { 1000f, 2000f, 3000f };
+    return map;
+}
+
+/// One serializer run over an array: its text, or the exception that took its
+/// place. The orphan-water row's refusal is an exception, so the type and the
+/// message's first line are part of the record.
+static string CellSerializerAttempt(Func<string> body)
+{
+    try
+    {
+        return body();
+    }
+    catch (Exception e)
+    {
+        return "threw " + e.GetType().Name + ": " + e.Message.Split('\n')[0];
+    }
+}
+
 /// The arm `FindSkies` took, derived from the same inputs and the same branch
 /// structure at `ViewerEnvironment.cs` 602-664 the pin runs, and cross-checked
 /// against the call's recorded result by [`CellCrossCheckArm`]: a label that
@@ -3240,10 +3287,38 @@ static void EnvironmentCell(string pin)
     arms["name"] = "missing-frames";
     arms["input"] = OSDParser.SerializeLLSDNotationFull(CellMissingFramesMap());
 
+    // The refusal case: `FromOSD` accepts the document, `ToWLOSD` returns the
+    // array with slot 3 still the `null` of ViewerEnvironment.cs 125, and
+    // every serializer the pin has throws on it. The row carries the array's
+    // shape and each serializer's answer, so the port's `MissingWaterFrame`
+    // refusal has a committed origin.
+    ViewerEnvironment orphan = new();
+    orphan.FromOSD(CellOrphanWaterMap());
+    OSD orphanArray = orphan.ToWLOSD(message, region);
+    JsonObject refusal = new() { ["name"] = "orphan-water" };
+    refusal["input"] = OSDParser.SerializeLLSDNotationFull(CellOrphanWaterMap());
+    refusal["to_wlosd_array_count"] = ((OSDArray)orphanArray).Count;
+    refusal["to_wlosd_slot3"] = ((OSDArray)orphanArray)[3] == null
+        ? "null"
+        : ((OSDArray)orphanArray)[3].GetType().Name;
+    refusal["serialize_llsd_notation"] =
+        CellSerializerAttempt(() => OSDParser.SerializeLLSDNotation(orphanArray));
+    refusal["serialize_llsd_notation_full"] =
+        CellSerializerAttempt(() => OSDParser.SerializeLLSDNotationFull(orphanArray));
+    refusal["serialize_llsd_xml_to_bytes"] =
+        CellSerializerAttempt(() => Convert.ToBase64String(
+            OSDParser.SerializeLLSDXmlToBytes(orphanArray)));
+    refusal["serialize_llsd_xml_string"] =
+        CellSerializerAttempt(() => OSDParser.SerializeLLSDXmlString(orphanArray));
+    refusal["serialize_json_string"] =
+        CellSerializerAttempt(() => OSDParser.SerializeJsonString(orphanArray));
+    refusal["serialize_llsd_binary"] =
+        CellSerializerAttempt(() => Convert.ToBase64String(OSDParser.SerializeLLSDBinary(orphanArray)));
+
     JsonObject dump = new()
     {
         ["pin"] = pin,
-        ["cases"] = new JsonArray { sample, legacy, arms },
+        ["cases"] = new JsonArray { sample, legacy, arms, refusal },
         ["slerp"] = CellSlerpRows(),
     };
     Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));

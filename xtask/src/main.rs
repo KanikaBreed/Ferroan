@@ -94,8 +94,9 @@
 //! `regionstore environment-cell` writes the environment cell fixture: the
 //! stored text of one fixed environment and of one WindLight array, the five
 //! tracks as the cell holds them and as `ToOSD` writes them, `FindTrack` and
-//! `FindSkies` at four altitudes and four day fractions, and the sun and moon
-//! direction and rotation at each, and `regionstore environment-cell-verify`
+//! `FindSkies` at four altitudes and four day fractions, the sun and moon
+//! direction and rotation at each, and one cell every pin serializer refuses,
+//! recorded as the refusal, and `regionstore environment-cell-verify`
 //! checks it. `crates/ferroan-scene/src/viewer_environment.rs` reads the same
 //! fixture, so `cargo xtask check` compares the port against it without the
 //! .NET SDK; the verify task is the one that re-runs the pin.
