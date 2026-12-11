@@ -47,23 +47,38 @@
 //!   `c1.h * (1 - ratio) + c2.h * ratio`, so moving `c1.h` by 360 moves the
 //!   result by `360 * (1 - ratio)` and generally lands `toColor` in another
 //!   sector. A port that passed `c2` by value and dropped the shift answers a
-//!   different tile wherever it fires. It fires at most once per hue per tile,
-//!   though, so carrying the four hues across cells is *not* observable. Each
-//!   of `hsv1` to `hsv3` is the first argument at exactly one of the three call
-//!   sites (390-392) and `hsv4` at none, and once a hue has moved by 360 neither
-//!   test can fire on it again: `HSV(SKColor)` folds `h` into `[0, 360)` (69),
-//!   so a first difference over 180 lies in `(180, 360)`, and the shift leaves
-//!   one difference in `(-180, 0)` and the other in `(0, 180)`. Only the third
-//!   branch's pair can fire it. `textured-keys-16` and `textured-branches-16`
-//!   share the five keys `#123456`, `#AA0000`, `#00AA00`, `#0000AA` and
-//!   `#AAAAAA`, whose four land hues are 0, 120, 240 and 0, so the three
-//!   branches' differences are 120, 120 and 240 and only the last is past 180.
-//!   `textured-branches-16` puts cells in all three branches and so carries the
-//!   shifted hue; `textured-keys-16` tops out near 40.5 and reaches no
+//!   different tile wherever it fires. `textured-keys-16` and
+//!   `textured-branches-16` share the five keys `#123456`, `#AA0000`, `#00AA00`,
+//!   `#0000AA` and `#AAAAAA`, whose four land hues are 0, 120, 240 and 0, so the
+//!   three branches' differences are 120, 120 and 240 and only the last is past
+//!   180: `textured-branches-16` puts cells in all three branches and so carries
+//!   the shifted hue, and `textured-keys-16` tops out near 40.5 and reaches no
 //!   third-branch cell, so dropping the shift leaves its recorded bitmap alone
 //!   and changes only `textured-branches-16`'s. With the section 1 default
 //!   colours the three differences are 65.7, 52.9 and 37.1 and it never fires at
 //!   all.
+//! * **Carrying the four hues across cells is observable. This module doc said it
+//!   was not, until the thirty-first self-review's mutation refuted it.** Each of
+//!   `hsv1` to `hsv3` is the first argument at exactly one of the three call
+//!   sites (390-392) and `hsv4` at none, but `hsv3` is also the *second* argument
+//!   at the `hsv2` site and `hsv2` at the `hsv1` one, and `c2` is read by value
+//!   on every call, so a hue the third branch moved is read back as a partner by
+//!   an earlier branch's call in a later cell. A third-branch cell moves `hsv3`
+//!   from 240 to -120; a later second-branch cell then reads `c1.h - c2.h` as
+//!   `120 - (-120) = 240`, past 180, and moves `hsv2` to -240 as well. The
+//!   argument this doc used to give — that `HSV(SKColor)` folds `h` into
+//!   `[0, 360)` (69), so a first difference over 180 lies in `(180, 360)` and the
+//!   shift leaves one difference in `(-180, 0)` and the other in `(0, 180)`, and
+//!   neither test can then fire on the moved hue — considered the hue only as the
+//!   first argument, and the second test does fire on it as the second.
+//!   **Measured, not argued:** rebuilding the four from `terrain.terrain_textures`
+//!   per cell, the shape the old claim called equivalent, fails
+//!   `every_recorded_bitmap_matches_the_pin` on `textured-branches-16` and at its
+//!   **bitmap** assertion rather than the heightmap one above it, so the terrain
+//!   rebuild agrees with the pin's and only the rendering differs. The twelve
+//!   cases before it in fixture order agree and the run stops at the thirteenth,
+//!   so the remaining six are not measured. All 53 library tests pass under the
+//!   mutant, which is why only the fixture can tell the two shapes apart.
 //! * The water branch's depth (426-434) is computed and never used. Line 436
 //!   writes `m_color_water` whatever the depth is.
 //! * `fetchTexture`'s `m_scene.AssetService.Get` (199) sits **outside** its try
@@ -160,9 +175,11 @@ impl<'f> Renderer<'f> {
         // The four texture colours as HSVs (317-320), in the pin's order, so the
         // fetch sequence matches. The first three are mutable locals of this
         // method exactly as `hsv1` to `hsv3` are in the pin, because
-        // `interpolateHSV` shifts its first argument in place (279-280). The
-        // shift fires at most once per hue, so rebuilding the four per cell would
-        // answer the same bitmap; the shape is kept because it is the pin's, and
+        // `interpolateHSV` shifts its first argument in place (279-280), and the
+        // shift persists into later cells. **Rebuilding the four per cell would
+        // not answer the same bitmap**: a hue the third branch moved is read back
+        // as `c2` by an earlier branch's call in a later cell, and the module doc
+        // records the mutation that measures it. The shape is the pin's, and
         // `hsv4` takes no `mut` because 392 is the one call site that never
         // passes it first.
         let land = self.land;
@@ -368,12 +385,12 @@ fn bilinear(levels: [f32; 4], row_ratio: f32, column_ratio: f32) -> f32 {
 /// above 1 answers `c2`, both before the shift.
 ///
 /// The shift does persist into later cells — `hsv1` to `hsv3` are mutable
-/// locals of `render`, as they are in the pin — but the persistence changes no
-/// bitmap. Each of the three is the first argument at exactly one call site, and
-/// once a hue has moved by 360 neither test can fire on it again, because
-/// `Hsv::from_rgba` folds the hue into `[0, 360)` and so a first difference over
-/// 180 lies in `(180, 360)`: the shift leaves one difference in `(-180, 0)` and
-/// the other in `(0, 180)`. What the shift changes is the hue it returns, by
+/// locals of `render`, as they are in the pin — and **the persistence changes the
+/// bitmap**, which the module doc records the mutation that measures. Each of the
+/// three is the first argument at exactly one call site, but `hsv3` is also the
+/// second argument at the middle one and `hsv2` at the first, and `c2` is read by
+/// value, so a hue the third branch moved is a partner an earlier branch reads
+/// back and shifts in its turn. What the shift changes is the hue it returns, by
 /// `360 * (1 - ratio)`, and with that generally the `toColor` sector.
 fn interpolate_hsv(c1: &mut Hsv, c2: Hsv, ratio: f32) -> Hsv {
     if ratio <= 0.0 {
@@ -674,12 +691,15 @@ mod tests {
         assert_eq!(blended.to_rgba(), Rgba::rgb(170, 85, 170));
 
         // The shift does persist into later cells, because `hsv1` to `hsv3` are
-        // mutable locals of `render` as they are in the pin. It is not
-        // observable there: neither test can fire on a hue that has already
-        // moved, since `-120 - 0` and `0 - (-120)` are both within 180. A port
-        // that rebuilt the four hues per cell would re-derive -120 on every call
-        // and answer the same bitmap, which is why no recorded case depends on
-        // the persistence and why this test does not claim it either.
+        // mutable locals of `render` as they are in the pin. For *this* pair the
+        // second call cannot shift again, since `-120 - 0` and `0 - (-120)` are
+        // both within 180, and that is what the two assertions below pin. It is
+        // **not** true that persistence is unobservable in `render`: the comment
+        // here used to claim it was, and rebuilding the four hues per cell fails
+        // `every_recorded_bitmap_matches_the_pin` on `textured-branches-16`. The
+        // pair this test holds is (240 shifted to -120, 0); the case the fixture
+        // catches needs the shifted hue read back as `c2` at an earlier branch's
+        // site, and this call site is the third branch's own.
         let again = interpolate_hsv(&mut three, four, 0.5);
         assert_eq!(three.h, -120.0, "a second call must not shift again");
         assert_eq!(again, blended);
