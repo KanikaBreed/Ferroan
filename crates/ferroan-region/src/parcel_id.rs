@@ -206,6 +206,7 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_client::{CapGrantSet, CapTarget, CapsRegistry};
     use ferroan_llsd::to_xml;
     use ferroan_scene::parcels::test_parcel_cover;
 
@@ -409,5 +410,88 @@ mod tests {
         let mut other = exchange("POST", to_xml(&body_region_id(4.0, 8.0, REGION)));
         other.name = "FetchInventory2".to_owned();
         assert!(!caps.handle(other).handled);
+    }
+
+    /// The cap through the real HTTP path: the seed answers the cap's URL and a
+    /// POST to that URL is answered by `handle`, the way `BakeUploads`'
+    /// end-to-end test does for `UploadBakedTexture`. With no frame the parcel
+    /// map is absent, so a local region id answers the synthetic id, a remote
+    /// one the zero id, and a short `location` the 400.
+    #[tokio::test]
+    async fn the_cap_answers_a_parcel_id_over_http() {
+        use std::net::SocketAddr;
+        let caps = Arc::new(ParcelIdCaps::new(None, HANDLE, REGION));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let base = format!("http://{address}");
+        let mut grants = CapGrantSet::default();
+        grants.grant("RemoteParcelRequest", CapTarget::Local);
+        let registry = CapsRegistry::with_grants(&base, grants, Some(caps.service())).unwrap();
+        let viewer = Uuid::from_u128(1);
+        registry
+            .register_agent(&format!("/CAPS/{viewer}0000/"), viewer)
+            .unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                registry
+                    .router()
+                    .into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let client = reqwest::Client::new();
+        let mut names = Llsd::new_array();
+        names.push(Llsd::String("RemoteParcelRequest".to_owned()));
+        let seeded = client
+            .post(format!("{base}/CAPS/{viewer}0000/"))
+            .header("content-type", "application/llsd+xml")
+            .body(to_xml(&names))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(seeded.status(), reqwest::StatusCode::OK);
+        let seed_map = ferroan_llsd::from_xml(&seeded.bytes().await.unwrap()).unwrap();
+        let url = seed_map.get("RemoteParcelRequest").as_str().to_owned();
+        assert!(url.starts_with(&base), "{url}");
+
+        // A local region id with no parcel map answers the synthetic id.
+        let local = client
+            .post(&url)
+            .body(to_xml(&body_region_id(4.0, 8.0, REGION)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            local.text().await.unwrap(),
+            "<llsd><map><key>parcel_id</key><uuid>00000100-0000-0100-0400-000008000000</uuid></map></llsd>"
+        );
+
+        // A remote region id answers the zero id.
+        let remote = client
+            .post(&url)
+            .body(to_xml(&body_region_id(4.0, 8.0, OTHER)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(remote.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            remote.text().await.unwrap(),
+            "<llsd><map><key>parcel_id</key><uuid /></map></llsd>"
+        );
+
+        // A location array of one is the IndexOutOfRange 400.
+        let mut short = Llsd::new_map();
+        let mut loc = Llsd::new_array();
+        loc.push(Llsd::Real(4.0));
+        short.insert("location", loc);
+        let refused = client
+            .post(&url)
+            .body(to_xml(&short))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
     }
 }
