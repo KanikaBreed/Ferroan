@@ -6,6 +6,7 @@
 *.iar binary
 *.bin binary
 *.pcap binary
+*.ttf binary
 fixtures/object-cross/*.http -text whitespace=cr-at-eol
 fixtures/seated-cross/*.http -text whitespace=cr-at-eol
 fixtures/login/* -text
