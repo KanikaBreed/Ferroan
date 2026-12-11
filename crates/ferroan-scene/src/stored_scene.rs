@@ -1911,7 +1911,16 @@ impl StoredScene {
         // `local_id_of_uuid` and `part_scale` beside it do.
         let group = self.groups.get(entry.group)?;
         let root = group.parts.first()?;
-        Some(root.flags & PHYSICS != 0)
+        // The admitted root's bit goes stale once a viewer toggles physics on
+        // a stored group: the edit lands in the posed overlay
+        // (`apply_flag_edit`), not the admitted group, while the pin's
+        // `UsesPhysics` reads the live `RootPart.Flags`
+        // (`SceneObjectGroup.cs` 510-514). Resolve the root's local id as
+        // `describe` does and read the view the edit authority writes —
+        // runtime, then posed, then snapshot — as `part_scale` and
+        // `group_parts` beside it do.
+        let view = self.view(root.local_id)?;
+        Some(view.part.flags & PHYSICS != 0)
     }
 
     pub(crate) fn insert_runtime(
@@ -4362,6 +4371,45 @@ mod flag_tests {
             phantom,
             extra: None,
         }
+    }
+
+    /// `root_uses_physics` reads the posed overlay, as `llSetScale`'s physical
+    /// no-op needs. The pin gates on `ParentGroup.UsesPhysics`, the live
+    /// `RootPart.Flags` bit (`SceneObjectGroup.cs` 510-514,
+    /// `LSLSystemAPI.cs` 2042). A viewer's physics toggle on a restored group
+    /// lands in the posed overlay (`apply_flag_edit`), not the admitted group,
+    /// so the admitted root's bit is stale: it must not decide the answer.
+    /// Both directions, on a linkset and a single restored part.
+    #[test]
+    fn root_uses_physics_follows_the_posed_overlay() {
+        // A restored linkset admitted non-physical: toggling physics on the
+        // root must read back as physical through the overlay, and a child
+        // resolves to that same posed root.
+        let (scene, root_id, child_id) = owned_linkset();
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+        assert!(!scene.root_uses_physics(child_id).expect("child resolves to root"));
+        scene.apply_flag_edit(&flags_edit(root_id, true, false));
+        assert!(
+            scene.root_uses_physics(root_id).expect("root"),
+            "physical after the toggle, not the admitted bit"
+        );
+        assert!(
+            scene.root_uses_physics(child_id).expect("child"),
+            "the child follows the posed root"
+        );
+        // ... and back off again.
+        scene.apply_flag_edit(&flags_edit(root_id, false, false));
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+
+        // A restored single part admitted physical: toggling physics off must
+        // read back as non-physical, the other stale direction.
+        let (scene, id) = restored_box(super::PHYSICS);
+        assert!(scene.root_uses_physics(id).expect("root"));
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert!(
+            !scene.root_uses_physics(id).expect("root"),
+            "non-physical after the toggle, not the admitted bit"
+        );
     }
 
     /// `physical_prim = false`, a restored physical phantom box. Clearing
