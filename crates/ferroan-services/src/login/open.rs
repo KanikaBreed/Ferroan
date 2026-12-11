@@ -177,19 +177,28 @@ impl LoginSetup {
     }
 }
 
-/// Nini Core's `GetBoolean`, probed against the pin's own `nini-core.dll`:
-/// it strips every NUL from the value, trims trailing white at Unicode
-/// width (.NET's `TrimEnd()`), trims a leading space or tab — a leading
-/// NBSP, VT or ideographic space threw — and then compares
-/// case-insensitively; anything else throws in the pin, so it refuses here.
+/// Nini Core's `GetBoolean`, probed against the pin's own `nini-core.dll`
+/// 0.9.2.16: the reader's trim is not `GetBoolean`'s, and the two run in a
+/// fixed order. The reader trims trailing white at Unicode width and a
+/// leading space or tab — a leading NBSP, VT or ideographic space threw —
+/// and keeps every NUL; `GetBoolean` then strips the NULs and compares what
+/// is left case-insensitively against its alias table, trimming nothing
+/// more, so anything else throws in the pin and refuses here. The order is
+/// the rule rather than a detail: white that becomes trailing or leading
+/// only once the NULs go is white the pin never trims, so `true \0` and
+/// `\0 true` throw there and a strip-then-trim would answer `true` for both.
 /// The earlier probe recorded `off`, `on`, `yes`, `1`, `0` and the empty
-/// value all throwing; the Q36a probe recorded the NUL and white grammar.
+/// value all throwing; the Q36a probe recorded the NUL and white grammar,
+/// and the four rows the recording carries last hold the two orders apart.
 fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result<bool, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
-    let cleaned = text.replace('\0', "");
-    let value = cleaned.trim_end().trim_start_matches([' ', '\t']);
+    // What the reader stored: the trim runs first and the NUL strip after
+    // it, with nothing between or after, so white the strip exposes is not
+    // trimmed and the alias lookup sees exactly what the pin's sees.
+    let stored = text.trim_end().trim_start_matches([' ', '\t']);
+    let value = stored.replace('\0', "");
     match value.to_ascii_lowercase().as_str() {
         "true" => Ok(true),
         "false" => Ok(false),

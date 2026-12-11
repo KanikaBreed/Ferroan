@@ -162,6 +162,26 @@
       "input": "true,false",
       "raw": "true,false",
       "exception": "ArgumentException: Alias value not found: true,false. Add it to the Alias property."
+    },
+    {
+      "input": "true\u0000 ",
+      "raw": "true\u0000",
+      "value": true
+    },
+    {
+      "input": "\u0000 true",
+      "raw": "\u0000 true",
+      "exception": "ArgumentException: Alias value not found: \u0000 true. Add it to the Alias property."
+    },
+    {
+      "input": "true \u0000",
+      "raw": "true \u0000",
+      "exception": "ArgumentException: Alias value not found: true \u0000. Add it to the Alias property."
+    },
+    {
+      "input": "true\t\u0000",
+      "raw": "true\t\u0000",
+      "exception": "ArgumentException: Alias value not found: true\t\u0000. Add it to the Alias property."
     }
   ],
   "integers": [

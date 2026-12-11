@@ -1860,6 +1860,14 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
 /// explains each verdict rather than being asserted here, because Ferroan's
 /// reader is `ferroan-config`'s and not this row's. What is asserted is the
 /// whole rule the two reads reproduce.
+///
+/// The recording's last four boolean rows hold the order of the two halves
+/// apart, which no earlier row could: the reader trims first and keeps the
+/// NUL, so `"true\u0000 "` stores `true\u0000` and reads, while `"\u0000 true"`,
+/// `"true \u0000"` and `"true\t\u0000"` store text whose NULs `GetBoolean`
+/// strips and leave white at an end the reader never saw, and each throws
+/// `ArgumentException: Alias value not found`. A read that stripped the NULs
+/// and then trimmed would answer `true` for all three.
 #[test]
 fn the_nini_rows_match_the_recording() {
     let recorded = recording("request-nini.json");
@@ -1870,7 +1878,7 @@ fn the_nini_rows_match_the_recording() {
     );
     let bools = recorded["booleans"].as_array().expect("booleans");
     let ints = recorded["integers"].as_array().expect("integers");
-    assert_eq!(bools.len(), 32, "the recording's own boolean rows");
+    assert_eq!(bools.len(), 36, "the recording's own boolean rows");
     assert_eq!(ints.len(), 28, "the recording's own integer rows");
     // Neither read's refusal branch may go unexercised: a recording where
     // every row answered would pass a read that never refuses anything.

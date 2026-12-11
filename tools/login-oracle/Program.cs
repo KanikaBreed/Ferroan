@@ -962,6 +962,14 @@ static class Program
             "\u00A0true", "\ttrue", " true", "true ", "\u000Btrue", "\u000Ctrue",
             "t\u0000rue", "\u0000true", "true\u0000", "\u2000true", "\u3000true",
             "tru e", "2", "true,false",
+            // The four the order of the two halves turns on. The reader trims
+            // first and keeps the NUL, so white that becomes trailing or
+            // leading only once GetBoolean strips the NUL is white the pin
+            // never trims and its alias lookup never sees: the first three
+            // answer a Boolean here and throw there. The fourth is the control
+            // on the other side — the reader trims the trailing space while the
+            // NUL is still last, so both halves agree and it reads.
+            "true\u0000 ", "\u0000 true", "true \u0000", "true\t\u0000",
         };
         string[] ints =
         {
