@@ -164,7 +164,10 @@
 //!
 //! `live` builds the pinned Tranquillity region into `.scratch/live/`,
 //! starts or stops it, and runs bot scenarios against it. It runs on Linux.
-//! The live CI job runs standalone and grid mode.
+//! The live CI job runs standalone and grid mode. `live experience` starts
+//! the pinned C# Robust with `ExperienceServiceConnector` enabled over a
+//! MySQL `Experience` store and replays the committed Pin10 capture of
+//! `POST /experience` against the live process; no Ferroan store is built.
 //!
 //! `docker build` builds the Ferroan and pinned Tranquillity images without
 //! pushing them. `docker smoke` logs in through that grid. Both run on Linux.
@@ -194,6 +197,7 @@ mod diag_fetch;
 mod docker;
 mod dotnet_ci;
 mod estate;
+mod experience_live;
 mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
@@ -365,6 +369,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
        cargo xtask take generate|verify
@@ -401,6 +406,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live griduser
        cargo xtask live presence [--db sqlite|mysql|pgsql]
        cargo xtask live agentprefs
+       cargo xtask live experience [--db mysql]
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
@@ -457,6 +463,12 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["object-media", "generate"] => {
+            access_oracle::run("object-media", "ObjectMediaOracle", true)
+        }
+        ["object-media", "verify"] => {
+            access_oracle::run("object-media", "ObjectMediaOracle", false)
+        }
         ["link", "generate"] => access_oracle::run("link", "LinkOracle", true),
         ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
         ["object-sale", "generate"] => access_oracle::run("object-sale", "ObjectSaleOracle", true),
