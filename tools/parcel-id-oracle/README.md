@@ -3,8 +3,8 @@
 `cargo`-free companion to Q701a (P5.11a), the `RemoteParcelRequest` cap's
 `parcel_id` resolution. It records the ground truth the Rust ports assert in
 `crates/ferroan-scene/src/land_id.rs` and `crates/ferroan-region/src/parcel_id.rs`,
-so the packing, the clipped lookup and the LLSD reply are compared against the
-pinned C# libraries and not a Ferroan round trip.
+so the packing, the handle read, the clipped lookup and the LLSD reply are
+compared against the pinned C# libraries and not a Ferroan round trip.
 
 What it records, and where each piece comes from:
 
@@ -25,9 +25,19 @@ What it records, and where each piece comes from:
 - **The per-parcel extent.** `LandObject.UpdateGeometryValues` 1203-1253's
   lastX/lastY walk (x outer, y inner), so a parcel's fake id packs its final
   marked cell, not the click point.
+- **The region_handle read.** `Util.BytesToUInt64Big`
+  (`Source/OpenSim.Framework/Util.cs` 2476-2481), which
+  `LandManagementModule.cs` 2227 reads the request's `region_handle` OSDBinary
+  with: zero when fewer than eight bytes arrive, otherwise the first eight,
+  big-endian. Each of the three handles above is recorded in both directions and
+  none is byte-palindromic, so a little-endian reader differs on all three; the
+  0-, 7-, 8- and 11-byte inputs then fix the eight-byte rule against a reader
+  that zero-pads on either side, reads the last eight, or takes the whole array.
+  The `b2u` lines are the values `bytes_to_u64_big_matches_the_pin` asserts.
 
-The arithmetic pieces are copied verbatim from the pin below and cited in
-`Program.cs`; the UUID rendering and `LLSDxmlEncode2` come from the
+The arithmetic pieces — the packing, the handle read, the clipped lookup and the
+extent walk — are copied verbatim from the pin below and cited in `Program.cs`;
+the UUID rendering and `LLSDxmlEncode2` come from the
 `UtopiaSkye.OpenMetaverse` 1.2.9 packages the pin references, so the recorded
 bytes are the pinned ones.
 

@@ -3,15 +3,16 @@
 
 // Ground truth for Q701a (P5.11a), the cap parcel_id resolution.
 //
-// The byte packing, the clipped-lookup arithmetic and the lastX/lastY extent
-// walk are copied verbatim from the pin below; the UUID rendering and the LLSD
-// XML reply come from the real UtopiaSkye.OpenMetaverse 1.2.9 assemblies the
-// pin references, so the recorded bytes are the pinned ones and not a Ferroan
-// round trip. The Rust ports assert these values in
+// The byte packing, the clipped-lookup arithmetic, the lastX/lastY extent walk
+// and the region_handle read are copied verbatim from the pin below; the UUID
+// rendering and the LLSD XML reply come from the real UtopiaSkye.OpenMetaverse
+// 1.2.9 assemblies the pin references, so the recorded bytes are the pinned ones
+// and not a Ferroan round trip. The Rust ports assert these values in
 // crates/ferroan-scene/src/land_id.rs and crates/ferroan-region/src/parcel_id.rs.
 //
 //   pin (arithmetic copied from)
 //     OpenSim.Framework/Util.cs                BuildFakeParcelID        2484-2495
+//     OpenSim.Framework/Util.cs                BytesToUInt64Big         2476-2481
 //     OpenSim.Region.CoreModules/World/Land/
 //         LandManagementModule.cs              GetLandObjectClippedXY   985-1018
 //         LandManagementModule.cs              RemoteParcelRequest      2212-2292
@@ -51,6 +52,18 @@ static UUID BuildFakeParcelID(ulong regionHandle, uint x, uint y)
         (byte)y, (byte)(y >> 8), 0, 0
     };
     return new UUID(bytes, 0);
+}
+
+// Verbatim from OpenSim.Framework/Util.cs BytesToUInt64Big(byte[]), 2476-2481:
+// zero when fewer than eight bytes arrive, otherwise the first eight,
+// big-endian. LandManagementModule.cs 2227 reads the request's region_handle
+// OSDBinary with it, behind the `tmp is OSDBinary` type test at 2223, so a
+// wrong-typed element never reaches the cast.
+static ulong BytesToUInt64Big(byte[] bytes)
+{
+    if (bytes.Length < 8) return 0;
+    return ((ulong)bytes[0] << 56) | ((ulong)bytes[1] << 48) | ((ulong)bytes[2] << 40) | ((ulong)bytes[3] << 32) |
+        ((ulong)bytes[4] << 24) | ((ulong)bytes[5] << 16) | ((ulong)bytes[6] << 8) | (ulong)bytes[7];
 }
 
 // Verbatim arithmetic from LandManagementModule.GetLandObjectClippedXY, 985-1018:
@@ -162,6 +175,42 @@ bool[,] rect = new bool[2, 2];
 rect[0, 0] = rect[0, 1] = rect[1, 0] = rect[1, 1] = true;
 var (rx, ry) = LastCell(rect, 2, 2);
 sb.Append($"rect lastX={rx} lastY={ry} fake={BuildFakeParcelID(handles[0], (uint)(rx * 4), (uint)(ry * 4))}\n");
+
+// --- 5. the region_handle read: Util.BytesToUInt64Big -------------------------
+// LandManagementModule.cs 2227 reads the request's region_handle OSDBinary with
+// Util.BytesToUInt64Big. Each of the three handles above is recorded in both
+// directions, because the viewer echoes back a handle the cap packed, and none
+// of the three is byte-palindromic: a little-endian reader differs on every
+// one. The short inputs answer 0, and the two 11-byte inputs answer from their
+// first eight bytes, so a reader that zero-pads on the left, that reads the
+// last eight, or that takes the whole array differs on every one of them.
+foreach (ulong h in handles)
+{
+    byte[] big =
+    {
+        (byte)(h >> 56), (byte)(h >> 48), (byte)(h >> 40), (byte)(h >> 32),
+        (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h,
+    };
+    sb.Append(
+        $"b2u handle={h} len={big.Length} " +
+        $"bytes={BitConverter.ToString(big).Replace("-", "").ToLowerInvariant()} " +
+        $"value={BytesToUInt64Big(big)}\n");
+}
+byte[][] reads =
+{
+    Array.Empty<byte>(),
+    new byte[] { 1, 2, 3, 4, 5, 6, 7 },
+    new byte[] { 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00 },
+    new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xAA, 0xBB, 0xCC },
+    new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B },
+};
+foreach (byte[] input in reads)
+{
+    sb.Append(
+        $"b2u len={input.Length} " +
+        $"bytes={BitConverter.ToString(input).Replace("-", "").ToLowerInvariant()} " +
+        $"value={BytesToUInt64Big(input)}\n");
+}
 
 byte[] encoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(sb.ToString());
 string digest = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
