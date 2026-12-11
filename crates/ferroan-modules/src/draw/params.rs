@@ -179,8 +179,10 @@ pub fn parse(extra: &str) -> Result<DrawParams, ParamError> {
             "altdatadelim" => {
                 // 398. C# reads the first UTF-16 code unit, so a delimiter
                 // outside the basic plane arrives as its high surrogate there
-                // and as the whole character here; a script does not name one,
-                // and the recording does not exercise it.
+                // and as the whole character here. A script does not name one
+                // and the recording does not exercise it; the choice is pinned
+                // by `a_delimiter_outside_the_basic_plane_is_the_whole_character_here`
+                // below rather than left to this comment.
                 match value.chars().next() {
                     Some(first) => alt_data_delim = first,
                     None => return Err(ParamError::EmptyAltDataDelim),
@@ -374,6 +376,30 @@ mod tests {
         // The outer trim at 303 removes the trailing space, so this pair has an
         // empty value and the pin throws on it too.
         assert_eq!(parse("altdatadelim: "), Err(ParamError::EmptyAltDataDelim));
+    }
+
+    /// 398 reads `value.ToCharArray()[0]`, the first UTF-16 code unit, and a
+    /// delimiter outside the basic plane arrives there as a lone high surrogate
+    /// that this crate's `char` cannot hold, so the two sides cannot agree on
+    /// such a delimiter however the walk is written. Ferroan keeps the whole
+    /// character. The divergence can reach nothing yet: the pin's only use of
+    /// the delimiter is 454, passing it to `GDIDraw`, which is unported, and no
+    /// recorded case names one. This test is the one that has to change with
+    /// that loop, and the comment at the 398 arm is the record of why.
+    #[test]
+    fn a_delimiter_outside_the_basic_plane_is_the_whole_character_here() {
+        let parsed = parse("altdatadelim:\u{1F600}").expect("the walk answers");
+        assert_eq!(
+            parsed.alt_data_delim, '\u{1F600}',
+            "the walk keeps the whole character where the pin keeps a code unit"
+        );
+        // The unit the pin reads is the first of that pair, and it is not a
+        // Rust `char`, which is what the field is.
+        assert_eq!(
+            "\u{1F600}".encode_utf16().next(),
+            Some(0xD83Du16),
+            "the unit the pin reads is not the character this field holds"
+        );
     }
 
     #[test]
