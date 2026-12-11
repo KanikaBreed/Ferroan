@@ -9,8 +9,8 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty-three the tool records. So neither a digest lost from those
-//! twenty-three nor a digest never written at all passes unseen, and no row
+//! twenty-four the tool records. So neither a digest lost from those
+//! twenty-four nor a digest never written at all passes unseen, and no row
 //! has to keep a list here. `verify` adds the other half, failing on any file
 //! in the directory no set writes.
 
@@ -51,20 +51,18 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty-three sets the oracle records. The digests split at eleven
+    // The twenty-four sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
-    // Q418's `ossl` was already in the merge-base, and an earlier merge
-    // joined Q260's `sensors` from main with Q348's `formatstrings` from
-    // this branch, so the floor was twenty; the next joined Q363's
-    // `listmatch` from main, and the one after joins Q343's `hash`, so the
-    // floor was twenty-two. This merge joins Q270's `service` from main onto
-    // Q348's `formatstrings`, so the floor is twenty-three. The count is the
-    // directory's own and not a remembered one: the floor main carried was
-    // nineteen against the twenty its own tree holds. A set is only ever
-    // added, so fewer means a digest went missing.
-    assert!(sets >= 23, "found {sets} recording sets");
+    // Q260's `sensors` and Q418's `ossl` joined before that, Q343's `hash`
+    // and Q270's `service` before this merge, Q265's `variables` with it,
+    // and Q348's `formatstrings` on this branch's side of the same merge,
+    // so the floor is twenty-four. The count is the directory's own and not
+    // a remembered one: the floor main carried was nineteen against the
+    // twenty its own tree holds. A set is only ever added, so fewer means a
+    // digest went missing.
+    assert!(sets >= 24, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
