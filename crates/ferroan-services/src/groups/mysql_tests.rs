@@ -1139,9 +1139,21 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
             );
             continue;
         }
+        // `instant` answers `None` for a rendering it cannot parse, so
+        // comparing two of them would pass when both sides were unparsable
+        // and the comparison would prove nothing about the stamp. The
+        // expected side is the stamp this test wrote, so requiring it to
+        // parse first adds nothing the data does not already satisfy, and
+        // it turns a `None` on the found side into a failure.
+        let expected_instant = instant(&expected.data["TMStamp"]);
+        assert!(
+            expected_instant.is_some(),
+            "the stamp this test wrote does not parse: {}",
+            expected.data["TMStamp"]
+        );
         assert_eq!(
             instant(&found.data["TMStamp"]),
-            instant(&expected.data["TMStamp"]),
+            expected_instant,
             "the invite stamp answered {} and {}",
             found.data["TMStamp"],
             expected.data["TMStamp"]
