@@ -1715,6 +1715,12 @@ pub struct HostScriptRun {
     /// The fault text when the script stopped before finishing, and `None`
     /// when it ran to the end. Says recorded before the fault are kept.
     pub fault: Option<String>,
+    /// The milliseconds of the last `ScriptSleep` a pure function wrote
+    /// during the run (P4.F1.8: `llXorBase64Strings` writes 300 before its
+    /// body), and 0 when no function wrote one. The pin's `ScriptSleep`
+    /// replaces an earlier wake instead of adding to it, so this is the last
+    /// write; wiring it to the run queue is P4.23's table.
+    pub sleep_ms: i32,
 }
 
 /// Run one LSL or Luau source through the shim and record every say.
@@ -1748,13 +1754,14 @@ pub(crate) fn run_script_says(
     let mut out_len = 0usize;
     let mut says = 0usize;
     let mut say_over = 0u64;
+    let mut sleep_ms = 0i32;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is
     // borrowed for the call. `out` and `err` are ours.
     // Lifetime: the shim does not keep `source`, `out`, `out_len`, `says`,
-    // `say_over` or `err`.
+    // `say_over`, `sleep_ms` or `err`.
     // Threading: the script thread is the caller. The environment stays on
     // this thread. A second call does not share it. The say callback runs
     // on this same thread, and the shim rejects a callback from another.
@@ -1777,6 +1784,7 @@ pub(crate) fn run_script_says(
             &mut out_len,
             &mut says,
             &mut say_over,
+            &mut sleep_ms,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -1815,6 +1823,7 @@ pub(crate) fn run_script_says(
         return Ok(HostScriptRun {
             says,
             fault: Some(fault),
+            sleep_ms,
         });
     }
     if out_len > out.len() || says > SAY_LIST_COUNT as usize {
@@ -1823,7 +1832,11 @@ pub(crate) fn run_script_says(
         ));
     }
     let says = parse_say_records(&out[..out_len], says)?;
-    Ok(HostScriptRun { says, fault: None })
+    Ok(HostScriptRun {
+        says,
+        fault: None,
+        sleep_ms,
+    })
 }
 
 /// Reads `count` little-endian records out of one buffer: an int32 channel,
@@ -2814,6 +2827,7 @@ unsafe extern "C" {
         out_len: *mut usize,
         says: *mut usize,
         say_over: *mut u64,
+        sleep_ms: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -3022,6 +3036,32 @@ static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+// SAFETY: the shim's C side of the same observation for the hash family
+// (P4.F1.9's review fix): `ferroan_hash_scopes_in_flight` in `executor.cpp`
+// counts the std::string scopes the hash entries hold, and a scope a VM
+// refusal's longjmp skips leaves the count above its baseline.
+#[cfg(test)]
+unsafe extern "C" {
+    fn ferroan_hash_scopes_in_flight() -> u64;
+}
+
+/// Test-only: the hash family's string scopes alive right now. Other
+/// tests' script threads can be mid-entry when this is read, so the leak
+/// test compares the count over many refused pushes, where one skipped
+/// guard per push outweighs any transient scope.
+///
+/// # Safety
+/// The declaration matches the shim's `extern "C"` definition in
+/// `executor.cpp`, which the build always compiles; the call reads one
+/// process-global atomic the shim updates on its script thread and touches
+/// nothing else.
+#[cfg(test)]
+fn hash_scopes_in_flight() -> u64 {
+    // SAFETY: as documented above — one atomic read against a matching
+    // `extern "C"` definition, no pointer crosses the boundary.
+    unsafe { ferroan_hash_scopes_in_flight() }
 }
 
 /// One pure function call. `func` is a [`PURE_*`] id; the argument block
@@ -5752,6 +5792,115 @@ seen = 1
         );
     }
 
+    /// P4.F1.8 (Q342) base64 and URL against the Phlox recording (P4.19,
+    /// `tools/script-oracle`): a real Phlox engine ran the same source on a
+    /// frozen clock and recorded every say in order, the sleep each
+    /// `llXorBase64Strings` wrote — the script still parked at +299 ms and
+    /// running at +300 ms, three times over, because a later `ScriptSleep`
+    /// replaces an earlier one instead of adding to it — then its
+    /// `TerminateWithError` killed the script at the last statement (an
+    /// `llXorBase64StringsCorrect` of a payload that decodes to `""`) and
+    /// shouted the error on `DEBUG_CHANNEL`. The recorded says before that
+    /// shout must come back byte for byte and in order, the run must have
+    /// written the sleep the recording carries, the shout itself is Phlox's
+    /// and not the engine's, and the run's fault must carry the pin's
+    /// exception wording.
+    #[test]
+    fn the_base64_match_the_phlox_recording() {
+        // The digest is this set's own (`base64.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let text = include_str!("../../../fixtures/script-oracle/base64.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/base64.sha256");
+        let script = include_str!("../../../fixtures/script-oracle/base64.lsl");
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
+
+        let mut recorded_script = None;
+        let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut sleeps: Vec<i32> = Vec::new();
+        let mut parked_at_299 = false;
+        let mut ran_at_300 = 0usize;
+        let mut state = None;
+        for line in text.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next()) {
+                (Some("pin") | Some("engine") | Some("asset"), _) => {}
+                (Some("script"), Some(hash)) => recorded_script = Some(hash.to_owned()),
+                (Some("said"), Some(channel)) => {
+                    let hex = words
+                        .next()
+                        .unwrap_or_else(|| panic!("said line without bytes: {line}"));
+                    says.push((
+                        channel
+                            .parse()
+                            .unwrap_or_else(|e| panic!("bad channel in {line}: {e}")),
+                        unhex(hex),
+                    ));
+                }
+                (Some("sleep"), Some(value)) => sleeps.push(
+                    value
+                        .parse()
+                        .unwrap_or_else(|e| panic!("bad sleep in {line}: {e}")),
+                ),
+                (Some("wake299"), Some("asleep")) => parked_at_299 = true,
+                (Some("wake300"), Some("ran")) => ran_at_300 += 1,
+                (Some("state"), Some(value)) => state = Some(value.to_owned()),
+                _ => panic!("unknown line in base64.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            recorded_script.as_deref(),
+            Some(sha256(script.as_bytes()).as_str()),
+            "the recording is of a different source"
+        );
+        assert!(says.len() > 1, "the recording has no says");
+        // Every sleep the recording carries is the same number, and each one
+        // has its step: parked at +299 ms, running at +300 ms.
+        assert!(!sleeps.is_empty(), "the recording has no sleeps");
+        assert!(
+            sleeps.windows(2).all(|pair| pair[0] == pair[1]),
+            "the recorded sleeps differ: {sleeps:?}"
+        );
+        assert!(
+            parked_at_299,
+            "the recording does not prove the script stayed parked"
+        );
+        assert_eq!(ran_at_300, sleeps.len(), "a sleep has no 300 ms wake");
+
+        // The last say is Phlox's kill shout on DEBUG_CHANNEL, and its text
+        // carries the pin's exception wording after "stopped: ".
+        let (channel, last) = says.last().cloned().unwrap();
+        assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
+        let shout = String::from_utf8(last).unwrap();
+        let (_, wording) = shout
+            .split_once("encountered a problem and was stopped: ")
+            .unwrap_or_else(|| panic!("the kill shout carries no wording: {shout}"));
+        assert_eq!(state.as_deref(), Some("Killed"));
+
+        let worker = ScriptThread::start().unwrap();
+        let run = worker.run_script_says(script.as_bytes(), true).unwrap();
+        // The engine says everything the script said before the throw and
+        // none of Phlox's kill shout.
+        assert_eq!(run.says.len() + 1, says.len());
+        for (want, got) in says.iter().zip(run.says.iter()) {
+            assert_eq!(want.0, got.channel);
+            assert_eq!(want.1, got.message);
+        }
+        // The run wrote the sleep the recording carries; the last write wins.
+        assert_eq!(
+            run.sleep_ms,
+            sleeps[sleeps.len() - 1],
+            "the run did not write the recorded sleep"
+        );
+        let fault = run
+            .fault
+            .as_deref()
+            .unwrap_or_else(|| panic!("the throw produced no fault"));
+        assert!(
+            fault.contains(wording),
+            "the fault does not carry the pin's wording: {fault}"
+        );
+    }
+
     fn unhex(hex: &str) -> Vec<u8> {
         assert!(hex.len().is_multiple_of(2), "odd hex: {hex}");
         (0..hex.len() / 2)
@@ -6060,6 +6209,66 @@ seen = 1
         assert!(
             delta < 8,
             "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
+        );
+    }
+
+    /// The hash family's refused push holds no string (P4.F1.9's review
+    /// fix): a std::string alive at a push the VM refuses is skipped by the
+    /// VM's longjmp and its copy leaks — the review's finding, whose scenario
+    /// is a script at its memory limit calling `llMD5String(s, 0)`. The
+    /// entries compute the hex into a stack buffer and end every string
+    /// scope before they push (`digest_hex`'s comment in `executor.cpp`), so
+    /// the longjmp finds nothing C++-owned alive. The script fills its heap
+    /// with a string that leaves the hex push over the limit, then calls
+    /// ll.MD5String: the run dies with the engine's memory error, the says
+    /// before it are kept, and the shim's scope count returns to its
+    /// baseline — one string alive across the refused push leaves its guard
+    /// behind, and the count would move by the number of pushes. N is the
+    /// middle of the window a scan found for this source: 128437 and below
+    /// the whole run succeeds, 128486 and above `string.rep` itself is
+    /// refused, and between them (the scan's 128438 to 128485) the MD5 hex
+    /// push is the refusal — the scan ran twice, once with the push moved
+    /// back inside its scope, and the count moved by one per run in exactly
+    /// that window, which is also the mutation that proves this test. The
+    /// say between `string.rep` and the hash call is the window detector:
+    /// the refusal point is not otherwise observable — a run refused at
+    /// `string.rep` faults with the same engine error and holds no string
+    /// either — so without it a platform whose accounting moves the window
+    /// would pass this test with the leak restored and the scope order
+    /// untested. The missing say fails the test instead.
+    #[test]
+    fn a_refused_hash_push_holds_no_string() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local big = string.rep(\"a\", 128461)\n\
+                       ll.Say(7, \"mid\")\n\
+                       local out = ll.MD5String(big, 0)\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = hash_scopes_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(
+                run.says.len(),
+                2,
+                "the say before the hash call is kept; the refusal reached it only when \
+                 `string.rep` succeeded — a missing \"mid\" means the refusal window moved \
+                 and this run proves nothing about the scope order"
+            );
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"mid");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = hash_scopes_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused hash pushes held strings: {before} in flight, {after} after {pushes} pushes"
         );
     }
 

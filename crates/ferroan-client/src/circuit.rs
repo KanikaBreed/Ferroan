@@ -38,7 +38,11 @@
 //      SendShutdownConnectionNotice, HandleCompleteAgentMovement,
 //      HandleAgentPause, HandleAgentResume, SendChatMessage,
 //      SendAgentAlertMessage, HandleTeleportLocationRequest,
-//      SendTeleportStart, SendLocalTeleport, SendTeleportFailed, SendMapBlock)
+//      SendTeleportStart, SendLocalTeleport, SendTeleportFailed, SendMapBlock,
+//      SendAgentDataUpdate)
+//   Addons/OpenSim.Addons.Groups/GroupsModule.cs
+//     (Initialise, OnAgentDataUpdateRequest, SendAgentGroupDataUpdate,
+//      SendDataUpdate)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/UnackedPacketCollection.cs
 //     (Oldest, GetExpiredPackets)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
@@ -67,7 +71,7 @@
 //! Established ACKs are queued. Reliable packets remain until acknowledgment or
 //! inactivity, with the pinned server's ping-derived RTO and timer intervals.
 
-use crate::arrival::{land_at_complete, land_at_initial};
+use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
@@ -78,7 +82,7 @@ use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
-    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare,
+    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
 };
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
@@ -89,16 +93,17 @@ use ferroan_diag::{
     UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentSetAppearance, AgentThrottle,
-    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
-    DeRezObject, DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest,
+    AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
+    AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
+    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
+    EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
-    start_ping_check,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -109,7 +114,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
@@ -186,6 +191,11 @@ const MAX_PENDING_TELEPORTS: usize = 256;
 /// A name reply is dropped when this many task packets already wait.
 /// C#'s task outbox has no bound.
 pub const MAX_NAME_REPLIES: usize = 1024;
+/// Group bridges one circuit may have in flight. C# runs the 386 handler on
+/// the client's async job queue, bounded at 5000 jobs per client and dropped
+/// past that (`JobEngine.cs` 66, 182–215). Every Ferroan bridge holds two
+/// HTTP calls with 30 s timeouts, so the per-circuit cap is much tighter.
+const MAX_GROUP_UPDATES: usize = 8;
 
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
@@ -407,6 +417,12 @@ pub enum SceneCall {
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
     ObjectDescription(Vec<(u32, String)>),
+    /// `ObjectSaleInfo`. One post carries every block in packet order: the
+    /// addressed local id, the sale type and the price. The frame decides per
+    /// block; the circuit reads no AgentData, because the pin's handler reads
+    /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
+    /// before the handler.
+    ObjectSaleInfo(Vec<(u32, u8, i32)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -434,8 +450,25 @@ pub enum SceneCall {
         flags: u32,
         local_ids: Vec<u32>,
     },
+    /// `EconomyDataRequest`. The frame queues the money module's
+    /// `EconomyData` when the region registered it, and nothing when it did
+    /// not. One post, no answer.
+    EconomyDataRequest,
+    /// `MoneyBalanceRequest`: the circuit's client session and the ids the
+    /// packet claims. The frame answers with the module's reply or its
+    /// mismatch alert. One post, no answer.
+    MoneyBalance {
+        client_session: Uuid,
+        request_agent: Uuid,
+        request_session: Uuid,
+        transaction_id: Uuid,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
+    /// `AgentDataUpdateRequest`. The frame answers with the agent's active
+    /// group for packet 387; a frame without the groups module answers
+    /// [`SceneReply::Missing`] and the circuit sends nothing.
+    AgentDataUpdateRequest,
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -595,6 +628,19 @@ pub struct SceneDeparture {
     pub pose: HopPose,
 }
 
+/// The agent's active group as `GroupsModule.SendDataUpdate` copies it for
+/// packet 387. The packet carries no session id; an absent membership leaves
+/// every field at its default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneAgentData {
+    pub first_name: String,
+    pub last_name: String,
+    pub group_title: String,
+    pub group_name: String,
+    pub active_group_id: Uuid,
+    pub group_powers: u64,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -606,6 +652,8 @@ pub enum SceneReply {
     Missing,
     /// A post with no answer was queued. No packet uses it.
     Applied,
+    /// The agent's active group, ready for packet 387.
+    AgentDataUpdate(SceneAgentData),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -658,6 +706,16 @@ impl std::fmt::Debug for SceneAnswer {
 
 /// Post one call to the frame. The post is made before this returns.
 pub type LoginScene = Arc<dyn Fn(Uuid, SceneCall) -> SceneAnswer + Send + Sync>;
+
+/// One circuit's 386 bridges. `tx` carries a finished answer to the serve
+/// loop's channel arm; `inflight` counts the bridges running now against
+/// [`MAX_GROUP_UPDATES`]. The serve loop creates it with the login scene; a
+/// circuit the region has not armed has no bridges and no channel.
+#[derive(Clone)]
+struct GroupUpdates {
+    tx: mpsc::Sender<SceneAgentData>,
+    inflight: Arc<AtomicUsize>,
+}
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
 /// `LogoutHandler` closes with `sendStop` false and does not send either packet.
@@ -794,7 +852,10 @@ enum Coding {
 struct Payload {
     bytes: Vec<u8>,
     coding: Coding,
-    /// False only for a task packet C# sends unreliable.
+    /// False for the packets C# sends unreliable: a task packet,
+    /// `CoarseLocationUpdate` and `SimStats`. The wind `LayerData` is
+    /// reliable: the pin constructs it with a header that carries
+    /// `Reliable = true` and never clears that bit.
     reliable: bool,
 }
 /// Distinct `ObjectImage` local ids remembered on one circuit.
@@ -894,6 +955,17 @@ struct State {
     staged_overlay: Vec<Payload>,
     /// Terrain patches for an eligible land pass, after the overlay.
     staged_land: Vec<Payload>,
+    /// The wind `LayerData` waiting for the wind bucket and a free reliable
+    /// slot, then sent reliable and zero-coded like the pin's.
+    ///
+    /// One slot, holding the newest: a newer update replaces the packet still
+    /// waiting. The pin queues every update on the Wind throttle instead
+    /// (`LLClientView.cs` 1948), so keeping only the newest is a Ferroan
+    /// choice — wind is a state broadcast, a superseded update carries nothing
+    /// the viewer still needs, and a packet that has already left is retried
+    /// from the reliable window until the viewer acknowledges it
+    /// (docs/found/Q570.md).
+    pending_wind: Option<Payload>,
     /// Avatar terse updates and `TeleportLocal`. `f6cc9597ad` puts the teleport
     /// on this queue, behind terse updates already built, so a moving avatar
     /// cannot snap back to the pre-teleport position.
@@ -918,6 +990,10 @@ struct State {
     return_slot: Option<crate::return_hop::ReturnSlot>,
     /// Login pose owner. Absent in tests and on a circuit the region has not armed.
     login_scene: Option<LoginScene>,
+    /// The circuit's 386 bridges: the channel a finished answer returns on
+    /// and the in-flight count. Created with the login scene in the serve
+    /// loop; absent in unit tests that do not drive the bridge.
+    group: Option<GroupUpdates>,
     /// The latest `SetAlwaysRun` the frame has not taken yet, for this agent.
     /// Sent again before the next `AgentUpdate` and on each maintenance pass.
     always_run: Option<(Uuid, bool)>,
@@ -1037,6 +1113,7 @@ impl State {
             udp: None,
             published_unacked: 0,
             pending_land: VecDeque::new(),
+            pending_wind: None,
             staged_overlay,
             staged_land,
             pending_task: VecDeque::new(),
@@ -1051,6 +1128,7 @@ impl State {
             hop_rx,
             return_slot,
             login_scene: None,
+            group: None,
             always_run: None,
             pending_update: None,
             pending_set_appearance: None,
@@ -1109,6 +1187,9 @@ impl State {
                 let throttle_now = self.throttle_clock.now_secs();
                 if !self.pending_land.is_empty() {
                     wait = wait.min(self.throttle.wait(LAND, throttle_now));
+                }
+                if self.pending_wind.is_some() {
+                    wait = wait.min(self.throttle.wait(WIND, throttle_now));
                 }
                 if !self.pending_task.is_empty() {
                     wait = wait.min(self.throttle.wait(TASK, throttle_now));
@@ -1198,6 +1279,8 @@ impl State {
         }
         self.take_initial_land();
         self.drain_land(sock, peer).await?;
+        self.take_wind();
+        self.drain_wind(sock, peer).await?;
         self.take_avatar_packets()?;
         self.release_wearables(now)?;
         self.drain_task(sock, peer).await?;
@@ -1244,6 +1327,22 @@ impl State {
                 // `UpdateCreateInventoryItemPacket`'s constructor sets both
                 // the reliable flag and zero coding, as the template says.
                 AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendEconomyData` sets the reliable flag and the packet is
+                // zero-coded (`LLClientView.cs` 3062–3088), as the template
+                // says.
+                AvatarPacket::EconomyData(packet) => encode_payload(packet)?,
+                // `SendMoneyBalance` writes a reliable zero-coded reply
+                // (2320–2338), as the template says.
+                AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
+                // `SendHealth` writes the `HealthMessage` through `OutPacket`,
+                // which is reliable, and the template declares it zerocoded.
+                AvatarPacket::Health(health) => {
+                    encode_payload(&ferroan_protocol::msgs::HealthMessage {
+                        health_data: ferroan_protocol::msgs::health_message::HealthData {
+                            health: *health,
+                        },
+                    })?
+                }
             };
             self.pending_task.push_back(payload);
         }
@@ -1393,6 +1492,73 @@ impl State {
                 break;
             }
             self.send_payload(sock, peer, payload, true).await?;
+        }
+        Ok(())
+    }
+
+    /// The frame's wind `LayerData` for this viewer, onto the wind slot.
+    /// `SendWindData` writes the cached packet on every wind update; the
+    /// packet is reliable and zero-coded like the pin's, and a slot that
+    /// waits on the wind bucket is replaced by the next update: wind is a
+    /// state broadcast and the viewer keeps the newest. An encode failure
+    /// already reported (`UDP_DATAGRAM`); a 16×16 wind packet stays far under
+    /// the datagram bound.
+    fn take_wind(&mut self) {
+        let Some(feed) = self.feed.as_ref() else {
+            return;
+        };
+        let Some(packet) = feed.updates.take_wind() else {
+            return;
+        };
+        let mut message = LayerData::default();
+        message.layer_id.type_ = packet.kind;
+        message.layer_data.data = packet.data;
+        if let Ok(mut payload) = encode_payload(&message) {
+            // `SendWindData` sets `Header.Zerocoded = true` (LLClientView.cs
+            // 1937) although the template leaves LayerData unencoded — the
+            // spiral land path says "zero code is not as spec" (1783) and
+            // stays plain. `build_raw` keeps the flag only when zero-encoding
+            // is no larger, exactly as `SendPacketData` decides.
+            //
+            // The packet is reliable. `CreateLayerDataPacketStandardSize`
+            // constructs it with `new LayerDataPacket { ... }`
+            // (TerrainCompressor.cs 69) and that generated header carries
+            // `Reliable = true` with `Zerocoded = false` (measured on
+            // UtopiaSkye.OpenMetaverse 1.2.9, libopenmetaverse a3596616);
+            // `SendWindData` sets only the zero-code bit and never clears the
+            // reliable one, so `LLUDPServer.SendPacketData` reads
+            // `MSG_RELIABLE` out of the flag byte and installs
+            // `ResendUnacked` (LLUDPServer.cs 820–821). The wind oracle
+            // records the constructed header, and the circuit test asserts
+            // both flags on the datagram that leaves.
+            payload.coding = Coding::Zero;
+            payload.reliable = true;
+            self.pending_wind = Some(payload);
+        }
+    }
+
+    async fn drain_wind(
+        &mut self,
+        sock: &impl DatagramIo,
+        peer: SocketAddr,
+    ) -> Result<(), CircuitError> {
+        // Reliable, like the land path: the wind bucket gates the packet until
+        // it is waiting, and the retry window then decides when it may leave,
+        // stalling at `ACK_STALL` rather than answering `TooManyUnacked` from
+        // `send_payload` for a viewer that has stopped acknowledging.
+        while self.pending_wind.is_some() && self.unacked.len() <= ACK_STALL {
+            let Some(payload) = self.pending_wind.take() else {
+                break;
+            };
+            if !self.spend(WIND, &payload) {
+                self.pending_wind = Some(payload);
+                break;
+            }
+            // The payload carries the flag `take_wind` set from the pin's
+            // header, so a wrong value there leaves the wire wrong and the
+            // test red, as `drain_task` reads it too.
+            let reliable = payload.reliable;
+            self.send_payload(sock, peer, payload, reliable).await?;
         }
         Ok(())
     }
@@ -1592,6 +1758,117 @@ impl State {
             Err(CircuitError::TooLarge) => Ok(()),
             other => other,
         }
+    }
+
+    /// `GroupsModule.OnAgentDataUpdateRequest`: with the groups module loaded,
+    /// answer the viewer with the agent's active group through
+    /// `SendAgentGroupDataUpdate`. The shipped configuration leaves the module
+    /// unregistered and the frame answers [`SceneReply::Missing`], so the
+    /// circuit sends nothing. A request for another agent is ignored; the
+    /// packet ids were already checked, so this is the same-agent guard of
+    /// `GroupsModule.cs` 310–321 kept for the frame's own filter.
+    ///
+    /// The bridge runs on a spawned task, never on this circuit's loop: the
+    /// frame's answer waits on a remote `GETMEMBERSHIP` POST and an account
+    /// POST with 30 s timeouts each. C# queues the handler the same way —
+    /// `LLClientView.cs` 8568 registers it async and `ProcessPacketMethod`
+    /// 795–806 runs it on the client's `m_asyncPacketProcess` job queue — so
+    /// the packet loop keeps answering pings, resends, ACKs and `AgentUpdate`s
+    /// while the lookups run. A finished answer returns on the bounded channel
+    /// the serve loop reads, and [`Self::send_agent_data_update`] queues the
+    /// 387. Past `client.group-updates` bridges in flight the request is
+    /// dropped with a readout and that 386 gets no 387; an answer past a full
+    /// channel is dropped with the same readout. C#'s job queue holds 5000
+    /// jobs per client and drops past that (`JobEngine.cs` 66, 182–215); one
+    /// Ferroan bridge holds two HTTP calls, so the per-circuit cap is much
+    /// tighter.
+    fn request_agent_data_update(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &AgentDataUpdateRequest,
+    ) -> Result<(), CircuitError> {
+        if !same_agent(
+            request.agent_data.agent_id,
+            request.agent_data.session_id,
+            expect,
+        ) {
+            return Ok(());
+        }
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let Some(group) = self.group.clone() else {
+            return Ok(());
+        };
+        let waiting = group.inflight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_GROUP_UPDATES {
+            group.inflight.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_GROUP_UPDATES,
+                Kind::Hard,
+                MAX_GROUP_UPDATES as u64,
+                waiting as u64 + 1,
+                "groups",
+            );
+            return Ok(());
+        }
+        let agent = expect.agent_id;
+        tokio::spawn(async move {
+            // A closed circuit is not answered for; its serve loop has gone.
+            if !group.tx.is_closed()
+                && let Ok(SceneReply::AgentDataUpdate(data)) =
+                    scene(agent, SceneCall::AgentDataUpdateRequest)
+                        .reply()
+                        .await
+            {
+                match group.tx.try_send(data) {
+                    Ok(()) => {}
+                    // The serve loop has stopped draining the channel.
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::CLIENT_GROUP_UPDATES,
+                            Kind::Hard,
+                            MAX_GROUP_UPDATES as u64,
+                            MAX_GROUP_UPDATES as u64 + 1,
+                            "groups",
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+            group.inflight.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(())
+    }
+
+    /// Build the 387 for a finished bridge answer and queue it on the task
+    /// category; the serve loop's channel arm calls this.
+    /// `LLClientView.SendAgentDataUpdate` 3162–3180 ends
+    /// `OutPacket(sendAgentDataUpdate, ThrottleOutPacketType.Task)`. A reply
+    /// past `udp.datagram` is refused and the circuit stays up; 387 is far
+    /// below the cap.
+    fn send_agent_data_update(
+        &mut self,
+        expect: &CircuitExpect,
+        data: SceneAgentData,
+    ) -> Result<(), CircuitError> {
+        let mut reply = AgentDataUpdate::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        // `LLClientView.SendAgentDataUpdate` sends the names through
+        // `StringToBytes256`; the 255 byte cap keeps the reply inside one
+        // datagram.
+        reply.agent_data.first_name = string_to_bytes(&data.first_name, 255);
+        reply.agent_data.last_name = string_to_bytes(&data.last_name, 255);
+        reply.agent_data.group_title = string_to_bytes(&data.group_title, 255);
+        reply.agent_data.group_name = string_to_bytes(&data.group_name, 255);
+        reply.agent_data.active_group_id = data.active_group_id;
+        reply.agent_data.group_powers = data.group_powers;
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// `SendNameReply` queues on the task category. Past
@@ -2090,6 +2367,19 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDescription(edits));
             }
+        } else if packet.id == ObjectSaleInfo::ID {
+            // HandleObjectSaleInfo (LLClientView.cs 11443–11457) invokes the
+            // module once per block with the client's own agent and session,
+            // never the packet's; NeedValidateIDs already dropped a mismatched
+            // packet before the handler ran.
+            if let Ok(request) = packet.decode::<ObjectSaleInfo>() {
+                let blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.local_id, block.sale_type, block.sale_price))
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectSaleInfo(blocks));
+            }
         } else if packet.id == ObjectDeselect::ID {
             // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectDeselect>() {
@@ -2309,6 +2599,36 @@ impl State {
         } else if packet.id == AgentSetAppearance::ID {
             if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
                 self.forward_set_appearance(expect, &appearance);
+            }
+        } else if packet.id == EconomyDataRequest::ID {
+            // `HandleEconomyDataRequest` (LLClientView.cs 11432–11435) reads
+            // no field: the event carries the client alone. An unregistered
+            // money module left no subscriber, and the frame answers nothing.
+            self.post_scene(expect.agent_id, SceneCall::EconomyDataRequest);
+        } else if packet.id == MoneyBalanceRequest::ID {
+            if let Ok(request) = packet.decode::<MoneyBalanceRequest>() {
+                // `LLUDPServer` dropped a packet whose ids disagree with the
+                // circuit's before the event (1327–1330,
+                // `NeedValidateIDs`); `valid_packet_ids` above did the same.
+                // The module still compares the ids it is given
+                // (SampleMoneyModule.cs 329).
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::MoneyBalance {
+                        client_session: expect.session_id,
+                        request_agent: request.agent_data.agent_id,
+                        request_session: request.agent_data.session_id,
+                        transaction_id: request.money_data.transaction_id,
+                    },
+                );
+            }
+        } else if packet.id == AgentDataUpdateRequest::ID {
+            // `GroupsModule.OnAgentDataUpdateRequest` answers with the active
+            // group only when the module loaded; the shipped configuration
+            // leaves it unregistered and the packet goes unanswered. The
+            // bridge runs on a spawned task, as C#'s async registration does.
+            if let Ok(request) = packet.decode::<AgentDataUpdateRequest>() {
+                self.request_agent_data_update(expect, &request)?;
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -4111,6 +4431,17 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    // The 386 bridges answer off this loop, as C#'s async packet registration
+    // does; the channel carries finished answers back to the select loop.
+    let mut group_rx = None;
+    if state.login_scene.is_some() {
+        let (tx, rx) = mpsc::channel(MAX_GROUP_UPDATES);
+        state.group = Some(GroupUpdates {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        group_rx = Some(rx);
+    }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
             state.names = Some(names);
@@ -4227,6 +4558,20 @@ async fn serve_socket_reporting(
                 match answer {
                     Some((id, name)) => state.enqueue_name(id, &name)?,
                     None => name_rx = None,
+                }
+                continue;
+            }
+            group_answer = async {
+                match group_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if group_rx.is_some() => {
+                match group_answer {
+                    Some(data) => {
+                        state.send_agent_data_update(&expect, data)?;
+                    }
+                    None => group_rx = None,
                 }
                 continue;
             }
@@ -4958,6 +5303,7 @@ mod tests {
                 | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
+                | SceneCall::ObjectSaleInfo(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
@@ -4965,7 +5311,10 @@ mod tests {
                 | SceneCall::PrimPermissions(_)
                 | SceneCall::ObjectLink { .. }
                 | SceneCall::ObjectDelink(_)
+                | SceneCall::EconomyDataRequest
+                | SceneCall::MoneyBalance { .. }
                 | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
+                SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),
@@ -5177,6 +5526,109 @@ mod tests {
         assert_eq!(block[0].id, known);
         assert_eq!(block[0].first_name, b"Chat\0");
         assert_eq!(block[0].last_name, b"Bot\0");
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// `AgentDataUpdateRequest` (386) answers with one reliable, zero-coded
+    /// `AgentDataUpdate` (387) carrying the scene's active group, when the
+    /// scene has the groups module registered.
+    #[tokio::test]
+    async fn an_agent_data_update_request_is_answered_from_the_scene() {
+        use ferroan_protocol::msgs::{AgentDataUpdate, AgentDataUpdateRequest};
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(|_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::AgentDataUpdateRequest => {
+                    Ok(SceneReply::AgentDataUpdate(super::SceneAgentData {
+                        first_name: "Chat".to_string(),
+                        last_name: "Bot".to_string(),
+                        group_title: "Member".to_string(),
+                        group_name: "East".to_string(),
+                        active_group_id: Uuid::from_u128(0x0a),
+                        group_powers: 33554440,
+                    }))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = AgentDataUpdateRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let mut replies = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            if let Some(packet) = recv(&sock, &mut buf, Duration::from_millis(100)).await
+                && packet.id == AgentDataUpdate::ID
+            {
+                assert!(packet.reliable());
+                assert_ne!(packet.flags & PacketFlags::ZEROCODED, 0);
+                replies.push(packet.decode::<AgentDataUpdate>().unwrap());
+            }
+        }
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        let data = &replies[0].agent_data;
+        assert_eq!(data.agent_id, agent.agent_id);
+        assert_eq!(data.first_name, b"Chat\0");
+        assert_eq!(data.last_name, b"Bot\0");
+        assert_eq!(data.group_title, b"Member\0");
+        assert_eq!(data.group_name, b"East\0");
+        assert_eq!(data.active_group_id, Uuid::from_u128(0x0a));
+        assert_eq!(data.group_powers, 33554440);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The shipped configuration leaves the groups module unregistered: the
+    /// scene answers [`SceneReply::Missing`] and the circuit sends nothing
+    /// for 386.
+    #[tokio::test]
+    async fn an_agent_data_update_request_without_the_module_is_unanswered() {
+        use ferroan_protocol::msgs::{AgentDataUpdate, AgentDataUpdateRequest};
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(|_agent, _call| {
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Missing);
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = AgentDataUpdateRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(600) {
+            let Some(packet) = recv(&sock, &mut buf, Duration::from_millis(100)).await else {
+                continue;
+            };
+            assert_ne!(packet.id, AgentDataUpdate::ID, "387 leaked without a scene");
+        }
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;

@@ -98,12 +98,17 @@ mod error;
 mod estate;
 mod estate_store;
 mod frame;
+pub mod health;
 mod height;
 mod initial;
 pub mod inventory_rez;
+pub mod land_id;
 mod link;
+pub mod linkset_store;
 mod merge;
+pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
@@ -126,6 +131,7 @@ mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+mod sky;
 mod store;
 mod stored_scene;
 mod viewer_cache;
@@ -138,6 +144,9 @@ mod test_store;
 mod walk;
 #[cfg(test)]
 mod walk_capture;
+mod water;
+pub mod wind;
+pub mod wind_volumes;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
@@ -173,6 +182,7 @@ pub use frame::{
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
+pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
@@ -206,6 +216,7 @@ pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
 };
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
@@ -216,6 +227,7 @@ pub use take::{
 };
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
+pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,

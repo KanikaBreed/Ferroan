@@ -33,6 +33,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/ParseResult.h"
 #include "Luau/Script.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -45,6 +46,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <memory>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -64,7 +66,8 @@ using Luau::Executor::ScriptConfig;
 using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
-// The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
+// The pure script functions of P4.F1.7 (Q341) and P4.F1.8 (Q342). The
+// bodies are Rust, in
 // crates/ferroan-scripting/src/functions/strings.rs, and the C entry the
 // trampolines call is in crates/ferroan-scripting/src/executor.rs, the D123
 // boundary that marshals the Lua values. Since Q432b the trampolines, the
@@ -111,7 +114,10 @@ namespace Tailslide {
 // The LSL compiler loads the symbol table itself with the embedded builtins
 // file (LSLCompiler.cpp 2312-2318), and the first load wins
 // (builtins.cc 258-274). Declared here because lslmini.hh is not on the
-// shim's include path; the signature is the library's.
+// shim's include path; the signature is the library's. It sits at file scope
+// and not inside the anonymous namespace below: the definition the engine
+// links against is `Tailslide::…`, and a declaration nested in an anonymous
+// namespace mangles to a symbol the archive does not export.
 bool tailslide_init_builtins_from_data(const char *data);
 }
 
@@ -166,6 +172,11 @@ void write_cstr(char *err, size_t cap, const char *msg) {
 // the default-script run all install it, so `ll.GetMemoryLimit` is the default
 // on a base state and on a running script.
 void populate_memory(IEnvironment &, lua_State *);
+
+// Defined with the F1.9 hash family. The same three run sites the say and
+// integer-conversion bindings install at (Q336): the default-script run, the
+// region start and the quanta sessions.
+void populate_hashes(IEnvironment &, lua_State *);
 
 } // namespace
 
@@ -304,7 +315,41 @@ struct PureSay {
     std::string message;
 };
 
-struct SayRecord {
+// The context kind the deprecated XOR binding's sleep write checks
+// (P4.F1.8, Q342). The base64 and URL family installs into every
+// environment — the generated `register_pure` reaches `populate_say`,
+// `populate_start` and `populate_print` — and the write goes through
+// the run's record, so it checks this tag instead of trusting the
+// installer: only a `Say` context takes it, and the region-start
+// context (a `Start`) keeps the write out. The tag rides in the
+// `HostRecord` base every host context inherits, and the write reaches
+// it through one typed cast of the opaque context, the cast the hash
+// family's shout path makes too.
+enum class HostRecordKind : uint8_t { Say, Start };
+
+// Where the pin's ShoutError (LSLSystemAPI.cs 658-662) goes in this
+// environment: the default-script run captures the first chat as the run's
+// say whatever its channel, a region session appends to the drive's outbox,
+// and the quanta runner has no chat and drops the shout.
+enum class ChatSink { None = 0, FirstSay = 1, Outbox = 2 };
+
+// The part of every host record the hash family's shout path reads. Each
+// record below inherits it as its first base, so the shout path reaches the
+// sink through a `HostRecord *` cast of the opaque host context. The base
+// also carries the two members of P4.F1.8 (Q342): the `kind` tag the
+// deprecated XOR binding's sleep write checks, and `sleep_ms`, the
+// milliseconds of the last `ScriptSleep` a pure function wrote during
+// the run — `llXorBase64Strings` writes 300 before its body
+// (LSLSystemAPI.cs 15864), and the pin's `ScriptSleep` replaces an
+// earlier wake instead of adding to it (241-249), so the last write
+// is the one. Wiring that sleep to the run queue is P4.23's table.
+struct HostRecord {
+    ChatSink chat_sink = ChatSink::None;
+    HostRecordKind kind = HostRecordKind::Say;
+    int32_t sleep_ms = 0;
+};
+
+struct SayRecord : HostRecord {
     bool have = false;
     bool bad = false;
     bool off_thread = false;
@@ -1460,11 +1505,12 @@ void register_intconv(lua_State *L, const char *table) {
 }
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
-// the four `iw` functions of P4.F1.7, each under two keys: the cut name SLua
-// scripts call (`iw.ReverseString`), and the full name the patched LSL
-// compiler imports (`iw.iwReverseString`, D167), so an LSL call reaches the
-// body and not register_ossl's placeholder. `SubStringIndex` is the same
-// arity-dispatch entry the `ll` table carries.
+// the four `iw` functions of P4.F1.7 and the three local-time functions of
+// P4.G27.11, each under two keys: the cut name SLua scripts call
+// (`iw.ReverseString`, `iw.FormatTime`), and the full name the patched LSL
+// compiler imports (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an
+// LSL call reaches the body and not register_ossl's placeholder.
+// `SubStringIndex` is the same arity-dispatch entry the `ll` table carries.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -1477,10 +1523,16 @@ void register_iw(lua_State *L) {
     pure_set(L, "ReverseString", ll_reverse_string);
     pure_set(L, "Char2Int", ll_char2int);
     pure_set(L, "Int2Char", ll_int2char);
+    pure_set(L, "GetLocalTime", ll_get_local_time);
+    pure_set(L, "GetLocalTimeOffset", ll_get_local_time_offset);
+    pure_set(L, "FormatTime", ll_format_time);
     pure_set(L, "iwSubStringIndex", ll_substring_index);
     pure_set(L, "iwReverseString", ll_reverse_string);
     pure_set(L, "iwChar2Int", ll_char2int);
     pure_set(L, "iwInt2Char", ll_int2char);
+    pure_set(L, "iwGetLocalTime", ll_get_local_time);
+    pure_set(L, "iwGetLocalTimeOffset", ll_get_local_time_offset);
+    pure_set(L, "iwFormatTime", ll_format_time);
     lua_setglobal(L, "iw");
 }
 
@@ -1996,12 +2048,12 @@ void populate_game_control(IEnvironment &, lua_State *L) {
 }
 
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3 and F1.5 families and the five JSON functions of
-// P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
+// P4.F1.7, the F1.2, F1.3, F1.5 and F1.9 families and the five JSON functions
+// of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
-// `GetRegionTimeDilation`, and every JSON function works beside them all.
-// The pure string functions join on `ll` for the LSL scripts and on `iw`
-// for the SLua ones.
+// `GetRegionTimeDilation`, and every JSON function and the hashes work beside
+// them all. The pure string functions join on `ll` for the LSL scripts and on
+// `iw` for the SLua ones.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
@@ -2012,6 +2064,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_hashes(environment, L);
     register_ossl(L);
 }
 
@@ -2531,6 +2584,11 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
     SayRecord record;
     record.sim_fps = sim_fps;
     record.time_dilation = time_dilation;
+    // The pin's ShoutError speaks through the same chat path llSay does, so
+    // this run captures a shout as its first say when one comes first
+    // (LSLSystemAPI.cs 658-662). The say-list entry installs no sink of its
+    // own, so a shout there is dropped the way a quanta session's is.
+    record.chat_sink = ChatSink::FirstSay;
     int status = run_asset(asset, asset_len, is_lsl, record, globals, err, err_cap);
     if (status != 0) {
         return 1;
@@ -2566,7 +2624,11 @@ namespace {
 // that cap's unit: the say count that did not fit, or the message bytes
 // that did not. The packed form is [int32 channel][uint32 length][bytes],
 // little endian, one record per say.
-struct StartRecord {
+struct StartRecord : HostRecord {
+    // The region-start context keeps the XOR binding's sleep write out
+    // (P4.F1.8, Q342): the trampoline checks this tag before it writes.
+    StartRecord() { kind = HostRecordKind::Start; }
+
     bool bad = false;
     bool off_thread = false;
     bool truncated = false;
@@ -2831,7 +2893,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3 and F1.5 families and the five JSON functions of P4.F2.6 and
+// F1.3, F1.5 and F1.9 families and the five JSON functions of P4.F2.6 and
 // P4.F2.7 — the same bindings the default-script run installs beside the
 // sleep — plus the timer row's two bindings the region-start environment
 // adds. The region start is the production path for a loaded prim's
@@ -2852,6 +2914,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_hashes(environment, L);
     register_ossl(L);
 }
 
@@ -3191,6 +3254,1072 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
     *ran_count = static_cast<int>(count);
 }
 
+// ── The F1.9 hash family (Q343) ──
+//
+// Phlox at Pin10 7dbaf74dd6 declares the eight at ILSLSystemAPI.cs 525,
+// 796-801, 1008 and 1019 and implements them at LSLSystemAPI.cs 12436-12439
+// (osSHA256), 15923-15928 (llMD5String), 15931-15935 (llSHA1String),
+// 15937-15941 (iwSHA256String), 15943-15984 (llComputeHash), 15985-15988
+// (llSHA256String with a nonce), 15990-16022 (llHMAC), 21408-21419 (llHash)
+// and 21560-21564 (llSHA256String, one argument). Every hex form is the
+// pin's `BitConverter.ToString(hash).Replace("-", "").ToLower()` or
+// `Convert.ToHexString(...).ToLowerInvariant()`: lowercase ASCII hex.
+// llHMAC ends in `Convert.ToBase64String(hash)`: RFC 4648 base64 with
+// padding. The two functions that do not know the algorithm call the pin's
+// ShoutError (658-662: "Script error: " plus the detail, cut to the 1024
+// UTF-8 bytes CapChatBytes allows (1563, 1573-1582), spoken as Say chat on
+// DEBUG_CHANNEL (SlConst.cs 77), no chat sleep) and return the empty
+// string; the script keeps running.
+//
+// The bodies below are original code written from the public specifications
+// (RFC 1321 for MD5, FIPS 180-4 for SHA-1 and SHA-2, RFC 2104 for HMAC,
+// RFC 4648 for base64). During development they were cross-checked against
+// Python's hashlib, hmac and base64 over block-boundary lengths, empty
+// inputs, over-long HMAC keys, surrogate pairs and invalid UTF-8 runs. The
+// committed evidence is the Phlox recording (fixtures/script-oracle/hash.txt,
+// hash.lsl and hash-cases.txt), not that cross-check.
+//
+// The three divergences that cannot be closed here are recorded in
+// docs/found/Q343.md: the raw VM bytes versus a .NET string's re-encoding
+// (identical for every string the pin can hold), the two-argument
+// `llSHA256String` being unreachable from an LSL compile (builtins.txt 396
+// declares one argument, and a second equal declaration in the compiler's
+// unordered symbol multimap would make the lookup order platform-dependent)
+// while remaining reachable from an SLua-level script, and the ASCII-only
+// algorithm lowercasing proven equivalent to `ToLowerInvariant` below.
+
+// ── The digest cores ──
+
+uint32_t rotl32(uint32_t v, unsigned n) { return (v << n) | (v >> (32 - n)); }
+uint32_t rotr32(uint32_t v, unsigned n) { return (v >> n) | (v << (32 - n)); }
+uint64_t rotr64(uint64_t v, unsigned n) { return (v >> n) | (v << (64 - n)); }
+
+uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+uint64_t be64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+    return v;
+}
+uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// MD5 (RFC 1321). The working words rotate: each step updates w[j] for
+// j = 0, 3, 2, 1 (the RFC's call order FF(a,b,c,d), FF(d,a,b,c), FF(c,d,a,b),
+// FF(b,c,d,a)), with the round function over the three words that follow it
+// in the cycle and the first of those added after the rotation. The K table
+// is the RFC's `T[i] = floor(abs(sin(i + 1)) * 2^32)`; both it and the round
+// functions were checked against that definition at the full precision the
+// floor needs.
+void md5_transform(uint32_t state[4], const uint8_t block[64]) {
+    static const uint32_t k[64] = {
+        0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu,
+        0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
+        0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu,
+        0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u,
+        0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau,
+        0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+        0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu,
+        0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au,
+        0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu,
+        0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u,
+        0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u,
+        0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+        0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u,
+        0x655b59c3u, 0x8f0ccc92u, 0xffeff47du, 0x85845dd1u,
+        0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u,
+        0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u,
+    };
+    static const uint8_t s[64] = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    };
+    uint32_t m[16];
+    for (int i = 0; i < 16; i++) m[i] = le32(block + 4 * i);
+    uint32_t w[4] = {state[0], state[1], state[2], state[3]};
+    for (int i = 0; i < 64; i++) {
+        int r = i % 4;
+        int j = r == 0 ? 0 : r == 1 ? 3 : r == 2 ? 2 : 1;
+        uint32_t x = w[(j + 1) % 4];
+        uint32_t y = w[(j + 2) % 4];
+        uint32_t z = w[(j + 3) % 4];
+        uint32_t f;
+        int g;
+        if (i < 16) {
+            f = (x & y) | (~x & z);
+            g = i;
+        } else if (i < 32) {
+            f = (x & z) | (y & ~z);
+            g = (5 * i + 1) & 15;
+        } else if (i < 48) {
+            f = x ^ y ^ z;
+            g = (3 * i + 5) & 15;
+        } else {
+            f = y ^ (x | ~z);
+            g = (7 * i) & 15;
+        }
+        w[j] = rotl32(w[j] + f + m[g] + k[i], s[i]) + x;
+    }
+    state[0] += w[0];
+    state[1] += w[1];
+    state[2] += w[2];
+    state[3] += w[3];
+}
+
+// SHA-1 (FIPS 180-4).
+void sha1_transform(uint32_t state[5], const uint8_t block[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) w[i] = be32(block + 4 * i);
+    for (int i = 16; i < 80; i++) w[i] = rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
+    for (int t = 0; t < 80; t++) {
+        uint32_t f, k;
+        if (t < 20) {
+            f = (b & c) | (~b & d);
+            k = 0x5a827999u;
+        } else if (t < 40) {
+            f = b ^ c ^ d;
+            k = 0x6ed9eba1u;
+        } else if (t < 60) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8f1bbcdcu;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xca62c1d6u;
+        }
+        uint32_t tmp = rotl32(a, 5) + f + e + k + w[t];
+        e = d;
+        d = c;
+        c = rotl32(b, 30);
+        b = a;
+        a = tmp;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+}
+
+// SHA-256 (FIPS 180-4). The K table is the first 32 bits of the fractional
+// parts of the cube roots of the first 64 primes.
+void sha256_transform(uint32_t state[8], const uint8_t block[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u,
+        0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu,
+        0x9bdc06a7u, 0xc19bf174u, 0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu,
+        0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau, 0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u, 0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu,
+        0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u, 0xa2bfe8a1u, 0xa81a664bu,
+        0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u, 0x19a4c116u,
+        0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u,
+        0xc67178f2u,
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) w[i] = be32(block + 4 * i);
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = s1 + w[i - 7] + s0 + w[i - 16];
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int t = 0; t < 64; t++) {
+        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + s1 + ch + k[t] + w[t];
+        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
+// SHA-384 and SHA-512 (FIPS 180-4), one transform: SHA-384 differs from
+// SHA-512 only in its initial values. The K tables are the first 64 bits of
+// the fractional parts of the cube roots of the first 64 (SHA-256's,
+// widened) and 80 primes.
+void sha512_transform(uint64_t state[8], const uint8_t block[128]) {
+    static const uint64_t k[80] = {
+        0x428a2f98d728ae22ull, 0x7137449123ef65cdull, 0xb5c0fbcfec4d3b2full, 0xe9b5dba58189dbbcull,
+        0x3956c25bf348b538ull, 0x59f111f1b605d019ull, 0x923f82a4af194f9bull, 0xab1c5ed5da6d8118ull,
+        0xd807aa98a3030242ull, 0x12835b0145706fbeull, 0x243185be4ee4b28cull, 0x550c7dc3d5ffb4e2ull,
+        0x72be5d74f27b896full, 0x80deb1fe3b1696b1ull, 0x9bdc06a725c71235ull, 0xc19bf174cf692694ull,
+        0xe49b69c19ef14ad2ull, 0xefbe4786384f25e3ull, 0x0fc19dc68b8cd5b5ull, 0x240ca1cc77ac9c65ull,
+        0x2de92c6f592b0275ull, 0x4a7484aa6ea6e483ull, 0x5cb0a9dcbd41fbd4ull, 0x76f988da831153b5ull,
+        0x983e5152ee66dfabull, 0xa831c66d2db43210ull, 0xb00327c898fb213full, 0xbf597fc7beef0ee4ull,
+        0xc6e00bf33da88fc2ull, 0xd5a79147930aa725ull, 0x06ca6351e003826full, 0x142929670a0e6e70ull,
+        0x27b70a8546d22ffcull, 0x2e1b21385c26c926ull, 0x4d2c6dfc5ac42aedull, 0x53380d139d95b3dfull,
+        0x650a73548baf63deull, 0x766a0abb3c77b2a8ull, 0x81c2c92e47edaee6ull, 0x92722c851482353bull,
+        0xa2bfe8a14cf10364ull, 0xa81a664bbc423001ull, 0xc24b8b70d0f89791ull, 0xc76c51a30654be30ull,
+        0xd192e819d6ef5218ull, 0xd69906245565a910ull, 0xf40e35855771202aull, 0x106aa07032bbd1b8ull,
+        0x19a4c116b8d2d0c8ull, 0x1e376c085141ab53ull, 0x2748774cdf8eeb99ull, 0x34b0bcb5e19b48a8ull,
+        0x391c0cb3c5c95a63ull, 0x4ed8aa4ae3418acbull, 0x5b9cca4f7763e373ull, 0x682e6ff3d6b2b8a3ull,
+        0x748f82ee5defb2fcull, 0x78a5636f43172f60ull, 0x84c87814a1f0ab72ull, 0x8cc702081a6439ecull,
+        0x90befffa23631e28ull, 0xa4506cebde82bde9ull, 0xbef9a3f7b2c67915ull, 0xc67178f2e372532bull,
+        0xca273eceea26619cull, 0xd186b8c721c0c207ull, 0xeada7dd6cde0eb1eull, 0xf57d4f7fee6ed178ull,
+        0x06f067aa72176fbaull, 0x0a637dc5a2c898a6ull, 0x113f9804bef90daeull, 0x1b710b35131c471bull,
+        0x28db77f523047d84ull, 0x32caab7b40c72493ull, 0x3c9ebe0a15c9bebcull, 0x431d67c49c100d4cull,
+        0x4cc5d4becb3e42b6ull, 0x597f299cfc657e2aull, 0x5fcb6fab3ad6faecull, 0x6c44198c4a475817ull,
+    };
+    uint64_t w[80];
+    for (int i = 0; i < 16; i++) w[i] = be64(block + 8 * i);
+    for (int i = 16; i < 80; i++) {
+        uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+        uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+        w[i] = s1 + w[i - 7] + s0 + w[i - 16];
+    }
+    uint64_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint64_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int t = 0; t < 80; t++) {
+        uint64_t s1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+        uint64_t ch = (e & f) ^ (~e & g);
+        uint64_t t1 = h + s1 + ch + k[t] + w[t];
+        uint64_t s0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+        uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint64_t t2 = s0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
+// ── The streaming shell ──
+
+enum class Digest { Md5, Sha1, Sha256, Sha384, Sha512 };
+
+size_t digest_bytes(Digest algo) {
+    switch (algo) {
+    case Digest::Md5:
+        return 16;
+    case Digest::Sha1:
+        return 20;
+    case Digest::Sha256:
+        return 32;
+    case Digest::Sha384:
+        return 48;
+    case Digest::Sha512:
+        return 64;
+    }
+    return 0;
+}
+
+struct DigestState {
+    Digest algo = Digest::Md5;
+    uint32_t state32[8];
+    uint64_t state64[8];
+    uint64_t bytes = 0;
+    uint8_t block[128];
+    size_t used = 0;
+
+    void init(Digest a);
+    void update(const uint8_t *data, size_t len);
+    void final(uint8_t *out);
+
+private:
+    void feed(const uint8_t *data, size_t len);
+    void transform_block();
+};
+
+void DigestState::init(Digest a) {
+    algo = a;
+    bytes = 0;
+    used = 0;
+    switch (a) {
+    case Digest::Md5:
+        state32[0] = 0x67452301u;
+        state32[1] = 0xefcdab89u;
+        state32[2] = 0x98badcfeu;
+        state32[3] = 0x10325476u;
+        break;
+    case Digest::Sha1:
+        state32[0] = 0x67452301u;
+        state32[1] = 0xefcdab89u;
+        state32[2] = 0x98badcfeu;
+        state32[3] = 0x10325476u;
+        state32[4] = 0xc3d2e1f0u;
+        break;
+    case Digest::Sha256: {
+        // The first 32 bits of the fractional parts of the square roots of
+        // the first 8 primes.
+        static const uint32_t h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+                                      0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+        memcpy(state32, h, sizeof(h));
+        break;
+    }
+    case Digest::Sha384: {
+        // The same rule over the 9th through 16th primes.
+        static const uint64_t h[8] = {0xcbbb9d5dc1059ed8ull, 0x629a292a367cd507ull, 0x9159015a3070dd17ull,
+                                      0x152fecd8f70e5939ull, 0x67332667ffc00b31ull, 0x8eb44a8768581511ull,
+                                      0xdb0c2e0d64f98fa7ull, 0x47b5481dbefa4fa4ull};
+        memcpy(state64, h, sizeof(h));
+        break;
+    }
+    case Digest::Sha512: {
+        static const uint64_t h[8] = {0x6a09e667f3bcc908ull, 0xbb67ae8584caa73bull, 0x3c6ef372fe94f82bull,
+                                      0xa54ff53a5f1d36f1ull, 0x510e527fade682d1ull, 0x9b05688c2b3e6c1full,
+                                      0x1f83d9abfb41bd6bull, 0x5be0cd19137e2179ull};
+        memcpy(state64, h, sizeof(h));
+        break;
+    }
+    }
+}
+
+void DigestState::feed(const uint8_t *data, size_t len) {
+    const size_t block_size = (algo == Digest::Sha384 || algo == Digest::Sha512) ? 128 : 64;
+    while (len > 0) {
+        size_t take = block_size - used;
+        if (take > len) take = len;
+        memcpy(block + used, data, take);
+        used += take;
+        data += take;
+        len -= take;
+        if (used == block_size) {
+            transform_block();
+            used = 0;
+        }
+    }
+}
+
+void DigestState::transform_block() {
+    switch (algo) {
+    case Digest::Md5:
+        md5_transform(state32, block);
+        break;
+    case Digest::Sha1:
+        sha1_transform(state32, block);
+        break;
+    case Digest::Sha256:
+        sha256_transform(state32, block);
+        break;
+    case Digest::Sha384:
+    case Digest::Sha512:
+        sha512_transform(state64, block);
+        break;
+    }
+}
+
+void DigestState::update(const uint8_t *data, size_t len) {
+    bytes += len;
+    feed(data, len);
+}
+
+void DigestState::final(uint8_t *out) {
+    const bool wide = algo == Digest::Sha384 || algo == Digest::Sha512;
+    const size_t block_size = wide ? 128 : 64;
+    const size_t len_field = wide ? 16 : 8;
+    // The length in bits. The VM heap bounds the length fed far below 2^61
+    // bytes, so the count cannot overflow.
+    const uint64_t bits = bytes * 8;
+    uint8_t pad0 = 0x80;
+    feed(&pad0, 1);
+    size_t zeros = (block_size - len_field - used % block_size) % block_size;
+    static const uint8_t zero = 0;
+    for (size_t i = 0; i < zeros; i++) feed(&zero, 1);
+    uint8_t lenbuf[16] = {0};
+    if (algo == Digest::Md5) {
+        // MD5 carries a 64-bit little-endian bit count.
+        for (int i = 0; i < 8; i++) lenbuf[i] = static_cast<uint8_t>(bits >> (8 * i));
+    } else {
+        // SHA-1 and SHA-2 carry a 128-bit big-endian bit count; the high
+        // word cannot be set at the lengths the VM heap allows.
+        for (int i = 0; i < 8; i++) lenbuf[(wide ? 16 : 8) - 8 + i] = static_cast<uint8_t>(bits >> (8 * (7 - i)));
+    }
+    feed(lenbuf, len_field);
+    size_t dlen = digest_bytes(algo);
+    if (algo == Digest::Md5) {
+        // MD5 states serialize little endian; the SHA family big endian.
+        for (size_t i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) out[4 * i + j] = static_cast<uint8_t>(state32[i] >> (8 * j));
+    } else if (!wide) {
+        for (size_t i = 0; i < dlen / 4; i++)
+            for (int j = 0; j < 4; j++) out[4 * i + j] = static_cast<uint8_t>(state32[i] >> (8 * (3 - j)));
+    } else {
+        for (size_t i = 0; i < dlen / 8; i++)
+            for (int j = 0; j < 8; j++) out[8 * i + j] = static_cast<uint8_t>(state64[i] >> (8 * (7 - j)));
+    }
+}
+
+void digest(Digest algo, const uint8_t *data, size_t len, uint8_t *out) {
+    DigestState state;
+    state.init(algo);
+    state.update(data, len);
+    state.final(out);
+}
+
+// HMAC (RFC 2104, as .NET's HMAC classes run it): a key longer than the
+// block is hashed first, then the inner and outer passes run over the
+// block-sized key with the 0x36 and 0x5c pads.
+void hmac(Digest algo, const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t *out) {
+    const size_t block = (algo == Digest::Sha384 || algo == Digest::Sha512) ? 128 : 64;
+    const size_t dlen = digest_bytes(algo);
+    uint8_t key_block[128];
+    memset(key_block, 0, block);
+    if (key_len > block) {
+        digest(algo, key, key_len, key_block);
+    } else {
+        memcpy(key_block, key, key_len);
+    }
+    uint8_t inner[64];
+    uint8_t pad[128];
+    DigestState state;
+    state.init(algo);
+    for (size_t i = 0; i < block; i++) pad[i] = static_cast<uint8_t>(key_block[i] ^ 0x36);
+    state.update(pad, block);
+    state.update(msg, msg_len);
+    state.final(inner);
+    state.init(algo);
+    for (size_t i = 0; i < block; i++) pad[i] = static_cast<uint8_t>(key_block[i] ^ 0x5c);
+    state.update(pad, block);
+    state.update(inner, dlen);
+    state.final(out);
+}
+
+// ── hex, base64 and the UTF-16 walk ──
+
+// The pin's hex form: lowercase ASCII (LSLSystemAPI.cs 15928 and the other
+// return sites named above).
+void hex_lower(const uint8_t *data, size_t len, char *out) {
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++) {
+        out[2 * i] = digits[data[i] >> 4];
+        out[2 * i + 1] = digits[data[i] & 15];
+    }
+    out[2 * len] = '\0';
+}
+
+// RFC 4648 base64 with padding — `Convert.ToBase64String` (LSLSystemAPI.cs
+// 16021) — into the caller's fixed buffer, and the length written back. The
+// only caller HMACs a digest, at most SHA-512's 64 bytes, which encode to 88
+// characters; a std::string here would be heap-owning at the push the entry
+// makes, and the VM can refuse that push through its own longjmp (see
+// digest_hex).
+size_t base64_into(const uint8_t *data, size_t len, char *out) {
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t n = 0;
+    size_t i = 0;
+    for (; i + 3 <= len; i += 3) {
+        uint32_t v = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8) | (uint32_t)data[i + 2];
+        out[n++] = alphabet[(v >> 18) & 63];
+        out[n++] = alphabet[(v >> 12) & 63];
+        out[n++] = alphabet[(v >> 6) & 63];
+        out[n++] = alphabet[v & 63];
+    }
+    size_t rest = len - i;
+    if (rest == 1) {
+        uint32_t v = (uint32_t)data[i] << 16;
+        out[n++] = alphabet[(v >> 18) & 63];
+        out[n++] = alphabet[(v >> 12) & 63];
+        out[n++] = '=';
+        out[n++] = '=';
+    } else if (rest == 2) {
+        uint32_t v = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8);
+        out[n++] = alphabet[(v >> 18) & 63];
+        out[n++] = alphabet[(v >> 12) & 63];
+        out[n++] = alphabet[(v >> 6) & 63];
+        out[n++] = '=';
+    }
+    return n;
+}
+
+// The UTF-16 code units `llHash` walks: the units a .NET string holds for
+// these bytes, surrogate pairs for the supplementary ones. Invalid runs take
+// one U+FFFD per maximal subpart, the rule .NET's UTF-8 decoder replaces
+// with; the digests never see invalid bytes from the pin, which cannot hold
+// them, but a VM string can, and this is the closest rule to it (found
+// file).
+struct Utf16Walk {
+    const uint8_t *data;
+    size_t len;
+    size_t pos = 0;
+    uint16_t pending = 0;
+
+    bool next(uint16_t &unit) {
+        if (pending != 0) {
+            unit = pending;
+            pending = 0;
+            return true;
+        }
+        if (pos >= len) return false;
+        uint8_t b = data[pos];
+        if (b < 0x80) {
+            pos++;
+            unit = b;
+            return true;
+        }
+        if (b >= 0xc2 && b <= 0xdf) {
+            if (pos + 1 < len && (data[pos + 1] & 0xc0) == 0x80) {
+                unit = static_cast<uint16_t>(((b & 0x1f) << 6) | (data[pos + 1] & 0x3f));
+                pos += 2;
+                return true;
+            }
+            pos++;
+            unit = 0xfffd;
+            return true;
+        }
+        if (b >= 0xe0 && b <= 0xef) {
+            if (pos + 1 >= len) {
+                pos++;
+                unit = 0xfffd;
+                return true;
+            }
+            uint8_t b1 = data[pos + 1];
+            bool ok1 = b == 0xe0 ? (b1 >= 0xa0 && b1 <= 0xbf)
+                     : b == 0xed ? (b1 >= 0x80 && b1 <= 0x9f)
+                                 : (b1 >= 0x80 && b1 <= 0xbf);
+            if (!ok1) {
+                pos++;
+                unit = 0xfffd;
+                return true;
+            }
+            if (pos + 2 >= len || (data[pos + 2] & 0xc0) != 0x80) {
+                pos += 2;
+                unit = 0xfffd;
+                return true;
+            }
+            uint32_t cp = ((uint32_t)(b & 0x0f) << 12) | ((uint32_t)(b1 & 0x3f) << 6) | (data[pos + 2] & 0x3f);
+            pos += 3;
+            unit = static_cast<uint16_t>(cp);
+            return true;
+        }
+        if (b >= 0xf0 && b <= 0xf4) {
+            if (pos + 1 >= len) {
+                pos++;
+                unit = 0xfffd;
+                return true;
+            }
+            uint8_t b1 = data[pos + 1];
+            bool ok1 = b == 0xf0 ? (b1 >= 0x90 && b1 <= 0xbf)
+                     : b == 0xf4 ? (b1 >= 0x80 && b1 <= 0x8f)
+                                 : (b1 >= 0x80 && b1 <= 0xbf);
+            if (!ok1) {
+                pos++;
+                unit = 0xfffd;
+                return true;
+            }
+            if (pos + 2 >= len || (data[pos + 2] & 0xc0) != 0x80) {
+                pos += 2;
+                unit = 0xfffd;
+                return true;
+            }
+            if (pos + 3 >= len || (data[pos + 3] & 0xc0) != 0x80) {
+                pos += 3;
+                unit = 0xfffd;
+                return true;
+            }
+            uint32_t cp =
+                ((uint32_t)(b & 0x07) << 18) | ((uint32_t)(b1 & 0x3f) << 12) |
+                ((uint32_t)(data[pos + 2] & 0x3f) << 6) | (data[pos + 3] & 0x3f);
+            pos += 4;
+            uint32_t v = cp - 0x10000;
+            unit = static_cast<uint16_t>(0xd800 + (v >> 10));
+            pending = static_cast<uint16_t>(0xdc00 + (v & 0x3ff));
+            return true;
+        }
+        pos++;
+        unit = 0xfffd;
+        return true;
+    }
+};
+
+// ── The shout path ──
+
+// The shout's channel is the `kDebugChannel` the routing section above defines
+// from SlConst.cs 77, where Phlox's ShoutError speaks; this row and Q418 each
+// added that constant at their own point of the file and one definition stands.
+
+// The pin's MaxChatBytes (LSLSystemAPI.cs 1563): the one chat bound the
+// shout text takes, and the clip the shout's own native copies respect
+// below, so no full copy of a script-controlled string is ever made before
+// the cap is applied.
+constexpr size_t kChatBytesMax = 1024;
+
+// LSLSystemAPI.cs 1563 and 1573-1582: CapChatBytes cuts to MaxChatBytes =
+// 1024 UTF-8 bytes; a multibyte character the cut would split is dropped
+// whole. The C# runs on a .NET string (a character-count fast path, then
+// the encoded length); the bytes here are already the encoding for every
+// string the pin can hold, so the length check subsumes the fast path and
+// the cut walk reads the same bytes at the same indices.
+std::string cap_chat_bytes(const std::string &text) {
+    const size_t max = kChatBytesMax;
+    if (text.size() <= max) {
+        return text;
+    }
+    size_t cut = max;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+        cut--;
+    }
+    return text.substr(0, cut);
+}
+
+// The pin's ShoutError (LSLSystemAPI.cs 658-662) through this environment's
+// chat path: "Script error: " plus the detail, capped as above, spoken on
+// DEBUG_CHANNEL as Say chat. The default-script run captures it as its
+// first say when it comes first; a region session appends it to the drive's
+// outbox under the same guards and caps llSay's own run there; a quanta
+// session and a context-less host drop it. The script keeps running either
+// way — the pin sleeps nothing and kills nothing here.
+void host_shout(lua_State *L, const std::string &detail) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<HostRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    std::string text = cap_chat_bytes("Script error: " + detail);
+    switch (record->chat_sink) {
+    case ChatSink::FirstSay: {
+        auto *say = static_cast<SayRecord *>(record);
+        // The guards llSay runs above: one say per run, none after a bad
+        // one, none off the owning thread.
+        if (say->have || say->bad) {
+            return;
+        }
+        if (std::this_thread::get_id() != say->owner) {
+            say->off_thread = true;
+            say->bad = true;
+            return;
+        }
+        say->channel = kDebugChannel;
+        say->message = text;
+        say->have = true;
+        return;
+    }
+    case ChatSink::Outbox: {
+        auto *start = static_cast<StartRecord *>(record);
+        // The guards and caps ll_start_say runs, the shout counting as the
+        // one say it is.
+        if (start->bad || start->truncated) {
+            return;
+        }
+        if (std::this_thread::get_id() != start->owner) {
+            start->off_thread = true;
+            start->bad = true;
+            return;
+        }
+        if (start->count >= FERROAN_EXECUTOR_START_SAYS) {
+            start->truncated = true;
+            start->trunc_says = true;
+            start->trunc_observed = static_cast<size_t>(start->count) + 1;
+            return;
+        }
+        if (start->bytes + text.size() > FERROAN_EXECUTOR_START_SAY_BYTES) {
+            start->truncated = true;
+            start->trunc_bytes = true;
+            start->trunc_observed = start->bytes + text.size();
+            return;
+        }
+        size_t at = start->packed.size();
+        start->packed.resize(at + 8 + text.size());
+        put_i32(start->packed.data() + at, kDebugChannel);
+        put_u32(start->packed.data() + at + 4, static_cast<uint32_t>(text.size()));
+        memcpy(start->packed.data() + at + 8, text.data(), text.size());
+        start->count += 1;
+        start->bytes += text.size();
+        return;
+    }
+    case ChatSink::None:
+        break;
+    }
+}
+
+// Whether the algorithm argument `text` (len bytes) is `name` under the
+// pin's matching, `(algorithm ?? "").ToLowerInvariant()` against the six
+// names (LSLSystemAPI.cs 15949 and 16000), folded to ASCII lowercase on
+// both sides — compared without materialising either copy. The review's fix
+// asks for it: a lowercased std::string alive across the entry's push is
+// skipped by the VM's longjmp when the script is at its memory limit, and
+// the copy leaks (digest_hex's comment). The shout still carries the
+// algorithm as written, the way the pin's concatenation does.
+//
+// ASCII-only folding answers the same names as the invariant one on every
+// input: a sweep of every code point on the pin's runtime (.NET 10) found
+// exactly one whose ToLowerInvariant result is pure ASCII, U+212A (KELVIN
+// SIGN) to "k", and 'k' is in none of md5, sha1, sha256, sha384, sha512 or
+// md5_sha1. The candidates a review raised are fixed points there: U+0130
+// keeps its own case — the "i" plus a combining dot is SpecialCasing, which
+// the invariant table does not apply — and U+2145 (DOUBLE-STRUCK ITALIC
+// CAPITAL D) has no simple lowercase mapping in the Unicode data either, so
+// a name carrying it never matches and the pin shouts the
+// unsupported-algorithm line, which fixtures/script-oracle/hash.txt records
+// (compute_struck_d). A name carrying a NUL keeps a length the six names
+// never have, so it too matches nothing, as the pin's string equality does.
+bool algo_is(const char *text, size_t len, const char *name) {
+    size_t n = 0;
+    while (name[n] != '\0') {
+        ++n;
+    }
+    if (len != n) {
+        return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (c != name[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// `src + ":" + nonce.ToString()` — the input both nonce forms hash
+// (LSLSystemAPI.cs 15925 and 15987). std::to_string writes the decimal
+// `int.ToString()` writes for every int32, the '-' included.
+std::string with_nonce(const char *src, size_t src_len, int32_t nonce) {
+    std::string input(src, src_len);
+    input += ':';
+    input += std::to_string(nonce);
+    return input;
+}
+
+// The digest computation the string entries share, into the caller's fixed
+// buffer: the longest hex is SHA-512's 128 characters, and hex_lower writes
+// the NUL after them. The computation is kept apart from the push on
+// purpose. The VM refuses a push past the script's memory limit through its
+// own longjmp — `findstring` (lstring.cpp) refuses a script at its limit
+// with LUA_ERRMEM even for a string the interning table already holds, the
+// refusal pure_invoke guards against — and a longjmp past a frame never
+// runs the destructors of the std::strings that frame holds: the copy
+// leaks, which C++ also calls undefined. Every entry therefore ends its
+// string scopes before it pushes, and the hex travels on stack buffers.
+size_t digest_hex(Digest algo, const char *data, size_t len, char *hex) {
+    uint8_t out[64];
+    digest(algo, reinterpret_cast<const uint8_t *>(data), len, out);
+    size_t bytes = digest_bytes(algo);
+    hex_lower(out, bytes, hex);
+    return 2 * bytes;
+}
+
+// The refused-push leak, made observable. A std::string alive at a push the
+// VM refuses is skipped by the VM's longjmp and its copy leaks; the entries
+// end every string scope before they push, and each such scope carries this
+// guard. A guard a longjmp skips leaves the count above its baseline, which
+// the refused-push test in executor.rs reads, the way the pure family's
+// block count reads. The guard itself holds no heap. The counter is
+// process-global: the test compares it over many refused pushes, where one
+// skipped guard per push outweighs any transient scope of another test's
+// script.
+std::atomic<uint64_t> g_hash_string_scopes{0};
+
+class HashStringScope {
+public:
+    HashStringScope() { g_hash_string_scopes.fetch_add(1, std::memory_order_relaxed); }
+    HashStringScope(const HashStringScope &) = delete;
+    HashStringScope &operator=(const HashStringScope &) = delete;
+    ~HashStringScope() { g_hash_string_scopes.fetch_sub(1, std::memory_order_relaxed); }
+};
+
+extern "C" uint64_t ferroan_hash_scopes_in_flight(void) {
+    return g_hash_string_scopes.load(std::memory_order_relaxed);
+}
+
+// ── The entries ──
+//
+// A wrong-typed or missing argument raises through the Lua error path the
+// engine's own builtins raise on (lll.cpp 817), which faults the script the
+// same way; an LSL compile cannot produce one, the type system rejects the
+// call first.
+
+int ll_md5_string(lua_State *L) {
+    // LSLSystemAPI.cs 15923-15928: MD5 of the UTF-8 of `src + ":" +
+    // nonce.ToString()`, lowercase hex.
+    size_t src_len = 0;
+    const char *src = luaL_checklstring(L, 1, &src_len);
+    int32_t nonce = static_cast<int32_t>(luaL_checkinteger(L, 2));
+    char hex[2 * 64 + 1];
+    size_t hex_len = 0;
+    {
+        // The nonce copy ends its scope before the push: a script at its
+        // memory limit gets the push refused through the VM's longjmp, and
+        // the copy must not be alive to be skipped and leak (the review's
+        // finding; HashStringScope makes the property observable).
+        HashStringScope scope;
+        std::string input = with_nonce(src, src_len, nonce);
+        hex_len = digest_hex(Digest::Md5, input.data(), input.size(), hex);
+    }
+    lua_pushlstring(L, hex, hex_len);
+    return 1;
+}
+
+int ll_sha1_string(lua_State *L) {
+    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`.
+    size_t src_len = 0;
+    const char *src = luaL_checklstring(L, 1, &src_len);
+    char hex[2 * 64 + 1];
+    size_t hex_len = digest_hex(Digest::Sha1, src, src_len, hex);
+    lua_pushlstring(L, hex, hex_len);
+    return 1;
+}
+
+int ll_sha256_string(lua_State *L) {
+    // LSLSystemAPI.cs 21560-21564 (one argument: SHA-256 of the UTF-8 of
+    // `src ?? ""`, lowercase hex) and 15985-15988 (two: the same over
+    // `src + ":" + nonce`, which is what llComputeHash(..., "sha256")
+    // writes). builtins.txt 396 declares only the one-argument form, so the
+    // two-argument call reaches this entry only from an SLua-level script;
+    // the count dispatch covers both. iwSHA256String (15937-15941) is the
+    // one-argument hex as well, and since Q418's patched compiler imports
+    // every `iw*` call from `iw` under its full name it reaches this entry
+    // through the `iw` table's `iwSHA256String` (register_hash_iw below)
+    // rather than through ll.SHA256String.
+    size_t src_len = 0;
+    const char *src = luaL_checklstring(L, 1, &src_len);
+    char hex[2 * 64 + 1];
+    size_t hex_len = 0;
+    if (lua_gettop(L) >= 2) {
+        int32_t nonce = static_cast<int32_t>(luaL_checkinteger(L, 2));
+        {
+            // The nonce copy ends its scope before the push, as ll_md5_string's.
+            HashStringScope scope;
+            std::string input = with_nonce(src, src_len, nonce);
+            hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+        }
+    } else {
+        hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+    }
+    lua_pushlstring(L, hex, hex_len);
+    return 1;
+}
+
+// The held osSHA256 body (Q343, review round of 9 December). LSLSystemAPI.cs
+// 12436-12439: osSHA256, the ungated one-argument hex — the same value
+// llSHA256String(src) writes. It is still not installed, and the reason moved:
+// the manager's standing order of 8 December held the os* halves of mixed rows
+// until the Q418 compiler patch merged, and that patch has merged — its
+// builtins declare `osSHA256` (slua-patch/ossl-builtins.txt 134) and the
+// routing's placeholder answers the call until a row binds the name. What the
+// hold now rests on is D10, which puts the OSSL surface on `ossl`, and Q418's
+// own rule that a function's threat level and Allow_ lines belong to that
+// function's row; the pin calls this one ungated (LSLSystemAPI.cs 12435). The
+// row that registers this body under `ossl.osSHA256` replays the recording's
+// pending `os_sha256_abc` case against the same bytes (docs/found/Q343.md).
+// Unused until then, so the attribute keeps every host's build warning-free.
+[[maybe_unused]] int ll_sha256_plain(lua_State *L) {
+    size_t src_len = 0;
+    const char *src = luaL_checklstring(L, 1, &src_len);
+    char hex[2 * 64 + 1];
+    size_t hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+    lua_pushlstring(L, hex, hex_len);
+    return 1;
+}
+
+int ll_compute_hash(lua_State *L) {
+    // LSLSystemAPI.cs 15943-15984: the named algorithm over the UTF-8 of
+    // `src ?? ""`, lowercase hex. `md5_sha1` is the SL-specific form (the
+    // comment there says so): the SHA-1 of the lowercase-hex MD5 of the
+    // data. There is no sha224 case — the plan's question 2 settled on the
+    // pin's set. An unknown name shouts the pin's text with the algorithm
+    // as written and returns the empty string.
+    size_t src_len = 0;
+    const char *src = luaL_checklstring(L, 1, &src_len);
+    size_t algo_len = 0;
+    const char *algo = luaL_checklstring(L, 2, &algo_len);
+    // The name comparison materialises no copy (algo_is): the shout's
+    // temporary is destroyed at its own statement's end, so nothing
+    // heap-owning is alive at either push below.
+    Digest algo_digest = Digest::Md5;
+    bool md5_sha1 = false;
+    if (algo_is(algo, algo_len, "md5")) {
+        algo_digest = Digest::Md5;
+    } else if (algo_is(algo, algo_len, "sha1")) {
+        algo_digest = Digest::Sha1;
+    } else if (algo_is(algo, algo_len, "sha256")) {
+        algo_digest = Digest::Sha256;
+    } else if (algo_is(algo, algo_len, "sha384")) {
+        algo_digest = Digest::Sha384;
+    } else if (algo_is(algo, algo_len, "sha512")) {
+        algo_digest = Digest::Sha512;
+    } else if (algo_is(algo, algo_len, "md5_sha1")) {
+        md5_sha1 = true;
+    } else {
+        // The algorithm name is a script string the VM heap accounts, but
+        // the shout text is native and the cap truncates it to 1024 bytes
+        // anyway: the copy is clipped to the cap before it is made. Every
+        // byte the truncated shout can carry sits below the clip point
+        // (the prefix is tens of bytes and the clip is the cap), so the cut
+        // cases and every shorter name answer exactly what the unclipped
+        // text would — the recording's two over-long algorithm cases pin
+        // that — and no full copy of an unbounded name is ever made.
+        const size_t clip = algo_len < kChatBytesMax ? algo_len : kChatBytesMax;
+        host_shout(L, "llComputeHash: unsupported algorithm '" + std::string(algo, clip) + "'");
+        lua_pushlstring(L, "", 0);
+        return 1;
+    }
+    char hex[2 * 64 + 1];
+    size_t hex_len;
+    if (md5_sha1) {
+        uint8_t md5[16];
+        digest(Digest::Md5, reinterpret_cast<const uint8_t *>(src), src_len, md5);
+        char md5_hex[33];
+        hex_lower(md5, 16, md5_hex);
+        hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
+    } else {
+        hex_len = digest_hex(algo_digest, src, src_len, hex);
+    }
+    lua_pushlstring(L, hex, hex_len);
+    return 1;
+}
+
+int ll_hmac(lua_State *L) {
+    // LSLSystemAPI.cs 15990-16022: RFC 2104 HMAC over the UTF-8 of the
+    // message with the UTF-8 of the private key, base64. builtins.txt 241
+    // names the first two parameters (private_key, msg) in the opposite
+    // order; names are positional decoration and the compiled script passes
+    // by position, so the entry reads the Phlox order the pin's signature
+    // gives — msg, privateKey, algorithm — which the brief names as the
+    // pass. An unknown name (sha224 is not one) shouts and returns the
+    // empty string.
+    size_t msg_len = 0;
+    const char *msg = luaL_checklstring(L, 1, &msg_len);
+    size_t key_len = 0;
+    const char *key = luaL_checklstring(L, 2, &key_len);
+    size_t algo_len = 0;
+    const char *algo = luaL_checklstring(L, 3, &algo_len);
+    // As ll_compute_hash's: the comparison copies nothing, the shout's
+    // temporary dies at its statement's end, and the base64 lands on a
+    // stack buffer — at most SHA-512's 64 bytes' 88 characters — so nothing
+    // heap-owning is alive at either push.
+    Digest algo_digest;
+    if (algo_is(algo, algo_len, "md5")) {
+        algo_digest = Digest::Md5;
+    } else if (algo_is(algo, algo_len, "sha1")) {
+        algo_digest = Digest::Sha1;
+    } else if (algo_is(algo, algo_len, "sha256")) {
+        algo_digest = Digest::Sha256;
+    } else if (algo_is(algo, algo_len, "sha384")) {
+        algo_digest = Digest::Sha384;
+    } else if (algo_is(algo, algo_len, "sha512")) {
+        algo_digest = Digest::Sha512;
+    } else {
+        // As in llComputeHash: the name is clipped to the chat cap before
+        // the native copy, so no unbounded copy precedes the truncation.
+        const size_t clip = algo_len < kChatBytesMax ? algo_len : kChatBytesMax;
+        host_shout(L, "llHMAC: unsupported algorithm '" + std::string(algo, clip) + "'");
+        lua_pushlstring(L, "", 0);
+        return 1;
+    }
+    uint8_t out[64];
+    hmac(algo_digest, reinterpret_cast<const uint8_t *>(key), key_len, reinterpret_cast<const uint8_t *>(msg), msg_len,
+         out);
+    char b64[88];
+    size_t b64_len = base64_into(out, digest_bytes(algo_digest), b64);
+    lua_pushlstring(L, b64, b64_len);
+    return 1;
+}
+
+int ll_hash(lua_State *L) {
+    // LSLSystemAPI.cs 21408-21419: DJB2 from 5381 over the UTF-16 code
+    // units of the string, unchecked int32 wrap; null or empty reads as 0.
+    // The walk yields the units a .NET string would hold for these bytes.
+    size_t len = 0;
+    const char *src = luaL_checklstring(L, 1, &len);
+    Utf16Walk walk{reinterpret_cast<const uint8_t *>(src), len};
+    uint16_t unit = 0;
+    uint32_t hash = 5381;
+    bool any = false;
+    while (walk.next(unit)) {
+        any = true;
+        hash = hash * 33 + unit;
+    }
+    luaSL_pushnativeinteger(L, any ? static_cast<int32_t>(hash) : 0);
+    return 1;
+}
+
+void register_hashes(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_md5_string, "MD5String");
+        lua_rawsetfield(L, -2, "MD5String");
+        lua_pushcfunction(L, ll_sha1_string, "SHA1String");
+        lua_rawsetfield(L, -2, "SHA1String");
+        lua_pushcfunction(L, ll_sha256_string, "SHA256String");
+        lua_rawsetfield(L, -2, "SHA256String");
+        lua_pushcfunction(L, ll_compute_hash, "ComputeHash");
+        lua_rawsetfield(L, -2, "ComputeHash");
+        lua_pushcfunction(L, ll_hmac, "HMAC");
+        lua_rawsetfield(L, -2, "HMAC");
+        lua_pushcfunction(L, ll_hash, "Hash");
+        lua_rawsetfield(L, -2, "Hash");
+    }
+    lua_pop(L, 1);
+}
+
+// The family's one `iw*` name, bound where the patched compiler imports it
+// from (Q418, D167). The LSL compiler strips the first two characters of an
+// `ll*` name and imports the rest from the `ll` table, but the patched
+// compiler imports every `iw*` call from `iw` under its full name, so
+// `iwSHA256String` is an entry of the `iw` table and not of `ll`. The pin
+// answers it with the one-argument hex of SHA-256 over the UTF-8 source
+// (LSLSystemAPI.cs 15937-15941), the value `llSHA256String(src)` writes
+// (21560-21564), so the entry is this family's own `ll_sha256_string`. The
+// name used to be a declaration in the shim's appended builtins text, which
+// the strip-two-characters rule resolved to `ll.SHA256String`; the patched
+// text declares it itself (slua-patch/ossl-builtins.txt 19) and a second
+// declaration would be a second form of the same name for the overload rule.
+// `register_ossl` gives every declared name its placeholder unless a row has
+// bound it, so this entry goes in before that call at all three sites.
+void register_hash_iw(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it.
+    pure_set(L, "iwSHA256String", ll_sha256_string);
+    lua_setglobal(L, "iw");
+}
+
+// The F1.9 family installs into both builtin tables and the `iw` table from
+// this one setup (Q336's pattern), at the same three sites: the default-script
+// run, the region start and the quanta sessions. The `ll` names are the LSL
+// names minus their first two characters (LSLCompiler.cpp 2066-2071):
+// MD5String, SHA1String, SHA256String, ComputeHash, HMAC and Hash. The
+// seventh entry, SHA256 (osSHA256), is still held out; its body stays above,
+// unused, for the row that binds it under `ossl.osSHA256` (docs/found/Q343.md).
+void populate_hashes(IEnvironment &, lua_State *L) {
+    register_hashes(L, "ll");
+    register_hashes(L, "llcompat");
+    register_hash_iw(L);
+}
+
 extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                                        int run, float sim_fps, float time_dilation,
                                                        uint8_t *says, size_t says_cap, size_t *says_len,
@@ -3259,6 +4388,9 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         session->record.owner = std::this_thread::get_id();
         session->record.sim_fps = sim_fps;
         session->record.time_dilation = time_dilation;
+        // A region session routes every say, shouts included, into the
+        // drive's outbox in order (LSLSystemAPI.cs 658-662).
+        session->record.chat_sink = ChatSink::Outbox;
         session->change = change;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
@@ -4147,23 +5279,28 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
 // P4.F1.7: like ferroan_executor_run_script, but records every say in order,
 // up to the two caps the Rust side passes. The says go into `out`, each as a
 // little-endian int32 channel, a little-endian uint32 byte length and the
-// bytes; `*says` is the count. The recorded says are written even when the
-// script faulted or the list cap stopped it, so the compare sees everything
-// the script said before that. Returns 0 finished, 1 the script or a say
-// failed (text in `err`), 2 the buffer is too small (`*out_len` is the size
-// it needs), 3 a say passed the line cap, 4 a say passed the byte cap. Under
-// 3 and 4 `*say_over` is the value that crossed: the line count including the
-// say past the line cap, or the message-byte total including the say past the
-// byte cap.
+// bytes; `*says` is the count. When `sleep_ms` is non-null it receives the
+// milliseconds of the last ScriptSleep a pure function wrote during the run
+// (0 when none did), on every return path (P4.F1.8). The recorded says are
+// written even when the script faulted or the list cap stopped it, so the
+// compare sees everything the script said before that. Returns 0 finished,
+// 1 the script or a say failed (text in `err`), 2 the buffer is too small
+// (`*out_len` is the size it needs), 3 a say passed the line cap, 4 a say
+// passed the byte cap. Under 3 and 4 `*say_over` is the value that crossed:
+// the line count including the say past the line cap, or the message-byte
+// total including the say past the byte cap.
 extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
                                                 float sim_fps, float time_dilation,
                                                 size_t say_count_cap, size_t say_bytes_cap,
                                                 uint8_t *out, size_t out_cap, size_t *out_len,
-                                                size_t *says, uint64_t *say_over, char *err,
-                                                size_t err_cap) {
+                                                size_t *says, uint64_t *say_over, int32_t *sleep_ms,
+                                                char *err, size_t err_cap) {
     if (out_len == nullptr || says == nullptr) {
         write_cstr(err, err_cap, "missing say record");
         return 1;
+    }
+    if (sleep_ms != nullptr) {
+        *sleep_ms = 0;
     }
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
@@ -4202,6 +5339,11 @@ extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t le
         } else {
             std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
             status = run_asset(asset.data(), asset.size(), false, record, nullptr, fault, sizeof(fault));
+        }
+        // The last sleep a pure function wrote, on every path: a fault keeps
+        // the says and the sleep the run recorded before it (P4.F1.8).
+        if (sleep_ms != nullptr) {
+            *sleep_ms = record.sleep_ms;
         }
         if (write_say_records(record, out, out_cap, out_len, says, err, err_cap) != 0) {
             return 2;
@@ -4428,7 +5570,7 @@ struct ClockUse {
     ClockUse &operator=(const ClockUse &) = delete;
 };
 
-struct PrintRecord {
+struct PrintRecord : HostRecord {
     std::string text;
     bool bad = false;
 };
@@ -4466,22 +5608,28 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3 and F1.5
-// families, the P4.F1.7 pure string bindings and the five JSON functions of
-// P4.F2.6 and P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
-// fifteen functions on `ll` and the four `iw` names the default script's
-// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag`,
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5 and F1.9
+// families, the P4.F1.7 pure string bindings, the nine base64 and URL
+// functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
+// P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
+// functions on `ll` and the four `iw` names the default script's
+// environment carries (populate_say) — the nine of P4.F1.8 installed
+// by the generated `register_pure` below like the rest — resolve
+// `ll.Floor`, `ll.VecMag`,
 // `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
 // every JSON getter and setter the same way. Both quanta entries
 // (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
 // the scheduled `begin_script`/`resume_script` sessions build on) cover the
 // scheduled entry from this one install. The say functions stay out: the
-// quanta host context is the print record, not the say record `ll.Say` reads.
+// quanta host context is the print record, not the say record `ll.Say`
+// reads, and the hash family's shout path drops there the same way — a
+// quanta script has no chat to shout into.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_game_control(environment, L);
+    populate_hashes(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");

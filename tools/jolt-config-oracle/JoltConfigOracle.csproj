@@ -46,6 +46,7 @@
     <Compile Remove="LinksetCylOracle.cs" />
     <Compile Remove="PrimCellsOracle.cs" />
     <Compile Remove="LinksetCellsOracle.cs" />
+    <Compile Remove="ToggleCellsOracle.cs" />
     <Compile Remove="CutRayOracle.cs" />
     <Compile Remove="ConvexOracle.cs" />
     <Compile Remove="MaterialsOracle.cs" />
@@ -54,6 +55,8 @@
     <Compile Remove="FloatOnWaterOracle.cs" />
     <Compile Remove="RayBudgetsOracle.cs" />
     <Compile Remove="SitRayOracle.cs" />
+    <Compile Remove="InertiaOracle.cs" />
+    <Compile Remove="FastBodyOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

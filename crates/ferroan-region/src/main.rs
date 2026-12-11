@@ -55,13 +55,14 @@ use std::time::Duration;
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
-    FlagUpdate, LandLayer, ObjectEdit, PermissionUpdate, SceneAnswer, SceneCall, SceneRefused,
-    SceneReply, ShapeUpdate,
+    FlagUpdate, LandLayer, NameSource, ObjectEdit, PermissionUpdate, SceneAgentData, SceneAnswer,
+    SceneCall, SceneRefused, SceneReply, ShapeUpdate, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
@@ -212,6 +213,23 @@ async fn install_region_values(
             tracing::warn!("ferroan-region: region location was not installed: {error}");
         }
     }
+    // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152), the
+    // region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287, 20164
+    // and 21741; `OSSL_Api.cs` 3840). The scene holds it beside the damage door
+    // (Q572), and `the_stored_allow_damage_reaches_the_scene` drives it from a
+    // stored row. The write path is the estates plan's region-options row.
+    if let Some(settings) = settings {
+        match frame.allow_damage(Some(settings.allow_damage)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+            }
+        }
+    }
 }
 
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
@@ -315,12 +333,21 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     .await;
     let fetch = Arc::new(FetchCaps::new(&config));
     let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
+    // LandManagementModule.EventManagerOnRegisterCaps registers
+    // RemoteParcelRequest on every agent. It reads the region's parcel map off
+    // the frame, so it holds the same frame the simulation does.
+    let parcel_caps = Arc::new(ferroan_region::parcel_id::ParcelIdCaps::new(
+        terrain.clone(),
+        config.handle(),
+        config.id,
+    ));
+    let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            bakes.service(),
-            fetch.service(),
+            parcel_caps.service(),
+            inventory_caps,
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
@@ -1064,6 +1091,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         config.physics_scale_limits,
         config.collidable_prims,
         config.viewer_objects_cache,
+        config.name.clone(),
         config.server.clone(),
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
@@ -1078,6 +1106,23 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_use_trash_on_delete(config.use_trash_on_delete)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Economy]` money module (Q614): installed before logins, as the
+    // pin's `Initialise` runs before the first client.
+    frame
+        .set_money_config(config.money.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[NPC]` module (Q627): the same install point, as the pin's
+    // `NPCModule.Initialise` and `BotManager.Initialise` both run before the
+    // first region is added.
+    frame
+        .set_npc_config(config.npc.clone())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1353,6 +1398,42 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     )
 }
 
+/// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
+/// With the module off — the shipped config — no group is answered and no 387
+/// goes out. The membership and the account name are looked up per request, as
+/// C# does; a name miss reads as `Unknown`/`Unknown`, C#'s own account-null
+/// branch.
+fn agent_data_update(groups: GroupsClient, names: Arc<dyn NameSource>, agent: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let membership = match groups.active_membership(agent).await {
+            Ok(membership) => membership,
+            Err(error) => {
+                tracing::error!("ferroan-region: active group membership lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        let name = names
+            .account(agent)
+            .await
+            .unwrap_or_else(|| UserName::new("Unknown", "Unknown"));
+        let (active_group_id, group_name, group_title, group_powers) = membership
+            .map_or((Uuid::nil(), String::new(), String::new(), 0), |m| {
+                (m.group_id, m.group_name, m.group_title, m.group_powers)
+            });
+        Ok(SceneReply::AgentDataUpdate(SceneAgentData {
+            first_name: name.first,
+            last_name: name.last,
+            group_title,
+            group_name,
+            active_group_id,
+            group_powers,
+        }))
+    })
+}
+
 /// One circuit call onto the frame. Nothing here waits for the frame thread.
 fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer {
     match call {
@@ -1498,7 +1579,21 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         )),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
+        SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
+        SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
+        SceneCall::MoneyBalance {
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        } => queued(frame.money_balance_request(
+            agent,
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        )),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -1522,6 +1617,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        SceneCall::AgentDataUpdateRequest => {
+            // The login-scene closure routes this call to the groups bridge
+            // before it reaches the frame; the arm keeps the match exhaustive
+            // and answers with no group if it is reached directly.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
     }
 }
 
@@ -1641,17 +1742,27 @@ async fn dispatch_circuits(
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
     // Creator names are inserted into this same cache.
-    let names = ferroan_client::RegionNames::start(ferroan_region::names::GridNames::new(
+    let grid_names: Arc<dyn NameSource> = ferroan_region::names::GridNames::new(
         &config.user_account_server_uri,
         config.scope_id,
         &config.grid_user_server_uri,
         config.grid_home.clone(),
-    ));
+    );
+    let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
+    // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
+    // connector and the account service, not the frame. With the module off —
+    // the shipped config — the bridge answers no group and no 387 goes out.
+    let groups = config.groups.clone();
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
-        circuit.set_login_scene(Arc::new(move |agent, call| scene_call(&frame, agent, call)));
+        circuit.set_login_scene(Arc::new(move |agent, call| {
+            if let SceneCall::AgentDataUpdateRequest = call {
+                return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            scene_call(&frame, agent, call)
+        }));
     }
     let ctx = DispatchCtx {
         circuit,
@@ -2267,6 +2378,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.take_land_pass()
     }
 
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        self.feed.take_wind()
+    }
+
     fn time_dilation(&self) -> f32 {
         self.feed.time_dilation()
     }
@@ -2357,6 +2472,15 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
                     out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::EconomyData(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EconomyData(packet));
+                }
+                ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
+                }
+                ferroan_scene::AvatarPacket::Health(health) => {
+                    out.push(ferroan_client::AvatarPacket::Health(health));
                 }
             }
         }
@@ -2866,6 +2990,93 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// The stored `AllowDamage` reaches the scene through the startup path the
+    /// region runs (Q572), in both directions: a row that stores the flag on is read
+    /// back by the frame's own request, the one the script rows will make, and a row
+    /// that stores it off writes it back off.
+    ///
+    /// The row is the region store fixture's, which stores `allow_damage = 1` for the
+    /// test region, and the install is `install_region_values`, the helper `serve`
+    /// calls with exactly these two values. The first direction is the one that
+    /// proves the install ran: the scene starts the flag false and so does the pin's
+    /// stored default (`RegionSettings.cs` 148–152), so a stored `false` reads back
+    /// `false` whether the install ran or not. The scene's own default is checked
+    /// first, so a scene that started the flag on would fail there rather than pass
+    /// by accident, and the loader's answer is checked between the two so a row the
+    /// loader read as off fails on the row and not on the scene. The second direction
+    /// runs on the same scene, which a moment ago read `true`, so it tells an install
+    /// that writes the row from one that writes a literal.
+    #[tokio::test]
+    async fn the_stored_allow_damage_reaches_the_scene() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-allow-damage");
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert!(
+            !frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the scene starts the flag off, as the pin's stored default does"
+        );
+        let stored = load_stored_settings(&mut config).await.unwrap();
+        let stored = stored.as_deref().expect("the fixture stores a row");
+        assert!(
+            stored.allow_damage,
+            "the region store fixture must store the flag on"
+        );
+        install_region_values(&frame, &config, Some(stored), None).await;
+        assert!(
+            frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the flag the script rows read is the stored row's"
+        );
+
+        // The same scene and the same config, with the copied row's flag turned off.
+        // The scene read `true` a moment ago, so this is the install writing what the
+        // row says rather than a literal and rather the scene's own default.
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        let turned =
+            sqlx::query("UPDATE regionsettings SET allow_damage = 0 WHERE regionuuid = ?1")
+                .bind("11111111-1111-1111-1111-111111111111")
+                .execute(&pool)
+                .await
+                .unwrap();
+        assert_eq!(turned.rows_affected(), 1, "the copied row was updated");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        let off = load_stored_settings(&mut config).await.unwrap();
+        let off = off.as_deref().expect("the row is still there");
+        assert!(!off.allow_damage, "the copied row now stores the flag off");
+        install_region_values(&frame, &config, Some(off), None).await;
+        assert!(
+            !frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the install writes the stored row's flag, not a literal"
+        );
     }
 
     /// The region process applies the document stored in a C#-written settings
@@ -7098,5 +7309,389 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), &[agent]);
+    }
+
+    /// Q614 (P5.36a), end to end through the real circuit: an
+    /// `EconomyDataRequest` on an open circuit answers the shipped
+    /// `EconomyData` packet (Low(25), reliable, zero-coded), and a matching
+    /// `MoneyBalanceRequest` answers the zero-balance `MoneyBalanceReply`
+    /// (Low(314), reliable, zero-coded).
+    #[tokio::test]
+    async fn the_money_module_answers_on_an_open_circuit() {
+        use ferroan_protocol::PacketFlags;
+        use ferroan_protocol::msgs::{
+            EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        send(&socket, &EconomyDataRequest::default(), 3).await;
+        let data = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EconomyData::ID {
+                    assert_ne!(
+                        packet.flags & PacketFlags::RELIABLE,
+                        0,
+                        "SendEconomyData sets the packet reliable (LLClientView.cs 3062-3088)"
+                    );
+                    return packet.decode::<EconomyData>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the economy packet");
+        assert_eq!(data.info.object_capacity, 15_000);
+        assert_eq!(data.info.object_count, 0);
+        assert_eq!(data.info.price_upload, 0);
+        assert_eq!(data.info.price_group_create, -1);
+        assert_eq!(data.info.price_public_object_decay, 4);
+
+        let transaction = Uuid::from_u128(0xF709);
+        let mut request = MoneyBalanceRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.money_data.transaction_id = transaction;
+        send(&socket, &request, 4).await;
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == MoneyBalanceReply::ID {
+                    assert_ne!(
+                        packet.flags & PacketFlags::RELIABLE,
+                        0,
+                        "SendMoneyBalance sets the packet reliable (LLClientView.cs 2320-2338)"
+                    );
+                    return packet.decode::<MoneyBalanceReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the balance reply");
+        assert_eq!(reply.money_data.agent_id, expect.agent_id);
+        assert_eq!(reply.money_data.transaction_id, transaction);
+        assert!(reply.money_data.transaction_success);
+        assert_eq!(reply.money_data.money_balance, 0);
+        assert!(reply.money_data.description.is_empty());
+        harness.finish().await.unwrap();
+    }
+
+    /// `LLUDPServer` drops a `MoneyBalanceRequest` whose `AgentData` ids
+    /// disagree with the circuit's before the module sees it (1327-1330,
+    /// `NeedValidateIDs`): the mismatch produces neither the module's alert
+    /// nor a reply, and the matching request sent after it still answers.
+    #[tokio::test]
+    async fn a_mismatched_money_balance_request_never_reaches_the_module() {
+        use ferroan_protocol::msgs::{AlertMessage, MoneyBalanceReply, MoneyBalanceRequest};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let transaction = Uuid::from_u128(0xF70A);
+        let mut mismatched = MoneyBalanceRequest::default();
+        mismatched.agent_data.agent_id = Uuid::from_u128(0xDEAD);
+        mismatched.agent_data.session_id = expect.session_id;
+        mismatched.money_data.transaction_id = transaction;
+        send(&socket, &mismatched, 3).await;
+        let mut matching = MoneyBalanceRequest::default();
+        matching.agent_data.agent_id = expect.agent_id;
+        matching.agent_data.session_id = expect.session_id;
+        matching.money_data.transaction_id = transaction;
+        send(&socket, &matching, 4).await;
+
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            let mut alerts = 0;
+            let mut strangers = 0;
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    alerts += 1;
+                } else if packet.id == MoneyBalanceReply::ID {
+                    let decoded = packet.decode::<MoneyBalanceReply>().unwrap();
+                    if decoded.money_data.transaction_id == transaction {
+                        assert_eq!(alerts, 0, "the dropped request produced no alert");
+                        assert_eq!(strangers, 0, "the dropped request produced no reply");
+                        return decoded;
+                    }
+                    strangers += 1;
+                }
+            }
+        })
+        .await
+        .expect("the matching reply");
+        assert_eq!(reply.money_data.money_balance, 0);
+        harness.finish().await.unwrap();
+    }
+
+    /// A module the `[Economy]` section does not name registers nothing:
+    /// both requests travel the real circuit and answer no economy packet,
+    /// no balance reply and no alert. The ini half is `config.rs`'s; the
+    /// region installs the resolved section at load (`load_terrain`), and
+    /// this test swaps the frame's module for the disabled one the same way
+    /// the load would have.
+    #[tokio::test]
+    async fn a_disabled_money_module_sends_nothing_on_an_open_circuit() {
+        use ferroan_protocol::msgs::{
+            AlertMessage, EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        frame
+            .set_money_config(ferroan_scene::money::MoneyModuleConfig {
+                enabled: false,
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        send(&socket, &EconomyDataRequest::default(), 3).await;
+        let mut request = MoneyBalanceRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.money_data.transaction_id = Uuid::from_u128(0xF70B);
+        send(&socket, &request, 4).await;
+
+        let mut money = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EconomyData::ID
+                    || packet.id == MoneyBalanceReply::ID
+                    || packet.id == AlertMessage::ID
+                {
+                    money.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            money.is_empty(),
+            "a disabled module answered with {money:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Counts the bridge's account lookups and answers each one with a fixed
+    /// `Option`, so a test can tell the `Unknown`/`Unknown` answer from a
+    /// lookup that never happened. The test keeps the counter's `Arc` and
+    /// hands the fake to the bridge as its own.
+    struct CountingNames {
+        lookups: Arc<AtomicUsize>,
+        answer: Option<UserName>,
+    }
+
+    impl CountingNames {
+        fn named(answer: Option<UserName>) -> Self {
+            Self {
+                lookups: Arc::new(AtomicUsize::new(0)),
+                answer,
+            }
+        }
+    }
+
+    impl NameSource for CountingNames {
+        fn account(&self, _id: Uuid) -> ferroan_client::NameFuture {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(self.answer.clone()))
+        }
+
+        fn grid_user(&self, _id: Uuid) -> ferroan_client::NameFuture {
+            Box::pin(std::future::ready(None))
+        }
+    }
+
+    /// A local groups client over the Q745 fixture store, seeded the way the
+    /// `groups.rs` tests seed theirs: agent one is an East member, agent two
+    /// holds East's owners role but has no principal row, and agent three is
+    /// in no group. The scratch directory outlives the returned client, whose
+    /// store opens per lookup.
+    async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
+        let path = scratch.path().join("os_groups_Store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/db/sqlite/os_groups_Store.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/group-memberships/seed.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "DatabaseService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set(
+            "Groups",
+            "ConnectionString",
+            &format!("Data Source={};Version=3", path.display()),
+        );
+        config.set("Groups", "Realm", "os_groups");
+        GroupsClient::from_config(&config).unwrap()
+    }
+
+    /// The shipped config leaves the module off: the bridge answers no group
+    /// and no name lookup happens, as the handler table answers the 386 with
+    /// no entry (`LLClientView.cs` 8568).
+    #[tokio::test]
+    async fn the_bridge_answers_no_group_without_the_module() {
+        let names = CountingNames::named(Some(UserName::new("Known", "Resident")));
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(GroupsClient::default(), source, Uuid::from_u128(1))
+            .reply()
+            .await;
+        assert!(matches!(result, Ok(SceneReply::Missing)));
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    }
+
+    /// An agent in no group still gets the 387 with every field at its
+    /// default, and the account-null branch — a miss reads as
+    /// `Unknown`/`Unknown` — after the one lookup (`SendDataUpdate`,
+    /// `GroupsModule.cs` 1608–1650).
+    #[tokio::test]
+    async fn the_bridge_answers_a_default_group_for_an_agent_in_no_group() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let names = CountingNames::named(None);
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(groups, source, Uuid::from_u128(3))
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::AgentDataUpdate(data) = result else {
+            panic!("the agent in no group was not answered");
+        };
+        assert_eq!(data.first_name, "Unknown");
+        assert_eq!(data.last_name, "Unknown");
+        assert_eq!(data.active_group_id, Uuid::nil());
+        assert!(data.group_name.is_empty());
+        assert!(data.group_title.is_empty());
+        assert_eq!(data.group_powers, 0);
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A member reads the seeded group with the account name attached: the
+    /// East membership the store answers and the name the `NameSource`
+    /// gives, as `SendDataUpdate` reads both per request.
+    #[tokio::test]
+    async fn the_bridge_answers_the_seeded_group_with_the_account_name() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let names = CountingNames::named(Some(UserName::new("First", "Last")));
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::AgentDataUpdate(data) = result else {
+            panic!("the East member was not answered");
+        };
+        assert_eq!(data.active_group_id, Uuid::from_u128(10));
+        assert_eq!(data.group_name, "East");
+        assert_eq!(data.group_title, "Member");
+        assert_eq!(data.group_powers, 33554440);
+        assert_eq!(data.first_name, "First");
+        assert_eq!(data.last_name, "Last");
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A groups store that cannot be opened refuses the bridge before any
+    /// name lookup: the circuit logs the failure and sends no 387, as C#'s
+    /// thrown read leaves the handler. `from_config` validates the connection
+    /// string only; the store opens per lookup.
+    #[tokio::test]
+    async fn the_bridge_refuses_when_the_groups_store_cannot_be_opened() {
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "DatabaseService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set(
+            "Groups",
+            "ConnectionString",
+            "Data Source=/nonexistent-q745-directory/groups.db;Version=3",
+        );
+        config.set("Groups", "Realm", "os_groups");
+        let groups = GroupsClient::from_config(&config).unwrap();
+        assert!(groups.registered());
+        let names = CountingNames::named(None);
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+            .reply()
+            .await;
+        assert!(matches!(result, Err(SceneRefused)));
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
     }
 }
