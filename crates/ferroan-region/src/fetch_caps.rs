@@ -688,7 +688,7 @@ impl FetchCaps {
             return upload_error("this upload type is not served by this capability");
         };
         // The pin's money block (508–595) runs for these asset types only
-        // (481–485); any other type leaves its `cost` at 0 (470) and never
+        // (479–483); any other type leaves its `cost` at 0 (468) and never
         // consults the module. Ferroan serves no other type past the refusal
         // above, but an empty `asset_type` served through an
         // `inventory_type` is one such request.
@@ -1858,7 +1858,7 @@ mod tests {
 
     /// The offer prices the upload from the module's `UploadCharge`
     /// (`BunchOfCaps.cs` 510–514, 543, 634), and only for the asset types
-    /// the pin's money block runs over (481–485): a mesh keeps the stub's
+    /// the pin's money block runs over (479–483): a mesh keeps the stub's
     /// zero price, and an unpriced type never consults the module. The null
     /// module and the shipped module both price 0.
     #[test]
@@ -1882,7 +1882,7 @@ mod tests {
         assert_eq!(map.get("state").as_str(), "upload");
         assert_eq!(map.get("upload_price").as_i32(), 7);
 
-        // 481–485: the money block runs for these asset types only. An
+        // 479–483: the money block runs for these asset types only. An
         // empty `asset_type` served through an `inventory_type` leaves the
         // pin's cost at 0.
         let mut unpriced_request = Llsd::new_map();

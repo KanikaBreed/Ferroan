@@ -213,6 +213,40 @@ static class MoneyOracle
         // with the upload's cost and the text "Asset upload"
         // (Scene.Inventory.cs 591), before the item is added (593) — an
         // order asserted below by the two lines' positions in the member.
+        // The money block runs for five asset spellings only (479–483), and
+        // every other type leaves the cost at its 0 initialiser (468) — the
+        // gate the Rust priced read mirrors. Pin it as a whole: the span
+        // from the gate's `if` to its block brace holds exactly the five
+        // comparisons, each spelling present, and the initialiser precedes
+        // the gate, so a pin that adds or drops a spelling, or moves the
+        // initialiser, stops the oracle.
+        string offerMember = Member(bunchText, "public LLSDAssetUploadResponse NewAgentInventoryRequest");
+        int costInitAt = offerMember.IndexOf("int cost = 0;", StringComparison.Ordinal);
+        int typeGateAt = offerMember.IndexOf("if (llsdRequest.asset_type ==", StringComparison.Ordinal);
+        int gateBraceAt = typeGateAt < 0 ? -1 : offerMember.IndexOf('{', typeGateAt);
+        if (costInitAt < 0 || costInitAt > typeGateAt || gateBraceAt <= typeGateAt)
+        {
+            Console.Error.WriteLine("the priced upload gate or its cost initialiser moved");
+            return 1;
+        }
+        string typeGate = offerMember.Substring(typeGateAt, gateBraceAt - typeGateAt);
+        int comparisons = 0;
+        for (int at = typeGate.IndexOf("llsdRequest.asset_type ==", StringComparison.Ordinal);
+             at >= 0;
+             at = typeGate.IndexOf("llsdRequest.asset_type ==", at + 1, StringComparison.Ordinal))
+        {
+            comparisons++;
+        }
+        if (comparisons != 5
+            || !typeGate.Contains("== \"texture\"", StringComparison.Ordinal)
+            || !typeGate.Contains("== \"animation\"", StringComparison.Ordinal)
+            || !typeGate.Contains("== \"animatn\"", StringComparison.Ordinal)
+            || !typeGate.Contains("== \"mesh\"", StringComparison.Ordinal)
+            || !typeGate.Contains("== \"sound\")", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("the priced upload type set is no longer the five spellings");
+            return 1;
+        }
         Require(bunchText, "AddNewInventoryItem = m_Scene.AddUploadedInventoryItem;", 0, null);
         Require(bunchText, "int baseCost = 0;", 0, null);
         Require(bunchText, "baseCost = mm.UploadCharge;", 0, null);

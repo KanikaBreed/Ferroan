@@ -61,8 +61,11 @@ Q708 extends the recording with the upload cap's money path: every variant
 block carries `apply_upload_charge` (the shipped module's `ApplyUploadCharge`
 is empty — the call returns and leaves the balance), beside the `upload_charge`
 and `upload_covered` rows Q614 already recorded, and the oracle asserts the
-upload cap's flow line by line — `BunchOfCaps.cs`'s offer read (510–514),
-price (543), offer covered check (570, 573) and response write (634), the
+upload cap's flow line by line — `BunchOfCaps.cs`'s priced type set (479–483
+pinned as a whole: the gate's span from its `if` to its brace holds exactly
+the five spellings, over the `int cost = 0;` initialiser at 468), the offer
+read (510–514), price (543), offer covered check (570, 573) and response
+write (634), the
 completion recheck (692, 694) and the call into the inventory (1171), and
 `Scene.Inventory.cs`'s `AddUploadedInventoryItem` (588–593), whose
 charge-before-add order (591 then 593) it asserts by the two lines'
