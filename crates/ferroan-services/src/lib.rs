@@ -5,9 +5,9 @@
 //! service (including user aliases), authentication, the grid-user service,
 //! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
 //! stores, the agent preferences service, the raw avatar service, the viewer
-//! bake read, the Groups V2 store on SQLite, the Null and MySQL regions
-//! store, and the inventory service reads and their `POST /xinventory` forms
-//! on SQLite.
+//! bake read, the Groups V2 store on SQLite, the Null, MySQL and PostgreSQL
+//! regions stores, the grid service, and the inventory service reads and their
+//! `POST /xinventory` forms on SQLite.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
 //! The inventory service writes and the other Robust services are later work;
@@ -32,6 +32,7 @@ mod connector;
 pub mod estate;
 pub mod experience;
 pub mod friends;
+pub mod grid;
 pub mod griduser;
 pub mod groups;
 pub mod inventory;
@@ -56,6 +57,7 @@ pub use dotnet::parse_i32;
 pub use estate::EstateHttp;
 pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
+pub use grid::GridHttp;
 pub use griduser::GridUserHttp;
 pub use groups::{GroupData, GroupsHttp, GroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};

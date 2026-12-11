@@ -39,11 +39,17 @@
 // llToLower, llGetSubString, llDeleteSubString, llInsertString,
 // llStringTrim, llSubStringIndex, llReplaceSubString, llChar, llOrd,
 // iwSubStringIndex, iwReverseString, iwChar2Int and iwInt2Char, with
-// NormaliseLslRange and InLslRange. The C# source is not copied.
+// NormaliseLslRange and InLslRange. The nine base64 and URL functions of
+// P4.F1.8 follow llStringToBase64, llBase64ToString, llIntegerToBase64,
+// llBase64ToInteger, llXorBase64Strings, llXorBase64StringsCorrect,
+// llXorBase64, llEscapeURL and llUnescapeURL, with the i2ctable and
+// c2itable tables and the .NET Convert and Uri semantics the pin's runtime
+// applies. The C# source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The pure string functions of P4.F1.7.
+//! The pure string functions of P4.F1.7 and the base64 and URL functions of
+//! P4.F1.8.
 //!
 //! Each function follows its Phlox body in `LSLSystemAPI.cs` at the pin in
 //! [REFERENCES.md](../../../../docs/REFERENCES.md). Phlox strings are .NET
@@ -60,6 +66,19 @@
 //! The LSL integer arithmetic wraps like C# `unchecked`: a negative index has
 //! the length added once, and an index that wraps stays wrapped.
 //!
+//! The P4.F1.8 bodies follow the .NET runtime the pin runs on, and the
+//! recording pins what that runtime does: `Convert.FromBase64String` is
+//! strict (padding required, four whitespace characters skipped, trailing
+//! bits unchecked), `Convert.ToBase64String` is the standard alphabet,
+//! `Encoding.UTF8.GetString` replaces each invalid sequence with U+FFFD,
+//! `Uri.EscapeDataString` keeps only `A-Z a-z 0-9 - _ . ~` and escapes every
+//! other character's UTF-8 bytes in uppercase, and `Uri.UnescapeDataString`
+//! on .NET 10 leaves a bad `%` sequence unchanged instead of throwing, and
+//! an invalid subpart of a run leaves with the spelling the script wrote. The
+//! `i2ctable` and `c2itable` pair is not a base64 round trip: the encoder
+//! and the decoder are not inverses, and the padding quirks
+//! `llXorBase64Strings` documents are the behaviour (docs/found/Q342.md).
+//!
 //! The shim (`executor.cpp`) registers these on the engine's `ll` table under
 //! the name the LSL compiler imports, and on the `iw` table (D124) under both
 //! the cut name SLua scripts call (`iw.ReverseString`) and the full name the
@@ -70,11 +89,38 @@
 //!
 //! The C entry the shim calls (`ferroan_pure_call`) is in the executor
 //! module, the crate's D123 boundary; every function here is safe Rust.
+//!
+//! Since Q432b the dispatch that calls these is generated from the markers
+//! in `src/bindings/`, and the two bindings whose pin throws carry their
+//! throw texts here, as the `_entry` functions below: the generated arm
+//! calls them and `executor.rs` writes the text to the caller's buffer. No
+//! shared file lists a binding, so the binding file is the row's own. The
+//! body is too, except for the one shared edit every body needs: the `mod`
+//! declaration for its module and its name in the `pub(crate) use` list of
+//! `src/functions/mod.rs`, which is the path the generated dispatch calls it
+//! by (`crate::functions::<rust>`).
+
+use crate::executor::Outcome;
+use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
 
 /// The result of `iwSubStringIndex` when the clamped offset is past the end.
 /// The pin throws `ArgumentOutOfRangeException` there and the script dies.
 #[derive(Debug)]
 pub(crate) struct PastEnd;
+
+/// The result of `llXorBase64StringsCorrect` when the second payload is
+/// non-empty and decodes to the empty string: the pin's loop reads `src2[c]`
+/// of `""`, throws `IndexOutOfRangeException`, and the script dies (15917).
+#[derive(Debug)]
+pub struct IndexOutside;
+
+/// The result of `llXorBase64Strings` when the repaired second key is empty
+/// while the first is not: the pin's `pos % d2.Length` divides by zero,
+/// throws `DivideByZeroException`, and the script dies (15899). The repair
+/// reaches that path with a second string of `"Q"` or of all padding; the
+/// plan's case list does not (docs/found/Q342.md).
+#[derive(Debug)]
+pub struct DivideZero;
 
 /// `llStringLength`: `str?.Length ?? 0`, in UTF-16 code units (15568).
 pub(crate) fn string_length(src: &[u8]) -> i32 {
@@ -291,6 +337,59 @@ pub(crate) fn replace_sub_string(
     Ok(bytes(&out))
 }
 
+/// The `llReplaceSubString` binding entry the generated dispatch calls
+/// (Q432b): [`replace_sub_string`] mapped onto the outcome, with the pin's
+/// throw texts. The two throws moved here from the dispatch arm, so a
+/// binding's error behaviour stays beside its body.
+pub(crate) fn replace_sub_string_entry(
+    src: &[u8],
+    pattern: &[u8],
+    replacement: &[u8],
+    count: i32,
+) -> Outcome {
+    match replace_sub_string(src, pattern, replacement, count) {
+        Ok(value) => Outcome::Str(value),
+        Err(ReplaceError::Over { observed }) => {
+            // The bound refuses before the grow loop, so a
+            // script cannot drive a multi-gigabyte allocation
+            // on the script thread. The readout is
+            // `script.replace-chars`; the script dies with the
+            // text below, the way the pin's exception stops it
+            // (the `Outcome::Throw` path). The cap is Ferroan's
+            // own — the pin builds the result with no cap.
+            refuse(
+                SCRIPT_REPLACE_CHARS,
+                Kind::Hard,
+                REPLACE_MAX_CHARS,
+                observed,
+                "script.replace",
+            );
+            Outcome::Throw(
+                format!(
+                    "llReplaceSubString: the result would be {} UTF-16 code \
+                     units, over the {} cap ({})",
+                    observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                )
+                .into(),
+            )
+        }
+        Err(ReplaceError::CountOverflow) => {
+            // The pin's checked `Math.Abs` throws at `i32::MIN`
+            // (LSLSystemAPI.cs 15689), after the empty-input
+            // checks and before the search, even when the
+            // nonempty pattern has no match. The type and the
+            // message are the pin's: the .NET 10 message of
+            // `Math.Abs(int.MinValue)`, probed against the
+            // runtime the pin runs on (docs/found/Q341.md).
+            Outcome::Throw(
+                "System.OverflowException: Negating the minimum value of a \
+                 twos complement number is invalid."
+                    .into(),
+            )
+        }
+    }
+}
+
 /// `llChar` (16027-16034): a negative returns `""`, 0 returns a NUL, and any
 /// other code point is the character, or `""` when the pin's
 /// `ConvertFromUtf32` would throw — a surrogate value or one past U+10FFFF.
@@ -351,6 +450,32 @@ pub(crate) fn sub_string_index_iw(
     Ok(found(&s, &p, off as usize, is_case_sensitive == 0))
 }
 
+/// The `iwSubStringIndex` binding entry the generated dispatch calls
+/// (Q432b): [`sub_string_index_iw`] mapped onto the outcome, with the pin's
+/// past-the-end throw, which moved here from the dispatch arm.
+pub(crate) fn sub_string_index_iw_entry(
+    source: &[u8],
+    pattern: &[u8],
+    offset: i32,
+    is_case_sensitive: i32,
+) -> Outcome {
+    match sub_string_index_iw(source, pattern, offset, is_case_sensitive) {
+        Ok(at) => Outcome::Int(at),
+        Err(PastEnd) => {
+            // The type and the message the pin throws there, with
+            // the message exactly as the recording carries it
+            // (`fixtures/script-oracle/strings.txt`, the kill
+            // shout's text after "stopped: ").
+            Outcome::Throw(
+                "System.ArgumentOutOfRangeException: Index was out of range. Must be \
+                 non-negative and less than or equal to the size of the collection. \
+                 (Parameter 'startIndex')"
+                    .into(),
+            )
+        }
+    }
+}
+
 /// `iwReverseString` (15788-15792): reverses UTF-16 code units, so a
 /// surrogate pair swaps halves. That is Halcyon and the comment keeps it.
 pub(crate) fn reverse_string(src: &[u8]) -> Vec<u8> {
@@ -387,6 +512,683 @@ pub(crate) fn int_to_char(num: i32) -> Vec<u8> {
         return Vec::new();
     }
     bytes(&[num as u16])
+}
+
+/// `llStringToBase64` (15818): `Convert.ToBase64String` of the UTF-8 bytes.
+/// A null is `""`, which an LSL script cannot pass. The pin's encoder is
+/// lossy: a string the VM holds with an unpaired surrogate leaves as
+/// U+FFFD's bytes, one per surrogate, so [`strict_utf8`] rewrites the
+/// three-byte forms first and the encode sees the bytes the pin's
+/// `Encoding.UTF8.GetBytes` wrote (docs/found/Q342.md, the harness probe).
+pub fn string_to_base64(src: &[u8]) -> Vec<u8> {
+    b64_encode(&strict_utf8(src))
+}
+
+/// `llBase64ToString` (15819): the strict decode, then every U+FFFD to `?`.
+/// A bad payload is `""` with no shout; the pin's `catch` swallows the
+/// `FormatException`. The lossy decode replaces each invalid sequence with
+/// U+FFFD the way `Encoding.UTF8.GetString` does, so a payload that decodes
+/// to invalid UTF-8 says `?` where the pin says it, and a valid U+FFFD in
+/// the payload becomes `?` as well (15819 replaces both).
+pub fn base64_to_string(src: &[u8]) -> Vec<u8> {
+    match b64_decode_strict(src) {
+        None => Vec::new(),
+        Some(decoded) => {
+            let text = String::from_utf8_lossy(&decoded);
+            text.replace('\u{FFFD}', "?").into_bytes()
+        }
+    }
+}
+
+/// `llIntegerToBase64` (15820-15833): the `i2ctable` form, always eight
+/// characters with the last two `=`. The left shift wraps and the right
+/// shifts are arithmetic, as C# `unchecked` does them, and the mask keeps
+/// every table index inside the alphabet. This encoder and
+/// [`base64_to_integer`] are not inverses (docs/found/Q342.md).
+pub fn integer_to_base64(number: i32) -> Vec<u8> {
+    let at = |shifted: i32| B64_ALPHABET[(shifted & 0x3F) as usize];
+    let mut out = [0u8; 8];
+    out[7] = b'=';
+    out[6] = b'=';
+    out[5] = at(number.wrapping_shl(4));
+    out[4] = at(number >> 2);
+    out[3] = at(number >> 8);
+    out[2] = at(number >> 14);
+    out[1] = at(number >> 20);
+    out[0] = at(number >> 26);
+    out.to_vec()
+}
+
+/// `llBase64ToInteger` (15834-15852): the `c2itable` decode, not
+/// `Convert.FromBase64String`. Empty or longer than eight characters is 0.
+/// A character whose digit is negative returns 0 for the whole call; `=` is
+/// digit 0 and stops with the partial value; a character at or above 128
+/// makes the table test true before that character assigns `digit`, and the
+/// call returns the partial value. Only the first six characters are read.
+pub fn base64_to_integer(src: &[u8]) -> i32 {
+    let u = units(src);
+    if u.is_empty() || u.len() > 8 {
+        return 0;
+    }
+    let mut number: i32 = 0;
+    let mut digit: i32 = 0;
+    // The six reads of the body. Positions one to five also test the length;
+    // position zero runs on a string known not to be empty.
+    for pos in 0..6usize {
+        if pos > 0 && u.len() <= pos {
+            return if digit < 0 { 0 } else { number };
+        }
+        let ch = u[pos];
+        if ch >= 128 {
+            return if digit < 0 { 0 } else { number };
+        }
+        digit = C2ITABLE[ch as usize];
+        if digit <= 0 {
+            return if digit < 0 { 0 } else { number };
+        }
+        digit -= 1;
+        number = if pos < 5 {
+            number.wrapping_add(digit.wrapping_shl(SHIFTS[pos] as u32))
+        } else {
+            // The last character contributes `--digit >> 4`, an arithmetic
+            // shift of a value the table keeps below 64.
+            number.wrapping_add(digit >> 4)
+        };
+    }
+    number
+}
+
+/// `llXorBase64Strings` (15862-15905). The 300 ms `ScriptSleep` the body
+/// runs first is the shim's, written into the run record before this is
+/// called; wiring that sleep to the run queue is P4.23's table. The padding
+/// repair of a second string whose length is not a multiple of four strips
+/// with the pin's culture-sensitive string overload `EndsWith("=")` (15873):
+/// the completely ignorable characters at the end are skipped, so
+/// `"YQ=" + llChar(173) + "="` repairs to `"YQ"` and `"YQ=="` xors with it
+/// to `"AA=="` (docs/found/Q342.md). The validation of both payloads and
+/// the quirks the comment at 15856-15861 names are the body's: an empty
+/// first string is `""` after the sleep, an empty second returns the first,
+/// a bad payload is `""`, and the padding the first string carried is
+/// appended to the output even when the data does not need it. The XOR
+/// indexes the second key at `pos % d2.Length` with no guard, so a second
+/// key that is empty while the first is not — `"Q"` repairs to `""`, and
+/// `Convert.FromBase64String("")` accepts it — divides by zero on the pin
+/// and kills the script ([`DivideZero`]).
+pub fn xor_base64_strings(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, DivideZero> {
+    let mut s1 = units(str1);
+    let mut s2 = units(str2);
+    if s1.is_empty() {
+        return Ok(Vec::new());
+    }
+    if s2.is_empty() {
+        return Ok(str1.to_vec());
+    }
+    // The repair (15872-15880): strip the padding with the pin's
+    // culture-sensitive `EndsWith("=")`, then cut or pad the remainder to a
+    // multiple of four.
+    if !s2.len().is_multiple_of(4) {
+        strip_culture_padding(&mut s2);
+        match s2.len() % 4 {
+            1 => {
+                s2.pop();
+            }
+            2 => {
+                s2.push(b'=' as u16);
+                s2.push(b'=' as u16);
+            }
+            3 => {
+                s2.push(b'=' as u16);
+            }
+            _ => {}
+        }
+    }
+    // The validation (15882-15887): either payload bad is `""`. The units
+    // re-encode to the bytes the pin's characters are, whitespace skipped
+    // and everything else checked.
+    if b64_decode_strict(&bytes(&s1)).is_none() || b64_decode_strict(&bytes(&s2)).is_none() {
+        return Ok(Vec::new());
+    }
+    // The padding strip (15889-15891): the first string's padding count is
+    // appended to the output.
+    let mut padding = 0usize;
+    while s1.last() == Some(&(b'=' as u16)) {
+        s1.pop();
+        padding += 1;
+    }
+    while s2.last() == Some(&(b'=' as u16)) {
+        s2.pop();
+    }
+    let d1: Vec<u8> = s1.iter().map(|&u| alphabet_unit(u)).collect();
+    let d2: Vec<u8> = s2.iter().map(|&u| alphabet_unit(u)).collect();
+    if d2.is_empty() && !d1.is_empty() {
+        return Err(DivideZero);
+    }
+    let mut out = Vec::with_capacity(d1.len() + padding);
+    for (pos, &v) in d1.iter().enumerate() {
+        out.push(B64_ALPHABET[(v ^ d2[pos % d2.len()]) as usize]);
+    }
+    out.resize(out.len() + padding, b'=');
+    Ok(out)
+}
+
+/// The `llXorBase64Strings` binding entry the generated dispatch calls
+/// (Q432b): [`xor_base64_strings`] mapped onto the outcome, with the pin's
+/// throw text. The throw moved here from the dispatch arm in the port onto
+/// Q432b's generated layout, so a binding's error behaviour stays beside
+/// its body: the repaired second key empty while the first is not divides
+/// by zero on the pin (`pos % d2.Length`, 15899), the script dies with
+/// this wording and the says before it are kept. No case in the plan's list
+/// reaches this path and the recording does not carry it
+/// (docs/found/Q342.md); the unit tests in this file cover it.
+pub(crate) fn xor_base64_strings_entry(str1: &[u8], str2: &[u8]) -> Outcome {
+    match xor_base64_strings(str1, str2) {
+        Ok(value) => Outcome::Str(value),
+        // The type and the message the pin throws there, as .NET 10 words a
+        // DivideByZeroException.
+        Err(DivideZero) => {
+            Outcome::Throw("System.DivideByZeroException: Attempted to divide by zero.".into())
+        }
+    }
+}
+
+/// `llXorBase64StringsCorrect` (15907-15920): decode both payloads, XOR the
+/// UTF-16 units with the second key wrapping, re-encode. No sleep. An empty
+/// first string returns that string or `""`; an empty second returns the
+/// first. When the second payload is non-empty and decodes to `""` — a bad
+/// payload is `""` without a shout (15819) — the loop reads `src2[c]` of the
+/// empty string and the pin throws; the script dies ([`IndexOutside`]). The
+/// XOR of two units can leave an unpaired surrogate, which re-encodes as
+/// U+FFFD, the byte .NET's UTF-8 encoder writes for one.
+pub fn xor_base64_strings_correct(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, IndexOutside> {
+    if str1.is_empty() {
+        return Ok(Vec::new());
+    }
+    if str2.is_empty() {
+        return Ok(str1.to_vec());
+    }
+    let src1 = units(&base64_to_string(str1));
+    let src2 = units(&base64_to_string(str2));
+    if src1.is_empty() {
+        // The loop would not run; `""` re-encodes as `""`.
+        return Ok(Vec::new());
+    }
+    if src2.is_empty() {
+        return Err(IndexOutside);
+    }
+    let mut out = Vec::with_capacity(src1.len());
+    let mut c = 0usize;
+    for &v in &src1 {
+        out.push(v ^ src2[c]);
+        c += 1;
+        if c >= src2.len() {
+            c = 0;
+        }
+    }
+    // The pin ends at `llStringToBase64` (15919), whose encoder rewrites an
+    // unpaired unit — which the XOR can leave — as U+FFFD's bytes.
+    Ok(b64_encode(&strict_utf8(&bytes(&out))))
+}
+
+/// The `llXorBase64StringsCorrect` binding entry the generated dispatch
+/// calls (Q432b): [`xor_base64_strings_correct`] mapped onto the outcome,
+/// with the pin's throw text moved here from the dispatch arm in the port
+/// onto Q432b's generated layout, so a binding's error behaviour stays
+/// beside its body: a non-empty second payload that decodes to `""` reads
+/// `src2[c]` of the empty string (15917) and the pin throws this wording,
+/// exactly the text `fixtures/script-oracle/base64.txt`'s kill shout
+/// carries after "stopped: ".
+pub(crate) fn xor_base64_strings_correct_entry(str1: &[u8], str2: &[u8]) -> Outcome {
+    match xor_base64_strings_correct(str1, str2) {
+        Ok(value) => Outcome::Str(value),
+        Err(IndexOutside) => Outcome::Throw(
+            "System.IndexOutOfRangeException: Index was outside the bounds of the array.".into(),
+        ),
+    }
+}
+
+/// `llXorBase64` (21766-21788): decode both payloads, XOR the bytes with the
+/// second key wrapping, re-encode with the standard padding. A bad payload
+/// is `""`; an empty first is `""`; an empty second returns the first; a
+/// second that decodes to no bytes — whitespace only — returns the first
+/// (21778). No sleep.
+pub fn xor_base64(s1: &[u8], s2: &[u8]) -> Vec<u8> {
+    if s1.is_empty() {
+        return Vec::new();
+    }
+    if s2.is_empty() {
+        return s1.to_vec();
+    }
+    match (b64_decode_strict(s1), b64_decode_strict(s2)) {
+        (Some(b1), Some(b2)) => {
+            if b2.is_empty() {
+                return s1.to_vec();
+            }
+            let mut out = Vec::with_capacity(b1.len());
+            for (i, &v) in b1.iter().enumerate() {
+                out.push(v ^ b2[i % b2.len()]);
+            }
+            b64_encode(&out)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `llEscapeURL` (16025): `Uri.EscapeDataString` with no catch. The
+/// unreserved characters `A-Z a-z 0-9 - _ . ~` pass; every other character
+/// leaves as the uppercase percent escapes of its UTF-8 bytes. The escape
+/// reads the string through .NET's lossy UTF-8 encoder, so one unpaired
+/// surrogate leaves as one `%EF%BF%BD` — [`strict_utf8`] rewrites the
+/// three-byte form the engine carries it in first, and the recording holds
+/// the result for `esc.lone`. A null is `""`. Nothing throws, however long
+/// the string.
+pub fn escape_url(src: &[u8]) -> Vec<u8> {
+    let strict = strict_utf8(src);
+    let text = String::from_utf8_lossy(&strict);
+    let mut out = Vec::with_capacity(src.len());
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c as u8);
+        } else {
+            let mut buf = [0u8; 4];
+            for &b in c.encode_utf8(&mut buf).as_bytes() {
+                out.push(b'%');
+                out.push(HEX_UPPER[(b >> 4) as usize]);
+                out.push(HEX_UPPER[(b & 0xF) as usize]);
+            }
+        }
+    }
+    out
+}
+
+/// `llUnescapeURL` (16026): `Uri.UnescapeDataString` with no catch. On .NET
+/// 10 a bad `%` sequence comes back unchanged. Each maximal run of `%XX`
+/// decodes as UTF-8; an invalid subpart of a run leaves as its own original
+/// `%XX` text — the three characters the script wrote, spelling and all, so
+/// `"%aF%65"` says `"%aFe"` — the way the pin leaves `%FF`, `%C3` and `%2`
+/// alone while `%C3%A9` becomes `é`. A `+` is a `+`. A null is `""`. Nothing
+/// throws.
+pub fn unescape_url(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        if starts_run(src, i) {
+            let mut run: Vec<u8> = Vec::new();
+            // The original three characters of each byte of the run, so an
+            // undecodable byte leaves with its own spelling (docs/found/
+            // Q342.md, the review's probe).
+            let mut original: Vec<u8> = Vec::new();
+            while starts_run(src, i) {
+                let byte = (hex_value(src[i + 1]) << 4) | hex_value(src[i + 2]);
+                run.push(byte);
+                original.extend_from_slice(&src[i..i + 3]);
+                i += 3;
+            }
+            flush_run(&mut out, &run, &original);
+        } else {
+            out.push(src[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The base64 alphabet, `i2ctable` (2431-2437) and `s_b64` (15854), which
+/// the same three tables.
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The uppercase hex digits `Uri.EscapeDataString` writes.
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The left shifts of the `llBase64ToInteger` reads, by position. The sixth
+/// position shifts right by four instead and does not read this.
+const SHIFTS: [i32; 6] = [26, 20, 14, 8, 2, 0];
+
+/// `c2itable` (2438-2448), verbatim: 128 entries, `-1` outside the alphabet,
+/// 0 for `=`, 63 for `+` and 64 for `/`.
+const C2ITABLE: [i32; 128] = [
+    // 0-15
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 16-31
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 32-47
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 63, -1, -1, -1, 64, // 48-63
+    53, 54, 55, 56, 57, 58, 59, 60, 61, 62, -1, -1, -1, 0, -1, -1, // 64-79
+    -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, // 80-95
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, -1, -1, -1, -1, -1, // 96-111
+    -1, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, // 112-127
+    42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, -1, -1, -1, -1, -1,
+];
+
+/// The alphabet index of one byte, or 255 when the byte is not an alphabet
+/// character. `=` is not in the table; the decoders handle padding.
+const fn build_b64_index() -> [u8; 128] {
+    let mut table = [255u8; 128];
+    let mut i = 0usize;
+    while i < 64 {
+        table[B64_ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+}
+
+const B64_INDEX: [u8; 128] = build_b64_index();
+
+/// `Convert.ToBase64String`: the standard alphabet, `=` padding to a
+/// multiple of four, no line breaks.
+fn b64_encode(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        // `chunks(3)` never yields an empty chunk, so `chunk[0]` is in range.
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_ALPHABET[((n >> 18) & 0x3F) as usize]);
+        out.push(B64_ALPHABET[((n >> 12) & 0x3F) as usize]);
+        out.push(if chunk.len() > 1 {
+            B64_ALPHABET[((n >> 6) & 0x3F) as usize]
+        } else {
+            b'='
+        });
+        out.push(if chunk.len() > 2 {
+            B64_ALPHABET[(n & 0x3F) as usize]
+        } else {
+            b'='
+        });
+    }
+    out
+}
+
+/// The strict decode of .NET's `Convert.FromBase64String` at the pin, which
+/// the recording's runtime applies: `' '`, `'\t'`, `'\r'` and `'\n'` are
+/// skipped anywhere; what remains must be a multiple of four characters; `=`
+/// is padding only as the last one or two characters; trailing bits are not
+/// checked, so a non-canonical payload decodes; and any other byte, including
+/// one at or above 0x80, is invalid. `None` is the pin's `FormatException`,
+/// which each caller turns into its own bad-payload answer.
+fn b64_decode_strict(src: &[u8]) -> Option<Vec<u8>> {
+    let mut chars: Vec<u8> = Vec::with_capacity(src.len());
+    for &b in src {
+        if !matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            chars.push(b);
+        }
+    }
+    if !chars.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut end = chars.len();
+    let mut pad = 0usize;
+    while end > 0 && chars[end - 1] == b'=' {
+        pad += 1;
+        end -= 1;
+    }
+    if pad > 2 || chars[..end].contains(&b'=') {
+        return None;
+    }
+    let quads = chars.len() / 4;
+    let mut out = Vec::with_capacity(quads * 3);
+    for (qi, quad) in chars.chunks(4).enumerate() {
+        let last = qi + 1 == quads;
+        let mut n = 0u32;
+        for (i, &c) in quad.iter().enumerate() {
+            let v = if c == b'=' {
+                // Padding sits only in the last quad, at positions two and
+                // three; anything else is the illegal-padding case.
+                if !last || i < 2 {
+                    return None;
+                }
+                0u8
+            } else if (c as usize) < 128 {
+                let v = B64_INDEX[c as usize];
+                if v == 255 {
+                    return None;
+                }
+                v
+            } else {
+                return None;
+            };
+            n = (n << 6) | u32::from(v);
+        }
+        // One padding byte leaves two of the quad's three, two leave one.
+        out.push((n >> 16) as u8);
+        if !(last && pad >= 2) {
+            out.push((n >> 8) as u8);
+        }
+        if !(last && pad >= 1) {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// `s_b64.IndexOf` of one UTF-16 unit: the alphabet index, or 0 for a
+/// character outside it, the pin's `idx == -1 ? 0 : idx` (15895-15898).
+fn alphabet_unit(unit: u16) -> u8 {
+    if unit < 128 {
+        let v = B64_INDEX[unit as usize];
+        if v == 255 { 0 } else { v }
+    } else {
+        0
+    }
+}
+
+/// The completely ignorable code points of the server culture en-US, as the
+/// pin's runtime compares them: every code point the probe compares equal to
+/// the empty string with `CompareInfo.Compare(x, "", CompareOptions.None)`.
+/// The pin's repair loop (15872-15880) strips while `str2.EndsWith("=")` —
+/// the culture-sensitive *string* overload — and that overload skips these
+/// characters and takes the first one left ordinally (docs/found/Q342.md).
+/// The probe is committed: `tools/culture-oracle` scans every code point
+/// `0000..10FFFF` of the pin's runtime (.NET 10.0.15) under the harness's
+/// server culture en-US — `Culture.cs` 84, which `tools/script-oracle` sets
+/// the same way — cross-checks each against the pin's call shape
+/// `("=" + x).EndsWith("=")` over the whole space, and writes
+/// `fixtures/culture-ignorable/ignorable.txt`. The committed en-US run
+/// (2026-12-08) reproduced the earlier invariant-culture scan exactly — the
+/// same 88 ranges, 962 code points — and the ranges are the probe's result,
+/// not a table copied from the C# source.
+/// `the_culture_ignorable_table_matches_the_pin_recording` binds this table
+/// to that recording exactly, and
+/// `strip_culture_padding_walks_the_recorded_boundaries` walks every range's
+/// boundaries through `strip_culture_padding` against the recording's
+/// verdicts. A lone surrogate has weight and is not in the set.
+const CULTURE_IGNORABLE: &[(u32, u32)] = &[
+    (0x0000, 0x0008),
+    (0x000E, 0x001F),
+    (0x007F, 0x0084),
+    (0x0086, 0x009F),
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x0488, 0x0489),
+    (0x0591, 0x05AF),
+    (0x05BD, 0x05BD),
+    (0x05C4, 0x05C5),
+    (0x0600, 0x0605),
+    (0x0610, 0x061A),
+    (0x061C, 0x061C),
+    (0x0640, 0x0640),
+    (0x06D6, 0x06DD),
+    (0x06DF, 0x06E4),
+    (0x06E7, 0x06E8),
+    (0x06EA, 0x06ED),
+    (0x070F, 0x070F),
+    (0x0740, 0x0740),
+    (0x0743, 0x0744),
+    (0x0747, 0x074A),
+    (0x07FA, 0x07FA),
+    (0x0890, 0x0891),
+    (0x0898, 0x089D),
+    (0x08CA, 0x08E2),
+    (0x08EA, 0x08EF),
+    (0x08F3, 0x08F3),
+    (0x0951, 0x0952),
+    (0x0F18, 0x0F19),
+    (0x0F35, 0x0F35),
+    (0x0F37, 0x0F37),
+    (0x0F3E, 0x0F3F),
+    (0x0F86, 0x0F87),
+    (0x0FC6, 0x0FC6),
+    (0x17B4, 0x17B5),
+    (0x17D3, 0x17D3),
+    (0x180A, 0x180F),
+    (0x1A7F, 0x1A7F),
+    (0x1B6B, 0x1B73),
+    (0x1CD0, 0x1CE8),
+    (0x1CF4, 0x1CF4),
+    (0x1CF7, 0x1CF9),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0x2D7F, 0x2D7F),
+    (0xA670, 0xA672),
+    (0xA8E0, 0xA8F1),
+    (0xFE00, 0xFE0F),
+    (0xFE21, 0xFE21),
+    (0xFE23, 0xFE26),
+    (0xFE28, 0xFE28),
+    (0xFE2A, 0xFE2D),
+    (0xFE2F, 0xFE2F),
+    (0xFE73, 0xFE73),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x102E0, 0x102E0),
+    (0x10EFB, 0x10EFB),
+    (0x10EFD, 0x10EFF),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x11366, 0x1136C),
+    (0x11370, 0x11374),
+    (0x113E1, 0x113E2),
+    (0x13430, 0x13440),
+    (0x13447, 0x13455),
+    (0x16FE4, 0x16FE4),
+    (0x1BCA0, 0x1BCA3),
+    (0x1CF00, 0x1CF2D),
+    (0x1CF30, 0x1CF46),
+    (0x1D165, 0x1D169),
+    (0x1D16D, 0x1D182),
+    (0x1D185, 0x1D18B),
+    (0x1D1AA, 0x1D1AD),
+    (0x1D242, 0x1D244),
+    (0x1DA00, 0x1DA36),
+    (0x1DA3B, 0x1DA6C),
+    (0x1DA75, 0x1DA75),
+    (0x1DA84, 0x1DA84),
+    (0x1DA9B, 0x1DA9F),
+    (0x1DAA1, 0x1DAAF),
+    (0x1E8D0, 0x1E8D6),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+    (0xE0100, 0xE01EF),
+];
+
+/// Whether `cp` is completely ignorable in the server culture en-US. The
+/// table is the hundred-odd sorted ranges the probe found.
+fn culture_ignorable(cp: u32) -> bool {
+    CULTURE_IGNORABLE
+        .iter()
+        .any(|&(start, end)| (start..=end).contains(&cp))
+}
+
+/// The pin's repair loop (15873): `while (str2.EndsWith("=")) str2 =
+/// str2[..^1];` — the culture-sensitive string overload, which skips the
+/// completely ignorable characters at the end and takes the first character
+/// left ordinally, so a soft hyphen uncovers a `=` below it. One unit comes
+/// off per pass while that character is `=`: this walk finds the last
+/// character that is not completely ignorable — a surrogate pair is one
+/// character for that test — and when it is the `=`, pops a single unit and
+/// walks again, the pin's own rhythm. The one-unit pops are the semantics:
+/// a paired ignorable above the `=` uncovers its high surrogate on the next
+/// test, the lone surrogate has weight, and the loop stops with it in place
+/// (the review's case, docs/found/Q342.md). [`units`] can yield a lone
+/// surrogate — a script string carries one as its three-byte UTF-8-style
+/// encoding — and the pairing test stays total for those bytes.
+fn strip_culture_padding(units: &mut Vec<u16>) {
+    let mut len = units.len();
+    while len > 0 {
+        // The last character that is not completely ignorable, if any.
+        let mut at = len;
+        let mut last: Option<(usize, u32)> = None;
+        while at > 0 {
+            at -= 1;
+            let (cp, width) = if at >= 1 && is_low(units[at]) && is_high(units[at - 1]) {
+                (pair_value(units[at - 1], units[at]) as u32, 2)
+            } else {
+                (units[at] as u32, 1)
+            };
+            if culture_ignorable(cp) {
+                if width == 2 {
+                    // Step the pair whole; the walk continues below it.
+                    at -= 1;
+                }
+                continue;
+            }
+            last = Some((at, cp));
+            break;
+        }
+        let Some((_, cp)) = last else { break };
+        if cp != 0x003D {
+            // The last character left is not the padding; the pin stops.
+            break;
+        }
+        // One unit off, as the pin's `str2[..^1]` takes, then the suffix is
+        // tested again: an ignorable pair above the `=` loses its low unit
+        // and the lone high surrogate below stops the next test.
+        units.pop();
+        len -= 1;
+    }
+}
+
+/// Whether a `%XX` run starts at `i`. The length test comes first and
+/// covers all three reads: the inner run loop can reach `i == src.len()`
+/// when a run ends at the end of the string.
+fn starts_run(src: &[u8], i: usize) -> bool {
+    i + 2 < src.len()
+        && src[i] == b'%'
+        && src[i + 1].is_ascii_hexdigit()
+        && src[i + 2].is_ascii_hexdigit()
+}
+
+fn hex_value(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        // `starts_run` admitted A-F; the guard keeps this total.
+        _ => b - b'A' + 10,
+    }
+}
+
+/// Emits one `%XX` run: the bytes decode as UTF-8, and an invalid subpart
+/// leaves as its own original `%XX` text — the three source characters of
+/// each undecodable byte, in `original`, spelling and all. That is what
+/// .NET 10's `UnescapeDataString` does with `%FF` while decoding `%C3%A9`
+/// to `é`, and what the pin's runtime says `"%aF%65"`: `"%aFe"`.
+fn flush_run(out: &mut Vec<u8>, run: &[u8], original: &[u8]) {
+    let mut done = 0usize;
+    while done < run.len() {
+        let rest = &run[done..];
+        match std::str::from_utf8(rest) {
+            Ok(decoded) => {
+                out.extend_from_slice(decoded.as_bytes());
+                done = run.len();
+            }
+            Err(err) => {
+                let valid = err.valid_up_to();
+                if valid > 0 {
+                    // The valid prefix is UTF-8 already; its bytes are the
+                    // characters' encodings.
+                    out.extend_from_slice(&rest[..valid]);
+                    done += valid;
+                }
+                // `error_len` is `None` only for a sequence cut by the end
+                // of the run, which leaves as its own text as well.
+                let invalid = err.error_len().unwrap_or(rest.len() - valid);
+                // The undecodable bytes leave with the spelling the script
+                // wrote, not an uppercase re-encoding of them.
+                out.extend_from_slice(&original[done * 3..(done + invalid) * 3]);
+                done += invalid;
+            }
+        }
+    }
 }
 
 /// `NormaliseLslRange` (15579-15586): a negative index has the length added
@@ -888,8 +1690,10 @@ fn push_text_units(out: &mut Vec<u16>, run: &[u8]) {
 /// chain — `iwInt2Char(0xD800)` read by `iwChar2Int` — keeps the unit the
 /// way the pin's .NET string does. The lossy conversion to U+FFFD, the
 /// byte .NET's UTF-8 encoder writes for an unpaired surrogate, happens
-/// only where strict UTF-8 is required: the say and print path in the
-/// shim, which is where the pin's chat bytes come from too.
+/// only where the pin's bodies encode to bytes: the say and print path
+/// in the shim, which is where the pin's chat bytes come from too, and
+/// the base64 and URL boundaries in [`string_to_base64`], [`escape_url`]
+/// and [`xor_base64_strings_correct`], through [`strict_utf8`].
 fn bytes(units: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0usize;
@@ -924,6 +1728,37 @@ fn bytes(units: &[u16]) -> Vec<u8> {
 fn char_bytes(c: char) -> Vec<u8> {
     let mut buf = [0u8; 4];
     c.encode_utf8(&mut buf).as_bytes().to_vec()
+}
+
+/// The bytes .NET's UTF-8 encoder writes for a string: an unpaired surrogate
+/// leaves as U+FFFD's `EF BF BD`, one replacement character per surrogate.
+/// A Ferroan string carries the unpaired unit as its three-byte UTF-8-style
+/// encoding, and the encoder rewrites exactly those triples — length for
+/// length — while valid UTF-8, pairs included, passes through untouched.
+/// The pin's bodies reach this encoder at every string-to-bytes boundary:
+/// `Convert.ToBase64String(Encoding.UTF8.GetBytes(str))` at 15818,
+/// `Uri.EscapeDataString` at 16025, and the `llStringToBase64` that
+/// `llXorBase64StringsCorrect` ends with (15919). The harness probe of
+/// 2026-12-08 (docs/found/Q342.md) confirmed the pin's VM strings hold the
+/// surrogate as one character and each of those boundaries replaces it with
+/// one U+FFFD.
+fn strict_utf8(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        if src[i] == 0xED
+            && i + 2 < src.len()
+            && (0xA0..=0xBF).contains(&src[i + 1])
+            && (0x80..=0xBF).contains(&src[i + 2])
+        {
+            out.extend_from_slice(b"\xEF\xBF\xBD");
+            i += 3;
+        } else {
+            out.push(src[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1087,6 +1922,59 @@ mod tests {
         // the first 1000 replaced hits carry 1000×1024 units.
         let out = replace_sub_string(&src, b"a", &vec![b'b'; 1024], 1000).unwrap();
         assert_eq!(out.len(), 100 + 1000 * 1024 + 1000);
+    }
+
+    /// The binding entry the generated dispatch calls (Q432b): the cap
+    /// refusal is reported on `script.replace-chars` — the readout the
+    /// dispatch arm made before the arm moved here — and the script dies
+    /// with the cap text, byte for byte the text that arm wrote. The pin
+    /// builds the result with no cap (docs/found/Q341.md), so this is
+    /// Ferroan's own bound and no recording carries it; this test is its
+    /// proof, and it fails on a moved line that drops the readout or edits
+    /// the text.
+    #[test]
+    fn the_replace_entry_reports_the_refusal_and_throws_the_cap_text() {
+        // The input of `replace_sub_string_refuses_past_the_output_cap`:
+        // the result would be 2,048,100 units, past the 1,048,576 cap.
+        // The lock is the engine-path refusal test's other half: the
+        // counter is process-global, and the delta below is this call's
+        // only while no other test refuses under it.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
+        let mut src = vec![b'a'; 2000];
+        src.extend_from_slice(&[b'z'; 100]);
+        let before = replace_char_refusals();
+        let outcome = replace_sub_string_entry(&src, b"a", &vec![b'b'; 1024], 0);
+        assert_eq!(
+            replace_char_refusals(),
+            before + 1,
+            "the entry must report the refusal on script.replace-chars once"
+        );
+        let Outcome::Throw(text) = outcome else {
+            panic!("the entry must throw the cap text, not answer a value");
+        };
+        assert_eq!(
+            text,
+            "llReplaceSubString: the result would be 2048100 UTF-16 code units, over the 1048576 cap (script.replace-chars)"
+        );
+    }
+
+    /// The `script.replace-chars` refusal count in the diagnostics, the
+    /// observable the readout carries. The count is process-global and the
+    /// engine-path refusal test in `executor` drives it too, so callers
+    /// hold `crate::hold_replace_refusal_lock` across a read-call-read;
+    /// under that lock the count moves only when this call does.
+    fn replace_char_refusals() -> u64 {
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(count) = line
+                .strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"script.replace-chars\",action=\"refuse\"} ",
+                )
+                .and_then(|rest| rest.trim().parse::<u64>().ok())
+            {
+                return count;
+            }
+        }
+        0
     }
 
     /// The bound plus one past it: a result at the cap is kept, one unit
@@ -1369,6 +2257,24 @@ mod tests {
     }
 
     #[test]
+    fn the_boundary_conversion_rewrites_only_the_three_byte_forms() {
+        // The pin's encoder replaces each unpaired surrogate with one
+        // U+FFFD; the engine's three-byte form is exactly what the encoder
+        // cannot pair, so each triple becomes those three bytes and nothing
+        // else does (docs/found/Q342.md, the harness probe).
+        assert_eq!(strict_utf8(b"\xED\xA0\x80"), b"\xEF\xBF\xBD");
+        assert_eq!(strict_utf8(b"\xED\xBF\xBF"), b"\xEF\xBF\xBD");
+        assert_eq!(strict_utf8(b"\xEF\xBF\xBD"), b"\xEF\xBF\xBD");
+        assert_eq!(strict_utf8("\u{1F600}".as_bytes()), "\u{1F600}".as_bytes());
+        // The high-surrogate form the swap leaves (ED B8 80) is one too.
+        assert_eq!(strict_utf8(b"\xED\xB8\x80"), b"\xEF\xBF\xBD");
+        // A triple cut by the end of the string stays: the conversion needs
+        // all three bytes, and no engine string ends mid-form.
+        assert_eq!(strict_utf8(b"a\xED\xA0"), b"a\xED\xA0");
+        assert_eq!(strict_utf8(b""), b"");
+    }
+
+    #[test]
     fn units_round_trip() {
         assert_eq!(units(b"abc"), vec![b'a' as u16, b'b' as u16, b'c' as u16]);
         assert_eq!(units("\u{1F600}".as_bytes()), vec![0xD83D, 0xDE00]);
@@ -1381,5 +2287,415 @@ mod tests {
         assert_eq!(units(&swapped), vec![0xDE00, 0xD83D]);
         // Invalid bytes decode with U+FFFD, as .NET's UTF-8 decoder does.
         assert_eq!(units(&[0xFF, b'a']), vec![0xFFFD, u16::from(b'a')]);
+    }
+
+    #[test]
+    fn base64_uses_the_standard_alphabet() {
+        assert_eq!(string_to_base64(b"abcdef"), b"YWJjZGVm");
+        assert_eq!(string_to_base64(b""), b"");
+        assert_eq!(string_to_base64("\u{E9}".as_bytes()), b"w6k=");
+        assert_eq!(string_to_base64("\u{1F600}".as_bytes()), b"8J+YgA==");
+        // A lone surrogate rides in as the engine's three-byte form and the
+        // pin's encoder leaves it as the U+FFFD bytes: the same base64 as a
+        // valid U+FFFD character (docs/found/Q342.md, the harness probe).
+        assert_eq!(string_to_base64(b"\xED\xA0\x80"), b"77+9");
+        assert_eq!(string_to_base64(b"\xEF\xBF\xBD"), b"77+9");
+        assert_eq!(base64_to_string(b"YWJjZGVm"), b"abcdef");
+        assert_eq!(base64_to_string(b""), b"");
+        assert_eq!(base64_to_string(b"w6k="), "\u{E9}".as_bytes());
+        assert_eq!(base64_to_string(b"8J+YgA=="), "\u{1F600}".as_bytes());
+    }
+
+    #[test]
+    fn base64_decode_is_strict_like_the_pin() {
+        // A bad payload is "" with no shout: the pin's catch swallows the
+        // FormatException.
+        assert_eq!(base64_to_string(b"!!!!"), b"");
+        // The padding is required: missing, three, or mid-string are all bad.
+        assert_eq!(base64_to_string(b"QQ"), b"");
+        assert_eq!(base64_to_string(b"A==="), b"");
+        assert_eq!(base64_to_string(b"AB=+"), b"");
+        // The four whitespace characters are skipped anywhere.
+        assert_eq!(base64_to_string(b" YWJj "), b"abc");
+        assert_eq!(base64_to_string(b"YW\tJj\n"), b"abc");
+        // The trailing bits are not checked.
+        assert_eq!(base64_to_string(b"AR=="), b"\x01");
+        // Each invalid byte leaves as its own U+FFFD, and the body replaces
+        // each with "?".
+        assert_eq!(base64_to_string(b"//8="), b"??");
+        // A valid U+FFFD in the payload is replaced too.
+        assert_eq!(base64_to_string(b"77+9"), b"?");
+    }
+
+    #[test]
+    fn integer_base64_follows_the_tables() {
+        // The encoder always writes eight characters with the last two "=";
+        // the left shift wraps and the right shifts are arithmetic.
+        assert_eq!(integer_to_base64(0), b"AAAAAA==");
+        assert_eq!(integer_to_base64(1), b"AAAAAQ==");
+        assert_eq!(integer_to_base64(-1), b"/////w==");
+        assert_eq!(integer_to_base64(i32::MIN), b"gAAAAA==");
+        assert_eq!(integer_to_base64(123456), b"AAHiQA==");
+        assert_eq!(integer_to_base64(-123456), b"//4dwA==");
+        // The decoder reads the other table and is not the inverse: "="
+        // stops with the partial value, a character at or above 128 stops
+        // with it, a negative digit zeroes the whole call, and only the
+        // first six characters are read.
+        assert_eq!(base64_to_integer(b""), 0);
+        assert_eq!(base64_to_integer(b"*"), 0);
+        assert_eq!(base64_to_integer(b"AAAAAAAAA"), 0);
+        assert_eq!(base64_to_integer(b"AB=="), 1048576);
+        assert_eq!(base64_to_integer(b"QQ=="), 1090519040);
+        assert_eq!(base64_to_integer("AB\u{C8}".as_bytes()), 1048576);
+        assert_eq!(base64_to_integer("\u{C8}".as_bytes()), 0);
+        assert_eq!(base64_to_integer(b"YWJjZGVm"), 1633837924);
+    }
+
+    #[test]
+    fn xor_base64_forms() {
+        // The same inputs on the two no-sleep forms.
+        assert_eq!(
+            xor_base64_strings_correct(b"YWJj", b"YWJk").unwrap(),
+            b"AAAH"
+        );
+        assert_eq!(xor_base64(b"YWJj", b"YWJk"), b"AAAH");
+        // An empty first returns that string; an empty second returns the
+        // first.
+        assert_eq!(xor_base64_strings_correct(b"", b"zz").unwrap(), b"");
+        assert_eq!(xor_base64_strings_correct(b"YWJj", b"").unwrap(), b"YWJj");
+        assert_eq!(xor_base64(b"", b"zz"), b"");
+        assert_eq!(xor_base64(b"zz", b""), b"zz");
+        // A bad payload is ""; a second that decodes to no bytes returns the
+        // first.
+        assert_eq!(xor_base64(b"!!!!", b"YWJj"), b"");
+        assert_eq!(xor_base64(b"YWJj", b" "), b"YWJj");
+        assert_eq!(xor_base64_strings(b"!!!!", b"YWJj").unwrap(), b"");
+        // The sleeping form's body; its 300 ms sleep is the shim's, not
+        // this function's.
+        assert_eq!(xor_base64_strings(b"YWJj", b"YWJk").unwrap(), b"AAAH");
+        assert_eq!(xor_base64_strings(b"", b"zz").unwrap(), b"");
+        assert_eq!(xor_base64_strings(b"zz", b"").unwrap(), b"zz");
+        // The repair of the second string: padding stripped, then the
+        // remainder cut or padded. The first string's padding is appended
+        // to the output even when the data does not need it.
+        assert_eq!(xor_base64_strings(b"YWJ=", b"QQ==").unwrap(), b"IGZ=");
+        assert_eq!(xor_base64_strings(b"YWJ", b"QQ").unwrap(), b"");
+        assert_eq!(xor_base64_strings(b"YWJj", b"QQ").unwrap(), b"IGZz");
+        assert_eq!(xor_base64_strings(b" YWJj", b"YWJk").unwrap(), b"YOft7");
+        // A second key that repairs to empty while the first is not divides
+        // by zero on the pin and kills the script.
+        assert!(matches!(xor_base64_strings(b"YWJj", b"Q"), Err(DivideZero)));
+        assert!(matches!(
+            xor_base64_strings(b"YWJj", b"====="),
+            Err(DivideZero)
+        ));
+        // A non-empty second payload that decodes to "" kills the Correct
+        // form: the loop reads the empty string's first unit.
+        assert!(matches!(
+            xor_base64_strings_correct(b"YWJj", b"!!!!"),
+            Err(IndexOutside)
+        ));
+        // "7aSA" decodes to the three-byte surrogate form ED A4 80, which
+        // is no code point: the pin's llBase64ToString (15819) reads it
+        // through .NET's lossy decoder, each invalid byte one U+FFFD, and
+        // replaces the replacements with "?", so the xor takes the question
+        // marks — U+0100 ^ U+003F is U+013F — and the ending encodes that:
+        // "xL8=", the recorded shape of a bad payload on the second side.
+        assert_eq!(
+            xor_base64_strings_correct(b"xIA=", b"7aSA").unwrap(),
+            b"xL8="
+        );
+        // The payloads decode to U+8000 and U+5900; their xor leaves the
+        // unpaired U+D900 in the result string, and the Correct form's
+        // llStringToBase64 ending (15919) encodes it through the lossy
+        // UTF-8 encoder as the U+FFFD bytes' base64, not the engine's
+        // three-byte form's — the recorded cor.xorsurr.
+        assert_eq!(
+            xor_base64_strings_correct(b"6ICA", b"5aSA").unwrap(),
+            b"77+9"
+        );
+    }
+
+    #[test]
+    fn the_repair_strips_with_the_culture_sensitive_ends_with() {
+        // The review's probe: the pin's repair loop strips while
+        // `str2.EndsWith("=")` — the culture-sensitive string overload,
+        // which skips the completely ignorable characters — so the soft
+        // hyphen in the key is skipped and the padding it uncovers comes
+        // off too: `"YQ=="` xors with the repaired `"YQ"` to `"AA=="`. The
+        // literal-equality strip stopped at the soft hyphen, the payload
+        // then failed validation, and the call said `""`. Every value here
+        // is the probe's, run through the pin's body on .NET 10 under the
+        // invariant culture the harness then ran; the committed en-US scan
+        // reproduced the same ranges (docs/found/Q342.md).
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "YQ=\u{AD}=".as_bytes()).unwrap(),
+            b"AA=="
+        );
+        assert_eq!(
+            xor_base64_strings(b"AAAA", "YQ=\u{AD}=".as_bytes()).unwrap(),
+            b"YQYQ"
+        );
+        assert_eq!(
+            xor_base64_strings(b"YWJj", "YQ=\u{AD}=".as_bytes()).unwrap(),
+            b"AGRz"
+        );
+        // A zero-width space uncovers the padding the same way.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "YQ=\u{200B}=".as_bytes()).unwrap(),
+            b"AA=="
+        );
+        // The strip stops — the last character left is a `Q` — and the
+        // mod-one cut then pops the ignorable itself.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQQQ\u{0591}".as_bytes()).unwrap(),
+            b"IA=="
+        );
+        // A key of nothing but ignorables repairs to empty and divides by
+        // zero, as `"Q"` does.
+        assert!(matches!(
+            xor_base64_strings(b"YQ==", "\u{AD}".as_bytes()),
+            Err(DivideZero)
+        ));
+        // An ignorable after the data stops the strip: the last character
+        // left is not `=`, so the payload stays bad.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{200B}".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{200B}=".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{AD}".as_bytes()).unwrap(),
+            b""
+        );
+        // A character with weight is never skipped: TAB, DEL and a space.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{0009}".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{007F}=".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(xor_base64_strings(b"YQ==", b"QQ ").unwrap(), b"");
+        // A non-BMP ignorable is one character for the comparison: the walk
+        // steps over the pair, finds the `Q`, and nothing strips; the
+        // mod-three padding then leaves the payload bad.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "Q\u{1D189}".as_bytes()).unwrap(),
+            b""
+        );
+        // The review's case: the key ends with the supplementary ignorable
+        // (U+1D189) above the padding. The pin's loop takes one unit off per
+        // test: the pair's low unit comes off, the lone high surrogate it
+        // leaves has weight, the next test fails, and the payload stays bad.
+        // The bulk strip the review rejected took the pair and the '=' in
+        // one pass and said "AA==" instead.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "YQ=\u{1D189}".as_bytes()).unwrap(),
+            b""
+        );
+        // A key made only of ignorables has no non-ignorable character at
+        // all, and the probed EndsWith says false: nothing strips, the mod
+        // pads the ignorables with "=", the payload is no longer ASCII, and
+        // the call says "".
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "\u{AD}\u{AD}".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"AAAA", "\u{200B}\u{200B}".as_bytes()).unwrap(),
+            b""
+        );
+    }
+
+    #[test]
+    fn the_strip_takes_one_unit_per_pass() {
+        // The pin's loop pops one unit per pass and re-tests, and the
+        // pops are the semantics: a supplementary ignorable above the
+        // padding loses its low unit and the lone high surrogate stops the
+        // walk. The bulk strip the review rejected took the pair and the
+        // '=' in one pass (docs/found/Q342.md).
+        let mut units: Vec<u16> = "YQ=\u{1D189}".encode_utf16().collect();
+        strip_culture_padding(&mut units);
+        assert_eq!(units, vec![b'Y' as u16, b'Q' as u16, b'=' as u16, 0xD834]);
+        // The same pair with no '=' under it: the walk never reaches a
+        // padding and nothing comes off.
+        let mut plain: Vec<u16> = "Q\u{1D189}".encode_utf16().collect();
+        strip_culture_padding(&mut plain);
+        assert_eq!(plain, "Q\u{1D189}".encode_utf16().collect::<Vec<u16>>());
+        // A BMP ignorable still strips whole: the '=' comes off, the pass
+        // below uncovers it again, and both the padding and the soft hyphen
+        // end up off.
+        let mut bmp: Vec<u16> = "YQ=\u{AD}=".encode_utf16().collect();
+        strip_culture_padding(&mut bmp);
+        assert_eq!(bmp, "YQ".encode_utf16().collect::<Vec<u16>>());
+        // A trailing '=' with nothing above it comes off on its own pass.
+        let mut pad: Vec<u16> = "YQ=".encode_utf16().collect();
+        strip_culture_padding(&mut pad);
+        assert_eq!(pad, "YQ".encode_utf16().collect::<Vec<u16>>());
+    }
+
+    /// The recording `tools/culture-oracle` wrote at the pin: every
+    /// non-comment line is one inclusive range of completely ignorable code
+    /// points, ascending (fixtures/culture-ignorable/README.md).
+    fn recorded_ignorable_ranges() -> Vec<(u32, u32)> {
+        const RECORDING: &str =
+            include_str!("../../../../fixtures/culture-ignorable/ignorable.txt");
+        RECORDING
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let mut parts = line.split('-');
+                let start =
+                    u32::from_str_radix(parts.next().expect("a range start"), 16).expect("hex");
+                let end = u32::from_str_radix(parts.next().expect("a range end"), 16).expect("hex");
+                assert!(
+                    parts.next().is_none(),
+                    "a range line holds exactly two code points: {line}"
+                );
+                assert!(start <= end, "a recorded range ascends: {line}");
+                (start, end)
+            })
+            .collect()
+    }
+
+    /// Appends `cp` to `units` the way the engine's bytes reach the strip: a
+    /// BMP code point is one unit and an astral one a pair. A surrogate value
+    /// is not a code point and no recording holds one, but the helper stays
+    /// total for any recording the probe can write: it goes in as the lone
+    /// unit it is.
+    fn push_recorded_unit(units: &mut Vec<u16>, cp: u32) {
+        if cp < 0x10000 {
+            units.push(cp as u16);
+        } else {
+            let v = cp - 0x10000;
+            units.push(0xD800u16 + (v >> 10) as u16);
+            units.push(0xDC00u16 + (v & 0x3FF) as u16);
+        }
+    }
+
+    #[test]
+    fn the_culture_ignorable_table_matches_the_pin_recording() {
+        // The table the repair strip reads is the pin's recording, not an
+        // assertion: tools/culture-oracle scanned every code point of the
+        // runtime the pin's harness ran on under the harness's server
+        // culture en-US and wrote the ranges; the earlier invariant-culture
+        // scan reproduced the same bounds (docs/found/Q342.md). The
+        // comparison is exact, so a wrong, missing or extra bound in any of
+        // the ranges — not only the few the end-to-end tests reach — changes
+        // the strip and fails here, and so does a recording edited away from
+        // the table.
+        let recorded = recorded_ignorable_ranges();
+        assert!(!recorded.is_empty(), "the recording holds no ranges");
+        assert_eq!(
+            CULTURE_IGNORABLE.to_vec(),
+            recorded,
+            "the table and the recording of tools/culture-oracle differ"
+        );
+    }
+
+    #[test]
+    fn strip_culture_padding_walks_the_recorded_boundaries() {
+        // One boundary code point per recorded range — its first and last,
+        // and the code point on each side of them — through the real strip.
+        // The pin's repair loop (LSLSystemAPI.cs:15873) takes one unit off
+        // per test, so "AB=" + cp + "=" strips down to "AB" when cp is a
+        // completely ignorable BMP code point: the EndsWith comparison skips
+        // it, uncovers the '=' below, and the pops take both. A supplementary
+        // ignorable is one character for the comparison but two units for the
+        // pops: the low unit comes off, the lone high surrogate it leaves has
+        // weight, and the strip stops at "AB=" + high unit. Otherwise the
+        // last character that is not completely ignorable is cp itself, not
+        // the pad, and the strip stops at "AB=" + cp. The verdicts are the
+        // recording's, not the table's, so a wrong classification or a wrong
+        // walk fails here. No recorded range touches U+003D, so '=' — the one
+        // character the pin's EndsWith matches literally — is never a
+        // boundary; the expected value carries the exception anyway, total
+        // for any recording.
+        let recorded = recorded_ignorable_ranges();
+        for &(start, end) in &recorded {
+            let mut boundaries = vec![start, end];
+            if start > 0 {
+                boundaries.push(start - 1);
+            }
+            if end < 0x10FFFF {
+                boundaries.push(end + 1);
+            }
+            for cp in boundaries {
+                let ignorable = recorded.iter().any(|&(s, e)| (s..=e).contains(&cp));
+                assert_eq!(
+                    culture_ignorable(cp),
+                    ignorable,
+                    "U+{cp:X} is classified against the recording"
+                );
+                let mut units: Vec<u16> = "AB=".encode_utf16().collect();
+                push_recorded_unit(&mut units, cp);
+                units.extend("=".encode_utf16());
+                strip_culture_padding(&mut units);
+                // An ignorable BMP cp lets the strip reach the '=' below
+                // and take it too; '=' itself, the one literal match, comes
+                // off every pass; anything else stops the strip and stays.
+                // An ignorable supplementary cp stops the strip one unit
+                // short: the pop splits the pair and the lone high surrogate
+                // it leaves keeps the payload bad.
+                let expected: Vec<u16> = if cp == 0x003D || (ignorable && cp < 0x10000) {
+                    "AB".encode_utf16().collect()
+                } else if ignorable {
+                    let mut kept = "AB=".encode_utf16().collect::<Vec<u16>>();
+                    kept.push(0xD800u16 + ((cp - 0x10000) >> 10) as u16);
+                    kept
+                } else {
+                    let mut kept = "AB=".encode_utf16().collect::<Vec<u16>>();
+                    push_recorded_unit(&mut kept, cp);
+                    kept
+                };
+                assert_eq!(units, expected, "U+{cp:X} strips against the recording");
+            }
+        }
+    }
+
+    #[test]
+    fn url_escape_and_unescape() {
+        // Escape keeps the unreserved set and escapes everything else as the
+        // uppercase percent escapes of the UTF-8 bytes.
+        assert_eq!(escape_url(b" "), b"%20");
+        assert_eq!(escape_url(b"a b"), b"a%20b");
+        assert_eq!(escape_url("\u{E9}".as_bytes()), b"%C3%A9");
+        assert_eq!(escape_url("\u{1F600}".as_bytes()), b"%F0%9F%98%80");
+        assert_eq!(escape_url(b"-_.~!"), b"-_.~%21");
+        assert_eq!(escape_url(b"/:?&=+"), b"%2F%3A%3F%26%3D%2B");
+        // A lone surrogate rides in as the engine's three-byte form and
+        // escapes as one %EF%BF%BD — the recording's esc.lone — through the
+        // same lossy boundary as the valid U+FFFD character.
+        assert_eq!(escape_url(b"\xED\xA0\x80"), b"%EF%BF%BD");
+        assert_eq!(escape_url(b"\xEF\xBF\xBD"), b"%EF%BF%BD");
+        // Unescape decodes the valid runs and leaves bad sequences as their
+        // own text; an invalid subpart of a run leaves as its "%XX".
+        assert_eq!(unescape_url(b"a%zzb%"), b"a%zzb%");
+        assert_eq!(unescape_url(b"100%"), b"100%");
+        assert_eq!(unescape_url(b"%2"), b"%2");
+        assert_eq!(unescape_url(b"a%20b"), b"a b");
+        assert_eq!(unescape_url(b"%C3%A9"), "\u{E9}".as_bytes());
+        assert_eq!(unescape_url(b"%FF"), b"%FF");
+        assert_eq!(unescape_url(b"%C3%28"), b"%C3(");
+        assert_eq!(unescape_url(b"%FF%41"), b"%FFA");
+        assert_eq!(unescape_url(b"%E0%80%80"), b"%E0%80%80");
+        assert_eq!(unescape_url(b"%2525"), b"%25");
+        assert_eq!(unescape_url(b"a+b"), b"a+b");
+        // The review's probe: an undecodable byte leaves with its own
+        // spelling while the adjacent valid escape decodes.
+        assert_eq!(unescape_url(b"%aF%65"), b"%aFe");
+        assert_eq!(unescape_url(b"%65%aF"), b"e%aF");
+        // A run cut by the end of the string, and a lowercase valid leading
+        // byte with an invalid continuation, keep the written spelling.
+        assert_eq!(unescape_url(b"%c3"), b"%c3");
+        assert_eq!(unescape_url(b"%c3%28"), b"%c3(");
+        // A lowercase valid run still decodes.
+        assert_eq!(unescape_url(b"%c3%a9"), "\u{E9}".as_bytes());
     }
 }

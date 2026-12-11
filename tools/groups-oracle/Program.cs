@@ -31,6 +31,11 @@ if (args.Length == 5 && args[1] is "generate" or "verify"
     }
 }
 
+// The membership recording mode (Q745) takes its own arguments and never
+// reads stdin; the operation contract below is unchanged.
+if (args.Length >= 1 && args[0] == "membership")
+    return MembershipCases.Run(args);
+
 if (args.Length != 1 || !IsOperation(args[0]))
 {
     Console.Error.WriteLine("usage: GroupsOracle <operation> (one JSON object on stdin, one JSON object on stdout)");

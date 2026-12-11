@@ -158,6 +158,160 @@ pub fn grid_mysql_cross() -> ExitCode {
     }
 }
 
+/// Record or verify the `POST /grid` replies of the pinned `GridService` and
+/// `GridServerPostHandler` on the Null and MySQL providers, then replay the
+/// recorded replies through the Rust handler.
+///
+/// The MySQL connection string defaults to the containers
+/// `cargo xtask schema servers` uses; a value already in the environment wins.
+/// The C# constructor runs the `GridStore` migration and the fixture's
+/// `grid_service` table follows the `regions` table once, so the oracle runs
+/// before the Rust replay reads the same table.
+pub fn grid_service(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("grid: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let action = if writing { "generate" } else { "verify" };
+    let fixtures = root.join("fixtures").join("grid");
+    let ado = env::var("FERROAN_REGIONS_ADO_MYSQL").unwrap_or_else(|_| {
+        "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
+            .to_string()
+    });
+
+    for (mode, file) in [
+        ("service", "service.json"),
+        ("service-mysql", "service-mysql.json"),
+    ] {
+        let status = crate::dotnet_ci::command("dotnet")
+            .arg(&dll)
+            .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+            .args([mode, action, &pin, &port.to_string()])
+            .arg(fixtures.join(file))
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("grid: {mode} service oracle failed: {status:?}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+        .args([
+            "test",
+            "--no-fail-fast",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "grid_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test --no-fail-fast -p ferroan-services --test grid_service");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("grid: service replay exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The same cross-read against the pinned PostgreSQL plugin: Rust writes
+/// `regions` rows and the plugin reads them, then the reverse, in the default
+/// `regions` realm and in a configured one. The C# constructor runs the
+/// `GridStore` migration.
+///
+/// The two connection strings default to the containers
+/// `cargo xtask schema servers` uses. A value already in the environment wins,
+/// so a machine whose canonical PostgreSQL port belongs to another run can
+/// point this one at its own container.
+///
+/// After the cross-read the same task runs the two database-bound tests that
+/// need the database but nothing the plugin wrote, the way `inventory cross
+/// postgres` runs its three further tests. They read the `regions` table the
+/// plugin's constructor migrates, so they run after it and not beside it.
+pub fn grid_postgres_cross() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if !run_regions(&root, &dll, &["postgres_regions_plugins_cross_read"]) {
+        return ExitCode::FAILURE;
+    }
+    if !run_regions(
+        &root,
+        &dll,
+        &[
+            "postgres_regions_lookup_bound_refuses_the_extra_row",
+            "postgres_regions_store_of_an_empty_field_list_writes_nothing",
+        ],
+    ) {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// One selection of the PostgreSQL regions tests: a fresh `cargo test` carrying
+/// the task's environment, so the cross-read finishes and migrates the table
+/// before the two tests that read it start.
+fn run_regions(root: &Path, dll: &Path, filters: &[&str]) -> bool {
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONS_PG_CROSS", "1")
+        .env(GRID_CROSS.oracle_env, dll);
+    for (name, default) in [
+        (
+            "FERROAN_POSTGRES_URL",
+            "postgres://ferroan:ferroan@127.0.0.1:15432/ferroan?sslmode=disable",
+        ),
+        (
+            &format!("{}_POSTGRES", GRID_CROSS.ado_prefix),
+            "Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false",
+        ),
+    ] {
+        if env::var_os(name).is_none() {
+            command.env(name, default);
+        }
+    }
+    // The filters go after `--`: `cargo test` takes one test name of its own,
+    // while libtest takes any number and runs the tests matching any of them.
+    command.args(["test", "-p", "ferroan-services", "--lib", "--"]);
+    command.args(filters);
+    command.args(["--nocapture"]);
+    println!(
+        "$ cargo test -p ferroan-services --lib -- {} --nocapture",
+        filters.join(" ")
+    );
+    match command.status() {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!("grid: {} exited with {status}", filters.join(" "));
+            false
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            false
+        }
+    }
+}
+
 const GROUPS_CROSS: PluginCross = PluginCross {
     label: "groups",
     artifacts: ".scratch/groups-oracle/artifacts",
@@ -428,6 +582,55 @@ pub fn groups_cross_sqlite() -> ExitCode {
     )
 }
 
+/// Records or checks the pinned C#'s active-membership answers for the three
+/// seed agents (Q745): the `GroupsService` answers each one Local and over the
+/// real `GETMEMBERSHIP` wire, with a recording handler capturing the request
+/// bytes, the reply bytes and the parsed answer. The store starts from the
+/// committed schema-only SQLite database, seeded on a scratch copy from
+/// `fixtures/group-memberships/seed.sql`. No live grid, no MySQL, no
+/// PostgreSQL. The Rust readers in `ferroan-region` compare against the
+/// recording instead of hand-written expectations.
+pub fn groups_membership(writing: bool) -> ExitCode {
+    let (dll, pin) = match build_plugin_oracle(&GROUPS_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let root = crate::repo_root();
+    let action = if writing { "generate" } else { "verify" };
+    let store = root.join(".scratch/groups-membership/os_groups_Store.db");
+    let source = root.join("fixtures/db/sqlite/os_groups_Store.db");
+    let seed = root.join("fixtures/group-memberships/seed.sql");
+    let fixture = root.join("fixtures/group-memberships/active-membership.json");
+    if let Some(parent) = store.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!("groups: could not create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = fs::copy(&source, &store) {
+        eprintln!(
+            "groups: could not copy {} to {}: {error}",
+            source.display(),
+            store.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let ado = format!("Data Source={};Version=3", store.display());
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .env("FERROAN_GROUPS_ADO", &ado)
+        .env("FERROAN_GROUPS_MEMBERSHIP_SEED", &seed)
+        .args(["membership", action, &pin])
+        .arg(&fixture)
+        .status();
+    if matches!(status, Ok(status) if status.success()) {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("groups: membership oracle failed: {status:?}");
+        ExitCode::FAILURE
+    }
+}
+
 /// Rust writes `os_groups_*` rows and the pinned PostgreSQL plugin reads
 /// them, then the reverse, over the eight tables of `os_groups_Store` v6 on
 /// PostgreSQL. The plugin migrates `os_groups_Store` on its first call, so an
@@ -595,13 +798,31 @@ fn library_oracle_run(action: &[&str]) -> ExitCode {
 
 /// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
 /// `SQLiteXInventoryData` reads them, then the reverse, on one SQLite file. No
-/// MySQL, no PostgreSQL, no HTTP and no live harness; those are P1.5b to P1.5g.
+/// MySQL, no PostgreSQL, no HTTP and no live harness; MySQL is
+/// [`inventory_cross_mysql`] and PostgreSQL is P1.5c.
 pub fn inventory_cross_sqlite() -> ExitCode {
     run_plugin_cross(
         &INVENTORY_CROSS,
         "inventory_plugins_cross_read",
         "FERROAN_INVENTORY_CROSS",
         false,
+    )
+}
+
+/// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
+/// `MySQLXInventoryData` reads them, then the reverse, on the shared MySQL
+/// server the other cross-reads use. The filter also runs the row bound's
+/// refusal test, so the running-total refusal has an automated leg on this
+/// backend; the inventory module's mutex serialises the pair inside the one
+/// cargo test process, so the bound's 45,000 rows cannot land between the
+/// cross-read's before-and-after counts. No PostgreSQL, no HTTP and no live
+/// harness; PostgreSQL is P1.5c.
+pub fn inventory_cross_mysql() -> ExitCode {
+    run_plugin_cross(
+        &INVENTORY_CROSS,
+        "inventory_mysql",
+        "FERROAN_INVENTORY_MYSQL_CROSS",
+        true,
     )
 }
 

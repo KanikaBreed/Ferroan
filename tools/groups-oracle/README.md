@@ -1,6 +1,6 @@
 # groups-oracle
 
-One program, three shapes. The store shape is one `IGroupsData` call per
+One program, four shapes. The store shape is one `IGroupsData` call per
 process against the pinned `SQLiteGroupsData` or `PGSQLGroupsData` plugin, so
 `cargo xtask groups cross sqlite` and `cargo xtask groups cross postgres` can
 compare the Rust groups store with the C# store in both directions over the
@@ -9,7 +9,7 @@ eight `os_groups_*` tables. The two HTTP shapes drive the real
 SQLite plugin: `service` records the nine `POST /groups` reads into
 `fixtures/groups/service.json`, and `memberships` records the three
 `GETMEMBERSHIP` bodies in `fixtures/group-memberships`.
-`cargo xtask groups service-generate` and `service-verify` run both HTTP shapes.
+`cargo xtask groups service-generate` and `service-verify` run both HTTP shapes. The fourth, `membership`, records the three seed agents' active-membership answers (Q745) and `cargo xtask groups membership-generate` and `membership-verify` run it.
 
 The `service` shape's cases are not only the nine reads' hits and misses: ten of
 them pin OpenMetaverse's `UUID(string)` constructor, whose acceptance is wider
@@ -25,6 +25,26 @@ seed's `Bans` role carries exactly bit 51 and its holder, who is not the
 owners role, is answered the ban list, while a member who holds only
 Everyone is refused, so a mirror whose bit is any other answers one of the
 two steps differently.
+
+The `membership` mode is the tool's fourth shape (Q745). It records what the
+pinned code answers for the three seed agents of
+`fixtures/group-memberships/seed.sql` — Local through
+`GroupsService.GetAgentActiveMembership`, and Remote through
+`GroupsServiceRemoteConnector` posting the real `GETMEMBERSHIP` form through
+a recording handler to the same `GroupsServicePostHandler` Robust would run,
+on two loopback ports — and writes or checks
+`fixtures/group-memberships/active-membership.json`. It takes
+`membership <generate|verify> <pin> <fixture.json>`, requires
+`FERROAN_GROUPS_ADO` and `FERROAN_GROUPS_MEMBERSHIP_SEED` (the `seed.sql`
+path), never reads stdin, and starts the two loopback servers; nothing
+leaves the machine. `cargo xtask groups membership-generate` and
+`cargo xtask groups membership-verify` run it. `StorageProvider` is set to
+the absolute path of the loaded `OpenSim.Data.SQLite.dll`, because
+`ServerUtils.LoadPlugin` resolves the provider as a path and the oracle's
+per-project artifacts layout does not put the dll beside the executable; the
+same dll serves both plugins `GroupsServiceBase` loads, as it does on a real
+grid.
+
 The project references the pin's `OpenSim.Data`, `OpenSim.Data.SQLite`,
 `OpenSim.Data.PGSQL`, `OpenSim.Addons.Groups` and
 `OpenSim.Framework.Servers.HttpServer` through `FerroanRef` (`FERROAN_REF`,
@@ -71,9 +91,11 @@ records no 403. Ferroan does not implement the gate either: a non-empty
 `[Groups] SecretKey` refuses to start the connector, so the recorded steps are
 the ones a grid without a key sees (see `crates/ferroan-services/README.md`).
 
-Each store operation names the `IGroupsData` method it drives
-(`SQLiteGroupsData.cs` or `PGSQLGroupsData.cs` at the pin);
-`retrieve-principal-group-membership` and
-`retrieve-principal-group-memberships` answer null, as both plugins do. This
-tool is not part of `cargo xtask check`; the four tasks named above run it, and
-each needs the .NET SDK.
+Each operation names the `IGroupsData` method it drives (`SQLiteGroupsData.cs`
+or `PGSQLGroupsData.cs` at the pin); `retrieve-principal-group-membership`
+and `retrieve-principal-group-memberships` answer null, as both plugins do.
+This tool is not part of `cargo xtask check`; the cross-reads run it through
+`cargo xtask groups cross sqlite` and `cargo xtask groups cross postgres`, the two
+HTTP shapes through `cargo xtask groups service-generate` and `service-verify`,
+and the membership recording through `cargo xtask groups membership-generate`
+and `cargo xtask groups membership-verify`, all of which need the .NET SDK.

@@ -65,8 +65,8 @@
 //! masked. `charframe` keeps a step window. P3.62 records the three terrain
 //! probes — `terraintest`, `probe` and `heights` — against a recording ray
 //! surface and heightmap; a coordinate token past 64 bytes is refused as
-//! `physics.probe-token-bytes`. The avatar, sit and vehicle queries are
-//! later rows. No command is added to the Ferroan console.
+//! `physics.probe-token-bytes`. The sit and vehicle queries are later rows.
+//! No command is added to the Ferroan console.
 //! P3.80 closes `jolt sensortest`, the avatar query marker diagnostic
 //! (`JoltScene.cs` 963–994): the missing backend and the missing subject,
 //! the two `Avatar`-filter overlap queries at the avatar and 100 m away,
@@ -74,6 +74,16 @@
 //! verdict order, and the 32-hit window, where Pin9 truncates silently and
 //! Ferroan reports `physics.sensor-query-hits`. No wall-clock field is in
 //! the text. The replay is `fixtures/jolt-file/sensor`.
+//! P3.81 closes `jolt avatarstatus`, the per-avatar character diagnostic
+//! (`JoltScene.cs` 811–845): the missing backend and the missing subject with its
+//! early return, the raw header count and step, one terrain raycast per avatar
+//! that is not NaN about, the `expectedCentre = terrainZ + StandHalf + FeetOffset`
+//! seat and its `dZ`, the three `groundBody` spellings, and the verdict chain in
+//! the pin's order — NaN, flying, terrain PASS, prim PASS, unsupported, OFF. A
+//! report past 256 avatars is refused as
+//! `physics.avatar-status-avatars`, the depth of the scene's own character table.
+//! No wall-clock field is in the text. The replay is
+//! `fixtures/jolt-file/avatar-status`.
 //! P3.58 records an interval with physics disabled. The constructor reads the
 //! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
 //! debug request and the console physics key change it later. `UpdatePhysics`
@@ -97,6 +107,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod avatar_status;
 mod body_flags;
 #[cfg(all(test, target_os = "linux"))]
 mod bounded_observation;
@@ -131,6 +142,7 @@ mod ray_casts;
 mod rez_ray;
 mod sculpt;
 mod sensor_query;
+mod sit_ray;
 mod substep;
 mod target_body;
 mod targets;
@@ -147,6 +159,10 @@ mod vehicle_step;
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
     free_flight,
+};
+pub use avatar_status::{
+    AvatarState, CAST_DIRECTION, CAST_MAX, CAST_ORIGIN_Z, MAX_REPORTED_AVATARS, SUPPORT_TOLERANCE,
+    avatar_status, dz, expected_centre,
 };
 pub use body_flags::{
     BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, ResizeReply, StepOwner,
@@ -211,10 +227,11 @@ pub use mesh_cache::{
     same_asset, wants_mesh_asset,
 };
 pub use native::{
-    AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
-    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneCharacterState,
-    SceneContactPhase, SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState,
-    SceneRayHit, ShapeId, ShapeStore,
+    AnalyticKind, CarriedPose, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT,
+    JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind, PrimDynamics,
+    PrimToggle, ProfilePrim, SceneBodyState, SceneCharacterState, SceneContactPhase,
+    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
+    ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{
@@ -244,6 +261,10 @@ pub use sensor_query::{
     AVATAR_QUERY_FILTER, AvatarOverlap, FAR_OFFSET, MAX_QUERY_HITS, QUERY_RADIUS, ScenePresence,
     SensorAvatar, SensorWindow, far_center, first_root_avatar, near_center, sensor_test,
 };
+pub use sit_ray::{
+    RAY_SIT_FLAGS, STATUS_IGNORE, STATUS_NO_SURFACE, STATUS_SEATED, STATUS_WIDE_TOP, SitCast,
+    SitPart, SitResponse, sit,
+};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{
     TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,
@@ -259,8 +280,8 @@ pub use terrain_probe::{
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
-    Step, StockBox,
+    BodyEdit, BodyReply, HeldWork, InertiaData, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal,
+    SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,

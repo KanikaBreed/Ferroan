@@ -987,7 +987,18 @@ impl StepOwner {
         let Some(current) = self.reply_at(index, false) else {
             return self.missing_resize();
         };
-        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+        // `JoltPrim.Size`'s guard (`JoltPrim.cs` 1146, `NonFiniteGuard.OkSize`
+        // at `NonFiniteGuard.cs` 52-53): a size that is not finite and
+        // strictly positive leaves the body as it was. The reply the caller
+        // gets back is the unchanged one and says nothing about why, so the
+        // refusal is reported (`physics.prim-finite`) as Pin9 logs it.
+        let failed = crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                size.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
@@ -1043,10 +1054,20 @@ impl StepOwner {
         let Some(current) = self.reply_at(root, false) else {
             return self.missing_resize();
         };
-        if !position.iter().all(|axis| axis.is_finite())
-            || !rotation.iter().all(|component| component.is_finite())
-            || !size.iter().all(|axis| axis.is_finite() && *axis > 0.0)
-        {
+        // The linked part's pose, rotation and size on the pin's rule: the
+        // position and the orientation by `NonFiniteGuard.Ok` (`JoltPrim.cs`
+        // 1051 and 1071) and the size by `OkSize` (1146). A refusal leaves the
+        // root as it was and is reported, as `NonFiniteGuard.Rejected` reports
+        // it in Pin9, because the unchanged reply says nothing about why.
+        let failed = crate::native::unusable_floats(&position, false)
+            + crate::native::unusable_floats(&rotation, false)
+            + crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                (position.len() + rotation.len() + size.len()) as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let count = self.links[root].len() as u64 + 2;
@@ -1083,7 +1104,14 @@ impl StepOwner {
         let Some(current) = self.reply_at(root, false) else {
             return self.missing_resize();
         };
-        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+        // As [`Self::set_size`]: the linked child's size on the same rule.
+        let failed = crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                size.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let Some(child) = self.links[root].get_mut(part) else {
@@ -2301,10 +2329,9 @@ mod tests {
 
     /// F111: the fuzzer's 44-byte input builds an owner with
     /// `collision_steps` 2,926,117,517 (`0xAE69028D`, above `i32::MAX`),
-    /// inserts the input's box twice — the table holds one body, so the
-    /// second insert is refused — and steps it. The `simulate` fallback then
-    /// fabricates `i32::MAX` sub-steps and Jolt's Update segfaults on that
-    /// count (SIGSEGV in `JPH::PhysicsSystem::Update`, reached from
+    /// inserts the input's box twice and steps it. The `simulate` fallback
+    /// then fabricates `i32::MAX` sub-steps and Jolt's Update segfaults on
+    /// that count (SIGSEGV in `JPH::PhysicsSystem::Update`, reached from
     /// `heartbeat`). Production builds the owner only from configuration
     /// clamped to 1..=64, so the debug trap in `simulate` refuses the
     /// sequence before it reaches Jolt. The guard is a `debug_assert`, so
@@ -2315,6 +2342,19 @@ mod tests {
     /// these fuzzed values any call in the sequence could trap for an
     /// unrelated reason, and a removed guard crashes the whole test binary
     /// through Jolt instead of failing one test.
+    ///
+    /// The input's box does not reach Jolt any more. Q108b bounds the
+    /// create descriptor at `FlagWorld::add_box`, and this box carries the
+    /// finding's infinite position and its negative half extent, so the bound
+    /// refuses it. An admissible box seats first instead, filling the owner's
+    /// one slot, and the finding's two inserts are then refused by the table
+    /// bound as they were before Q108b. That keeps the finding's own
+    /// condition — a live body stepped at the fabricated sub-step count — and
+    /// does not weaken what this test pins: Q413's isolation runs already
+    /// showed the sub-step count alone is the trigger, with sane geometry at
+    /// the huge count crashing and the finding's geometry at count 6 running.
+    /// The trap still comes from the `collision_steps` guard at the line the
+    /// assertion names.
     #[cfg(debug_assertions)]
     #[test]
     fn f111_extreme_step_simulate() {
@@ -2340,9 +2380,29 @@ mod tests {
             position: [f32::from_bits(0x00DC_0000), f32::INFINITY, 257.0],
             half: [f32::MAX, f32::from_bits(0xC493_1FB2), 1.0],
         };
-        // Jolt cooks the fuzzed box without crashing; the crash was the step.
-        // The finding inserts twice; the table holds one body, so the second
-        // insert is refused.
+        // Q108b bounds the create descriptor at `FlagWorld::add_box`, and this
+        // box carries the finding's infinite position and its negative half
+        // extent, so the bound refuses it and the table would stay empty. Seat
+        // an admissible box first. This owner is built with `max_bodies` 1, so
+        // that one body fills the table and the finding's two inserts are then
+        // refused by the table bound — the condition the finding had, a live
+        // body stepped at the fabricated sub-step count, rather than an empty
+        // table. The crash was the step, and the step is still what traps here.
+        let seated = owner.insert(PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [0.0, 0.0, 30.0],
+            half: [0.5, 0.5, 0.5],
+        });
+        assert!(
+            seated.is_ok(),
+            "F111: the admissible box did not seat, so the table stays empty"
+        );
         let _ = owner.insert(placed);
         let _ = owner.insert(placed);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2412,6 +2472,111 @@ mod tests {
         let elapsed = started.elapsed();
         println!("f114: 20 000 create_body calls in {elapsed:?}");
         assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    }
+
+    /// The step owner's four body-edit refusals, on the pin's rule:
+    /// `JoltPrim.Position` (`JoltPrim.cs` 1051), `JoltPrim.Orientation` (1071),
+    /// `JoltPrim.Size` (1146) and the linked part's pose and size, each
+    /// refused by `NonFiniteGuard` (`NonFiniteGuard.cs` 46, 48-50, 52-53).
+    /// Every one leaves the body as it was and returns the unchanged reply,
+    /// which says nothing about why, so each reports `physics.prim-finite`.
+    /// An admissible value on the same path draws no report, and the refusal
+    /// count is read before and after so no other test's edits matter.
+    #[test]
+    fn a_non_finite_body_edit_reports_and_leaves_the_body_as_it_was() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        // `region.linkset-prims` is counted by another test under this lock
+        // (AGENTS.md §6: a shared counter is only sound under one lock), and
+        // this test counts a shared id, so it takes it too.
+        let _guard = crate::terrain::test_refusal_lock();
+        let mut owner = scene([0., 0., -9.8], 0.02, 1. / 11., 6);
+        owner
+            .insert(PlacedBody {
+                position: [1., 2., 3.],
+                half: [0.5; 3],
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    selected: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+        let extent = |owner: &StepOwner| owner.bodies[0].half.map(|half| half * 2.0);
+
+        // `set_size`, the size the pin guards with `OkSize`.
+        let before = hit();
+        let reply = owner.set_size(0, [f32::NAN, 1.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused size drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(reply.size, extent(&owner), "the reply moved off the body");
+        assert_eq!(extent(&owner), [1., 1., 1.], "the body took a NaN extent");
+        let reply = owner.set_size(0, [2.0, 1.0, 1.0]);
+        assert!(reply.applied, "the admissible size did not apply");
+        assert_eq!(extent(&owner), [2., 1., 1.]);
+        assert_eq!(hit(), before + 1, "the admissible size reported");
+
+        // `link_part`, the child's position and size.
+        let before = hit();
+        let reply = owner.link_part(0, [4.0, f32::NAN, 3.0], [0., 0., 0., 1.], [1.; 3]);
+        assert_eq!(hit(), before + 1, "the refused part drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert!(owner.links[0].is_empty(), "the refused part was linked");
+        let reply = owner.link_part(0, [4.0, 2.0, 3.0], [0., 0., 0., 1.], [1.; 3]);
+        assert!(reply.applied, "the admissible part did not link");
+        assert_eq!(owner.links[0].len(), 1);
+        assert_eq!(owner.links[0][0].size, [1.; 3]);
+        assert_eq!(hit(), before + 1, "the admissible part reported");
+
+        // `set_linked_size`, the same rule on a linked child.
+        let before = hit();
+        let reply = owner.set_linked_size(0, 0, [f32::NAN, 1.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused linked size drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.links[0][0].size, [1.; 3],
+            "the child took a NaN extent"
+        );
+        let reply = owner.set_linked_size(0, 0, [3.0, 1.0, 1.0]);
+        assert!(reply.applied, "the admissible linked size did not apply");
+        assert_eq!(owner.links[0][0].size, [3., 1., 1.]);
+        assert_eq!(hit(), before + 1, "the admissible linked size reported");
+
+        // `set_position`, the pose guard.
+        let before = hit();
+        let reply = owner.set_position(0, [1.0, f32::INFINITY, 3.0]);
+        assert_eq!(hit(), before + 1, "the refused pose drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.bodies[0].position,
+            [1., 2., 3.],
+            "the body moved to an infinite pose"
+        );
+        let reply = owner.set_position(0, [1.0, 2.5, 3.0]);
+        assert!(reply.applied, "the admissible pose did not apply");
+        assert_eq!(hit(), before + 1, "the admissible pose reported");
+
+        // `set_rotation`, the orientation guard. Only a component that is not
+        // a number is this id's; a finite quaternion under
+        // `MinQuaternionLengthSq` is a degenerate rotation, not a non-finite
+        // input, and the row says so.
+        let before = hit();
+        let turned = owner.bodies[0].actor_rotation;
+        let reply = owner.set_rotation(0, [f32::NAN, 0.0, 0.0, 1.0]);
+        assert_eq!(hit(), before + 1, "the refused rotation drew no report");
+        assert!(!reply.applied, "the refusal claims it applied");
+        assert_eq!(
+            owner.bodies[0].actor_rotation, turned,
+            "the body took a NaN orientation"
+        );
+        // A half turn about Z, exact in binary, so the literal is not an
+        // approximation of a constant (`clippy::approx_constant`) and the
+        // quaternion needs no renormalising on the way in.
+        let reply = owner.set_rotation(0, [0.0, 0.0, 1.0, 0.0]);
+        assert!(reply.applied, "the admissible rotation did not apply");
+        assert_eq!(hit(), before + 1, "the admissible rotation reported");
     }
 
     fn fixture() -> PathBuf {

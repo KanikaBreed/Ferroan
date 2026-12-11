@@ -53,6 +53,10 @@
 // record it was placed with takes no density — the mass sum the welded
 // linkset carries, and rays whose answers name the struck child while the cut
 // hole stays open inside the compound (LinksetCellsOracle.cs).
+// It also writes toggle-cells.txt: the physical toggle that re-cooks a cut
+// prim, static then dynamic then static for three hollow boxes, with the
+// collision topology, the preserved pose and the layer precedence of each
+// phase (ToggleCellsOracle.cs).
 // It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
 // JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
 // (CutRayOracle.cs).
@@ -77,6 +81,9 @@
 // and writes for vectors chosen so the quadratic's root, the cap, the flying
 // branch, the slow-only clamp and the allowance refill are each observable,
 // under three caps (5, 0 and NaN).
+// It also writes inertia.txt: a stored PhysicsActor inertia override beside a
+// control body, with the mass, free flight, one rotational impulse and the
+// actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -230,6 +237,7 @@ static partial class RecordOracle
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
         manifest.Append("linkset-cells").Append('\n');
+        manifest.Append("toggle-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
@@ -243,6 +251,14 @@ static partial class RecordOracle
         manifest.Append("avatar-walk").Append('\n');
         manifest.Append("avatar-stand-up-inside").Append('\n');
         manifest.Append("avatar-pushes").Append('\n');
+        manifest.Append("avatar-run").Append('\n');
+        manifest.Append("avatar-buoyancy-1").Append('\n');
+        manifest.Append("avatar-buoyancy-half").Append('\n');
+        manifest.Append("avatar-fly-buoyancy").Append('\n');
+        manifest.Append("avatar-fly-buoyancy-0").Append('\n');
+        manifest.Append("sit-ray").Append('\n');
+        manifest.Append("inertia").Append('\n');
+        manifest.Append("fast-body").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -332,6 +348,9 @@ static partial class RecordOracle
         string linksetCells = LinksetCellsText();
         RejectMachinePaths(linksetCells, reference);
         File.WriteAllText(Path.Combine(directory, "linkset-cells.txt"), linksetCells);
+        string toggleCells = ToggleCellsText();
+        RejectMachinePaths(toggleCells, reference);
+        File.WriteAllText(Path.Combine(directory, "toggle-cells.txt"), toggleCells);
         string cutRay = CutRayText();
         RejectMachinePaths(cutRay, reference);
         File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
@@ -371,6 +390,30 @@ static partial class RecordOracle
         string avatarPushes = AvatarPushesText();
         RejectMachinePaths(avatarPushes, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-pushes.txt"), avatarPushes);
+        string avatarRun = AvatarRunText();
+        RejectMachinePaths(avatarRun, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-run.txt"), avatarRun);
+        string avatarBuoyancyOne = AvatarBuoyancyText("avatar-buoyancy-1");
+        RejectMachinePaths(avatarBuoyancyOne, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-buoyancy-1.txt"), avatarBuoyancyOne);
+        string avatarBuoyancyHalf = AvatarBuoyancyText("avatar-buoyancy-half");
+        RejectMachinePaths(avatarBuoyancyHalf, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-buoyancy-half.txt"), avatarBuoyancyHalf);
+        string avatarFlyBuoyancy = AvatarFlyBuoyancyText();
+        RejectMachinePaths(avatarFlyBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy.txt"), avatarFlyBuoyancy);
+        string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
+        RejectMachinePaths(avatarFlyNoBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
+        string sitRay = SitRayText();
+        RejectMachinePaths(sitRay, reference);
+        File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
+        string inertia = InertiaText();
+        RejectMachinePaths(inertia, reference);
+        File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
+        string fastBody = FastBodyText();
+        RejectMachinePaths(fastBody, reference);
+        File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
     }
 
 

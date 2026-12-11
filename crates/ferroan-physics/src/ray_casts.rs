@@ -161,19 +161,22 @@ pub const fn to_query_filter(flags: u32) -> u32 {
     query
 }
 
-/// One part's body and kind, as [`RegionScene::prim_actor`] answers them for
-/// [`raycast_actor`].
+/// One part's body, kind and compound part id, as [`RegionScene::prim_actor`]
+/// answers them for [`raycast_actor`].
 #[derive(Clone, Copy, Debug)]
 pub struct PrimActor {
     /// The native body id the part's hits are on. The pin reads it off
     /// `prim.PartBody` (`JoltPrim.cs` 177), which is a welded child's root's for
-    /// one welded into a linkset; `RegionScene::prim_actor` in `native.rs`
-    /// answers no body for such a part, nor for the root whose body holds the
-    /// weld's compound, until P3.25 lands that resolution with its welded
-    /// recording.
+    /// one welded into a linkset.
     pub body: u32,
     /// The part's kind bits ([`kind_bits`]).
     pub kind: u32,
+    /// The part's own local id when its body holds a welded compound, and 0
+    /// otherwise: `RayCastBody`'s `partUserData` (`JoltScene.cs` 2324), which
+    /// narrows the compound body's hits to this part's own sub-shape
+    /// (`JoltPhysicsBackend.RayCasts.cs` 259–269). A lone part answers 0 and
+    /// casts its whole body.
+    pub part: u32,
 }
 
 /// `BudgetFor` (`JoltScene.cs` 2356–2359). Nothing in `RayFilterFlags` marks a
@@ -296,6 +299,7 @@ pub(crate) fn cast_all(
             max_tested: limits.max_tested,
             budget,
             only_body: INVALID_BODY,
+            part_user_data: 0,
             back_faces: false,
         },
         account,
@@ -390,14 +394,12 @@ pub fn raycast_world_filtered(
 /// the face it leaves by. The depth is from the caller's start, not the clipped
 /// one, and the consumer id is the part's own local id.
 ///
-/// A part welded into its linkset is not answered, nor is the root whose body
-/// holds the weld's compound: the pin casts both on the compound and keeps only
-/// the hits on the part's own sub-shape (`RayCastBounded` 254–270 resolves the
-/// `partUserData` of `JoltScene.cs` 2324, and the root's own local id is
-/// sub-shape 0, `JoltPrim.cs` 2099). P3.25 lands that with the welded recording
-/// that pins it, and `RegionScene::prim_actor` in `native.rs` records where the
-/// two differ until then — answering the compound body without the resolution
-/// would answer its children's sub-shape hits as the root's.
+/// A part welded into its linkset is answered on the compound and keeps only
+/// the hits on the part's own sub-shape: the pin casts both the child and the
+/// root on the root's compound body and resolves the part's index in
+/// `RayCastBounded` (254–270) from the `partUserData` of `JoltScene.cs` 2324,
+/// the root's own local id being sub-shape 0 (`JoltPrim.cs` 2099). The sit ray
+/// of P3.25 is the caller that recording pins (`fixtures/jolt-record/sit-ray.txt`).
 ///
 /// One argument per parameter of `RaycastActor` (2293), plus the limits and the
 /// account the cast runs on.
@@ -462,11 +464,13 @@ pub fn raycast_actor(
         crate::native::CastStop {
             // `RayCastBody` passes `QueryFilter.None` and the body itself: every
             // layer, that body's hits only (`JoltPhysicsBackend.RayCasts.cs`
-            // 226–232 and 310).
+            // 226–232 and 310), narrowed to the part's own sub-shape on a
+            // welded compound (`partUserData`, 259–269).
             filter: 0,
             max_tested: limits.max_tested,
             budget,
             only_body: actor.body,
+            part_user_data: actor.part,
             back_faces,
         },
         account,
