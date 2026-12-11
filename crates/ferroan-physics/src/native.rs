@@ -20423,11 +20423,7 @@ mod tests {
             lower_beat - swap_beat - 1,
             "the settle window"
         );
-        assert_eq!(
-            fall_samples.len(),
-            frames - lower_beat,
-            "the fall window"
-        );
+        assert_eq!(fall_samples.len(), frames - lower_beat, "the fall window");
         assert_eq!(
             lift_samples.first().map(|s| s.beat),
             Some(swap_beat + 1),
