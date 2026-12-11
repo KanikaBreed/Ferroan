@@ -78,10 +78,21 @@
 // running section's silence and not the stopped section's queue; this is the case that tells the
 // two apart.
 //
-// The detect records differ in every field from every other field of the same record and from
-// the same field of the neighbouring record, and the two records of one event differ from each
-// other, so a record that lost a field, two records that swapped places, or a field read from the
-// wrong event would not match. The numeric fields are recorded as the engine holds them: the
+// The detect records are not distinct in every field, and every place where they are not is
+// named here rather than left for a reader to assume away. `Name`, `Offset` and `Position` are
+// distinct across all six, so no two records are alike, and a record that lost a field, two
+// records that swapped places or a field read from the wrong event would not match on those.
+// The other seven are not distinct across all six. `Group` and `Owner` are one constant each -
+// `DetectGroup` and `DetectOwner` above - in all six, because the scenario has one group and one
+// owner, so a record whose group or owner was read from another event would still match on those
+// two fields and is caught only by the rest. `Type` and `LinkNum` are five-valued, the first and
+// sixth records both carrying `Type` 1. `Velocity` is five-valued and `Rotation` four, the fifth
+// and sixth records sharing `<0, 0, 0>` and `<0, 0, 0, 1>`. `Key` is four-valued, repeating for
+// the first and fifth and the second and sixth records, so it separates a record from its
+// neighbours but not from every other record. Within a record `LinkNum` and `Type` both read 1 in
+// the first, and the fifth's `Offset`, `Position` and `Velocity` all read `<0, 0, 0>`, which is
+// the one record where three fields agree.
+// The numeric fields are recorded as the engine holds them: the
 // vector and rotation text goes through LSL_Types.Vector3's and Quaternion's string constructors
 // (LSL_Types.cs 95 and 490), which parse each field with double.TryParse and do not normalize, so
 // a well-formed value survives the round trip at the round-trip text of a double and a malformed
