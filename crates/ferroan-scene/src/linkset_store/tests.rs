@@ -1155,6 +1155,54 @@ fn a_column_load_keeps_its_account_its_blank_key_and_the_old_format() {
     assert!(over.over_limit());
 }
 
+/// The two port verdicts on states no writer produces, asserted against the
+/// cited lines and not against a recording, because the fixture cannot carry
+/// them: a recorded read or re-serialisation of a null member would put the
+/// pin's `null` beside the port's `""` and the comparison would fail by
+/// design. Both verdicts and the reason neither earns a decision number are
+/// recorded in `docs/found/Q667.md`.
+///
+/// A `"Data":null` cell answers no store here — `payloads.rs`'
+/// `linkset_record` 801–817 tells an absent `Data` from a null one, and
+/// `from_column` propagates the null as `None` — while the pin answers a
+/// store whose `Data` is null and throws on its first read (`Count()` 52–58
+/// and `ReadLinksetData` 364–377 dereference it). The column outcome is the
+/// same on both sides: `SerializeLinksetData` 60–67 answers null for a null
+/// `Data`, so the pin writes NULL into the cell and Ferroan leaves the NULL
+/// it has. A null `Value` or `Password` loads as the empty string, where the
+/// pin's nullable `LinksetDataEntry` properties keep the null; `GetCost`
+/// 444–457 charges a null-or-blank value nothing and a null-or-empty password
+/// nothing, so the account is the same, and the difference is observable only
+/// on a read the pin hands `null` to the LLS layer and on a re-save that
+/// writes `""` where the pin wrote `null`. No writer on either side produces
+/// the state: `AddOrUpdateLinksetDataKey` 150 builds the entry from two
+/// supplied strings.
+#[test]
+fn a_null_data_cell_answers_no_store_and_null_members_load_as_empty() {
+    // `"Data":null`: no store, and the bound is not what answers here.
+    assert!(LinksetStore::from_column(
+        r#"{"Data":null,"BytesFree":131072,"BytesUsed":2}"#
+    )
+    .is_none());
+
+    // Null members: the document loads, the members read as the empty string
+    // whatever the pass, and the account is the document's verbatim.
+    let store = LinksetStore::from_column(
+        r#"{"Data":{"k":{"Password":null,"Value":null}},"BytesFree":131072,"BytesUsed":2}"#,
+    )
+    .expect("the column loads");
+    assert_eq!(store.bytes_used(), 2);
+    assert_eq!(store.bytes_free(), LINKSETDATA_MAX);
+    assert_eq!(store.keys().collect::<Vec<_>>(), ["k"]);
+    assert_eq!(store.read_key("k", ""), "");
+    assert_eq!(store.read_key("k", "any"), "");
+    assert_eq!(
+        LinksetStoreEntry::cost("k", "", ""),
+        1,
+        "a null value and a null password charge what empty ones charge, so the account is the same"
+    );
+}
+
 /// A cell past the bound refuses and reports; a cell of exactly the bound
 /// loads. The bound is measured on the text before it is parsed, so the text
 /// need not be a document for the refusal to be the bound's: without it

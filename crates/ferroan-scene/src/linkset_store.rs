@@ -489,11 +489,15 @@ impl LinksetStore {
     /// `BytesFree` from it, and clamp that at 0. `BytesUsed` itself is not
     /// clamped, which is how one write passes [`LINKSETDATA_MAX`].
     ///
-    /// The pin's `int` arithmetic is unchecked and wraps. So is this, and the
-    /// overflow is unreachable: a write is refused once `BytesFree` is at or
-    /// below 0, so `BytesUsed` only passes [`LINKSETDATA_MAX`] by the cost of
-    /// the one entry that carried it there, and a cost is the UTF-8 length of
-    /// text the script engine already holds.
+    /// The pin's `int` arithmetic is unchecked and wraps. So is this. On a
+    /// store the writer maintains the wrap past [`LINKSETDATA_MAX`] is one
+    /// entry's cost deep: a write is refused once `BytesFree` is at or below
+    /// 0, so `BytesUsed` only passes the maximum by the cost of the one entry
+    /// that carried it there, and a cost is the UTF-8 length of text the
+    /// script engine already holds. A cell [`from_column`] loads can carry an
+    /// account no writer produced, and a charge onto it wraps negative the
+    /// way the pin's does; `write-onto-corrupted-account` in the fixture
+    /// records both figures.
     fn accounting_delta(&mut self, delta: i32) {
         self.bytes_used = self.bytes_used.wrapping_add(delta);
         self.bytes_free = LINKSETDATA_MAX.wrapping_sub(self.bytes_used);
