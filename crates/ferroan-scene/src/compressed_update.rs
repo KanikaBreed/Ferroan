@@ -36,8 +36,10 @@
 //! prim is cachable when the region cache is on and the group would pass
 //! `IsViewerCachable` on load: backup is set for a non-attachment, transit and
 //! selection are clear, and `timeLastChanged` is still 0 so the five-minute
-//! wait has already elapsed. Attachments are not cachable, so this block does
-//! not carry `AttachItemID` or the attachment-point nibble swap.
+//! wait has already elapsed. Attachments are not cachable — `IsAttachmentCheckFull`
+//! is the test, the group's `IsAttachment` flag or the root's primitive shape
+//! state — so this block does not carry `AttachItemID` or the attachment-point
+//! nibble swap (Q571a).
 
 use ferroan_protocol::Writer;
 use glam::Vec3;
@@ -63,12 +65,25 @@ const MEDIA_URL: u32 = 0x200;
 const HAS_PARTICLES_NEW: u32 = 0x400;
 
 /// `IsViewerCachable` for a group admitted from storage, before any edit.
-pub(crate) fn viewer_cachable(group: &ObjectGroup) -> bool {
-    group.parts.first().is_some_and(viewer_cachable_root)
+///
+/// `is_attachment` is `SceneObjectGroup.IsAttachment` (`m_isAttachment`,
+/// `SceneObjectGroup.cs` 319–331) for the group's root, read from the scene by
+/// the caller: this function has no scene access (Q571a).
+pub(crate) fn viewer_cachable(group: &ObjectGroup, is_attachment: bool) -> bool {
+    group
+        .parts
+        .first()
+        .is_some_and(|root| viewer_cachable_root(root, is_attachment))
 }
 
-pub(crate) fn viewer_cachable_root(root: &ObjectPart) -> bool {
-    let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+pub(crate) fn viewer_cachable_root(root: &ObjectPart, is_attachment: bool) -> bool {
+    // `IsAttachmentCheckFull()` (816–820): the group flag or the stored
+    // primitive shape test. Neither half is the whole test on its own — the
+    // `AttachmentPoint` setter writes `IsAttachment = value != 0` and then
+    // `Shape.State = (byte)value` (445–458), so a point above 255 leaves the
+    // flag set with a zero state byte, and a non-primitive group carries no
+    // shape state at all (Q571a).
+    let attachment = is_attachment || (root.shape.pcode == 9 && root.shape.state != 0);
     let (mesh_flags, _) = shape_update_entries(&root.shape.extra_params);
     !attachment
         && root.flags & TEMPORARY_ON_REZ == 0
@@ -307,23 +322,49 @@ mod tests {
     #[test]
     fn cachable_excludes_temporary_physics_keyframe_and_attachment() {
         let root = crate::xml::blank_part();
-        assert!(viewer_cachable_root(&root));
+        assert!(viewer_cachable_root(&root, false));
         let mut temporary = root.clone();
         temporary.flags |= TEMPORARY_ON_REZ;
-        assert!(!viewer_cachable_root(&temporary));
+        assert!(!viewer_cachable_root(&temporary, false));
         let mut physical = root.clone();
         physical.flags |= PHYSICS;
-        assert!(!viewer_cachable_root(&physical));
+        assert!(!viewer_cachable_root(&physical, false));
         let mut keyframe = root.clone();
         keyframe.keyframe = Some(idle_motion());
-        assert!(!viewer_cachable_root(&keyframe));
+        assert!(!viewer_cachable_root(&keyframe, false));
         let mut attached = root.clone();
         attached.shape.state = 4;
-        assert!(!viewer_cachable_root(&attached));
+        assert!(!viewer_cachable_root(&attached, false));
         let mut tree = root.clone();
         tree.shape.pcode = TREE;
         tree.shape.state = 4;
-        assert!(viewer_cachable_root(&tree));
+        assert!(viewer_cachable_root(&tree, false));
+    }
+
+    /// `IsAttachmentCheckFull()`'s first half, which the shape test alone misses
+    /// (Q571a). The `AttachmentPoint` setter writes `IsAttachment = value != 0`
+    /// and then `Shape.State = (byte)value` (`SceneObjectGroup.cs` 453–457), so a
+    /// point above 255 leaves the flag set over a zero state byte, and a
+    /// non-primitive group carries no primitive shape state for the second half
+    /// to read. A wrong implementation that keeps the shape test alone passes the
+    /// case above and fails both asserts here.
+    #[test]
+    fn the_group_flag_excludes_a_root_the_shape_test_admits() {
+        let root = crate::xml::blank_part();
+        // The blank root is the cachable side: primitive pcode, zero state.
+        assert_eq!(root.shape.pcode, 9);
+        assert_eq!(root.shape.state, 0);
+        assert!(viewer_cachable_root(&root, false));
+        // A point of 256 truncates to a zero state byte with the flag still set.
+        assert!(!viewer_cachable_root(&root, true));
+        assert!(!viewer_cachable(&group(vec![root.clone()]), true));
+        // A tree keeps its species in `Shape.State`, so the shape test never sees
+        // an attachment here; the flag does.
+        let mut tree = root.clone();
+        tree.shape.pcode = TREE;
+        tree.shape.state = 4;
+        assert!(viewer_cachable_root(&tree, false));
+        assert!(!viewer_cachable_root(&tree, true));
     }
 
     #[test]
@@ -334,10 +375,10 @@ mod tests {
         child.flags |= PHYSICS | TEMPORARY_ON_REZ;
         child.shape.state = 4;
         child.keyframe = Some(idle_motion());
-        assert!(viewer_cachable(&group(vec![root.clone(), child])));
+        assert!(viewer_cachable(&group(vec![root.clone(), child]), false));
         let mut physical = root;
         physical.flags |= PHYSICS;
-        assert!(!viewer_cachable(&group(vec![physical])));
+        assert!(!viewer_cachable(&group(vec![physical]), false));
     }
 
     #[test]
