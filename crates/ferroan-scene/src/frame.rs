@@ -410,7 +410,8 @@ const CHILD_VIEW_MAX: f32 = 255.0;
 /// 2357–2367): the zero `CameraAtAxis` normalizes to zero — OpenMetaverse's
 /// `Vector3.Normalize` leaves a zero vector alone — so the look falls through
 /// the zero-velocity test to the pin's fallback `(0.99, 0.042, 0)`, and
-/// `RotateToLookAt` (2298–2315) turns it to a small yaw.
+/// `RotateToLookAt` (2298–2315) turns it to a small yaw. A ported constant:
+/// DECISIONS.md D190 records the citation and why no oracle runs the chain.
 const NPC_LOOK_AT: [f32; 3] = [0.99, 0.042, 0.0];
 /// `RegionInfo.DefaultLandingPoint`'s field initial (`RegionInfo.cs` 117),
 /// the landing point `CompleteMovement` substitutes for the (128, 128, 22.5)
@@ -13261,16 +13262,15 @@ mod tests {
         assert!(!avatar.body.is_child());
         assert_eq!(avatar.pose.position, [130.0, 130.0, 25.0]);
         // The arrival's turn to the pin's fallback look: the pin's look chain
-        // (`ScenePresence.cs` 2357–2367) and `RotateToLookAt` formula
-        // (2298–2315), transcribed into the oracle and run over the pin's
-        // OpenMetaverse.Types 1.2.9 — a probe of the chain, not a capture of
-        // pinned code — give (0, 0, 0.021197397, 0.9997753), the values
-        // `fixtures/npc/create.txt` carries as `arrival_rotation`, which
-        // `cargo xtask npc-oracle generate` reproduces and the comparison
-        // test checks the doors' output against. The tolerance is the f32
-        // chain's: `acos` near 1 amplifies a few ulps of the cosine into a
-        // few 1e-7 of the angle, and a wrong look or a missing turn moves
-        // the z by 0.01 or more.
+        // (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`'s formula
+        // (2298–2315) give (0, 0, 0.021197397, 0.9997753) in f32. Ported
+        // constants, not fixture keys: no oracle compiles the pinned
+        // `ScenePresence.cs`, and DECISIONS.md D190 records the citation,
+        // the tolerance and the removal of the oracle's transcription from
+        // the fixture. The tolerance is the f32 chain's: `acos` near 1
+        // amplifies a few ulps of the cosine into a few 1e-7 of the angle,
+        // and a wrong look or a missing turn moves the z by 0.01 or more.
+        assert_eq!(NPC_LOOK_AT, [0.99, 0.042, 0.0], "the pin's fallback, 2366");
         assert!((avatar.pose.rotation[2] - 0.021197397).abs() < 1e-5);
         assert!((avatar.pose.rotation[3] - 0.9997753).abs() < 1e-5);
         let seat = avatar.npc.as_ref().expect("the NPC seat state");
@@ -14075,8 +14075,9 @@ mod tests {
     /// pin's `AvatarAppearance` copy, and Ferroan's counterpart is the value
     /// comparison; `movement_calls` is a call count Ferroan's arrival layer
     /// keeps no tally of (the promotion is `root_after_create`, and the turn
-    /// the call would have produced is the fixture's `arrival_rotation`,
-    /// compared in each block); `movement_ground_false` is the `ground` flag
+    /// the call would have produced is asserted against the ported formula's
+    /// pinned result in each block, DECISIONS.md D190);
+    /// `movement_ground_false` is the `ground` flag
     /// of that same call — the pin's `CompleteMovement(npcAvatar, false)` —
     /// and Ferroan keeps no tally of it either, the create's position being
     /// asserted under its own name in each block; `send_appearance_calls` on
@@ -14186,38 +14187,22 @@ mod tests {
                 [128.0, 128.0, 25.0],
                 "{s}: the create's position is kept"
             );
-            // The arrival's look and turn: the fixture's own, which the
-            // oracle re-derives by running a transcription of the pin's look
-            // chain (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`
-            // formula (2298–2315) over the OpenMetaverse types — a probe of
-            // the chain, not a capture of pinned code; the same fallback
-            // chain is already ported in-tree at `arrival_look` (QR21).
-            // `cargo xtask npc-oracle generate`.
-            let look: Vec<f32> = text(s, "arrival_look")
-                .split(", ")
-                .map(|part| part.parse().unwrap())
-                .collect();
+            // The arrival's turn is the ported formula's result, not a
+            // fixture value: no oracle compiles the pinned `ScenePresence.cs`,
+            // and DECISIONS.md D190 records the cited chain
+            // (`ScenePresence.cs` 2357–2367, `RotateToLookAt` 2298–2315),
+            // the constant and the tolerance. The same chain the region
+            // ports at `arrival_look` (QR21).
+            let turn: [f32; 4] = [0.0, 0.0, 0.021197397, 0.9997753];
             assert!(
-                look.len() == NPC_LOOK_AT.len()
-                    && look
-                        .iter()
-                        .zip(NPC_LOOK_AT)
-                        .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the seat's look is the fixture's arrival look"
-            );
-            let rot: Vec<f32> = text(s, "arrival_rotation")
-                .split(", ")
-                .map(|part| part.parse().unwrap())
-                .collect();
-            assert!(
-                rot.len() == avatar.pose.rotation.len()
+                avatar.pose.rotation.len() == turn.len()
                     && avatar
                         .pose
                         .rotation
                         .iter()
-                        .zip(&rot)
+                        .zip(turn)
                         .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the arrival's turn matches the fixture's rotation"
+                "{s}: the arrival's turn matches the ported formula's result"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
@@ -14322,38 +14307,22 @@ mod tests {
                 [128.0, 128.0, 25.0],
                 "{s}: the create's position is kept"
             );
-            // The arrival's look and turn: the fixture's own, which the
-            // oracle re-derives by running a transcription of the pin's look
-            // chain (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`
-            // formula (2298–2315) over the OpenMetaverse types — a probe of
-            // the chain, not a capture of pinned code; the same fallback
-            // chain is already ported in-tree at `arrival_look` (QR21).
-            // `cargo xtask npc-oracle generate`.
-            let look: Vec<f32> = text(s, "arrival_look")
-                .split(", ")
-                .map(|part| part.parse().unwrap())
-                .collect();
+            // The arrival's turn is the ported formula's result, not a
+            // fixture value: no oracle compiles the pinned `ScenePresence.cs`,
+            // and DECISIONS.md D190 records the cited chain
+            // (`ScenePresence.cs` 2357–2367, `RotateToLookAt` 2298–2315),
+            // the constant and the tolerance. The same chain the region
+            // ports at `arrival_look` (QR21).
+            let turn: [f32; 4] = [0.0, 0.0, 0.021197397, 0.9997753];
             assert!(
-                look.len() == NPC_LOOK_AT.len()
-                    && look
-                        .iter()
-                        .zip(NPC_LOOK_AT)
-                        .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the seat's look is the fixture's arrival look"
-            );
-            let rot: Vec<f32> = text(s, "arrival_rotation")
-                .split(", ")
-                .map(|part| part.parse().unwrap())
-                .collect();
-            assert!(
-                rot.len() == avatar.pose.rotation.len()
+                avatar.pose.rotation.len() == turn.len()
                     && avatar
                         .pose
                         .rotation
                         .iter()
-                        .zip(&rot)
+                        .zip(turn)
                         .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the arrival's turn matches the fixture's rotation"
+                "{s}: the arrival's turn matches the ported formula's result"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),

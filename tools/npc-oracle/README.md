@@ -16,15 +16,14 @@ Q628 adds the second fixture, `create.txt`: sixteen scenarios that run the
 pinned `CreateNPC` (151–244), `SetNPCAppearance` (121–149) and `DeleteNPC`
 (417–449) whole over the Q628 doubles, and record what each decided — the seat
 and its stored owner, sense flag, born instant, active group, group title and
-appearance copy, the arrival's `ground false`, the attachments rez, and the
-arrival's look and rotation (a transcription of the pin's look chain computed
-over the same OpenMetaverse types the fixture header names — a probe, not a
-capture of pinned code — which is what makes the scene
-tests' expected turn reproducible from this command), the collision refusal
-and the ids it refuses, the appearance change's
+appearance copy, the arrival's `ground false`, the attachments rez, the
+collision refusal and the ids it refuses, the appearance change's
 delete–rez–send order and the id `SendAppearance` carried, and the delete's
 cleanup. Every drawn value is recorded as a relation, never as a value, so the
-bytes are stable; see [the fixture README](../../fixtures/npc/README.md).
+bytes are stable; see [the fixture README](../../fixtures/npc/README.md). The
+oracle does not record the arrival's look and turn: the pinned
+`ScenePresence.cs` is not compiled here, and [DECISIONS.md](../../docs/DECISIONS.md)
+D190 records the cited constants instead.
 
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:

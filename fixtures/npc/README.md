@@ -67,11 +67,7 @@ what each decided. The create scenarios hold the seat's identity (presence type,
 root after the arrival, the name), the stored owner, sense flag, born instant
 and active group, the group title stored after the arrival, the appearance copy
 the circuit data carries, the arrival's `ground false`, the attachments rez, the
-arrival's look and rotation (`arrival_look` and `arrival_rotation` — a
-transcription of the pin's look chain computed over the same OpenMetaverse
-types the header names, a probe rather than a capture, which is what makes
-the scene tests' expected turn reproducible from the oracle
-command), the local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
+local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
 answer, the refusal log line's presence name and the untouched seat; the
 appearance scenarios record the delete–rez–send order, the replaced look and the
 id `SendAppearance` carried; the delete scenarios record the cleanup — presence,
@@ -79,7 +75,10 @@ circuit and client record gone, the kill of the seat's local id, the derez — a
 the record check that refuses an unknown or non-NPC id. Every value the module
 draws (agent ids, circuit codes, born instants) is recorded as a relation —
 nonzero, distinct, matching, below the bound — never as a value, so the bytes
-are stable across runs.
+are stable across runs. The arrival's look and turn are not fixture keys: the
+pinned look chain is cited and its constants recorded in
+[DECISIONS.md](../../docs/DECISIONS.md) (D190), and the scene tests pin the
+constant and the formula's f32 result themselves.
 
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
