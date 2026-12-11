@@ -49,7 +49,18 @@ static class ServiceMode
     /// its own, leaving the shared `regions` table of the cross-read alone.
     const string Realm = "grid_service";
 
-    const string Nil = "00000000-0000-4000-8000-000000000000";
+    /// The nil UUID, and it has to be the real one: `GridService.cs` 276
+    /// compares a reservation's `PrincipalID` cell against `UUID.ZeroString`,
+    /// and `MySQLRegionData` appends `and ScopeID = ?scopeID` only for a
+    /// non-zero scope (63–81 for the name search, 147–164 for the id read,
+    /// 166–215 for the overlap box), while `NullRegionData` never reads the
+    /// scope at all (196–214). Every seed row is stored under `UUID.Zero` (the
+    /// `Row` helper's `ScopeID`), so a registration carrying any other scope
+    /// sees none of them on MySQL and sees all of them on Null. A placeholder
+    /// here would silently drop the reservation, authenticate, NoMove and
+    /// LockedOut branches from the MySQL recording, and leave the two providers
+    /// agreeing for the wrong reason.
+    const string Nil = "00000000-0000-0000-0000-000000000000";
     const string Scope = "dddddddd-dddd-4000-8000-0000000000f1";
     const string OtherScope = "dddddddd-dddd-4000-8000-0000000000f2";
 
@@ -386,6 +397,21 @@ static class ServiceMode
         post("read the scoped region under another scope", "METHOD=get_region_by_uuid&REGIONID=" + Id(65) + "&SCOPEID=" + OtherScope);
         post("deregister the scoped region", "METHOD=deregister&REGIONID=" + Id(65));
         post("read back the deregistered region", "METHOD=get_region_by_uuid&REGIONID=" + Id(65));
+
+        // The same position as a seed row, taken under a scope the seed row is
+        // not stored in. `NullRegionData`'s overlap search never reads the scope
+        // (196–214) and so refuses the take; `MySQLRegionData` appends
+        // `and ScopeID = ?scopeID` for a non-zero scope (166–215), sees no row,
+        // and registers. The two answers are each provider's own and the
+        // recording keeps both, which is what makes the scope clause observable
+        // on MySQL instead of assumed from it: with every registration carrying
+        // the zero scope, as the fixtures above do, a store that dropped the
+        // clause would record the same answers. The row this writes on MySQL is
+        // read under both scopes and reaches no later step's box, name search or
+        // move read.
+        post("register over a zero-scope row under a scope", Register(Id(66), "Scoped Take", 4352, 5376, scope: Scope));
+        post("read the scoped take under the zero scope", "METHOD=get_region_by_uuid&REGIONID=" + Id(66));
+        post("read the scoped take under another scope", "METHOD=get_region_by_uuid&REGIONID=" + Id(66) + "&SCOPEID=" + OtherScope);
 
         // The deregistrations.
         post("deregister nobody", "METHOD=deregister&REGIONID=" + Id(240));

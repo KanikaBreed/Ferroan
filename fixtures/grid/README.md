@@ -39,7 +39,13 @@ and the status, the content type and the reply bytes against the recording. The
 fixture carries the realm and the behavior keys the run used, so the replay
 builds the same settings the pin ran with. Where the two providers disagree — a
 malformed flags cell the Null provider keeps and MySQL refuses, a row without an
-endpoint, a scoped read — each file records its own provider's answer, so a port
-that answers one provider's shape fails the other file.
+endpoint, a scoped read, and a take of a zero-scope row under another scope,
+which Null refuses and MySQL registers because its overlap search carries the
+`ScopeID` clause while the Null provider never reads the scope — each file
+records its own provider's answer, so a port that answers one provider's shape
+fails the other file. Every registration carries the zero scope, the scope the
+seed rows are stored under, so the reservation, authenticate, `NoMove` and
+`LockedOut` refusals are recorded on both; the one non-zero-scope registration
+is the disagreement above.
 `null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
 `crates/ferroan-services/tests/grid_service.rs` are the replay.
