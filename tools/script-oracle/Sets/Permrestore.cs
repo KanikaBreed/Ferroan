@@ -96,11 +96,12 @@ internal static partial class Program
     // services are shared by every run of one process, and Variables.cs records
     // the strings and kill incident the rule was written for. (The pin's harness
     // now gives every harness its own asset service, its own bytecode folder and
-    // its own YEngine state folder, and Q342's base64 set pins …7777 and …8888
-    // beside this set's ids without either run reading the other's - the rule is
-    // kept anyway, and docs/found/Q268.md records what the sharing turned out
-    // to be.) The granter key below is data the documents carry and nothing in
-    // the harness reads as an id, so it need only be a key no set pins either.
+    // its own YEngine state folder - so Q342's base64 set can pin variables'
+    // …7777 and …8888 without either run reading the other's text. The rule is
+    // kept anyway, none of this set's ids repeats any other set's, and
+    // docs/found/Q268.md records what the sharing turned out to be.) The
+    // granter key below is data the documents carry and nothing in the harness
+    // reads as an id, so it need only be a key no set pins either.
     private static readonly UUID PermrestoreItem = new("00000000-0000-0000-0000-000000001313");
     private static readonly UUID PermrestoreAsset = new("00000000-0000-0000-0000-000000001414");
     private static readonly UUID PermrestoreEmptyItem = new("00000000-0000-0000-0000-000000001515");
