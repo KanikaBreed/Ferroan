@@ -671,6 +671,18 @@ static class Program
             new("zwsp_pair", "", "\u200B" + "width:16"),
             new("feff_pair_trailing", "", "width:16" + "\uFEFF"),
             new("feff_both_edges", "", "\uFEFF" + "width:16,height:12" + "\uFEFF"),
+            // The control separators U+001C-U+001F and U+180E are the family an
+            // older .NET Framework reading of `Char.IsWhiteSpace` counted beyond
+            // Unicode's White_Space property. Measured on .NET 10.0.114, the
+            // runtime the pin ships: `IsWhiteSpace` answers false for each and
+            // `Trim` leaves it, so the port's written-out set is the property and
+            // these three answer the 256 default like the U+FEFF and U+200B
+            // pairs. The cases are here so a future pin-side change to the
+            // predicate turns the recording red instead of passing silently;
+            // docs/found/Q602.md carries the measurement.
+            new("file_sep_pair", "", "\u001C" + "width:16"),
+            new("unit_sep_pair", "", "\u001F" + "width:16"),
+            new("mongolian_sep_pair", "", "\u180E" + "width:16"),
             new("alpha_zero", "", "alpha:0"),
             new("alpha_negative", "", "alpha:-5"),
             new("alpha_over", "", "alpha:300"),

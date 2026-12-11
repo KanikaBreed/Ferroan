@@ -20,7 +20,14 @@
 //!   default from the compiled `ConvertData`, because the pair no longer starts
 //!   with `width`, while the same pair with U+0085 answers 16; and `ParseColor`'s
 //!   name path at 199 answers the default for U+FEFF and U+200B around `red` and
-//!   Red for U+0085 and U+3000. The set is *wider* than the whitespace the
+//!   Red for U+0085 and U+3000. The control separators U+001C–U+001F and U+180E
+//!   are outside the set too, and that was measured rather than read: on
+//!   .NET 10.0.114, the runtime the pin ships, `Char.IsWhiteSpace` answers false
+//!   for each and `Trim` leaves it, so a pair carrying one answers the 256
+//!   default like the U+FEFF pair does. The recorded cases `file_sep_pair`,
+//!   `unit_sep_pair` and `mongolian_sep_pair` hold that line against a future
+//!   pin-side change to the predicate, and `docs/found/Q602.md` carries the
+//!   measurement. The set is *wider* than the whitespace the
 //!   integer parsers below allow, and the two are kept apart: a value the walk's
 //!   `Trim` leaves stripped can still be one `Convert.ToInt32` refuses.
 //! * `Convert.ToInt32(string)` throws `FormatException` for text that is not
@@ -91,10 +98,11 @@ pub fn trim(raw: &str) -> &str {
 ///   pin uses.
 /// * U+0130, the only code point in the whole range whose `char::to_lowercase`
 ///   is not exactly one code point — it gives U+0069 U+0307. The invariant
-///   culture's `ToLower` leaves it alone, which is what [D184](../../../../docs/
-///   DECISIONS.md) measures, so a character whose lowercase is not exactly one
-///   `char` is kept unchanged here. Under en-US .NET folds it to `i` and would
-///   honour the name; that culture divergence is D184's and is not reproduced.
+///   culture's `ToLower` leaves it alone, which is what
+///   [D184](../../../../docs/DECISIONS.md) measures, so a character whose
+///   lowercase is not exactly one `char` is kept unchanged here. Under en-US
+///   .NET folds it to `i` and would honour the name; that culture divergence is
+///   D184's and is not reproduced.
 ///
 /// The recorded cases `altdatadelim_dotted_i` and `altdatadelim_sigma` pin both
 /// rules through the walk. What this does **not** reproduce is a skew of

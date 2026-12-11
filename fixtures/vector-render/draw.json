@@ -1935,6 +1935,93 @@
       }
     },
     {
+      "name": "file_sep_pair",
+      "data": "",
+      "extra": "\u001Cwidth:16",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 269
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 255,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "3b874d3ba46c638fc3094f8e92fb744ca974893873f8885f54e23760f9b6311b",
+        "pixels": null
+      }
+    },
+    {
+      "name": "unit_sep_pair",
+      "data": "",
+      "extra": "\u001Fwidth:16",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 269
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 255,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "3b874d3ba46c638fc3094f8e92fb744ca974893873f8885f54e23760f9b6311b",
+        "pixels": null
+      }
+    },
+    {
+      "name": "mongolian_sep_pair",
+      "data": "",
+      "extra": "\u180Ewidth:16",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 269
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 255,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "3b874d3ba46c638fc3094f8e92fb744ca974893873f8885f54e23760f9b6311b",
+        "pixels": null
+      }
+    },
+    {
       "name": "alpha_zero",
       "data": "",
       "extra": "alpha:0",
