@@ -776,6 +776,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectDelink(_)
             | SceneCall::EconomyDataRequest
             | SceneCall::MoneyBalance { .. }
+            | SceneCall::RequestPayPrice { .. }
             | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -1056,6 +1057,121 @@ async fn a_fed_sim_stats_is_the_pinned_datagram() {
     assert_eq!(raw[0] & PacketFlags::ZEROCODED, 0);
     assert_eq!(raw[0], pinned[0]);
     assert_eq!(raw[5..], pinned[5..]);
+}
+
+/// Q616a: the `RegionInfo` packet leaves with the circuit's own session, through
+/// the real `UseCircuitCode` path.
+///
+/// `SendRegionInfoToEstateMenu` writes `AgentData.AgentID = m_agentId` and
+/// `AgentData.SessionID = SessionId` (`LLClientView.cs` 6639-6640), both the
+/// client's own, and ends with `OutPacket(rinfopack,
+/// ThrottleOutPacketType.Task)` (6676). The frame builds the packet and leaves
+/// the session nil, because `ViewerLink` holds no session and the scene never
+/// sees one; the circuit's `RegionInfo` arm is what puts it back, from the
+/// field `UseCircuitCode` seats (`circuit.rs` 1526-1527).
+///
+/// Delete that stamp, or the whole arm, and the suite stays green while every
+/// viewer receives a nil `SessionID`. This test opens the circuit for real,
+/// queues the packet the way the frame does, and reads the datagram back off
+/// the fake socket.
+#[tokio::test]
+async fn the_region_info_packet_carries_the_circuits_own_session() {
+    use ferroan_protocol::msgs::{RegionInfo, region_info};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x51));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let recipient = Uuid::from_u128(0x51);
+    let message = RegionInfo {
+        agent_data: region_info::AgentData {
+            agent_id: recipient,
+            // What the frame leaves: the scene holds no session.
+            session_id: Uuid::nil(),
+        },
+        region_info: region_info::RegionInfo {
+            sim_name: b"Ferroan Test\0".to_vec(),
+            estate_id: 120,
+            max_agents: 44,
+            region_flags: 1 << 26,
+            sim_access: 13,
+            ..Default::default()
+        },
+        region_info2: region_info::RegionInfo2 {
+            hard_max_agents: 100,
+            hard_max_objects: 15_000,
+            max_agents32: 44,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::RegionInfo(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == RegionInfo::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one RegionInfo on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(142));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "OutPacket on the task category is reliable"
+    );
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 142 Zerocoded and encode_payload codes from it"
+    );
+    let decoded = RegionInfo::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, recipient,
+        "the recipient's own"
+    );
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame stamped"
+    );
+    // The region's own values survive the trip, so this is not a shell.
+    assert_eq!(decoded.region_info.estate_id, 120);
+    assert_eq!(decoded.region_info.max_agents, 44);
+    assert_eq!(decoded.region_info.sim_access, 13);
+    assert_eq!(decoded.region_info2.hard_max_agents, 100);
+    assert_eq!(decoded.region_info2.hard_max_objects, 15_000);
+    assert!(
+        decoded.region_info3.is_empty(),
+        "Array.Empty<RegionInfo3Block>"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1383,6 +1499,9 @@ impl crate::EntityUpdates for MoneyFeed {
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(reply) => {
                     Some(AvatarPacket::MoneyBalanceReply(reply))
                 }
+                ferroan_scene::AvatarPacket::PayPriceReply(reply) => {
+                    Some(AvatarPacket::PayPriceReply(reply))
+                }
                 ferroan_scene::AvatarPacket::Alert(text) => {
                     Some(AvatarPacket::Alert(crate::alert_message(&text)))
                 }
@@ -1612,6 +1731,302 @@ async fn the_money_answers_match_the_captured_datagrams() {
     }
     state.advance_throttle(Duration::from_secs(5));
     release_throttled(&mut state, &io).await;
+}
+
+/// Q615: the pay price answers through the real circuit, against the pin's
+/// captures in `fixtures/money` (the money oracle records them): the default
+/// five −2s a part that never set a price carries, a priced part's values,
+/// and a child part's answer with its linkset root's values and the child's
+/// id echoed. The frame holds the three groups the captures were seeded
+/// with, and the seated agent is a root presence — `LocateSceneClientIn`
+/// (615–627) finds no scene for a child or an absent one, and the frame
+/// test proves that half. Each circuit datagram matches its fixture's
+/// number, reliable and zerocoded bits and decoded body; each fixture
+/// re-encodes byte for byte from its own decode through Ferroan's writer;
+/// each `.sha256` covers the fixture's text and bytes.
+#[tokio::test]
+async fn the_pay_price_answers_match_the_captured_datagrams() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::{PayPriceReply, RequestPayPrice};
+    use ferroan_scene::{AvatarLook, ObjectGroup, Presence, TerrainFrame, ViewerLink, blank_part};
+    use sha2::{Digest, Sha256};
+
+    let payprice_bin = include_bytes!("../../../fixtures/money/payprice.bin");
+    let payprice_txt = include_str!("../../../fixtures/money/payprice.txt");
+    let payprice_sha = include_str!("../../../fixtures/money/payprice.sha256");
+    let custom_bin = include_bytes!("../../../fixtures/money/payprice-custom.bin");
+    let custom_txt = include_str!("../../../fixtures/money/payprice-custom.txt");
+    let custom_sha = include_str!("../../../fixtures/money/payprice-custom.sha256");
+    let child_bin = include_bytes!("../../../fixtures/money/payprice-child.bin");
+    let child_txt = include_str!("../../../fixtures/money/payprice-child.txt");
+    let child_sha = include_str!("../../../fixtures/money/payprice-child.sha256");
+
+    // The ids and prices the oracle seeded its scene with.
+    let default_uuid = Uuid::from_u128(0x6150_0001);
+    let custom_uuid = Uuid::from_u128(0x6150_0002);
+    let root_uuid = Uuid::from_u128(0x6150_0003);
+    let child_uuid = Uuid::from_u128(0x6150_0004);
+    let priced = |id: u128, pay: [i32; 5]| {
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(id);
+        part.pay_price = pay;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part
+    };
+    let root = priced(root_uuid.as_u128(), [10, 20, 30, 40, 50]);
+    let mut child = priced(child_uuid.as_u128(), [90, 91, 92, 93, 94]);
+    child.link_num = 1;
+    let groups = Arc::new(vec![
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        },
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![priced(default_uuid.as_u128(), [-2; 5])],
+        },
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![priced(custom_uuid.as_u128(), [100, 200, 300, 400, 500])],
+        },
+    ]);
+
+    let agent = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+    let expect = identity(agent);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    let frame = Arc::new(TerrainFrame::with_objects(None, groups, None).unwrap());
+    let feed = frame.new_feed();
+    let wake = feed.wake();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(true.into()),
+        circuit_open: Arc::new(true.into()),
+        look: Arc::new(AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            visual_params: vec![],
+            texture: vec![],
+            height: 1.9,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: ferroan_scene::DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame
+        .attach(expect.agent_id, link)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    // The seat makes the agent a root presence: `LocateSceneClientIn`
+    // finds no scene for a child or an absent one.
+    frame
+        .arrive(
+            expect.agent_id,
+            Presence {
+                position: [128.0, 128.0, 25.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                control_flags: 0,
+                draw_distance: 128.0,
+            },
+            [1.0, 0.0, 0.0],
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    state.feed = Some(EntityFeed {
+        updates: Arc::new(MoneyFeed {
+            inner: Arc::clone(&feed),
+        }),
+        wake,
+    });
+    let routed = Arc::clone(&frame);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        let result: crate::circuit::SceneResult = match call {
+            SceneCall::RequestPayPrice { object_id } => {
+                routed.request_pay_price(agent, object_id).unwrap();
+                Ok(SceneReply::Applied)
+            }
+            other => panic!("unexpected scene call {other:?}"),
+        };
+        result.into()
+    }));
+
+    // The three requests, in the captures' order.
+    for (sequence, object_id) in [(3, default_uuid), (4, custom_uuid), (5, child_uuid)] {
+        let mut request = RequestPayPrice::default();
+        request.object_data.object_id = object_id;
+        handle_packet(&mut state, &io, &expect, &wire(&request, sequence, &[])).await;
+    }
+
+    // Each reply is found by the id it echoes: the reliable window rewrites
+    // the earlier ones, and only the object id tells them apart.
+    let (default_reply, after_default) = pump_pay_price(&mut state, &io, 0, default_uuid).await;
+    let (custom_reply, after_custom) =
+        pump_pay_price(&mut state, &io, after_default, custom_uuid).await;
+    let (child_reply, _) = pump_pay_price(&mut state, &io, after_custom, child_uuid).await;
+
+    same_body(&default_reply, payprice_bin, "payprice");
+    same_body(&custom_reply, custom_bin, "payprice-custom");
+    same_body(&child_reply, child_bin, "payprice-child");
+
+    // The captures' header facts on the datagrams the circuit emitted
+    // themselves, not only through `same_body`'s comparison with the
+    // fixtures: the reliable bit is on and the zerocoded bit is off, as
+    // the packet class and the template say. A reply Ferroan wrote
+    // unreliable or zero-coded fails here on its own bytes.
+    for (name, bytes) in [
+        ("payprice", &default_reply),
+        ("payprice-custom", &custom_reply),
+        ("payprice-child", &child_reply),
+    ] {
+        let packet = parse_packet(bytes).unwrap();
+        assert_ne!(
+            packet.flags & PacketFlags::RELIABLE,
+            0,
+            "{name}: the emitted reply is not reliable"
+        );
+        assert_eq!(
+            packet.flags & PacketFlags::ZEROCODED,
+            0,
+            "{name}: the emitted reply is zero-coded"
+        );
+    }
+
+    // The decoded fields, so a fixture swap cannot pass silently: the
+    // default answers the five −2s, the priced part its values, and the
+    // child the root's with the child's id.
+    let decoded = parse_packet(&default_reply).unwrap();
+    let reply = decoded.decode::<PayPriceReply>().unwrap();
+    assert_eq!(reply.object_data.object_id, default_uuid);
+    assert_eq!(reply.object_data.default_pay_price, -2);
+    assert_eq!(
+        reply
+            .button_data
+            .iter()
+            .map(|b| b.pay_button)
+            .collect::<Vec<_>>(),
+        [-2, -2, -2, -2]
+    );
+    let decoded = parse_packet(&custom_reply).unwrap();
+    let reply = decoded.decode::<PayPriceReply>().unwrap();
+    assert_eq!(reply.object_data.object_id, custom_uuid);
+    assert_eq!(reply.object_data.default_pay_price, 100);
+    assert_eq!(
+        reply
+            .button_data
+            .iter()
+            .map(|b| b.pay_button)
+            .collect::<Vec<_>>(),
+        [200, 300, 400, 500]
+    );
+    let decoded = parse_packet(&child_reply).unwrap();
+    let reply = decoded.decode::<PayPriceReply>().unwrap();
+    assert_eq!(reply.object_data.object_id, child_uuid);
+    assert_eq!(reply.object_data.default_pay_price, 10);
+    assert_eq!(
+        reply
+            .button_data
+            .iter()
+            .map(|b| b.pay_button)
+            .collect::<Vec<_>>(),
+        [20, 30, 40, 50]
+    );
+
+    // The captures' header facts: the number, the reliable bit on and the
+    // zerocoded bit off, as the packet class and the template say.
+    for (name, bytes) in [
+        ("payprice", payprice_bin),
+        ("payprice-custom", custom_bin),
+        ("payprice-child", child_bin),
+    ] {
+        let packet = parse_packet(bytes).unwrap();
+        assert_eq!(packet.id, PayPriceReply::ID, "{name}: the number moved");
+        assert_ne!(
+            packet.flags & PacketFlags::RELIABLE,
+            0,
+            "{name}: the reliable bit moved"
+        );
+        assert_eq!(
+            packet.flags & PacketFlags::ZEROCODED,
+            0,
+            "{name}: the capture is zero-coded"
+        );
+    }
+
+    // Every capture re-encodes byte for byte through Ferroan's writer, and
+    // every digest covers its text and bytes.
+    reencodes::<PayPriceReply>(payprice_bin, "payprice");
+    reencodes::<PayPriceReply>(custom_bin, "payprice-custom");
+    reencodes::<PayPriceReply>(child_bin, "payprice-child");
+    for (name, txt, bytes, sha) in [
+        ("payprice", payprice_txt, &payprice_bin[..], payprice_sha),
+        ("payprice-custom", custom_txt, &custom_bin[..], custom_sha),
+        ("payprice-child", child_txt, &child_bin[..], child_sha),
+    ] {
+        let mut hasher = Sha256::new();
+        hasher.update(txt);
+        hasher.update(bytes);
+        assert_eq!(
+            sha.trim(),
+            format!("{:x}", hasher.finalize()),
+            "{name}'s digest does not cover its text and bytes"
+        );
+    }
+    state.advance_throttle(Duration::from_secs(5));
+    release_throttled(&mut state, &io).await;
+}
+
+/// Pumps the circuit until a `PayPriceReply` carrying `object_id` appears
+/// at or after `from`, and returns its bytes and the scan point after it.
+async fn pump_pay_price(
+    state: &mut State,
+    io: &FakeIo,
+    from: usize,
+    object_id: Uuid,
+) -> (Vec<u8>, usize) {
+    use ferroan_protocol::msgs::PayPriceReply;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        state.advance_throttle(Duration::from_millis(50));
+        state.maintain(io).await.unwrap();
+        let found = io
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, bytes)| {
+                parse_packet(bytes).map(|packet| {
+                    packet.id == PayPriceReply::ID
+                        && packet
+                            .decode::<PayPriceReply>()
+                            .map(|reply| reply.object_data.object_id == object_id)
+                            .unwrap_or(false)
+                }) == Ok(true)
+            })
+            .map(|(index, bytes)| (bytes.clone(), index + 1));
+        if let Some((bytes, next)) = found {
+            return (bytes, next);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pay price reply for {object_id} did not arrive"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// Pumps the circuit until a datagram with `id` appears at or after `from`

@@ -805,6 +805,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q614 | P5.36a: Which money module, economy data, balance | READY |
 | Q615 | P5.36b: Pay price reply | READY after Q614 |
 | Q616 | P5.13: Viewer region-info write | READY after Q14 |
+| Q616a | P5.13a: Live estate model, region flags and the RegionInfo packet | IN PROGRESS (feat/q616a-live-estate-regioninfo) |
 | Q617 | P5.14: Estate managers | READY after Q616 |
 | Q618 | P5.15: Estate bans | READY after Q617 |
 | Q619 | P5.16a: Estate allow list | READY after Q618 |
