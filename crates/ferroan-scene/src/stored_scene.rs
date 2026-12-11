@@ -4387,7 +4387,11 @@ mod flag_tests {
         // resolves to that same posed root.
         let (scene, root_id, child_id) = owned_linkset();
         assert!(!scene.root_uses_physics(root_id).expect("root"));
-        assert!(!scene.root_uses_physics(child_id).expect("child resolves to root"));
+        assert!(
+            !scene
+                .root_uses_physics(child_id)
+                .expect("child resolves to root")
+        );
         scene.apply_flag_edit(&flags_edit(root_id, true, false));
         assert!(
             scene.root_uses_physics(root_id).expect("root"),
