@@ -122,9 +122,8 @@ fn run_inner() -> Result<String, String> {
                     scrub(&form_compare::tail(&log))
                 )
             })?;
-            compare_step(step, reply.status, &reply.content_type, &reply.body).map_err(
-                |error| format!("{error}\n{}", scrub(&form_compare::tail(&log))),
-            )?;
+            compare_step(step, reply.status, &reply.content_type, &reply.body)
+                .map_err(|error| format!("{error}\n{}", scrub(&form_compare::tail(&log))))?;
             count += 1;
         }
         Ok(count)
@@ -218,7 +217,7 @@ fn read_capture() -> Result<(String, Vec<Step>), String> {
     for (index, step) in steps_value.iter().enumerate() {
         steps.push(parse_step(index + 1, step)?);
     }
-    Ok((pin.to_string(), steps))
+    Ok((pin, steps))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -237,7 +236,9 @@ fn parse_step(index: usize, value: &Value) -> Result<Step, String> {
     let at = format!(" ({label})");
     let method = text("method")?;
     if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-        return Err(format!("step {index}{at} has an unusable method {method:?}"));
+        return Err(format!(
+            "step {index}{at} has an unusable method {method:?}"
+        ));
     }
     let target = text("target")?;
     if !target.starts_with('/')
@@ -245,7 +246,9 @@ fn parse_step(index: usize, value: &Value) -> Result<Step, String> {
             .bytes()
             .any(|byte| byte.is_ascii_control() || byte == b' ')
     {
-        return Err(format!("step {index}{at} has an unusable target {target:?}"));
+        return Err(format!(
+            "step {index}{at} has an unusable target {target:?}"
+        ));
     }
     let body = match value.get("body") {
         None | Some(Value::Null) => None,
@@ -364,8 +367,8 @@ fn scrub(text: &str) -> String {
 #[cfg(any(target_os = "linux", test))]
 fn read_capped_file(path: &Path) -> Result<String, String> {
     use std::io::Read;
-    let mut file =
-        fs::File::open(path).map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
     let mut bytes = Vec::new();
     file.by_ref()
         .take(CAPTURE_LIMIT.saturating_add(1))
@@ -520,7 +523,9 @@ fn start_robust(
             "--inimaster",
             ini_path.to_str().ok_or("robust ini path is not utf-8")?,
             "--inidirectory",
-            empty.to_str().ok_or("empty config directory path is not utf-8")?,
+            empty
+                .to_str()
+                .ok_or("empty config directory path is not utf-8")?,
             "--console",
             "basic",
         ],
@@ -547,7 +552,11 @@ mod tests {
             ini.contains("[ExperienceService]\n    LocalServiceModule = \"OpenSim.Services.ExperienceService.dll:ExperienceService\"\n    StorageProvider = \"OpenSim.Data.MySQL.dll:MySqlExperienceData\"\n    ConnectionString = \"Server=127.0.0.1;Port=13306;Database=q640_experience_4242;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false\""),
             "{ini}"
         );
-        assert_eq!(ini.matches("ExperienceServiceConnector =").count(), 1, "{ini}");
+        assert_eq!(
+            ini.matches("ExperienceServiceConnector =").count(),
+            1,
+            "{ini}"
+        );
         assert!(
             !ini.contains("OpenSim.Data.SQLite"),
             "the pin has no SQLite Experience store: {ini}"
@@ -613,10 +622,7 @@ mod tests {
             assert!(parse_step(1, &bad).is_err(), "accepted {rendered}");
         }
         let mut missing = base.clone();
-        missing
-            .as_object_mut()
-            .unwrap()
-            .remove("contentType");
+        missing.as_object_mut().unwrap().remove("contentType");
         assert!(parse_step(1, &missing).is_err());
         let mut null_body = base.clone();
         null_body["body"] = Value::Null;

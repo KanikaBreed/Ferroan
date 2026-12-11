@@ -846,7 +846,12 @@ fn read_log_since(path: &Path, offset: u64, cap: usize) -> Result<Option<(u64, S
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn wait_listen(server: &mut Running, name: &str, port: u16, log: &Path) -> Result<(), String> {
+pub(crate) fn wait_listen(
+    server: &mut Running,
+    name: &str,
+    port: u16,
+    log: &Path,
+) -> Result<(), String> {
     let started = std::time::Instant::now();
     loop {
         if server
@@ -879,8 +884,8 @@ fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
 ///
 /// `body` is `None` for a request without a body, and `extra_headers` carries
 /// any further request headers. The method, path and header text are checked
-/// before the request is written; a caller that passes capture text keeps the
-/// control characters out of the request line.
+/// before the request is written, so capture text cannot put control
+/// characters into the request line.
 #[cfg(target_os = "linux")]
 pub(crate) fn post_request(
     port: u16,
@@ -892,13 +897,19 @@ pub(crate) fn post_request(
     if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(format!("refusing method {method:?}"));
     }
-    if !path.starts_with('/') || path.bytes().any(|byte| byte.is_ascii_control() || byte == b' ') {
+    if !path.starts_with('/')
+        || path
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+    {
         return Err(format!("refusing path {path:?}"));
     }
     let mut request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (name, value) in extra_headers {
         if name.is_empty()
-            || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             || value.bytes().any(|byte| byte.is_ascii_control())
         {
             return Err(format!("refusing header {name:?}: {value:?}"));
@@ -1555,7 +1566,11 @@ fn docker_psql_query(database: &str, sql: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn docker_exec(container: &str, args: &[&str], mysql_password: bool) -> Result<String, String> {
+pub(crate) fn docker_exec(
+    container: &str,
+    args: &[&str],
+    mysql_password: bool,
+) -> Result<String, String> {
     let mut command = Command::new("docker");
     command.arg("exec");
     if mysql_password {
