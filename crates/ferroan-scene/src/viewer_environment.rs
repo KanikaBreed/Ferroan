@@ -740,14 +740,23 @@ pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
 /// 227-269 and 203-219 store nothing for it) parses here and stores nothing
 /// exactly as the pin does.
 ///
-/// The bound is above every byte-capped input's stored count: the smallest
-/// element the cell stores, `{'key_keyframe':r0,'key_name':''}`, is 33 bytes,
-/// 34 with the separator, so the 16,777,215-byte cap holds at most 493,447 of
-/// them, and the smallest stored frames entry, `'a':{'type':'sky'}`, 18 bytes,
-/// 19 with the map's, gives 883,011 — both below 1,048,576, and the other caps
-/// are smaller: `oar.settings-bytes` is 4 MiB and `region.cap-body-bytes` is
-/// 8 MiB for the path a `Llsd` arrives on directly. What the bound reaches is
-/// a document with no byte count at all, which is the case a count bound exists
+/// The bound is above every byte-capped input's stored count. The cheapest
+/// form the cell stores is not a `FromOSD` form at all but a WindLight slot-1
+/// element: a two-element array of bare booleans, `[0,0]` at 5 bytes, 6 with
+/// the array's separator — the notation reads a bare `0` or `1` as a boolean,
+/// and `AsReal` and `AsString` convert one (`AsReal(false)` is `0`,
+/// `AsString(false)` is `"0"`; measured against OpenMetaverse 1.2.9 and the
+/// pin's framework at Pin10, and `docs/found/Q569b.md` records the rows).
+/// `ViewerDaycycle.cs` 75-83 stores every such element with no counter and no
+/// cap, so a 16,777,215-byte body dense in that form holds at most
+/// `floor(16,777,215 / 6)` = 2,796,202 of them, an 8 MiB cap body 1,398,101
+/// and a 4 MiB OAR member 699,050. Every other stored form costs more per
+/// entry: a slot-2 map entry, `'x':{}` at 7 with the map's separator, gives
+/// 2,396,745 and the distinctness its keys require keeps the true count lower
+/// still; a `FromOSD` keyframe, `{'key_keyframe':r0,'key_name':''}` at 34
+/// with the separator, gives 493,447; a frames entry, `'a':{'type':'sky'}` at
+/// 19, gives 883,011 — all below 2,796,202. What the bound reaches is a
+/// document with no byte count at all, which is the case a count bound exists
 /// for: it refuses only a document that would store past the bound, where the
 /// pin — having no cap — would store it. `region.environment-frames` (2,048) is
 /// counted later, in `store_on_region`, on the finished cell, and the row
@@ -759,11 +768,16 @@ pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
 /// sat below five of the six worst-case counts the byte caps reach: a document
 /// dense in empty elements was refused here where the pin accepts it. The
 /// first-pass review of 11 December 2026 named that divergence, and the count
-/// now moves to the stored entries. The check sits before each push, and the
-/// three altitude slots grow from `Vec::new()` rather than a reserve at the
-/// document's count, so no allocation grows past the bound and a refused
-/// document has built at most the bound's worth.
-pub(crate) const MAX_CELL_ENTRIES: usize = 1_048_576;
+/// moved to the stored entries. A self-review pass the same day named the
+/// second divergence the stored count still carried: the derivation took the
+/// smallest form from the `FromOSD` paths only, and a WindLight slot-1 body
+/// dense in `[0,0]` entries was refused at its 1,048,577th, which the pin was
+/// measured storing — the count bound now covers the cheapest form any stored
+/// path carries. The check sits before each push, and the three altitude slots
+/// grow from `Vec::new()` rather than a reserve at the document's count, so no
+/// allocation grows past the bound and a refused document has built at most
+/// the bound's worth.
+pub(crate) const MAX_CELL_ENTRIES: usize = 2_796_202;
 
 /// The most `track_altitudes` entries the cell reads. `ViewerEnvironment.cs`
 /// 356-364 copies at most three (`for(int i = 0; i < alt.Count && i < 3; ++i)`)
@@ -2644,14 +2658,17 @@ mod tests {
     }
     /// One element past the bound the cell's counts are checked against.
     ///
-    /// The bound is 1,048,576 because the cheapest forms the cell stores keep
-    /// every byte-capped document under it, so a test at the real value has to
-    /// build the value the bound exists for: a document with no byte count at
-    /// all. The elements are the cheapest the cell *stores*, because the check
-    /// counts what would be stored and not what the document carries — a
+    /// The bound is 2,796,202 — `floor(16,777,215 / 6)`, the cheapest form the
+    /// cell stores at six bytes an entry, a WindLight slot-1 `[0,0]` — because
+    /// that keeps every byte-capped document under it, so a test at the real
+    /// value has to build the value the bound exists for: a document with no
+    /// byte count at all. The elements are forms the cell *stores*, because the
+    /// check counts what would be stored and not what the document carries — a
     /// document dense in the elements the pin skips no longer reaches the
     /// bound, and
-    /// `a_document_dense_in_the_elements_the_pin_skips_is_accepted` pins that.
+    /// `a_document_dense_in_the_elements_the_pin_skips_is_accepted` pins that;
+    /// the cheapest stored form of all is pinned by
+    /// `a_windlight_slot_dense_in_the_cheapest_stored_form_is_accepted`.
     fn past_the_bound() -> usize {
         MAX_CELL_ENTRIES + 1
     }
@@ -2868,6 +2885,60 @@ mod tests {
         );
     }
 
+    /// The acceptance half of the bound's history: the WindLight sky track at
+    /// the bound's own worth, dense in the cheapest form the cell stores.
+    ///
+    /// `ViewerDaycycle.cs` 75-83 stores every element of slot 1 that casts to
+    /// an array, with no counter and no cap, and the cheapest such element is
+    /// a two-element array of bare booleans — `[0,0]` is 5 bytes, 6 with the
+    /// array's separator, because the notation reads a bare `0` or `1` as a
+    /// boolean and `AsString` answers `"0"` or `"1"` for one (measured against
+    /// OpenMetaverse 1.2.9 and the pin's framework; `docs/found/Q569b.md`
+    /// records the rows). A 16,777,215-byte body dense in that form holds at
+    /// most `floor(16,777,215 / 6)` = 2,796,202 stored entries, so the bound
+    /// has to admit them. The count below is that number as a literal, not
+    /// `MAX_CELL_ENTRIES`: a test derived from the constant it checks cannot
+    /// fail when the constant moves, and this one exists to fail at the old
+    /// bound — 1,048,576, which refused the 1,048,577th entry the pin was
+    /// measured storing without blinking. The refusal half is
+    /// `the_windlight_track_and_frames_are_refused_past_the_bound`.
+    #[test]
+    fn a_windlight_slot_dense_in_the_cheapest_stored_form_is_accepted() {
+        const BOUND_WORTH: usize = 2_796_202; // floor(16,777,215 / 6)
+        let _limits = crate::parcels::limits_lock();
+        let before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse");
+        let entries: Vec<Osd> = (0..BOUND_WORTH)
+            .map(|_| Osd::Array(vec![Osd::Bool(false), Osd::Bool(false)]))
+            .collect();
+        let array = vec![
+            Osd::Undef,
+            Osd::Array(entries),
+            Osd::Map(Vec::new()),
+            Osd::Map(Vec::new()),
+        ];
+        let mut cycle = DayCycle::new();
+        cycle
+            .apply_wlosd(&array)
+            .expect("the pin stores every element of slot 1 that casts to an array");
+        assert_eq!(
+            cycle.sky_track0.len(),
+            BOUND_WORTH,
+            "the bound's worth is stored"
+        );
+        assert_eq!(cycle.sky_track0.len(), MAX_CELL_ENTRIES, "and is the bound");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse")
+                - before,
+            0,
+            "nothing was refused"
+        );
+        // The stored entry is the pin's conversion of the form: `AsReal` of the
+        // boolean is its number and `AsString` of it is `"0"` (80).
+        assert_eq!(cycle.sky_track0[0].time, 0.0);
+        assert_eq!(cycle.sky_track0[0].frame_name, "0");
+    }
+
     /// The frames bound fires on what the cell would store: the check is per
     /// entry and before its frame struct is built, so the dictionary holds
     /// exactly the bound's worth when the entry past it is refused, and the
@@ -2922,10 +2993,12 @@ mod tests {
     /// entry only when it casts to an array (77-78). A document dense in the
     /// skipped form therefore parses, stores nothing and is accepted — so the
     /// bound counts what the cell stores and refuses none of them. The counts
-    /// the document carries are above the bound: 16,777,215 bytes hold at most
-    /// 5,592,405 `{}` elements and 2,396,745 `'a':{}` entries, both past
-    /// 1,048,576, which is why these documents are worth building at the real
-    /// value and not at a scaled one.
+    /// the documents carry are past the bound — 2,796,203 elements apiece,
+    /// where 16,777,215 bytes hold at most 5,592,405 `{}` elements — and the
+    /// frames map is past the byte cap itself at 7 bytes an entry, which is the
+    /// point: the bound exists for documents with no byte count at all, so
+    /// these are worth building at the real value and not at a scaled one, and
+    /// a document-count check reintroduced would fail here.
     #[test]
     fn a_document_dense_in_the_elements_the_pin_skips_is_accepted() {
         let _limits = crate::parcels::limits_lock();
