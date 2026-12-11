@@ -1,4 +1,9 @@
-// Region-info write observations from the pinned estate module (Q616).
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// Q616 (P5.13): region-info write observations from the pinned estate module,
+// permissions gate and parser sniff. The row names these C# sites; every
+// observation here runs the pin's own code.
 //
 // The observations run the pin's own code: EstateManagementModule's
 // SetRegionInfobyCap (571-631) and its private EstateSetRegionInfoHandler
@@ -415,6 +420,14 @@ public static class Program
         Cap("throw-agent_limit-binary-short", MapOf(("agent_limit", OSD.FromBinary(new byte[] { 1, 2 }))));
         Cap("throw-agent_limit-array-element", MapOf(("agent_limit", MakeArray(OSD.FromInteger(0), OSD.FromBinary(new byte[] { 1 }), OSD.FromInteger(0), OSD.FromInteger(0)))));
         Cap("throw-sim_access-binary-short", MapOf(("sim_access", OSD.FromBinary(new byte[] { 1, 2, 3 }))));
+        // The walk order between the two throwing keys: prim_bonus (6th) is
+        // assigned before sim_access (7th) throws, and restrict_pushobject
+        // (8th) is never reached. A walk that ordered the two throwing keys
+        // the other way would leave object_bonus at its fresh value.
+        Cap("order-prim_bonus-before-sim_access-throw", MapOf(
+            ("prim_bonus", OSD.FromReal(2.0)),
+            ("sim_access", OSD.FromBinary(new byte[] { 1, 2, 3 })),
+            ("restrict_pushobject", OSD.FromBoolean(true))));
         Cap("partial-throw", MapOf(
             ("block_terraform", OSD.FromBoolean(true)),
             ("agent_limit", OSD.FromBinary(new byte[] { 1, 2 })),

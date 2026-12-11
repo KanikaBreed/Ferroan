@@ -1524,8 +1524,10 @@ mod tests {
     /// A coercion that throws stops the key walk where the pin's exception
     /// escapes: the keys before the throw stay assigned, the keys after are
     /// never reached, and the job moves the model only (597, 609). The
-    /// fixture's `cap partial-throw` and `cap throw-*` rows record the same
-    /// stops, snapshot by snapshot.
+    /// fixture's `cap partial-throw`, `cap throw-*` and
+    /// `cap order-prim_bonus-before-sim_access-throw` rows record the same
+    /// stops and the walk's order between the two throwing keys, snapshot
+    /// by snapshot.
     #[test]
     fn a_throwing_binary_stops_the_later_keys() {
         let map = map_of(&[
@@ -1563,6 +1565,28 @@ mod tests {
         let outcome = set_region_info_by_cap(&map, CAPACITY);
         assert!(outcome.threw);
         assert_eq!(outcome.write.agent_limit, Some(40));
+        assert_eq!(outcome.write.maturity, None);
+        assert_eq!(outcome.write.restrict_pushing, None);
+
+        // The fixture's order row
+        // (`cap order-prim_bonus-before-sim_access-throw`): prim_bonus is
+        // the 6th key and is assigned before sim_access, the 7th, throws;
+        // restrict_pushobject, the 8th, is never reached. A walk that
+        // ordered the two throwing keys the other way would leave the
+        // bonus at its fresh value, which the pin's row rules out
+        // (`object_bonus=2` beside the fresh `maturity=0`).
+        let map = map_of(&[
+            ("prim_bonus", Llsd::Real(2.0)),
+            ("sim_access", Llsd::Binary(vec![1, 2, 3])),
+            ("restrict_pushobject", Llsd::Boolean(true)),
+        ]);
+        let outcome = set_region_info_by_cap(&map, CAPACITY);
+        assert!(outcome.threw);
+        assert_eq!(
+            outcome.write.object_bonus,
+            Some(2.0),
+            "the key before the throw stays assigned"
+        );
         assert_eq!(outcome.write.maturity, None);
         assert_eq!(outcome.write.restrict_pushing, None);
 
