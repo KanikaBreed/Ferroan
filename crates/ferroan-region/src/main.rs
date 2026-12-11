@@ -183,6 +183,21 @@ fn parcel_region(
     )
 }
 
+/// The region id the outgoing instant message carries: the stored row's when
+/// there is one, the config's own otherwise. Every Pin10 store sets
+/// `RegionUUID = regionUUID` on the default it returns for a missing row —
+/// `SQLiteSimulationData.cs` 489-497, `MySQLSimulationData.cs` 864-865,
+/// `NullSimulationData.cs` 105-109 — and `Scene.cs` 895 loads it with
+/// `RegionInfo.RegionID`, so the pin's `GridInstantMessage` (96-99) always
+/// carries the region's own uuid; a row is looked up by that id, so
+/// `row.region_id` equals `config.id` when a row exists.
+fn im_region_id_of(
+    settings: Option<&ferroan_scene::RegionSettings>,
+    config: &RegionConfig,
+) -> Uuid {
+    settings.map(|row| row.region_id).unwrap_or(config.id)
+}
+
 /// The region values the frame's parcel elements and `SimStats` report
 /// read: the estate flags, `RegionInfo.ObjectCapacity`, and `RegionLocX` and
 /// `RegionLocY` (`SimStatsReporter.cs` 185 and 405–409).
@@ -215,9 +230,11 @@ async fn install_region_values(
     }
     // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
     // `GridInstantMessage` constructor reads for every instant message it
-    // builds (Q625). A region with no stored settings row sends the nil id,
-    // as the pin's own default `RegionSettings` does.
-    match frame.set_im_region(settings.map(|row| row.region_id).unwrap_or_default()) {
+    // builds (Q625). The id is always the region's own, with or without a
+    // stored row: every Pin10 store sets `RegionUUID = regionUUID` on the
+    // default it returns for a missing row, and a row is looked up by
+    // `config.id`, so `row.region_id` equals it anyway.
+    match frame.set_im_region(im_region_id_of(settings, config)) {
         Ok(pending) => {
             if let Err(error) = pending.wait().await {
                 tracing::warn!(
@@ -3023,6 +3040,42 @@ mod tests {
         let bare_terrain = load_terrain(&bare_config).await.unwrap().unwrap();
         assert!(!bare_terrain.has_map());
         assert_eq!(bare_terrain.parcels().unwrap().parcels().len(), 1);
+    }
+
+    /// Q625: the instant-message region id is the region's own even when no
+    /// stored settings row exists. Every Pin10 store sets `RegionUUID =
+    /// regionUUID` on the default it returns for a missing row
+    /// (`SQLiteSimulationData.cs` 489-497, `MySQLSimulationData.cs` 864-865,
+    /// `NullSimulationData.cs` 105-109), and `Scene.cs` 895 loads it with
+    /// `RegionInfo.RegionID`, so the pin's `GridInstantMessage` always carries
+    /// the region's uuid; the nil the startup used to send diverged on a fresh
+    /// region whose store has no `regionsettings` row yet. The scene side —
+    /// whatever `set_im_region` installs is what the outgoing message carries —
+    /// is `an_inventory_offer_travels_from_the_queue_to_the_viewer` in
+    /// `crates/ferroan-scene/src/frame.rs`; this is the region's choice, and
+    /// `install_region_values` passes it through [`im_region_id_of`].
+    #[test]
+    fn the_instant_message_region_id_is_the_regions_own_without_a_row() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000625").unwrap();
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Ferroan Test]\nRegionUUID={region}\nLocation=1000,1001\n\
+             InternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n"
+        ))
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            im_region_id_of(None, &config),
+            region,
+            "no stored row: the config's own id, not the nil the startup used to send"
+        );
     }
 
     /// `serve` installs the region interval and distance on the frame. The
