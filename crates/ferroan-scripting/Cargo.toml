@@ -27,6 +27,7 @@ golden-fixtures = []
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 md-5 = "0.10.6"
 # The two RSA functions of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`
 # (LSLSystemAPI.cs 20749-20800 at the pin). The pin signs and verifies with
