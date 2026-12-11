@@ -28,8 +28,8 @@
 //! and [`http`] dispatches the two serving modes of
 //! `BaseHttpServer`'s login path. Until the native service lands, the
 //! process refuses a grid that enables the connector: the pin's Robust
-//! survives a connector whose module will not load (it logs and continues
-//! without the surface), and this build refuses the startup instead, so
+//! serves the three registrations around a null service when the module will
+//! not load, and this build refuses the startup instead, so
 //! `docs/found/Q36a.md` records the difference.
 
 pub mod failed;
@@ -39,7 +39,7 @@ pub mod open;
 pub mod service;
 
 pub use failed::FailedLoginResponse;
-pub use handlers::LLLoginHandlers;
+pub use handlers::{Appended, LLLoginHandlers};
 pub use http::LoginHttp;
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use service::{LoginReply, LoginRequest, LoginService};

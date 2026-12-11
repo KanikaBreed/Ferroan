@@ -42,6 +42,23 @@
 //! and the `Unknown` defaults for version, channel, mac and id0 (113–128)
 //! follow the same lines.
 //!
+//! Both XML-RPC handlers index the pin's own param list rather than the wire
+//! params alone. `BaseHttpServer.HandleXmlRpcRequests` appends three values
+//! after them before it dispatches a registered method — the caller endpoint,
+//! `request.Url` and the `X-Forwarded-For` header (1218–1233) — so `Params[0]`
+//! is the caller for a call whose wire carried none, and `Params[3]`, the
+//! value the `(string)` cast at 61 reads, is the header only for a one-param
+//! call. Two wire params put `request.Url` there and three put the caller,
+//! and either answers the cast's fault before the `requestData` null check,
+//! whatever the first param was; four or more put the fourth wire param
+//! there, so the header is ignored and a parsable string becomes the
+//! recorded address while any other type is the cast's fault naming it. The
+//! caller is a `ScriptRequestEndPoint` when the request carries
+//! `X-SecondLife-Shard` (`ScriptRequestEndPoint.cs` 47–53), and a cast on it
+//! names that type instead of `System.Net.IPEndPoint`.
+//! `fixtures/login/request-appended-params.json` records every one of those
+//! shapes under both registered methods.
+//!
 //! `HandleXMLRPCSetLoginLevel` (157–191) parses the level with
 //! `Int32.Parse` (171), so junk answers the `BaseHttpServer` fault the
 //! oracle records (TB257); the reply of a successful parse is the service's
@@ -89,6 +106,139 @@ const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// check.
 const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
 
+/// `System.Collections.Hashtable`: the type the `(Hashtable)` casts at
+/// LLLoginHandlers.cs 57 and 159 name.
+const HASHTABLE: &str = "System.Collections.Hashtable";
+
+/// `System.String`: the type the `(string)` cast at 61 names.
+const STRING: &str = "System.String";
+
+/// `System.Net.IPEndPoint`, the CLR type of the caller
+/// `BaseHttpServer.HandleXmlRpcRequests` appends for a request that carried
+/// no script marker (1219).
+const END_POINT: &str = "System.Net.IPEndPoint";
+
+/// `OpenSim.Framework.Servers.HttpServer.ScriptRequestEndPoint`, the caller
+/// type `ScriptRequestEndPoint.Of` answers when the request carries
+/// `X-SecondLife-Shard` (ScriptRequestEndPoint.cs 38 and 47–53). A cast on it names
+/// this and not [`END_POINT`].
+const SCRIPT_REQUEST_END_POINT: &str = "OpenSim.Framework.Servers.HttpServer.ScriptRequestEndPoint";
+
+/// `System.Uri`, the CLR type of `request.Url` — `Param[2]`, and `Param[3]`
+/// for a call whose wire carried exactly two params (OSHttpRequest.cs
+/// 179–183).
+const URI: &str = "System.Uri";
+
+/// The three values `BaseHttpServer.HandleXmlRpcRequests` appends after the
+/// wire params before it dispatches a registered method (1218–1233): the
+/// caller endpoint, `request.Url` and the `X-Forwarded-For` header.
+///
+/// A handler indexes the list these three and the wire params make, so which
+/// value the pin's `Params[0]` and `Params[3]` hold depends on how many
+/// params the wire carried. The URL's own text is not carried: no registered
+/// handler reads `Param[2]`, and the only thing its entry makes observable
+/// is the CLR type the `(string)` cast at 61 names when the wire carried
+/// exactly two params.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Appended<'a> {
+    /// Whether the request carried `X-SecondLife-Shard`.
+    /// `ScriptRequestEndPoint.Of` answers a [`SCRIPT_REQUEST_END_POINT`] for
+    /// a marked request and the connection's own `IPEndPoint` otherwise, and
+    /// the two differ only in the type a cast quotes.
+    pub marked: bool,
+    /// The header's value, `None` when the request carried no
+    /// `X-Forwarded-For`: the pin adds `request.Headers.Get(xff)` (1233),
+    /// which is null then.
+    pub xff: Option<&'a str>,
+}
+
+/// One entry of the pin's param list: a `<param>` the request carried, as
+/// the deserializer produced it, or one of the three `BaseHttpServer`
+/// appends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot<'a> {
+    /// A wire param.
+    Wire(&'a XmlValue),
+    /// `ScriptRequestEndPoint.Of(request)` (1219): `Param[1]` by the pin's
+    /// own comment for a one-param call, and `Param[0]` for one whose wire
+    /// carried none.
+    Caller { marked: bool },
+    /// `request.Url` (1220), a `System.Uri`.
+    Url,
+    /// `request.Headers.Get("x-forwarded-for")` (1233), null when the
+    /// request carried no such header.
+    Header(Option<&'a str>),
+}
+
+impl Slot<'_> {
+    /// The CLR type an `InvalidCastException` on this entry quotes.
+    fn clr_type(&self) -> &'static str {
+        match self {
+            Self::Wire(value) => value.clr_type(),
+            Self::Caller { marked: true } => SCRIPT_REQUEST_END_POINT,
+            Self::Caller { marked: false } => END_POINT,
+            Self::Url => URI,
+            Self::Header(_) => STRING,
+        }
+    }
+
+    /// The pin's `request.Params[3] != null` test (59): false for the absent
+    /// header, for a `<nil/>` the deserializer answers with the CLR null,
+    /// and for a whitespace-only `<string>`, which the decoder already maps
+    /// to [`XmlValue::Nil`].
+    fn is_null(&self) -> bool {
+        match self {
+            Self::Header(None) => true,
+            Self::Wire(XmlValue::Nil) => true,
+            _ => false,
+        }
+    }
+
+    /// The `(string)` cast at 61: the entry's text when the entry is a
+    /// string, `None` when the cast throws and the fault names
+    /// [`Slot::clr_type`]. Only a non-null entry reaches it.
+    fn cast_string(&self) -> Option<&str> {
+        match self {
+            Self::Wire(XmlValue::Text(text)) => Some(text),
+            Self::Header(Some(text)) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// `request.Params[0]` (57, 159): the first wire param, or the caller
+/// endpoint a call whose wire carried none lands on. Total, because the
+/// appended three are always in the list.
+fn first_param<'a>(wire: &'a [XmlValue], appended: &Appended<'a>) -> Slot<'a> {
+    wire.first().map_or(
+        Slot::Caller {
+            marked: appended.marked,
+        },
+        Slot::Wire,
+    )
+}
+
+/// `request.Params[3]` (59–61): the fourth wire param a call of four or more
+/// carries, and otherwise whichever appended value the shift puts there —
+/// the header for a one-param call, `request.Url` for two, the caller for
+/// three. `None` is past the end of the list, the pin's
+/// `IndexOutOfRangeException`; a call whose wire carried no param would reach
+/// that at 59, but 57's cast on the caller throws first, so neither handler
+/// gets here with an empty wire list.
+fn fourth_param<'a>(wire: &'a [XmlValue], appended: &Appended<'a>) -> Option<Slot<'a>> {
+    if let Some(value) = wire.get(3) {
+        return Some(Slot::Wire(value));
+    }
+    match 3usize.checked_sub(wire.len())? {
+        0 => Some(Slot::Caller {
+            marked: appended.marked,
+        }),
+        1 => Some(Slot::Url),
+        2 => Some(Slot::Header(appended.xff)),
+        _ => None,
+    }
+}
+
 /// The three handlers plus the unregistered blocked reply, over one login
 /// service and one `HasProxy` flag.
 pub struct LLLoginHandlers<'a> {
@@ -103,37 +253,52 @@ impl<'a> LLLoginHandlers<'a> {
     }
 
     /// `HandleXMLRPCLogin` (55–144). `params` are the wire params the
-    /// decoder produced; the pin's `BaseHttpServer` appends the caller
-    /// endpoint, the URL and the `X-Forwarded-For` header as params [1] to
-    /// [3] before dispatch, and an empty wire list therefore reaches the
-    /// handler with the caller endpoint at [0] — the `(Hashtable)` cast at
-    /// 57 fails on it, and `fault-login-no-params.xml` records the text.
-    /// `xff` is that header's value (`None` when absent, which is also when
-    /// the pin's `Params[3]` is null).
+    /// decoder produced and `appended` the three `BaseHttpServer` appends
+    /// after them (1218–1233); the handler indexes the list the two make, so
+    /// an empty wire list reaches it with the caller endpoint at `Params[0]`
+    /// — the `(Hashtable)` cast at 57 fails on it, and
+    /// `fault-login-no-params.xml` records the text — while a wire list of
+    /// two or three puts `request.Url` or the caller at `Params[3]`, whose
+    /// `(string)` cast at 61 fails on either.
     pub fn handle_xmlrpc_login(
         &self,
         params: &[XmlValue],
         remote: SocketAddr,
-        xff: Option<&str>,
+        appended: &Appended<'_>,
     ) -> Result<XmlValue, String> {
         // 57: (Hashtable)request.Params[0]. A call whose wire carried no
         // param reaches the handler with the caller endpoint at index 0,
         // because BaseHttpServer appended it — the cast fails on it, and
         // the recording carries the text.
-        let request_data = match params.first() {
-            None => {
-                return Err(cast_message("System.Net.IPEndPoint"));
-            }
-            Some(XmlValue::Struct(table)) => Some(table),
-            Some(XmlValue::Nil) => None,
-            Some(other) => return Err(cast_message(other.clr_type())),
+        let request_data = match first_param(params, appended) {
+            Slot::Wire(XmlValue::Struct(table)) => Some(table),
+            Slot::Wire(XmlValue::Nil) => None,
+            slot => return Err(cast_message(slot.clr_type(), HASHTABLE)),
         };
         // 58–65: the recorded address becomes the forwarded-for address
         // whenever the header parses; the classification address follows
-        // HasProxy (67–71).
+        // HasProxy (67–71). The pin reads `Params[3]` here, before the
+        // `requestData` null check, so the value it lands on depends on the
+        // wire's param count: the header for one param, `request.Url` for
+        // two and the caller for three — each of those two a cast fault
+        // whatever the first param was, and the caller's own type when the
+        // request was marked — and the fourth wire param for four or more,
+        // which is why the header is then never read and a parsable string
+        // among them becomes the recorded address.
         let mut recorded = remote;
-        if let Some(endpoint) = xff.and_then(client_ip_from_xff) {
-            recorded = SocketAddr::new(endpoint, 0);
+        if let Some(slot) = fourth_param(params, appended) {
+            if !slot.is_null() {
+                match slot.cast_string() {
+                    Some(text) => {
+                        if let Some(endpoint) = client_ip_from_xff(text) {
+                            recorded = SocketAddr::new(endpoint, 0);
+                        }
+                    }
+                    // 61: (string)request.Params[3], whose fault names the
+                    // type the shift put there.
+                    None => return Err(cast_message(slot.clr_type(), STRING)),
+                }
+            }
         }
         let viewer_source: IpAddr = if self.proxy {
             recorded.ip()
@@ -242,12 +407,17 @@ impl<'a> LLLoginHandlers<'a> {
         &self,
         params: &[XmlValue],
         remote: SocketAddr,
+        appended: &Appended<'_>,
     ) -> Result<XmlValue, String> {
-        let request_data = match params.first() {
-            None => return Err(cast_message("System.Net.IPEndPoint")),
-            Some(XmlValue::Struct(table)) => Some(table),
-            Some(XmlValue::Nil) => None,
-            Some(other) => return Err(cast_message(other.clr_type())),
+        // 159: (Hashtable)request.Params[0]. This handler reads no other
+        // param, so the three appended values reach it only through index 0:
+        // a call whose wire carried none faults on the caller's type, marked
+        // or not, and one that carried a param is unaffected by how many
+        // followed it.
+        let request_data = match first_param(params, appended) {
+            Slot::Wire(XmlValue::Struct(table)) => Some(table),
+            Slot::Wire(XmlValue::Nil) => None,
+            slot => return Err(cast_message(slot.clr_type(), HASHTABLE)),
         };
         if let Some(request_data) = request_data {
             let non_null = |key: &str| {
@@ -410,10 +580,11 @@ fn indexed_text(map: &ferroan_llsd::Map, key: &str) -> String {
     }
 }
 
-/// The `Unable to cast object` text of the `(Hashtable)` cast at 57, for
-/// the value the deserializer actually produced.
-fn cast_message(actual: &str) -> String {
-    format!("Unable to cast object of type '{actual}' to type 'System.Collections.Hashtable'.")
+/// The `Unable to cast object` text of a cast the pinned runtime threw, for
+/// the value it was given and the type the pin's source casts to: the
+/// `(Hashtable)` casts at 57 and 159, and the `(string)` cast at 61.
+fn cast_message(actual: &str, target: &str) -> String {
+    format!("Unable to cast object of type '{actual}' to type '{target}'.")
 }
 
 /// `new UUID(string)` (109). The OpenMetaverse `UUID` trims its input and
@@ -474,6 +645,21 @@ mod tests {
         LLLoginHandlers::new(&Recorder, false)
     }
 
+    /// The appended values of a request that carried no script marker and no
+    /// `X-Forwarded-For`: the shapes most of the recordings drive.
+    fn appended() -> Appended<'static> {
+        Appended {
+            marked: false,
+            xff: None,
+        }
+    }
+
+    /// The appended values of a request that carried the marker and one
+    /// header, to tell the two apart from [`appended`].
+    fn marked_appended(xff: Option<&'static str>) -> Appended<'static> {
+        Appended { marked: true, xff }
+    }
+
     #[test]
     fn the_credential_rule_follows_the_pin() {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
@@ -483,7 +669,7 @@ mod tests {
             XmlValue::Text("Resident".to_string()),
         )]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[bad], remote, None),
+            handlers().handle_xmlrpc_login(&[bad], remote, &appended()),
             Ok(failed_xmlrpc_response())
         );
         // A nil `first` too.
@@ -493,7 +679,7 @@ mod tests {
             ("passwd".to_string(), XmlValue::Text("pw".to_string())),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[nil_first], remote, None),
+            handlers().handle_xmlrpc_login(&[nil_first], remote, &appended()),
             Ok(failed_xmlrpc_response())
         );
         // The zero-UUID key fails; anything else becomes "$1$" plus the key.
@@ -506,7 +692,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[zero], remote, None),
+            handlers().handle_xmlrpc_login(&[zero], remote, &appended()),
             Ok(failed_xmlrpc_response())
         );
     }
@@ -540,14 +726,82 @@ mod tests {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
         let text = XmlValue::Text("oops".to_string());
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[text], remote, None),
-            Err(cast_message("System.String"))
+            handlers().handle_xmlrpc_login(&[text], remote, &appended()),
+            Err(cast_message("System.String", HASHTABLE))
         );
         // No wire param: BaseHttpServer appended the caller endpoint at 0.
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[], remote, None),
-            Err(cast_message("System.Net.IPEndPoint"))
+            handlers().handle_xmlrpc_login(&[], remote, &appended()),
+            Err(cast_message(END_POINT, HASHTABLE))
         );
+        // The same call on a request that carried the script marker names the
+        // caller's own type, under both registered methods
+        // (ScriptRequestEndPoint.cs 47–53).
+        let marked = marked_appended(None);
+        assert_eq!(
+            handlers().handle_xmlrpc_login(&[], remote, &marked),
+            Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
+        );
+        assert_eq!(
+            handlers().handle_xmlrpc_set_login_level(&[], remote, &marked),
+            Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
+        );
+    }
+
+    /// The three appended values shift `Params[3]` with the wire's param
+    /// count (BaseHttpServer.cs 1218–1233 read at LLLoginHandlers.cs
+    /// 59–61): the header for one param, `request.Url` for two, the caller
+    /// for three, and the fourth wire param for four or more, which is why
+    /// the header is then never read.
+    /// `fixtures/login/request-appended-params.json` records the reply each
+    /// shape answers; these are the entries the shift puts at index 3.
+    #[test]
+    fn the_appended_values_shift_which_param_the_handler_reads() {
+        let table = XmlValue::struct_of(vec![(
+            "first".to_string(),
+            XmlValue::Text("Fixture".to_string()),
+        )]);
+        let header = marked_appended(Some("203.0.113.9"));
+        // One param: the header, and null here, so the cast never runs.
+        let one = [table.clone()];
+        assert_eq!(fourth_param(&one, &appended()), Some(Slot::Header(None)));
+        assert_eq!(
+            fourth_param(&one, &header),
+            Some(Slot::Header(Some("203.0.113.9")))
+        );
+        // Two: request.Url, whose cast names System.Uri.
+        let two = [table.clone(), table.clone()];
+        let slot = fourth_param(&two, &appended()).expect("a slot");
+        assert_eq!(slot.clr_type(), URI);
+        assert_eq!(slot.cast_string(), None);
+        // Three: the caller, marked or not.
+        let three = [table.clone(), table.clone(), table.clone()];
+        assert_eq!(
+            fourth_param(&three, &appended())
+                .expect("a slot")
+                .clr_type(),
+            END_POINT
+        );
+        assert_eq!(
+            fourth_param(&three, &header).expect("a slot").clr_type(),
+            SCRIPT_REQUEST_END_POINT
+        );
+        // Four or more: the fourth wire param, and the header is not read.
+        let four = [
+            table.clone(),
+            table.clone(),
+            table.clone(),
+            XmlValue::Text("203.0.113.7".to_string()),
+        ];
+        let slot = fourth_param(&four, &header).expect("a slot");
+        assert_eq!(slot.cast_string(), Some("203.0.113.7"));
+        // A nil fourth param is the CLR null the pin skips.
+        let nilled = [table.clone(), table.clone(), table.clone(), XmlValue::Nil];
+        assert!(fourth_param(&nilled, &header).expect("a slot").is_null());
+        // Past the end of the list is the pin's IndexOutOfRange, which no
+        // call reaches: an empty wire list is the only count that gets here,
+        // and 57's cast on the caller at index 0 has already thrown.
+        assert_eq!(fourth_param(&[], &appended()), None);
     }
 
     #[test]
@@ -607,7 +861,7 @@ mod tests {
             ("start".to_string(), XmlValue::Nil),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[blank_start], remote, None),
+            handlers().handle_xmlrpc_login(&[blank_start], remote, &appended()),
             Err(NULL_REFERENCE.to_string())
         );
         // The pin reads the scope before the start, so a garbage scope
@@ -623,7 +877,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[both], remote, None),
+            handlers().handle_xmlrpc_login(&[both], remote, &appended()),
             Err("Invalid UUID".to_string())
         );
     }

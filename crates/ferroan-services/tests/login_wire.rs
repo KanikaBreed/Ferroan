@@ -32,7 +32,7 @@ use ferroan_config::Config;
 use ferroan_http::{ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_llsd::{from_xml, to_xml};
 use ferroan_services::login::{
-    CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginHttp, LoginReply, LoginRequest,
+    Appended, CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginHttp, LoginReply, LoginRequest,
     LoginService, LoginSetup, PIN_MODULE, SECTION,
 };
 use tower::ServiceExt;
@@ -40,6 +40,16 @@ use tower::ServiceExt;
 /// The peer the oracle drives with: `CallerAddress` at port 50000.
 fn peer() -> SocketAddr {
     "192.0.2.10:50000".parse().expect("the oracle's peer")
+}
+
+/// The three values `BaseHttpServer` appends for a request that carried no
+/// script marker and no `X-Forwarded-For`: what every recording but
+/// `request-appended-params.json` drives.
+fn appended() -> Appended<'static> {
+    Appended {
+        marked: false,
+        xff: None,
+    }
 }
 
 // The fixtures and the JSON recordings beside them.
@@ -247,7 +257,7 @@ fn the_handler_failures_are_the_recorded_bytes() {
     let body = call("login_to_simulator", &param(&s("last", "Resident")));
     let parsed = decoded(&body);
     let reply = handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), None)
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
         .expect("the failure is a reply, not a throw");
     assert!(recorder.logins().is_empty());
     assert_eq!(
@@ -282,7 +292,7 @@ fn the_faults_are_the_recorded_bytes() {
     );
     let parsed = decoded(&body);
     let error = handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), None)
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
         .expect_err("the cast throws");
     assert_eq!(
         error,
@@ -304,7 +314,7 @@ fn the_faults_are_the_recorded_bytes() {
     let parsed = decoded(&body);
     assert!(parsed.params.is_empty());
     let error = handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), None)
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
         .expect_err("the cast throws");
     assert_eq!(
         error,
@@ -377,9 +387,9 @@ fn the_first_param_shapes_match_the_recording() {
         });
         let parsed = decoded(case["xml"].as_str().expect("xml").as_bytes());
         let answer = if method == "set_login_level" {
-            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer())
+            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
         } else {
-            handlers.handle_xmlrpc_login(&parsed.params, peer(), None)
+            handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended())
         };
         let built = match answer {
             Ok(value) => serialize_reply(&ReplyBody::Param(value)),
@@ -405,6 +415,153 @@ fn the_first_param_shapes_match_the_recording() {
         1,
         "only the struct control sets a level"
     );
+}
+
+/// The param count's effect on the three values `BaseHttpServer` appends,
+/// replayed from `fixtures/login/request-appended-params.json`. Every row is
+/// the serialized reply the real handlers gave for one wire body under one of
+/// the two registered methods, beside what the login service saw. A handler
+/// that reads the wire params alone instead of the list the pin builds
+/// differs on the two- and three-param rows, which answer the `(string)`
+/// cast's fault on `System.Uri` and on the caller's type, and on the
+/// four-param rows, whose recorded address is the fourth param's and not the
+/// `X-Forwarded-For` header those rows also carry. A handler that always
+/// names `System.Net.IPEndPoint` differs on the marked rows, one that skips
+/// the null test differs on the nil and whitespace rows, and one that
+/// null-checks the request data before it reads `Params[3]` differs on
+/// `two-params-nil-first`, which faults on the URL where that order answers
+/// the failure.
+#[test]
+fn the_appended_param_shift_matches_the_recording() {
+    let recorded = recording("request-appended-params.json");
+    let cases = recorded["cases"].as_array().expect("cases");
+    assert_eq!(
+        cases.len(),
+        30,
+        "fifteen cases under both registered methods"
+    );
+    let mut names: Vec<String> = Vec::new();
+    for case in cases {
+        let name = case["case"].as_str().expect("case");
+        let method = case["method"].as_str().expect("method");
+        let want = case["reply"].as_str().expect("reply");
+        let calls = case["service_calls"].as_u64().expect("service_calls");
+        let xff = case["xff"].as_str().expect("xff");
+        names.push(name.to_string());
+        let parsed = decoded(case["xml"].as_str().expect("xml").as_bytes());
+        assert_eq!(
+            parsed.params.len(),
+            case["params"].as_u64().expect("params") as usize,
+            "{name} carries the param count it records"
+        );
+        let appended = Appended {
+            marked: case["marked"].as_bool().expect("marked"),
+            xff: if xff == "null" { None } else { Some(xff) },
+        };
+        let recorder = Recorder::default();
+        let handlers = LLLoginHandlers::new(&recorder, case["proxy"].as_bool().expect("proxy"));
+        let answer = if method == "set_login_level" {
+            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended)
+        } else {
+            handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended)
+        };
+        let built = match answer {
+            Ok(value) => serialize_reply(&ReplyBody::Param(value)),
+            Err(text) => serialize_reply(&ReplyBody::handler_fault(method, "192.0.2.10", &text)),
+        };
+        assert_eq!(built, want.as_bytes(), "{name} under {method}");
+        // What the service saw, row by row: the call count, and on a login
+        // both addresses the handler classified. A count of zero is the fault
+        // rows, where the cast threw before the service was reached.
+        let logins = recorder.logins();
+        let levels = recorder.levels();
+        if method == "set_login_level" {
+            assert_eq!(levels.len() as u64, calls, "{name} level calls");
+            assert!(logins.is_empty(), "{name} logged in");
+            // SetLevel takes no classified address, so these rows carry none.
+            assert_eq!(
+                case["viewer_source"].as_str(),
+                Some("null"),
+                "{name} classified an address for SetLevel"
+            );
+            if calls > 0 {
+                assert_eq!(
+                    levels[0].client_ip.to_string(),
+                    case["set_level_ip"].as_str().expect("set_level_ip"),
+                    "{name} address"
+                );
+            }
+        } else {
+            assert_eq!(logins.len() as u64, calls, "{name} login calls");
+            assert!(levels.is_empty(), "{name} set a level");
+            if calls > 0 {
+                assert_eq!(
+                    logins[0].client_ip.to_string(),
+                    case["client_ip"].as_str().expect("client_ip"),
+                    "{name} recorded address"
+                );
+                assert_eq!(
+                    logins[0].viewer_source.to_string(),
+                    case["viewer_source"].as_str().expect("viewer_source"),
+                    "{name} classified address"
+                );
+            }
+        }
+    }
+    let mut distinct = names.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 15, "the cases the recording covers");
+    for case_name in &distinct {
+        assert_eq!(
+            names.iter().filter(|seen| *seen == case_name).count(),
+            2,
+            "{case_name} is not under both registered methods"
+        );
+    }
+    // The four-param rows are the ones that tell a fourth param and the
+    // header apart, so every one of them carries a header the param beats.
+    let four_param: Vec<&serde_json::Value> = cases
+        .iter()
+        .filter(|case| case["params"].as_u64() == Some(4))
+        .collect();
+    assert_eq!(
+        four_param.len(),
+        12,
+        "six four-param cases under both methods"
+    );
+    for case in four_param {
+        assert_eq!(
+            case["xff"].as_str(),
+            Some("203.0.113.9"),
+            "{} carries no header to disagree with",
+            case["case"].as_str().expect("case")
+        );
+    }
+    // And the two-param rows are the ones that put a `System.Uri` at index 3,
+    // nil first param or not: the cast runs before the null check.
+    let two = cases
+        .iter()
+        .filter(|case| case["params"].as_u64() == Some(2))
+        .collect::<Vec<_>>();
+    assert_eq!(two.len(), 4, "the two-param cases under both methods");
+    for case in two {
+        let names = case["case"].as_str().expect("case");
+        let names_url = case["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("Unable to cast object of type 'System.Uri'");
+        if case["method"].as_str() == Some("login_to_simulator") {
+            assert!(
+                names_url,
+                "{names} does not name the URL the shift put at Params[3]"
+            );
+        } else {
+            // `set_login_level` reads `Params[0]` only, so the shift does not
+            // reach it and the count changes nothing.
+            assert!(!names_url, "{names} named a URL it never reads");
+        }
+    }
 }
 
 /// `set_login_level`'s `Int32.Parse` (171) on every recorded input: junk,
@@ -447,7 +604,7 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
         );
         let parsed = decoded(&body);
         let error = handlers
-            .handle_xmlrpc_set_login_level(&parsed.params, peer())
+            .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
             .expect_err("the parse throws");
         assert_eq!(
             serialize_reply(&ReplyBody::handler_fault(
@@ -474,7 +631,7 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
     );
     let parsed = decoded(&body);
     let reply = handlers
-        .handle_xmlrpc_set_login_level(&parsed.params, peer())
+        .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
         .expect("the failure hash is a reply");
     assert_eq!(
         serialize_reply(&ReplyBody::Param(reply)),
@@ -501,7 +658,7 @@ fn a_parsed_level_reaches_the_service() {
     );
     let parsed = decoded(&body);
     let reply = handlers
-        .handle_xmlrpc_set_login_level(&parsed.params, peer())
+        .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
         .expect("the reply");
     assert_eq!(
         reply.member("success"),
@@ -823,7 +980,10 @@ fn the_address_rule_matches_every_recorded_case() {
             .handle_xmlrpc_login(
                 &parsed.params,
                 peer(),
-                if xff == "null" { None } else { Some(xff) },
+                &Appended {
+                    marked: false,
+                    xff: if xff == "null" { None } else { Some(xff) },
+                },
             )
             .expect("the reply");
         let request = recorder
@@ -955,7 +1115,7 @@ fn the_credential_rule_matches_every_recorded_case() {
         let handlers = LLLoginHandlers::new(&recorder, false);
         let body = call("login_to_simulator", &param(members));
         let parsed = decoded(&body);
-        let result = handlers.handle_xmlrpc_login(&parsed.params, peer(), None);
+        let result = handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended());
         let logins = recorder.logins();
         match case["result"].as_str().expect("result") {
             "service" => {
@@ -1160,7 +1320,7 @@ fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
     handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), None)
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
         .expect("the reply");
     let logins = recorder.logins();
     assert_eq!(logins.len(), 1);
@@ -1360,6 +1520,70 @@ async fn the_modes_answer_the_statuses_the_pin_answers() {
         .await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert!(answer.body.is_empty());
+    }
+}
+
+/// The two headers the dispatch reads off the request, end to end through the
+/// real router: the script marker, which makes the appended caller a
+/// `ScriptRequestEndPoint` and so names that type in the cast's fault, and
+/// the param count, which moves `Params[3]` off the `X-Forwarded-For` header
+/// onto the fourth wire param. Every byte compared here is
+/// `fixtures/login/request-appended-params.json`'s, and the marker header is
+/// sent exactly when the row records the marker, so a dispatch that read the
+/// wire params alone, that always named `System.Net.IPEndPoint`, or that took
+/// the address from the header instead of the param fails here too.
+#[tokio::test]
+async fn the_script_marker_and_the_param_shift_reach_the_handler() {
+    let recorded = recording("request-appended-params.json");
+    let cases = recorded["cases"].as_array().expect("cases");
+    for (name, method) in [
+        ("no-params-marked", "login_to_simulator"),
+        ("two-params", "login_to_simulator"),
+        ("four-params-ip", "login_to_simulator"),
+    ] {
+        let case = cases
+            .iter()
+            .find(|case| {
+                case["case"].as_str() == Some(name) && case["method"].as_str() == Some(method)
+            })
+            .unwrap_or_else(|| panic!("the recording carries no {name} under {method}"));
+        let (app, recorder) = router(false);
+        let mut headers = vec![("content-type", "text/xml")];
+        if case["marked"].as_bool().expect("marked") {
+            headers.push(("x-secondlife-shard", "test-shard"));
+        }
+        let xff = case["xff"].as_str().expect("xff");
+        if xff != "null" {
+            headers.push(("x-forwarded-for", xff));
+        }
+        let answer = call_router(
+            &app,
+            "POST",
+            "/",
+            &headers,
+            case["xml"].as_str().expect("xml").as_bytes().to_vec(),
+            peer(),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{name} under the router");
+        assert_eq!(answer.content_type, "text/xml", "{name} under the router");
+        assert_eq!(answer.cors.as_deref(), Some("*"), "{name} under the router");
+        assert_eq!(
+            answer.body,
+            case["reply"].as_str().expect("reply").as_bytes(),
+            "{name} under {method} through the router"
+        );
+        let logins = recorder.logins();
+        if case["service_calls"].as_u64() == Some(1) {
+            assert_eq!(logins.len(), 1, "{name} reached the service");
+            assert_eq!(
+                logins[0].client_ip.to_string(),
+                case["client_ip"].as_str().expect("client_ip"),
+                "{name} address through the router"
+            );
+        } else {
+            assert!(logins.is_empty(), "{name} reached the service");
+        }
     }
 }
 

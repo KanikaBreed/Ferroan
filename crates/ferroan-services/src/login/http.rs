@@ -53,6 +53,15 @@
 //! `Access-Control-Allow-Origin: *` — the found branch adds that header
 //! whether the reply is a value or a fault (1261).
 //!
+//! Before that dispatch the pin appends three params — the caller endpoint,
+//! `request.Url` and the `X-Forwarded-For` header (1218–1233) — and the
+//! dispatch here builds the same three: the caller marked when the request
+//! carries `X-SecondLife-Shard`, the marker `ScriptRequestEndPoint.Of` tests,
+//! and the header null when the request carried none. Which value a handler's
+//! `Params[0]` and `Params[3]` then hold depends on how many params the wire
+//! carried; `handlers.rs` carries the rule and
+//! `fixtures/login/request-appended-params.json` the recordings.
+//!
 //! The LLSD mode is the pin's catch-all: a body that does not decode, a
 //! request that is not a map, and a handler that throws all answer 400 with
 //! no body (1497–1521); a reply is 200 `application/llsd+xml` with the
@@ -95,7 +104,7 @@ use ferroan_llsd::{from_xml, to_xml};
 use flate2::read::GzDecoder;
 use futures_util::{Stream, StreamExt as _};
 
-use super::handlers::LLLoginHandlers;
+use super::handlers::{Appended, LLLoginHandlers};
 use super::service::LoginService;
 
 /// The bound `docs/LIMITS.md` lists as `http.post-body`: 1 MiB, applied to
@@ -230,13 +239,19 @@ async fn xml_rpc_login(
         return not_found();
     }
     let handlers = LLLoginHandlers::new(http.service.as_ref(), http.proxy);
-    // 1222–1232: the X-Forwarded-For header as Param[3], null when absent.
-    let xff = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok());
+    // 1218–1233: the three values BaseHttpServer appends after the wire
+    // params before it dispatches. The caller is a ScriptRequestEndPoint when
+    // the request carries the script marker (ScriptRequestEndPoint.cs
+    // 47–53), and the header is null when the request carried none.
+    let appended = Appended {
+        marked: headers.contains_key("x-secondlife-shard"),
+        xff: headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok()),
+    };
     let reply = match call.method.as_str() {
-        "login_to_simulator" => handlers.handle_xmlrpc_login(&call.params, peer, xff),
-        "set_login_level" => handlers.handle_xmlrpc_set_login_level(&call.params, peer),
+        "login_to_simulator" => handlers.handle_xmlrpc_login(&call.params, peer, &appended),
+        "set_login_level" => handlers.handle_xmlrpc_set_login_level(&call.params, peer, &appended),
         // 1264–1271: the not-found fault, and no CORS header with it.
         _ => return serialize(ReplyBody::method_not_found(&call.method), false),
     };
