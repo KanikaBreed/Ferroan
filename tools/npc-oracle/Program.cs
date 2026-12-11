@@ -750,6 +750,46 @@ static class NpcOracle
             acd != null && sp != null && sp.ControllingClient.CircuitCode == acd.circuitcode);
         run.Flag("circuit_below_int_max", acd != null && acd.circuitcode <= int.MaxValue);
         run.Num("send_appearance_calls", log.CountOf("send-appearance"));
+        AppendArrivalVerdicts(run);
+    }
+
+    /// <summary>
+    /// The arrival turn a fresh NPC gets: the look chain of
+    /// `ScenePresence.cs` 2357–2367 — a new presence's `CameraAtAxis` and
+    /// `Velocity` are zero, and OpenMetaverse's `Normalize` leaves a zero
+    /// vector alone, so the chain falls through to the pin's fallback
+    /// constant at 2366 — then `RotateToLookAt`'s formula at 2298–2315.
+    /// The chain reads no doubled world state, so it is computed here over
+    /// the pin's own OpenMetaverse types and recorded, which is what makes
+    /// the scene tests' expected look and rotation reproducible from this
+    /// command.
+    /// </summary>
+    static void AppendArrivalVerdicts(CreateRun run)
+    {
+        var look = new Vector3(0f, 0f, 0f);
+        look.Normalize();
+        if (MathF.Abs(look.X) < 0.01f && MathF.Abs(look.Y) < 0.01f)
+        {
+            look = new Vector3(0f, 0f, 0f);
+            look.Z = 0f;
+            look.Normalize();
+            if (MathF.Abs(look.X) < 0.01f && MathF.Abs(look.Y) < 0.01f)
+                look = new Vector3(0.99f, 0.042f, 0f);
+        }
+        run.Set("arrival_look", $"{look.X:R}, {look.Y:R}, {look.Z:R}");
+        float n = look.X * look.X + look.Y * look.Y;
+        if (n < 0.0001f)
+        {
+            run.Set("arrival_rotation", "0, 0, 0, 1");
+        }
+        else
+        {
+            n = look.X / MathF.Sqrt(n);
+            float angle = MathF.Acos(n);
+            angle *= 0.5f;
+            float s = look.Y >= 0 ? MathF.Sin(angle) : -MathF.Sin(angle);
+            run.Set("arrival_rotation", $"0, 0, {s:R}, {MathF.Cos(angle):R}");
+        }
     }
 
     /// <summary>

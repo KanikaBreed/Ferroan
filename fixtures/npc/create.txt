@@ -28,6 +28,8 @@ local_id_nonzero true
 circuit_matches_acd true
 circuit_below_int_max true
 send_appearance_calls 0
+arrival_look 0.99, 0.042, 0
+arrival_rotation 0, 0, 0.021197397, 0.9997753
 scenario create-random
 returned_nonzero true
 circuits 1
@@ -50,6 +52,8 @@ local_id_nonzero true
 circuit_matches_acd true
 circuit_below_int_max true
 send_appearance_calls 0
+arrival_look 0.99, 0.042, 0
+arrival_rotation 0, 0, 0.021197397, 0.9997753
 scenario create-two-chosen
 first_returned true
 second_returned true

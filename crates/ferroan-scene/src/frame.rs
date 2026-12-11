@@ -14070,7 +14070,8 @@ mod tests {
     /// pin's `AvatarAppearance` copy, and Ferroan's counterpart is the value
     /// comparison; `movement_calls` is a call count Ferroan's arrival layer
     /// keeps no tally of (the promotion is `root_after_create`, and the turn
-    /// is the unit test's); `movement_ground_false` is the `ground` flag
+    /// the call would have produced is the fixture's `arrival_rotation`,
+    /// compared in each block); `movement_ground_false` is the `ground` flag
     /// of that same call — the pin's `CompleteMovement(npcAvatar, false)` —
     /// and Ferroan keeps no tally of it either, the create's position being
     /// asserted under its own name in each block; `send_appearance_calls` on
@@ -14180,6 +14181,36 @@ mod tests {
                 [128.0, 128.0, 25.0],
                 "{s}: the create's position is kept"
             );
+            // The arrival's look and turn, recorded by the oracle from the
+            // pin's look chain (`ScenePresence.cs` 2357–2367) and
+            // `RotateToLookAt` formula (2298–2315) over the pin's
+            // OpenMetaverse types — `cargo xtask npc-oracle generate`.
+            let look: Vec<f32> = text(s, "arrival_look")
+                .split(", ")
+                .map(|part| part.parse().unwrap())
+                .collect();
+            assert!(
+                look.len() == NPC_LOOK_AT.len()
+                    && look
+                        .iter()
+                        .zip(NPC_LOOK_AT)
+                        .all(|(a, b)| (a - b).abs() < 1e-5),
+                "{s}: the seat's look is the recorded arrival look"
+            );
+            let rot: Vec<f32> = text(s, "arrival_rotation")
+                .split(", ")
+                .map(|part| part.parse().unwrap())
+                .collect();
+            assert!(
+                rot.len() == avatar.pose.rotation.len()
+                    && avatar
+                        .pose
+                        .rotation
+                        .iter()
+                        .zip(&rot)
+                        .all(|(a, b)| (a - b).abs() < 1e-5),
+                "{s}: the arrival's turn matches the recorded rotation"
+            );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
                 recorded_calls(&recorder)
@@ -14282,6 +14313,36 @@ mod tests {
                 avatar.pose.position,
                 [128.0, 128.0, 25.0],
                 "{s}: the create's position is kept"
+            );
+            // The arrival's look and turn, recorded by the oracle from the
+            // pin's look chain (`ScenePresence.cs` 2357–2367) and
+            // `RotateToLookAt` formula (2298–2315) over the pin's
+            // OpenMetaverse types — `cargo xtask npc-oracle generate`.
+            let look: Vec<f32> = text(s, "arrival_look")
+                .split(", ")
+                .map(|part| part.parse().unwrap())
+                .collect();
+            assert!(
+                look.len() == NPC_LOOK_AT.len()
+                    && look
+                        .iter()
+                        .zip(NPC_LOOK_AT)
+                        .all(|(a, b)| (a - b).abs() < 1e-5),
+                "{s}: the seat's look is the recorded arrival look"
+            );
+            let rot: Vec<f32> = text(s, "arrival_rotation")
+                .split(", ")
+                .map(|part| part.parse().unwrap())
+                .collect();
+            assert!(
+                rot.len() == avatar.pose.rotation.len()
+                    && avatar
+                        .pose
+                        .rotation
+                        .iter()
+                        .zip(&rot)
+                        .all(|(a, b)| (a - b).abs() < 1e-5),
+                "{s}: the arrival's turn matches the recorded rotation"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),

@@ -16,8 +16,11 @@ Q628 adds the second fixture, `create.txt`: sixteen scenarios that run the
 pinned `CreateNPC` (151–244), `SetNPCAppearance` (121–149) and `DeleteNPC`
 (417–449) whole over the Q628 doubles, and record what each decided — the seat
 and its stored owner, sense flag, born instant, active group, group title and
-appearance copy, the arrival's `ground false` and the attachments rez, the
-collision refusal and the ids it refuses, the appearance change's
+appearance copy, the arrival's `ground false`, the attachments rez, and the
+arrival's look and rotation (the pin's look chain computed over the same
+OpenMetaverse types the fixture header names, which is what makes the scene
+tests' expected turn reproducible from this command), the collision refusal
+and the ids it refuses, the appearance change's
 delete–rez–send order and the id `SendAppearance` carried, and the delete's
 cleanup. Every drawn value is recorded as a relation, never as a value, so the
 bytes are stable; see [the fixture README](../../fixtures/npc/README.md).

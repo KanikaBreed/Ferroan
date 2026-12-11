@@ -67,7 +67,10 @@ what each decided. The create scenarios hold the seat's identity (presence type,
 root after the arrival, the name), the stored owner, sense flag, born instant
 and active group, the group title stored after the arrival, the appearance copy
 the circuit data carries, the arrival's `ground false`, the attachments rez, the
-local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
+arrival's look and rotation (`arrival_look` and `arrival_rotation` — the pin's
+look chain computed over the same OpenMetaverse types the header names, which
+is what makes the scene tests' expected turn reproducible from the oracle
+command), the local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
 answer, the refusal log line's presence name and the untouched seat; the
 appearance scenarios record the delete–rez–send order, the replaced look and the
 id `SendAppearance` carried; the delete scenarios record the cleanup — presence,
@@ -90,8 +93,8 @@ is the one variant it skips, so nothing the pin recorded goes unchecked.
 `delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
 run all sixteen scenarios through the Ferroan doors and compare every recorded
 verdict that has a counterpart; the keys without one — the four log-wording
-lines and the object-identity appearance verdicts — are skipped with the reasons
-recorded at the tests. The frame-side behaviour the fixtures cannot show (the
+lines, the object-identity appearance verdicts, and the pin's movement and
+module-call counts — are skipped with the reasons recorded at the tests. The frame-side behaviour the fixtures cannot show (the
 seat with no viewer circuit, the module-off refusal, the bounds and the
 attachments door order) is in `crates/ferroan-scene/src/frame.rs`. The findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md) and
