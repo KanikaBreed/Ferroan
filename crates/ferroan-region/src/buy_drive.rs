@@ -414,7 +414,10 @@ fn moved_item(built: &ferroan_scene::AgentTaskItem, folder: Uuid, owner: Uuid) -
 /// content or row cannot be read sends nothing, standing in for the pin's
 /// null dereference at `contents.Folders.Count` (2369); the read-back is the
 /// worker's, so the failure stops that folder's packets and the move's rest
-/// continues, as the pin's caught connector exception lets it.
+/// continues, as the pin's caught connector exception lets it. A transport
+/// failure traces its own line at each of the three reads, so an
+/// inventory-service outage is told apart from an empty folder, as the move's
+/// folder add above it is.
 async fn send_inventory_update(
     inventory: &InventoryClient,
     buyer: Uuid,
@@ -422,13 +425,31 @@ async fn send_inventory_update(
     fetch_folders: bool,
     fetch_items: bool,
 ) -> Vec<InventoryDescendents> {
-    let Ok(Some((folders, mut items))) = inventory.folder_content(buyer, folder.id).await else {
-        return Vec::new();
+    let (folders, mut items) = match inventory.folder_content(buyer, folder.id).await {
+        Ok(Some((folders, items))) => (folders, items),
+        Ok(None) => return Vec::new(),
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the folder content read for {}'s folder {} failed; its update is not sent: {error}",
+                buyer,
+                folder.id
+            );
+            return Vec::new();
+        }
     };
     // The folder itself, for its version (2361): a null answer sends nothing
-    // (2368).
-    let Ok(Some(containing)) = inventory.folder(buyer, folder.id).await else {
-        return Vec::new();
+    // (2368), and a transport failure traces its line as the content's does.
+    let containing = match inventory.folder(buyer, folder.id).await {
+        Ok(Some(containing)) => containing,
+        Ok(None) => return Vec::new(),
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the folder read for {}'s folder {} failed; its update is not sent: {error}",
+                buyer,
+                folder.id
+            );
+            return Vec::new();
+        }
     };
     // The descendant count reads the content before the dedupe reorders it
     // (2370).
@@ -446,12 +467,19 @@ async fn send_inventory_update(
                 continue;
             }
             // The pin's quirk (2382): the asset id rides the item-id
-            // parameter of `GetItem`.
-            let linked = inventory
-                .get_item(item.owner, item.asset_id)
-                .await
-                .ok()
-                .flatten();
+            // parameter of `GetItem`. A refusal skips the link, as the pin's
+            // null does; a transport failure traces its line and skips it too.
+            let linked = match inventory.get_item(item.owner, item.asset_id).await {
+                Ok(linked) => linked,
+                Err(error) => {
+                    tracing::error!(
+                        "ferroan-region: the linked item read for {}'s asset {} failed; the link is skipped: {error}",
+                        item.owner,
+                        item.asset_id
+                    );
+                    None
+                }
+            };
             if let Some(linked) = linked
                 && linked.asset_type != ASSET_TYPE_LINK
                 && linked.asset_type != ASSET_TYPE_LINK_FOLDER
