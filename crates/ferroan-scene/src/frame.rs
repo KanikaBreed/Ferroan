@@ -27922,9 +27922,13 @@ mod tests {
             // one of them answers the alert (docs/found/Q711.md).
             assert!(jobs.is_empty(), "{name}: a throw owes no job");
             let (alerts, boxes, worker) = buy_packets(feed);
+            // The alert's text is typed as a literal from SampleMoneyModule.cs
+            // 832 — the pin's own line, which the TB217 null dereference at
+            // 827 runs past, so no recording carries it and the constant
+            // alone would pin nothing (the Q10 decision; docs/found/Q711.md).
             assert_eq!(
                 alerts,
-                vec![BUY_NOT_FOUND.to_owned()],
+                vec!["Unable to buy now. The object was not found.".to_owned()],
                 "{name}: the not-found alert"
             );
             assert!(
@@ -28514,9 +28518,11 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 3);
         let (alerts, boxes, worker) = buy_packets(&owner_feed);
+        // The literal from BuySellModule.cs 237 anchors the constant this
+        // test fed the frame, so a mis-transcription of either reddens here.
         assert_eq!(
             alerts,
-            vec![crate::buy::COPY_INVENTORY_UNAVAILABLE.to_owned()]
+            vec!["Cannot buy now. Your inventory is unavailable".to_owned()]
         );
         assert!(boxes.is_empty(), "no blue box rode");
         assert_eq!(worker, vec!["descendents".to_owned()]);

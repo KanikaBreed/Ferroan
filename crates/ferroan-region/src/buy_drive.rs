@@ -613,8 +613,8 @@ mod tests {
     use super::*;
     use ferroan_scene::terse::ViewerFeed;
     use ferroan_scene::{
-        AvatarLook, AvatarPacket, DeleteRights, ITEM_NO_TRANSFER, ViewerLink, inventory_crc_real,
-        null_folder_block, null_item_block,
+        AvatarLook, AvatarPacket, DeleteRights, ViewerLink, inventory_crc_real, null_folder_block,
+        null_item_block,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -2340,7 +2340,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(alerts, vec![COPY_INVENTORY_UNAVAILABLE]);
+        // The literal from BuySellModule.cs 237 anchors the constant the
+        // worker sent: no fixture makes the inventory add fail, and the
+        // constant alone would pin nothing.
+        assert_eq!(
+            alerts,
+            vec!["Cannot buy now. Your inventory is unavailable"]
+        );
         assert!(
             !packets
                 .iter()
@@ -2425,7 +2431,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(alerts, vec![ITEM_NO_TRANSFER]);
+        // The literal from Scene.Inventory.cs 1966, delivered at 2275 on the
+        // move's per-item path: every recording screens Transfer at the
+        // module's gate first, and the constant alone would pin nothing.
+        assert_eq!(alerts, vec!["Item doesn't have the Transfer permission."]);
         assert!(
             !packets
                 .iter()

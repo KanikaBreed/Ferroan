@@ -735,7 +735,11 @@ mod tests {
         );
         let error = agent_item_from_task(&task, stranger, part_owner, true)
             .expect_err("the stranger cannot take a locked item");
-        assert_eq!(error, ITEM_NO_TRANSFER);
+        // The literal from Scene.Inventory.cs 1966, so the check reads the
+        // port against the reference: no fixture move reaches this message
+        // (the module's gate screens Transfer first) and the constant alone
+        // would pin nothing.
+        assert_eq!(error, "Item doesn't have the Transfer permission.");
         // The owner's own locked item moves: the transfer check spares them.
         agent_item_from_task(&task, owner, part_owner, true)
             .expect("the owner takes their own locked item");
