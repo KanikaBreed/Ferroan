@@ -114,7 +114,7 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::{LinkMember, StoredScene};
+use crate::stored_scene::{LinkMember, MediaFacts, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
@@ -890,6 +890,11 @@ enum Request {
     ObjectSay {
         source: Uuid,
         reply: Sender<Option<([f32; 3], String, Uuid)>>,
+    },
+    /// The stored media of one part, for the `ObjectMedia` capability get.
+    ObjectMedia {
+        prim: Uuid,
+        reply: oneshot::Sender<Option<MediaFacts>>,
     },
     Teleport {
         agent: Uuid,
@@ -2368,6 +2373,17 @@ impl TerrainFrame {
         Arc::clone(&self.objects.groups)
     }
 
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10). `None` is the pin's missing part
+    /// (286–292), which the capability answers with its bad request. The read
+    /// runs on the frame thread, so it sees a runtime prim and every edit the
+    /// frame has applied (D6).
+    pub fn object_media(&self, prim: Uuid) -> Result<Pending<Option<MediaFacts>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectMedia { prim, reply })?;
+        Ok(answer)
+    }
+
     /// A feed for one viewer, reading this frame's board.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
         Arc::new(ViewerFeed::sharing(
@@ -3591,6 +3607,10 @@ fn answer(
         Request::ObjectSay { source, .. } => Some(scene.objects.speaker(*source)),
         _ => None,
     };
+    let media = match &request {
+        Request::ObjectMedia { prim, .. } => scene.objects.media_facts(*prim),
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
@@ -3905,6 +3925,9 @@ fn answer(
         }
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
+        }
+        Request::ObjectMedia { reply, .. } => {
+            let _ = reply.send(media);
         }
         Request::Teleport {
             agent,
@@ -11352,6 +11375,222 @@ mod tests {
         assert!(
             !after.hit,
             "the crossed prims are still in the worker's scene"
+        );
+    }
+
+    /// Q138 (P3.51): a viewer's PRIM_PHYSICS_SHAPE_TYPE flag edit travels the
+    /// production path — `apply_flag_edit`, the stamp and `sync_prim_bodies`
+    /// — and the row's three closes on a real group: `NONE` on a child removes
+    /// its actor and rebuilds the weld without it; switching the child back to
+    /// prim re-creates the actor and re-welds it; `NONE` on the root stores the
+    /// default (prim — this part is not a mesh) and re-cooks the root's body
+    /// from the hull to the cells. The value rules are pinned by the
+    /// prim-flags fixtures (Pin10, C# compiled); this test pins the scene to
+    /// worker delivery those values drive, on the recording's own group — a
+    /// CONVEX cut-box root and a density-500 box child three metres east
+    /// (`fixtures/jolt-record/shape-type.txt`). The replay proves the numbers
+    /// bit for bit; this proves the frame delivers them. The parts fall — a
+    /// frame actor starts at buoyancy 0 and no config key zeroes the gravity —
+    /// so every assertion is pose-independent and the group starts high enough
+    /// that five heartbeats leave it airborne.
+    #[test]
+    fn shape_type_edits_deliver_the_rows_closes_to_the_worker() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+
+        // The recording's group: a CONVEX cut-box root and a prim box child
+        // three metres east of it, physical, densities 1000 and 500. The
+        // height is the frame's own — the recording's parts hold their place
+        // weightless, these do not.
+        let owner = Uuid::from_u128(0x5162);
+        let mut group = named_group(0x5163, "Q138 root", owner, [64.5, 96.5, 60.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        group.parts[0].physics_shape_type = 2; // PhysShapeType.convex
+        group.parts[0].density = 1000.0;
+        let shape = &mut group.parts[0].shape;
+        shape.scale = [2.0, 3.0, 4.0];
+        shape.profile_curve = 1;
+        shape.path_curve = 16;
+        shape.path_scale_x = 100;
+        shape.path_scale_y = 100;
+        shape.profile_begin = 9375; // The recording's cut
+        let mut child = group.parts[0].clone();
+        child.uuid = Uuid::from_u128(0x5164);
+        child.name = "Q138 child".to_owned();
+        child.physics_shape_type = 0; // PhysShapeType.prim
+        child.density = 500.0;
+        child.offset = [3.0, 0.0, 0.0];
+        let shape = &mut child.shape;
+        shape.scale = [1.0, 1.0, 1.0];
+        shape.profile_begin = 0;
+        group.parts.push(child);
+
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        let child = scene.objects.groups[0].parts[1].local_id;
+        let state = |local: u32| physics.scene_prim_state(local).expect("state");
+        // The first heartbeat drains the weld: the group is one compound body
+        // and the child has none of its own.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let welded = state(child).expect("the child has an actor");
+        assert!(
+            welded.welded && !welded.body,
+            "the child is welded into the root's compound"
+        );
+        assert!(
+            state(root).expect("the root").body,
+            "the root is its own body"
+        );
+        let before = physics.scene_counts().expect("counts");
+
+        // The child's NONE edit: the child stores none — a child stored as
+        // none stays none — and leaves the worker, and the weld rebuilds the
+        // root without it.
+        let child_part = scene.objects.view(child).expect("child").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the child's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(child)
+                .expect("child")
+                .part
+                .physics_shape_type,
+            1,
+            "a child stored as none stays none"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        assert!(state(child).is_none(), "the none child left the worker");
+        assert!(
+            state(root).expect("the root").body,
+            "the root's body survives the child's removal"
+        );
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            after.bodies, before.bodies,
+            "the weld was one body either way"
+        );
+        assert!(
+            after.shapes < before.shapes,
+            "the weld's shapes left with the child"
+        );
+
+        // The switch back: a new actor, re-welded to the group's shape count.
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 0, // PhysShapeType.prim
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the switch back is stored and takes the physics branch"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let re = state(child).expect("the switched-back child");
+        assert!(re.welded && !re.body, "the child is welded again");
+        assert_eq!(
+            physics.scene_counts().expect("counts"),
+            before,
+            "the group is back to its shape count"
+        );
+
+        // The root's NONE edit: the stored value becomes the default — prim,
+        // this part is not a mesh — and the root's body re-cooks from the hull
+        // to the cells, whose weight is not the hull's. The child stays
+        // welded through the root's re-cook.
+        let hull_root = state(root).expect("the root");
+        let root_part = scene.objects.view(root).expect("root").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: root_part.density,
+                friction: root_part.friction,
+                restitution: root_part.restitution,
+                gravity_multiplier: root_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the root's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(root)
+                .expect("root")
+                .part
+                .physics_shape_type,
+            0,
+            "none on the root stores the default, and this part is not a mesh"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let cells_root = state(root).expect("the root stays");
+        assert!(cells_root.body, "the root's body survives its re-cook");
+        assert_ne!(
+            cells_root.mass.to_bits(),
+            hull_root.mass.to_bits(),
+            "the hull root's mass is not the cells root's"
+        );
+        // The direction, not only the difference: the hull fills the wedge
+        // the cells leave open (the recording's hull volume 41C00008 against
+        // the mesher's 40338000C60002A6), so restoring the default lightens
+        // the root. An inverted convex mapping or an inverted cook selection
+        // keeps the masses different and fails only here.
+        assert!(
+            cells_root.mass < hull_root.mass,
+            "the hull root is the heavier of the two cooks"
+        );
+        let child_final = state(child).expect("the child");
+        assert!(
+            child_final.welded && !child_final.body,
+            "the child is still welded through the root's re-cook"
         );
     }
 
@@ -21891,6 +22130,102 @@ mod tests {
             refused_again
         );
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// A part the frame created is not in `StoredScene`'s uuid index, which is
+    /// built once from the admitted groups, so `media_facts` finds it by
+    /// scanning the runtime layer instead. Every recorded get replays an
+    /// admitted part, so this is the only test of that branch — and the read
+    /// answers the same facts through both, which is what makes the branch a
+    /// lookup and not a second behaviour.
+    ///
+    /// The duplicate also carries the source's stored list and URL onto the
+    /// copy: `link.rs`'s `copy_part` starts from `let mut dupe = part.clone();`
+    /// (919) and never touches `shape` or `media_url`, which is why the pin's
+    /// `OnSceneObjectPartCopy` rewrite has no Ferroan counterpart.
+    #[test]
+    fn a_duplicate_answers_the_media_get_through_the_runtime_layer() {
+        fn stored_face() -> crate::payloads::MediaFace {
+            crate::payloads::MediaFace {
+                alt_image_enable: false,
+                auto_loop: false,
+                auto_play: false,
+                auto_scale: false,
+                auto_zoom: false,
+                controls: 0,
+                current_url: Some("https://one.example/a".to_owned()),
+                first_click_interact: false,
+                height_pixels: 0,
+                home_url: None,
+                perms_control: 0,
+                perms_interact: 0,
+                whitelist: None,
+                whitelist_enable: false,
+                width_pixels: 0,
+            }
+        }
+
+        let owner = Uuid::from_u128(95);
+        let mut source = link_part(41, owner, [120.0, 128.0, 30.0]);
+        source.media_url = "https://stored.example/v".to_owned();
+        source.shape.media_entries = Some(vec![stored_face()]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let source_uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(
+            runtime.len(),
+            1,
+            "the duplicate landed in the runtime layer"
+        );
+        let copy = frame.objects.view(runtime[0]).expect("the copy").part;
+        assert_ne!(copy.uuid, source_uuid);
+        assert_eq!(copy.media_url, "https://stored.example/v");
+        // `StoredScene`'s uuid index is built once from the groups it was
+        // constructed with and never written again, so the copy is not in it
+        // and the read below can only have found it by scanning the runtime
+        // layer. The admitted set is the observable half of that claim.
+        let admitted: Vec<u32> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|part| part.local_id))
+            .collect();
+        assert_eq!(admitted, vec![source_id]);
+        assert!(!admitted.contains(&copy.local_id));
+
+        // The same facts through the admitted index and through the scan.
+        for uuid in [source_uuid, copy.uuid] {
+            let facts = frame
+                .object_media(uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_eq!(facts.sides, 6, "{uuid}");
+            assert_eq!(facts.media_url, "https://stored.example/v", "{uuid}");
+            assert_eq!(
+                facts.entries,
+                Some(vec![stored_face()]),
+                "{uuid}: the stored list"
+            );
+            assert_eq!(facts.flags, vec![false; 6], "{uuid}");
+        }
     }
 
     /// One packet naming two groups counts each copy against the updated
