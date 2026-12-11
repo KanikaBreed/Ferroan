@@ -207,6 +207,93 @@ static partial class RecordOracle
         return first;
     }
 
+    // Q147 (P3.14a): the unsupported jump attempt, end to end through the
+    // real module. The harness has no airborne-jump scenario, so this one is
+    // the oracle's own: an avatar, not flying, arrives 3 m above the seat at
+    // (170, 60) and falls; `AvatarJump(0f)` fires once in the air, on the
+    // first heartbeat at or after 0.5 s (k = 6 at 11 Hz — `r.Now = k * r.Dt`
+    // before each Input, Harness.cs 1908-1916). The step finds no walkable
+    // ground (4186), the drain releases the latch on the unsupported state
+    // (JoltCharacter.cs 205-210), and the landing does not re-jump. Each
+    // state line carries the module's latch bit, so the press latching and
+    // the air drain releasing it are in the recording itself.
+    static string AvatarJumpAirText()
+    {
+        string first = CaptureAvatarScenario(NewJumpAirScenario(), true);
+        string second = CaptureAvatarScenario(NewJumpAirScenario(), true);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-jump-air recording differed between two reads");
+        return first;
+    }
+
+    /// <summary>The oracle's own airborne-jump scenario, with a fresh press
+    /// flag per run: the two reads must match, and a flag shared across them
+    /// would let the second run skip its press.</summary>
+    static Scenario NewJumpAirScenario()
+    {
+        bool[] jumped = { false };
+        return new Scenario
+        {
+            Name = "avatar-jump-air",
+            Description = "An avatar, not flying, arrives 3 m above level ground, jumps once in the air at t = 0.5 s and lands without re-jumping.",
+            DefaultDuration = _ => 4f,
+            Setup = run =>
+            {
+                run.AddAvatarAt(
+                    new Vector3(170f, 60f, run.GroundAt(170f, 60f) + 3f + run.AvatarStandHalf),
+                    false);
+            },
+            Input = run =>
+            {
+                if (!jumped[0] && run.Now >= 0.5)
+                {
+                    run.Actor.AvatarJump(0f);
+                    jumped[0] = true;
+                }
+            },
+        };
+    }
+
+    // The same capture over an oracle-defined scenario rather than a harness
+    // one: the airborne jump (Q147) has no harness scenario, and the
+    // unsupported attempt closes on the real module's own run. The latch bit
+    // is this variant's alone, so no other fixture moves.
+    static string CaptureAvatarScenario(Scenario source, bool latchBits)
+    {
+        NativeIdentity native = RequireAnchor();
+        var capture = new AvatarCapture { LatchBits = latchBits };
+        var scenario = new Scenario
+        {
+            Name = source.Name,
+            Description = source.Description,
+            Slopes = source.Slopes,
+            UsesSlope = source.UsesSlope,
+            DefaultDuration = source.DefaultDuration,
+            DefaultHold = source.DefaultHold,
+            World = source.World,
+            Setup = run =>
+            {
+                source.Setup(run);
+                capture.Attach(source.Name, run);
+            },
+            Input = run =>
+            {
+                source.Input(run);
+                capture.BeforeHeartbeat();
+            },
+            Steady = source.Steady,
+            SteadyFromPath = source.SteadyFromPath,
+            Gap = source.Gap,
+            PassedThrough = source.PassedThrough,
+            UsesShot = source.UsesShot,
+            AllowsTerrainFile = source.AllowsTerrainFile,
+        };
+        RunResult result = Harness.Run(scenario, new HarnessOptions { PhysicsRateHz = 0 });
+        ConfirmLoaded(native);
+        capture.Finish(source.Name, result);
+        return capture.Text(source.Name, result, native);
+    }
+
     // The push knobs the probe runs under, set explicitly and written into the
     // header from the same values, so every header line describes the run that
     // produced it (the push-box rule). The pin's defaults are 100 m/s and 5
@@ -432,6 +519,15 @@ static partial class RecordOracle
         internal readonly List<string> States = new();
         internal int Captured;
 
+        /// <summary>True when each state line carries the module's latch bit
+        /// (`latched`), read from the actor's `_jumpLatched` after the
+        /// heartbeat's Input and before its step: the airborne-jump recording
+        /// (Q147) carries it, the rest do not, so only that fixture moves.</summary>
+        internal bool LatchBits;
+
+        /// <summary>The run's avatar actor, the latch bit's owner.</summary>
+        internal object Actor;
+
         /// <summary>The descriptor and intent block, read while the run is alive.</summary>
         internal string CharacterBlock;
 
@@ -455,6 +551,7 @@ static partial class RecordOracle
         {
             if (run.PhysicsScene is not JoltScene scene)
                 throw new InvalidOperationException(scenarioName + " scene was not Jolt");
+            Actor = run.Actor;
             Backend = Member(scene, "_backend") as IPhysicsBackend
                 ?? throw new InvalidOperationException(scenarioName + " backend is missing");
             if (!HasCharacter(run.Actor))
@@ -539,7 +636,8 @@ static partial class RecordOracle
             if (!backend.TryGetBodyState(new BodyId(MarkerHandle), out BodyState marker))
                 throw new InvalidOperationException("marker body state is missing");
             int active = backend.GetCapacityStats().ActiveBodyCount;
-            States.Add(string.Join(' ',
+            var words = new List<string>
+            {
                 "state", Captured.ToString(CultureInfo.InvariantCulture),
                 "px", F(state.Position.X), "py", F(state.Position.Y), "pz", F(state.Position.Z),
                 "vx", F(state.LinearVelocity.X), "vy", F(state.LinearVelocity.Y), "vz", F(state.LinearVelocity.Z),
@@ -553,7 +651,19 @@ static partial class RecordOracle
                 "marker", F(marker.Position.X), F(marker.Position.Y), F(marker.Position.Z),
                 "marker_body", markerBodyId.ToString("X8"),
                 "active", active.ToString(CultureInfo.InvariantCulture),
-                "placed", Bit(placed)));
+                "placed", Bit(placed),
+            };
+            if (LatchBits)
+            {
+                // The module's latch as this heartbeat's Input left it: the
+                // press latched it (`AvatarJump`, JoltCharacter.cs 370-376)
+                // and the drain of the step it is about to run releases it
+                // when the avatar has left the ground or is unsupported
+                // (205-210).
+                words.Add("latched");
+                words.Add(Bit((bool)Member(Actor!, "_jumpLatched")));
+            }
+            States.Add(string.Join(' ', words));
             Captured++;
         }
 
