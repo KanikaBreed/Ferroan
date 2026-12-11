@@ -526,6 +526,23 @@ struct Engine {
     stock_gone: bool,
 }
 
+/// The data `PhysicsActor.SetInertiaData` receives: the counterpart of
+/// `PhysicsInertiaData` (`PhysicsInertia.cs`) — the linkset's total mass, its
+/// centre of mass relative to the root part, the diagonal moments of inertia
+/// relative to the centre of mass and the principal axes, and the principal
+/// axis rotation (or the upper triangle of the inertia tensor).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InertiaData {
+    /// `TotalMass`.
+    pub mass: f32,
+    /// `CenterOfMass`, relative to the root part.
+    pub center: [f32; 3],
+    /// `Inertia`: Ixx, Iyy and Izz.
+    pub inertia: [f32; 3],
+    /// `InertiaRotation`: the principal axis rotation, XYZW.
+    pub rotation: [f32; 4],
+}
+
 /// One region's physics thread.
 ///
 /// Drop sets shutdown and detaches the thread. It does not join.
@@ -1229,6 +1246,31 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.shape_density(local)))
     }
 
+    /// Several placed parts' actor readouts in one worker round trip, the
+    /// results in `locals` order. The computed branch of
+    /// `SceneObjectGroup.GetInertiaData` reads every part's mass and centre of
+    /// mass, so a linkset read must not cost one round trip per part. A local
+    /// the scene does not hold is `None`, as in the single read above.
+    pub fn scene_prim_states(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::ScenePrimState>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_state(*l)).collect()))
+    }
+
+    /// `PhysicsActor.SetInertiaData` (`PhysicsActor.cs` 643–645), which the
+    /// Jolt module does not override: the base virtual is empty, so the call
+    /// is accepted and writes nothing. A stored override never reaches the
+    /// body — its mass, centre of mass and inertia tensor stay the ones it was
+    /// created with. The machinery a module that applied the override would
+    /// reach for is `SetBodyMass` (`JoltPhysicsBackend.cs` 2372–2396), and
+    /// nothing on this path calls it. An unknown local is accepted the way
+    /// C#'s `pa?.SetInertiaData` skips a part with no actor.
+    pub fn set_inertia_data(&self, _local: u32, _data: &InertiaData) -> Result<(), NativeError> {
+        Ok(())
+    }
+
     /// The two live counts `Run.Capacity` reports
     /// (`JoltPhysicsBackend.cs` 4995–4996): the system's body count and the
     /// shape handle table's live count.
@@ -1268,6 +1310,15 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
     }
 
+    /// The speed a script's `llSetVelocity` reaches a placed part
+    /// (`SetBodyLinearVelocity`, `JoltPhysicsBackend.cs` 2380–2392, Pin9):
+    /// Jolt wakes a sleeping body whose new speed is not near zero. A speed
+    /// that is not a number is refused and leaves the last one. False for a
+    /// local the scene does not hold.
+    pub fn set_scene_prim_linear(&self, local: u32, linear: [f32; 3]) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_linear(local, linear)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1285,6 +1336,13 @@ impl Physics {
     /// a report past its cap is counted as `physics.contacts` and not held.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
+    }
+
+    /// The begins the fast-body sensor sweep has raised that the engine did
+    /// not (`SensorCrossingsRaised`, `JoltPhysicsBackend.cs` 3483–3485,
+    /// Pin9): the counter the `fast-body` recording reads per beat.
+    pub fn scene_sensor_crossings(&self) -> Result<u64, NativeError> {
+        self.with_scene(|scene| Ok(scene.sensor_crossings()))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
