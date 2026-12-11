@@ -457,13 +457,16 @@ impl DayCycle {
     /// caller built. Slot 0 is the caller's message-and-region map, and a slot
     /// the pin leaves alone stays whatever the caller put there.
     ///
-    /// The one case where the pin leaves a slot null is 130-135: a non-empty
-    /// `waterTrack` whose first entry names a frame the dictionary does not
-    /// hold falls out of the `if` without an `else`, so slot 3 keeps the
-    /// caller's null. This models that null as [`Llsd::Undef`], which is the
-    /// closest value [`Llsd`] has; what a C# null element serializes to is not
-    /// measured, and the Pin10 fixture's cell does not reach it — its water
-    /// track names the frame the dictionary holds, so slot 3 is written.
+    /// The one case where the pin leaves a slot null is 129-136: a non-empty
+    /// `waterTrack` whose first entry names a frame the dictionary does not hold
+    /// falls out of the `if` at 132-133 without an `else`, so slot 3 keeps the
+    /// null `ViewerEnvironment.cs` 125 initialized it to. This refuses with
+    /// [`FrameError::MissingWaterFrame`] rather than model that null as a value,
+    /// because every serializer the pin has throws on such an array. The
+    /// `orphan-water` case of `fixtures/regionstore/environment-cell.json`
+    /// records the measurement: the array's four slots with slot 3 `null`, and
+    /// each of the six serializers' `NullReferenceException`. The variant's own
+    /// doc carries the figures and the `ToCapWLBytes` path the throw reaches.
     fn write_wlosd(&self, array: &mut [Llsd; 4]) -> Result<(), FrameError> {
         let mut track = Vec::with_capacity(self.sky_track0.len());
         for entry in &self.sky_track0 {
@@ -489,9 +492,9 @@ impl DayCycle {
             Some(water) => water,
             // 136: an empty water track writes an empty map.
             None if self.water_track.is_empty() => Llsd::Map(Map::new()),
-            // The third case leaves a C# null in the slot at ViewerEnvironment.cs
-            // 124, and every serializer the pin has throws on it. The variant's
-            // own doc carries the measurement.
+            // The third case leaves a C# null in the slot ViewerEnvironment.cs
+            // 125 builds, and every serializer the pin has throws on it. The
+            // variant's own doc carries the measurement.
             None => return Err(FrameError::MissingWaterFrame),
         };
         Ok(())
