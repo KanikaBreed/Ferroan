@@ -814,10 +814,10 @@ impl ViewerFeed {
         for group in objects.cull_groups() {
             // `CheckGroupsInView`'s skip, `LLClientView.cs` 5887
             // (`grp.IsDeleted || grp.IsAttachment || grp.HiddenForCrossing`).
-            // Ferroan's span carries `IsAttachmentCheckFull`'s shape half from
-            // admission, so the group flag is added to it rather than replacing
-            // it: a worn group is never culled out of view whatever its state
-            // byte holds (Q571a).
+            // `CullGroup.attachment` carries that shape half from admission and
+            // stops there, so the group flag is read here and added to it rather
+            // than replacing it: a worn group is never culled out of view
+            // whatever its state byte holds (Q571a).
             if group.attachment || objects.is_attachment(group.root_local_id) {
                 continue;
             }

@@ -880,7 +880,8 @@ pub(crate) struct CullGroup {
     pub root_local_id: u32,
     pub root_uuid: Uuid,
     pub group_position: [f32; 3],
-    /// `IsAttachmentCheckFull`: primitive pcode and a nonzero state.
+    /// `IsAttachmentCheckFull`'s shape half: primitive pcode and a nonzero state.
+    /// The group flag is not in it; see the construction site.
     pub attachment: bool,
     pub physical: bool,
     /// `GetBoundsRadius`, cached at admission.
@@ -1320,10 +1321,14 @@ impl StoredScene {
             root_local_id: span.root_local_id,
             root_uuid: root.uuid,
             group_position: root.group_position,
-            // `IsAttachmentCheckFull()` (816–820): the admission shape test or the
-            // group flag the attach writer sets (Q571a). An attached group is never
-            // culled out of view.
-            attachment: span.attachment || self.is_attachment(span.root_local_id),
+            // `IsAttachmentCheckFull()`'s shape half alone (816–820). The group
+            // flag is deliberately not folded in here: this field feeds
+            // `member_entity` (`terse.rs`), whose `PriorityEntity::Prim` is what
+            // `best_avatar_responsiveness` answers from (`Prioritizer.cs` 100, 233
+            // and 257), and P2.13a's row names eight readers and not that one.
+            // `CheckGroupsInView`'s skip and `cull_dequeued` each read the registry
+            // themselves. Recorded in `docs/found/Q571a.md`. (Q571a)
+            attachment: span.attachment,
             physical,
             radius: span.radius,
             center: span.center,
@@ -3423,7 +3428,7 @@ impl StoredScene {
 
     /// Lift an attachment mark and undo the point byte [`Self::set_attachment`]
     /// wrote, as `AttachmentPoint = 0` does (`SceneObjectGroup.cs` 453–457) and
-    /// `ClearPartAttachmentData` (475–489) completes. The physics, inventory,
+    /// `ClearPartAttachmentData` (476–490) completes. The physics, inventory,
     /// parcel and `AttachedPos` halves of a detach are P2.13d's, and
     /// `ClearPartAttachmentData` zeroes every part's state byte where this
     /// zeroes only the root's, matching what `set_attachment` wrote. The
@@ -4260,10 +4265,12 @@ mod flag_tests {
         // `IsViewerCachable` (`SceneObjectGroup.cs` 199–210) reads
         // `!IsAttachmentCheckFull()`, so a worn group is never cached.
         assert!(!scene.viewer_cachable(root_id, later));
-        // `PartFacts.attachment` is the one field both the deletor refusal
-        // (`Scene.cs` 2895, `PermissionsModule.cs` 1266 and 1305) and the backup
-        // suppression (`ArchiveWriteRequest.cs` 238, `isTimeToPersist`
-        // 293–295) read.
+        // `PartFacts.attachment` is the one field the delete-all skip
+        // (`Scene.DeleteAllSceneObjects`, `Scene.cs` 2895), the two delete
+        // refusals (`PermissionsModule.CanDeleteObject` 1266 and
+        // `CanDeleteObjectByIDs` 1305) and the archive and backup skips
+        // (`ArchiveWriteRequest.cs` 238 and `SceneObjectGroup.isTimeToPersist`,
+        // `SceneObjectGroup.cs` 293–296) all read.
         assert!(scene.describe(root_id).expect("facts").attachment);
         assert!(
             scene.describe(child_id).expect("child facts").attachment,

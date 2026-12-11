@@ -65,8 +65,12 @@
 //!
 //! A presence wears its groups in an attachment list — the analogue of
 //! `ScenePresence.m_attachments` (`ScenePresence.cs` 300) behind its
-//! `AttachmentsSyncLock` (302) — which the attach path writes and the module
-//! report reads (Q571a). The group-side half the readers query is
+//! `AttachmentsSyncLock` (302) — which P2.13c's attach path writes and P2.13b's
+//! `GetAttachmentsReport` (`AttachmentsModule.cs` 223, reading the list at 231)
+//! reads, beside the pin's own three: `LLClientView.cs` 5126, which drops an
+//! update for a group the presence does not list, `BunchOfCaps.cs` 1590, and
+//! `CameraOnlyModeModule.cs` 141 (Q571a). The group-side half the readers query
+//! is
 //! `SceneObjectGroup.IsAttachment` (`SceneObjectGroup.cs` 319–331), and the
 //! point it carries is the root's one-byte `Shape.State` (445–458). The
 //! module's config section, disable gate and console commands are P2.13b, the

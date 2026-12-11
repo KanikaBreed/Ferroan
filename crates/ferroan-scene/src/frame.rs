@@ -14864,6 +14864,64 @@ mod tests {
         assert!(inbox.try_recv().is_err());
     }
 
+    /// `DeRezObjects`' admission skip — the row's deletor refusal. A seated group
+    /// is skipped before any check runs, so it is neither copied, deleted nor
+    /// killed and the viewer keeps it. Ferroan's skip is `derez_objects`'
+    /// `facts.attachment`, read from the registry through `StoredScene::describe`,
+    /// and it answers the pin's *effective* behaviour: `Scene.Inventory.cs`
+    /// 2915–2921 wraps its skip in `if (!sp.IsGod || action != DeRezAction.Return
+    /// || action != DeRezAction.Delete) continue`, whose two action tests cannot
+    /// both be false, so the god branch is unreachable and every attachment is
+    /// skipped — TB184. The group's owner deletes it when the term is gone, as
+    /// `worn_root` does in `delete_fans_out_two_kills_and_refuses_the_rest`, so
+    /// removing the term turns this test red rather than leaving it green for
+    /// another reason (Q571a).
+    #[test]
+    fn an_attached_group_is_skipped_by_the_delete() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x61);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Worn Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        // The primitive pcode with a zero state byte: `IsAttachmentCheckFull`'s
+        // shape half stays false, so only the registry can answer.
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x61);
+        // The writer P2.13c's attach path will drive.
+        frame.objects.set_attachment(root, 4);
+        assert!(frame.objects.describe(root).expect("facts").attachment);
+
+        frame.derez_delete(owner, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        assert_eq!(take_kills(&feeds[0], root), (0, 0), "skipped: no kill");
+        assert_eq!(take_kills(&feeds[1], root), (0, 0));
+        assert!(frame.objects.describe(root).is_some(), "still in the scene");
+        assert!(inbox.try_recv().is_err(), "no copy job for a skipped group");
+    }
+
     /// A delete carries the packet's `DestinationID` into the copy job, the way
     /// a take does. `CreateItemForObject` reads it for a delete twice — the
     /// guard on the second Trash lookup at 813–818 and the folder itself at
