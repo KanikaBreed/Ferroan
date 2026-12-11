@@ -27,7 +27,7 @@
 //   Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
 //     (the module `Name` 238–241, `ReadConfigAndPopulate` 248–284, the charge
 //      properties `UploadCharge`/`GroupCreationCharge` 110–118,
-//      `EconomyDataRequestHandler` 698–706, `SendMoneyBalance` 327–348,
+//      `ApplyUploadCharge` 208–210, `EconomyDataRequestHandler` 698–706, `SendMoneyBalance` 327–348,
 //      `GetFundsForAgentID` 579–584, `GetBalance` 780–783,
 //      `UploadCovered`/`AmountCovered` 788–795, `doMoneyTransfer` 314–317,
 //      the `OnRequestPayPrice` subscription 302, `LocateSceneClientIn`
@@ -82,6 +82,14 @@
 //! the five values here, and [`MoneyModule::request_pay_price`] builds the
 //! reply — or nothing, when the module is not registered or the price is the
 //! all-zero one `SendPayPrice` skips (LLClientView 2341–2346).
+//!
+//! The upload cap reads three members through [`UploadMoney`] (Q708): the
+//! charge an upload is priced with (`UploadCharge`), the covered check both
+//! upload stages run (`UploadCovered`), and the charge the scene applies once
+//! the bytes are stored (`ApplyUploadCharge`, `Scene.Inventory.cs` 591). The
+//! shipped module answers 0, true and does nothing. A region that registers
+//! no module holds none, and the cap prices the upload at 0 and runs neither
+//! check, as the pin's null-module paths do.
 
 use uuid::Uuid;
 
@@ -241,22 +249,10 @@ impl MoneyModule {
         0
     }
 
-    /// `UploadCharge` (110–113): always 0, whatever `PriceUpload` advertises.
-    pub fn upload_charge(&self) -> i32 {
-        0
-    }
-
     /// `GroupCreationCharge` (115–118): always 0, whatever `PriceGroupCreate`
     /// advertises.
     pub fn group_creation_charge(&self) -> i32 {
         0
-    }
-
-    /// `UploadCovered` (788–791): always true. The upload path
-    /// (`AssetTransactionModule.cs` 261–271) refuses only a false answer, so
-    /// the shipped module never blocks an upload.
-    pub fn upload_covered(&self) -> bool {
-        true
     }
 
     /// `AmountCovered` (792–795): always true. Group create
@@ -392,6 +388,51 @@ impl MoneyModule {
     }
 }
 
+/// The `IMoneyModule` members the upload cap reads (`IMoneyModule.cs` 39,
+/// 42 and 46): the charge an upload is priced with, the covered check both
+/// upload stages run, and the charge the scene applies once the bytes are
+/// stored. The cap (`ferroan-region`'s `fetch_caps.rs`) holds this as its
+/// money-module dependency, as `BunchOfCaps` takes `IMoneyModule` from the
+/// scene (`BunchOfCaps.cs` 510 and 688, `Scene.Inventory.cs` 590); a region
+/// that registers no module holds none, and the cap prices at 0 and runs
+/// neither check, as the pin's null-module paths do.
+pub trait UploadMoney: Send + Sync {
+    /// `UploadCharge` (`SampleMoneyModule.cs` 110–113).
+    fn upload_charge(&self) -> i32;
+
+    /// `UploadCovered` (`SampleMoneyModule.cs` 788–791).
+    fn upload_covered(&self, agent: Uuid, amount: i32) -> bool;
+
+    /// `ApplyUploadCharge` (`SampleMoneyModule.cs` 208–210), which
+    /// `Scene.AddUploadedInventoryItem` (`Scene.Inventory.cs` 591) calls with
+    /// the upload's cost and the text `"Asset upload"` before it adds the
+    /// inventory item (593).
+    fn apply_upload_charge(&self, agent: Uuid, amount: i32, text: &str);
+}
+
+impl UploadMoney for MoneyModule {
+    /// `UploadCharge` (110–113): always 0, whatever `PriceUpload` advertises.
+    fn upload_charge(&self) -> i32 {
+        0
+    }
+
+    /// `UploadCovered` (788–791): always true. The upload paths
+    /// (`AssetTransactionModule.cs` 261–271, `BunchOfCaps.cs` 570 and 692)
+    /// refuse only a false answer, so the shipped module never blocks an
+    /// upload. The pin's module ignores both arguments; so does this.
+    fn upload_covered(&self, _agent: Uuid, _amount: i32) -> bool {
+        true
+    }
+
+    /// `ApplyUploadCharge` (208–210): empty. The shipped module keeps no
+    /// ledger, so the charge the upload cap applies moves nothing; the call
+    /// stays so a module that debits charges through the same path. The cap
+    /// holds the instance built from the same resolved `[Economy]` section
+    /// as the frame's registered module (D189): a module that debits with
+    /// local state must share one instance before this path charges.
+    fn apply_upload_charge(&self, _agent: Uuid, _amount: i32, _text: &str) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,8 +536,11 @@ mod tests {
         });
         assert_eq!(module.upload_charge(), 0);
         assert_eq!(module.group_creation_charge(), 0);
-        assert!(module.upload_covered());
+        assert!(module.upload_covered(Uuid::nil(), 0));
         assert!(module.amount_covered());
+        // `ApplyUploadCharge` 208–210 is empty: the charge moves nothing and
+        // leaves the balance where it was.
+        module.apply_upload_charge(Uuid::nil(), 100, "Asset upload");
         assert_eq!(module.get_balance(), 0);
         assert!(module.do_money_transfer(Uuid::nil(), Uuid::nil(), 100, 2, "gift",));
         let data = module.economy_data(0).expect("enabled");
