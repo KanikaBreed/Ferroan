@@ -17,7 +17,7 @@ ferroan-outbound = { path = "../ferroan-outbound" }
 # hand-built WBMP. `SkWbmpCodec` is compiled into that asset and the pin's call
 # answers null for every WBMP body measured anyway, and `image` 0.25 has no
 # WBMP decoder, so the two sides agree on all ten committed inputs.
-# [D182](../../../docs/DECISIONS.md) records the decision and the measurement.
+# [D187](../../../docs/DECISIONS.md) records the decision and the measurement.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 thiserror = "2.0.21"
 tiny-skia = { version = "0.12", default-features = false, features = ["std"] }

@@ -23,7 +23,7 @@
 //! per channel and fail above 2, and text pixels use the font tolerance
 //! decided on 27 November 2026. Both sides name one font file: the pin's side
 //! through the `[VectorRender] font_name` key, and this side's when Q603
-//! (P5.61a) adds `ab_glyph`, the font crate [D182](../../../docs/DECISIONS.md)
+//! (P5.61a) adds `ab_glyph`, the font crate [D187](../../../docs/DECISIONS.md)
 //! names, because this crate has no font dependency yet and `Cargo.lock`
 //! holds no font crate. The fixture records the family, the file the pin
 //! resolved for it and that file's SHA-256, and the replay checks the family

@@ -27,7 +27,7 @@
 //! the same gate the pin's handler calls at every hop.
 //!
 //! The decode is the `image` crate, with default features off and only the six
-//! formats the pin's Skia decodes; [D182](../../../../docs/DECISIONS.md)
+//! formats the pin's Skia decodes; [D187](../../../../docs/DECISIONS.md)
 //! records the measurement and the decision. The pixels come back in the
 //! straight-alpha RGBA order `image` decodes to. Skia holds a premultiplied
 //! surface, so the blit premultiplies on the way in, as
@@ -351,11 +351,11 @@ mod tests {
     ];
 
     /// The four inputs the pin's decoder answers no for. A PNG cut in half and
-    /// a hand-built baseline TIFF are D182's measurement's own controls; the text
+    /// a hand-built baseline TIFF are D187's measurement's own controls; the text
     /// file is the one that shows the probe answers null rather than yes to
     /// everything; and `wbmp.bin` is the format whose codec the native asset
     /// carries and whose body the pin's call still refuses, which is what makes
-    /// D182's six the whole of the pin's set rather than a subset of it. `image`
+    /// D187's six the whole of the pin's set rather than a subset of it. `image`
     /// has no TIFF and no WBMP support, so all four reach
     /// `ImageError::NotAnImage` by a different route, which is the pin's answer
     /// for each of them however it gets there.

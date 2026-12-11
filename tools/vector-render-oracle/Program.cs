@@ -290,7 +290,7 @@ static class Program
     ///
     /// <para>
     /// Six are the inputs <c>crates/ferroan-modules/src/draw/image.rs</c> decodes
-    /// and four are the negative controls D182's measurement used: a PNG cut in
+    /// and four are the negative controls D187's measurement used: a PNG cut in
     /// half, a text file, a hand-built baseline TIFF and a hand-built WBMP body.
     /// The six were written by <c>image</c> 0.25.10's own encoders, so a
     /// Ferroan-only test over them round trips the crate under test; this is the

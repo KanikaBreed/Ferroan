@@ -84,8 +84,8 @@ These crates were checked on 17 November 2026; versions move.
 | Physics | oxijolt-sys 1.6.0 (Jolt 5.6 through joltc) |
 | Convex decomposition | PrimHullCells |
 | JPEG 2000 | pnj2k 0.3 (pure Rust, no unsafe code; decode and encode, Part 1 and HTJ2K, with a Second Life texture encoder preset; [D159](DECISIONS.md)) |
-| 2D drawing | tiny-skia, plus ab_glyph 0.2 for the glyphs (pure Rust, Apache-2.0, no unsafe code; rasterises OpenType glyphs onto the tiny-skia pixmap, which has no text; [D182](DECISIONS.md)) |
-| URL image decode | image 0.25 (pure Rust, MIT OR Apache-2.0, default features off and only the six formats the pin's Skia decodes for `SKImage.FromEncodedData`; [D182](DECISIONS.md)) |
+| 2D drawing | tiny-skia, plus ab_glyph 0.2 for the glyphs (pure Rust, Apache-2.0, no unsafe code; rasterises OpenType glyphs onto the tiny-skia pixmap, which has no text; [D187](DECISIONS.md)) |
+| URL image decode | image 0.25 (pure Rust, MIT OR Apache-2.0, default features off and only the six formats the pin's Skia decodes for `SKImage.FromEncodedData`; [D187](DECISIONS.md)) |
 | LLSD | serde-llsd, or our own crate |
 
 ## Phase scope

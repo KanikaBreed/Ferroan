@@ -17,7 +17,7 @@ The header names the pin, the two `Source/OpenSim.Region.CoreModules/Scripting` 
 
 `formats/` holds ten files, 1460 bytes between them. Six are one 2x2 opaque
 pixel, RGBA 10, 20, 30, 255, in each of the six formats
-[D182](../../docs/DECISIONS.md) enables: `png.bin` 86 bytes, `jpeg.bin` 629,
+[D187](../../docs/DECISIONS.md) enables: `png.bin` 86 bytes, `jpeg.bin` 629,
 `webp.bin` 158, `gif.bin` 49, `bmp.bin` 138 and `ico.bin` 108, written by
 `image` 0.25.10's own encoders at the versions `Cargo.lock` locks. Four are
 controls a decoder has to answer no for: `corrupt-png.bin` 86, the PNG cut in
