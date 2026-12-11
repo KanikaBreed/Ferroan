@@ -69,3 +69,10 @@ std-o-swat-utc	1774746000	1	o
 std-u-swat-utc	1774746000	1	u
 std-U-swat-utc	1774746000	1	U
 std-r-swat-utc	1774746000	1	r
+pct-H-summer	1784120709	1	%H
+pct-d-summer	1784120709	1	%d
+dq-lit-summer	1784120709	1	HH"h"mm
+dotF-summer	1784120709	1	ss.FFF
+hhmmss-dotF-summer	1784120709	1	HH:mm:ss.FFF
+litdotF-summer	1784120709	1	ss'.'FFF
+y2005-dMy	1115424000	1	d/M/y

@@ -2,24 +2,30 @@
 // SPDX-License-Identifier: MIT
 
 // local-time.txt: Q567's local-time recording (P4.G27.11). One script reads
-// the host clock in a live section, formats seventy-one fixed instants under
-// the pinned zone, and dies on an unterminated format quote. The live values
-// are the clock's, so the recording holds the three verdicts the pin's own
-// test asserts (AgentDataRowsTests.cs TheLocalTimeFunctionsAgree: the offset
-// is the zone's, the local reading minus its offset is now, and the local and
+// the host clock in a live section, formats seventy-eight fixed instants under
+// the pinned zone, and dies on an unterminated format quote; two more scripts
+// each die on one of the review round's throw formats — a percent at the end
+// of the format and an unterminated double-quote literal — and their shouts
+// are recorded under the pct- and dq- line prefixes. The live values are the
+// clock's, so the recording holds the three verdicts the pin's own test
+// asserts (AgentDataRowsTests.cs TheLocalTimeFunctionsAgree: the offset is
+// the zone's, the local reading minus its offset is now, and the local and
 // shifted-UTC renderings of one instant agree), not the values; the
-// seventy-one case lines are deterministic and recorded whole, hex like
+// seventy-eight case lines are deterministic and recorded whole, hex like
 // every other set's says. The zone is Europe/Berlin, set in Main before
 // anything can cache TimeZoneInfo.Local: the twelve instants straddle both
 // 2026 daylight changes, the two fall-back 02:30 hours carry different
-// offsets, and the int32 span's ends are in the table. local-time.lsl is the
-// script and local-time-cases.txt the case name, second, isUTC and format of
-// every line, from the same list. local-time.sha256 is the SHA-256 of
+// offsets, and the int32 span's ends are in the table; the review round's
+// seven cases add a summer 2026 instant (the percent and quote rules and the
+// empty F run) and a 2005 instant (the bare single `y`). local-time.lsl,
+// local-time-pct.lsl and local-time-dq.lsl are the three scripts and
+// local-time-cases.txt the case name, second, isUTC and format of every
+// said line, from the same list. local-time.sha256 is the SHA-256 of
 // local-time.txt alone, which the tool writes for every set (Q432). The Rust
-// compare in crates/ferroan-scripting/tests/local_time.rs replays the script
+// compare in crates/ferroan-scripting/tests/local_time.rs replays the scripts
 // on the Ferroan engine under the same zone: the case lines say for say, the
-// death shout for the fault, and the live relations again for the engine's
-// own clock.
+// three death shouts for the faults, and the live relations again for the
+// engine's own clock.
 
 namespace Ferroan.ScriptOracle;
 
@@ -36,6 +42,8 @@ internal static partial class Program
             {
                 ("local-time.lsl", LocalTimeSource),
                 ("local-time-cases.txt", LocalTimeCasesText()),
+                ("local-time-pct.lsl", LocalTimePctSource),
+                ("local-time-dq.lsl", LocalTimeDqSource),
             };
     }
 
@@ -44,14 +52,33 @@ internal static partial class Program
     private static readonly UUID LocalTimeAsset = new("00000000-0000-0000-0000-000005670001");
     private static readonly UUID LocalTimeItem = new("00000000-0000-0000-0000-000005670002");
 
-    // The seventy-one deterministic cases, in the order the script says
+    // The review round's two death runs (FIX 2 and FIX 3): a percent at the
+    // end of the format and an unterminated double-quote literal each throw
+    // their own FormatException and Phlox stops the script on it, like the
+    // main run's quote death. One death per script, so each is its own run on
+    // its own harness, with asset and item ids of its own.
+    private static readonly UUID LocalTimePctAsset = new("00000000-0000-0000-0000-000005670003");
+    private static readonly UUID LocalTimePctItem = new("00000000-0000-0000-0000-000005670004");
+    private static readonly UUID LocalTimeDqAsset = new("00000000-0000-0000-0000-000005670005");
+    private static readonly UUID LocalTimeDqItem = new("00000000-0000-0000-0000-000005670006");
+
+    // The instant the two death scripts format, the summer one the review
+    // round's percent and quote cases render at; the format is the one that
+    // throws, and the script says nothing else.
+    private const long LocalTimeDeathT = 1784120709;
+
+    // The seventy-eight deterministic cases, in the order the script says
     // them: the default format at the twelve instants — the int32 span's
     // ends, the epoch and its neighbours, a winter noon, and the four pairs
     // around both 2026 daylight changes — in both branches; the zone offset
     // at every instant, local, and once in UTC; the named formats; the
-    // isUTC=2 case; and the standard characters at the spring switch. Every
-    // line rendered under Europe/Berlin on .NET 10.0.114 at the probe of
-    // 10 December 2026 (docs/found/Q567.md), and none threw.
+    // isUTC=2 case; the standard characters at the spring switch; and the
+    // review round's seven: the percent specifier and the double-quote
+    // literal at the summer instant 2026-07-15T13:05:09Z, the empty F run in
+    // the format's own, the literal's and the full-clock spellings, and the
+    // bare single y at 2005-05-07. Every line rendered under Europe/Berlin on
+    // .NET 10 at the probe of 10 December 2026 (docs/found/Q567.md), and
+    // none threw.
     private static readonly (string Name, long T, int IsUtc, string Fmt)[] LocalTimeCases =
     {
         ("default-min-utc", -2147483648, 1, ""),
@@ -125,12 +152,31 @@ internal static partial class Program
         ("std-u-swat-utc", 1774746000, 1, "u"),
         ("std-U-swat-utc", 1774746000, 1, "U"),
         ("std-r-swat-utc", 1774746000, 1, "r"),
+        // The review round's cases (FIX 2 to 5), at the summer instant
+        // 2026-07-15T13:05:09Z and the 2005 instant 2005-05-07T00:00:00Z:
+        // the percent specifier over two specifiers, the double-quote
+        // literal, the empty F run in the format's own dot, the literal's
+        // dot and the full-clock spelling, and the bare single y. Rendered
+        // under Europe/Berlin on .NET 10 at the probe of 10 December 2026
+        // (docs/found/Q567.md), and none threw.
+        ("pct-H-summer", 1784120709, 1, "%H"),
+        ("pct-d-summer", 1784120709, 1, "%d"),
+        ("dq-lit-summer", 1784120709, 1, "HH\"h\"mm"),
+        ("dotF-summer", 1784120709, 1, "ss.FFF"),
+        ("hhmmss-dotF-summer", 1784120709, 1, "HH:mm:ss.FFF"),
+        ("litdotF-summer", 1784120709, 1, "ss'.'FFF"),
+        ("y2005-dMy", 1115424000, 1, "d/M/y"),
     };
 
     // The script, built from the table above: the live section first, then
     // one llSay per case in table order, then the death statement. Built
     // once, so the recording, the Inputs file and the script hash agree.
     private static readonly string LocalTimeSource = BuildLocalTimeScript();
+
+    // The two death scripts of the review round, built from the same shape:
+    // the format that throws, and nothing else said.
+    private static readonly string LocalTimePctSource = BuildLocalTimeDeathScript("x%");
+    private static readonly string LocalTimeDqSource = BuildLocalTimeDeathScript("\"x");
 
     private static string BuildLocalTimeScript()
     {
@@ -166,6 +212,20 @@ internal static partial class Program
         return sb.ToString();
     }
 
+    /// <summary>One death script: the format that throws, and nothing else.</summary>
+    private static string BuildLocalTimeDeathScript(string format)
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        sb.Append("        iwFormatTime(")
+            .Append(LocalTimeDeathT.ToString(CultureInfo.InvariantCulture))
+            .Append(", 1, \"")
+            .Append(format.Replace("\"", "\\\""))
+            .Append("\");\n");
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
     /// <summary>local-time-cases.txt: the case name, second, isUTC and format of every said line, tab separated.</summary>
     private static string LocalTimeCasesText()
     {
@@ -191,6 +251,15 @@ internal static partial class Program
         Require(
             TimeZoneInfo.Local.Id == "Europe/Berlin",
             "the harness zone is " + TimeZoneInfo.Local.Id + ", not Europe/Berlin");
+
+        // The standard time patterns carry U+202F only from ICU 72 (CLDR 42)
+        // on; an older libicu or the invariant globalization mode writes 0x20
+        // or the invariant patterns instead, and the recorded lines would
+        // differ from the committed file. Fail loudly here rather than write
+        // different bytes (the review's DISCUSS 1).
+        Require(
+            CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains('\u202F'),
+            "the host's en-US ShortTimePattern carries no U+202F; the local-time recording needs ICU 72+ (CLDR 42+)");
 
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
@@ -267,6 +336,57 @@ internal static partial class Program
         Line(sb, "status " + status);
         Line(sb, "on-run-queue false");
         Line(sb, "queue " + tap.Queue().Count);
+        // The review round's two death runs, each on its own harness.
+        RunLocalTimeDeath(sb, "pct", yengine, LocalTimePctSource, LocalTimePctAsset, LocalTimePctItem,
+            "percent-at-end");
+        RunLocalTimeDeath(sb, "dq", yengine, LocalTimeDqSource, LocalTimeDqAsset, LocalTimeDqItem,
+            "unterminated-double-quote");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// One death run: rez the script, pump until Phlox stops it on the throw,
+    /// and write the shout, the state and the queue under
+    /// <paramref name="prefix"/>. The script says nothing but dies, so the
+    /// single debug-channel shout and the stopped state are the whole
+    /// recording of the run.
+    /// </summary>
+    private static void RunLocalTimeDeath(
+        StringBuilder sb,
+        string prefix,
+        bool yengine,
+        string script,
+        UUID asset,
+        UUID item,
+        string what)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+        UUID rezzy = h.RezScript(script, asset, item);
+        var tap = new EventTap(h, rezzy);
+        if (!tap.PumpUntil(() => h.RunStateOf(rezzy) == "Killed", Cap))
+            throw new InvalidOperationException(
+                $"the {what} death script was not killed: " + h.Diagnose(rezzy));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        string status = h.StatusOf(rezzy);
+        if (!status.Contains("RunState=Killed") || !status.Contains("GeneralEnable=False"))
+            throw new InvalidOperationException($"the {what} death script's status is " + status);
+        if (h.IsOnRunQueue(rezzy))
+            throw new InvalidOperationException($"the {what} death script is still on the run queue");
+        var shouts = h.SaidOn.Where(s => s.Channel == DebugChannel).ToArray();
+        int others = h.SaidOn.Count(s => s.Channel != DebugChannel);
+        if (others != 0)
+            throw new InvalidOperationException($"the {what} death script said {others} lines beside the shout");
+        if (shouts.Length != 1)
+            throw new InvalidOperationException($"the {what} death run found {shouts.Length} error shouts, not one");
+        Line(sb, prefix + "-script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        Line(sb, prefix + "-asset " + asset);
+        Line(sb, prefix + "-item " + rezzy);
+        Line(sb, prefix + "-shout " + Hex(Encoding.UTF8.GetBytes(shouts[0].Message)));
+        Line(sb, prefix + "-state Killed");
+        Line(sb, prefix + "-status " + status);
+        Line(sb, prefix + "-on-run-queue false");
+        Line(sb, prefix + "-queue " + tap.Queue().Count);
     }
 }

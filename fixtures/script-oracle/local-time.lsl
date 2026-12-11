@@ -80,6 +80,13 @@ default
         llSay(0, "std-u-swat-utc " + iwFormatTime(1774746000, 1, "u"));
         llSay(0, "std-U-swat-utc " + iwFormatTime(1774746000, 1, "U"));
         llSay(0, "std-r-swat-utc " + iwFormatTime(1774746000, 1, "r"));
+        llSay(0, "pct-H-summer " + iwFormatTime(1784120709, 1, "%H"));
+        llSay(0, "pct-d-summer " + iwFormatTime(1784120709, 1, "%d"));
+        llSay(0, "dq-lit-summer " + iwFormatTime(1784120709, 1, "HH\"h\"mm"));
+        llSay(0, "dotF-summer " + iwFormatTime(1784120709, 1, "ss.FFF"));
+        llSay(0, "hhmmss-dotF-summer " + iwFormatTime(1784120709, 1, "HH:mm:ss.FFF"));
+        llSay(0, "litdotF-summer " + iwFormatTime(1784120709, 1, "ss'.'FFF"));
+        llSay(0, "y2005-dMy " + iwFormatTime(1115424000, 1, "d/M/y"));
         iwFormatTime(0, 0, "yyyy'unclosed");
     }
 }
