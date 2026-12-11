@@ -918,8 +918,14 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
         // The verify side: the chained signature verifies against both public
         // forms, the public block directly and the private block through its
         // public half.
-        assert_eq!(verify_rsa(b"data", &sig, PKCS1_PUB_PEM.as_bytes(), b"SHA256"), 1);
-        assert_eq!(verify_rsa(b"data", &sig, PKCS1_PRIV_PEM.as_bytes(), b"SHA256"), 1);
+        assert_eq!(
+            verify_rsa(b"data", &sig, PKCS1_PUB_PEM.as_bytes(), b"SHA256"),
+            1
+        );
+        assert_eq!(
+            verify_rsa(b"data", &sig, PKCS1_PRIV_PEM.as_bytes(), b"SHA256"),
+            1
+        );
     }
 
     /// One PEM block: the label between the markers and the DER base64-encoded
