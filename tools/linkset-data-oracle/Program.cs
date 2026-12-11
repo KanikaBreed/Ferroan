@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The pinned linkset data store (Q600). This file is new Ferroan code: it
+// The pinned linkset data store (Q600, Q601). This file is new Ferroan code: it
 // compiles the pin's own LinksetData.cs, LoggerProvider.cs and DeferredLogger.cs
 // and drives them, and copies nothing from that checkout into this repository.
 
@@ -19,7 +19,11 @@ using OpenSim.Region.Framework.Scenes;
 /// <c>LinksetDataOverLimit</c> 307–312, <c>ReadLinksetData</c> 364–377,
 /// <c>LinksetDataAccountingDelta</c> 385–391, <c>CheckPassword</c> 417–421 and
 /// <c>GetCost</c> 440–457 at Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9
-/// <c>41f18f983b</c>, git blob <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c>.
+/// <c>41f18f983b</c>, git blob <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c> —
+/// and, since Q601, <c>Clear</c> 42–50, <c>DeleteLinksetDataKey</c> 170–194,
+/// <c>FindLinksetDataKeys</c> 205–221, <c>GetLinksetDataSubList</c> 229–243,
+/// <c>LinksetDataCountMatches</c> 250–267 and <c>LinksetDataMultiDelete</c>
+/// 270–305.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,6 +35,19 @@ using OpenSim.Region.Framework.Scenes;
 /// test runs before the blank-key test and before an update's old cost is
 /// removed, the stored password is tested before the value is compared, and an
 /// unchanged value returns 2 without storing the new password.
+/// </para>
+/// <para>
+/// A step whose call threw records the exception's type name under <c>error</c>
+/// and its text under <c>message</c>, and no answer at all. Which of the two a
+/// negative <c>start</c> raises is one of Q601's claims, so the recording keeps
+/// whichever the pin does rather than assuming one; what it holds is measured in
+/// <c>docs/found/Q601.md</c>. The three pattern methods build
+/// <c>new Regex(pattern, RegexOptions.CultureInvariant)</c> at 208, 257 and 280
+/// with no match timeout, and the recording keeps that unbounded match: section 5
+/// item 15 of the Phase 5 plan, decided by the maintainer on 10 December 2026,
+/// has Ferroan bound it under <c>linkset.pattern-match-timeout</c>, and no case
+/// here can show that bound firing, because a case that fired it would be a case
+/// the pin never answers.
 /// </para>
 /// <para>
 /// Two things the recording cannot decide are recorded rather than hidden. The
@@ -66,6 +83,10 @@ static class Program
         public string Prefix { get; set; }
         [JsonPropertyName("count")]
         public int? Count { get; set; }
+        [JsonPropertyName("start")]
+        public int? Start { get; set; }
+        [JsonPropertyName("pattern")]
+        public string Pattern { get; set; }
         [JsonPropertyName("bytes")]
         public int? Bytes { get; set; }
         [JsonPropertyName("char")]
@@ -386,6 +407,185 @@ static class Program
             S("json"),
             S("over-limit"),
         ]);
+
+        // Q601: DeleteLinksetDataKey 170–194. The blank-key test runs before the
+        // lock and before the empty-store test, so it answers -1 either way; the
+        // password is tested after the lookup, so a missing key answers -1 and a
+        // present one answers 1. An unprotected key is deleted by any pass,
+        // because CheckPassword 417–421 is true whenever the stored password is
+        // empty.
+        yield return ("delete-key",
+        [
+            D("alpha", ""),
+            W("alpha", "1", ""),
+            W("beta", "2", "pw"),
+            W("gamma", "", ""),
+            W("delta", "4", ""),
+            D("", ""),
+            D("   ", ""),
+            D("\t\n", ""),
+            D("epsilon", ""),
+            D("beta", ""),
+            D("beta", "wrong"),
+            D("beta", "pw"),
+            D("alpha", "anything"),
+            D("gamma", ""),
+            S("over-limit"),
+            S("json"),
+            D("delta", ""),
+            S("over-limit"),
+            S("json"),
+            D("delta", ""),
+        ]);
+
+        // Q601: GetLinksetDataSubList 229–243, FindLinksetDataKeys 205–221 and
+        // LinksetDataCountMatches 250–267 over the same eight keys as
+        // key-order, whose cultural and ordinal orders differ, so the recorded
+        // arrays are the pin's and not an assumption. Only whole-list steps are
+        // here: a window picks keys by position, and the two orders put a
+        // different key at the same position, so `find-window` below carries the
+        // windows over a key set whose two orders agree.
+        yield return ("find-and-list",
+        [
+            W("zeta", "1", ""),
+            W("Alpha", "2", ""),
+            W("beta", "3", ""),
+            W("é", "4", ""),
+            W("K0", "5", ""),
+            W("k0", "6", ""),
+            W("a-b", "7", ""),
+            W("a_b", "8", ""),
+            SL(0, 0),
+            SL(0, -1),
+            SL(10, 2),
+            FK("a", 0, 0),
+            FK("^a", 0, 0),
+            FK("^A", 0, 0),
+            FK(".", 0, 0),
+            FK("[ab]", 0, 0),
+            FK("eta", 0, 0),
+            FK("(bad", 0, 0),
+            FK("[", 0, 0),
+            CM("a"),
+            CM("^A"),
+            CM("."),
+            CM("eta"),
+            CM("(bad"),
+            S("order"),
+        ]);
+
+        // Q601: the same three calls over five lowercase keys, whose cultural
+        // and ordinal orders the recording shows to be one order. A window
+        // therefore compares exactly here rather than as a set: `start` and
+        // `count` pick by position, and a position means two different keys
+        // under two orders. A negative `start` is what the row claims throws
+        // from `Skip`; the recording holds whatever the pin does.
+        yield return ("find-window",
+        [
+            W("alpha", "1", ""),
+            W("beta", "2", ""),
+            W("gamma", "3", ""),
+            W("delta", "4", ""),
+            W("zeta", "5", ""),
+            SL(0, 0),
+            SL(0, 2),
+            SL(2, 2),
+            SL(4, 10),
+            SL(5, 2),
+            SL(-1, 2),
+            SL(0, -1),
+            SL(int.MinValue, 2),
+            SL(int.MaxValue, 2),
+            FK("eta", 0, 0),
+            FK("eta", 1, 2),
+            FK("eta", 3, 5),
+            FK("eta", -1, 0),
+            FK("eta", int.MinValue, 0),
+            FK("eta", 4, 1),
+            FK("^a", 0, 0),
+            FK("a$", 0, 0),
+            CM("eta"),
+            CM("^a"),
+            CM("a$"),
+        ]);
+
+        // Q601: the three early returns. Each of the four pattern-bearing
+        // methods answers before it builds its Regex when the store is empty,
+        // except FindLinksetDataKeys, which builds the Regex at 208 whatever the
+        // key list holds, so a pattern the pin refuses throws from an empty
+        // store there and answers 0 or [] from it in the other three.
+        yield return ("pattern-on-empty-store",
+        [
+            CM("(bad"),
+            CM("a"),
+            SL(-1, 3),
+            SL(2, 1),
+            FK("a", 0, 0),
+            MD("(bad", ""),
+            MD("a", ""),
+            FK("(bad", 0, 0),
+            S("json"),
+        ]);
+
+        // Q601: LinksetDataMultiDelete 270–280. A matching key whose stored
+        // password does not match the supplied one stays and is counted in
+        // not_deleted; a matching key with an empty stored password is deleted by
+        // any pass. The account gives each deleted key's cost back.
+        yield return ("multi-delete",
+        [
+            W("key1", "v", ""),
+            W("key2", "v", "pw"),
+            W("key3", "v", ""),
+            W("other", "v", ""),
+            MD("(bad", ""),
+            MD("^key", ""),
+            MD("^other", "wrong"),
+            MD("^(key|other)", "pw"),
+            W("keep", "v", ""),
+            MD("zz", ""),
+            S("over-limit"),
+            S("json"),
+        ]);
+
+        // Q601: Clear 42–50. It assigns the account rather than running
+        // LinksetDataAccountingDelta, so a store that ran past LINKSETDATA_MAX
+        // comes back to exactly 131072 free and 0 used, and a cleared store
+        // serialises to null again.
+        yield return ("clear",
+        [
+            S("over-limit"),
+            X(),
+            S("over-limit"),
+            S("json"),
+            W("a", "1", ""),
+            W("b", "2", "p"),
+            S("over-limit"),
+            S("json"),
+            X(),
+            S("over-limit"),
+            S("json"),
+            S("json-length"),
+            R("a", ""),
+            SL(0, 0),
+            FK("a", 0, 0),
+            CM("a"),
+            W("c", "3", ""),
+            S("json"),
+            S("order"),
+        ]);
+
+        // Q601: a clear of a store that passed the maximum, which is the account
+        // TB224's write leaves behind.
+        yield return ("clear-a-full-store",
+        [
+            F("k", 140, 1_000, "x", ""),
+            S("over-limit"),
+            X(),
+            S("over-limit"),
+            S("json"),
+            W("k0", "s", ""),
+            S("over-limit"),
+        ]);
     }
 
     static Step W(string key, string value, string pass) => new()
@@ -418,6 +618,30 @@ static class Program
     static Step E(string text) => new() { Op = "escape", Text = text };
 
     static Step L(string key, string pass) => new() { Op = "read-length", Key = key, Pass = pass };
+
+    // Q601: the delete, the three pattern calls, the list and the reset.
+    static Step X() => new() { Op = "clear" };
+
+    static Step D(string key, string pass) => new() { Op = "delete", Key = key, Pass = pass };
+
+    static Step SL(int start, int count) => new() { Op = "sub-list", Start = start, Count = count };
+
+    static Step FK(string pattern, int start, int count) => new()
+    {
+        Op = "find",
+        Pattern = pattern,
+        Start = start,
+        Count = count,
+    };
+
+    static Step CM(string pattern) => new() { Op = "count-matches", Pattern = pattern };
+
+    static Step MD(string pattern, string pass) => new()
+    {
+        Op = "multi-delete",
+        Pattern = pattern,
+        Pass = pass,
+    };
 
     /// <summary>
     /// <c>count</c> writes of keys <paramref name="prefix"/>0 upward, each with
@@ -541,6 +765,48 @@ static class Program
                 case "fill":
                     log.Add(Fill(store, step));
                     break;
+
+                // Q601. Each of these records the pin's own answer, and a step
+                // whose call threw records the throw instead of an answer: the
+                // type name and the message, because a caller can tell a
+                // `RegexParseException` from an `ArgumentOutOfRangeException`
+                // and the row's claim about `Skip` is one of the two.
+                case "clear":
+                    store.Clear();
+                    log.Add(Accounted("clear", store));
+                    break;
+                case "delete":
+                    log.Add(
+                        Accounted(
+                            "delete",
+                            store,
+                            store.DeleteLinksetDataKey(step.Key, step.Pass)));
+                    break;
+                case "sub-list":
+                    log.Add(Guarded(
+                        "sub-list",
+                        "keys",
+                        () => store
+                            .GetLinksetDataSubList(step.Start ?? 0, step.Count ?? 0)
+                            .ToList()));
+                    break;
+                case "find":
+                    log.Add(Guarded(
+                        "find",
+                        "keys",
+                        () => store
+                            .FindLinksetDataKeys(step.Pattern, step.Start ?? 0, step.Count ?? 0)
+                            .ToList()));
+                    break;
+                case "count-matches":
+                    log.Add(Guarded(
+                        "count-matches",
+                        "count",
+                        () => store.LinksetDataCountMatches(step.Pattern)));
+                    break;
+                case "multi-delete":
+                    log.Add(MultiDelete(store, step));
+                    break;
                 default:
                     throw new InvalidOperationException($"unknown step {step.Op}");
             }
@@ -653,6 +919,73 @@ static class Program
             ["bytes_free"] = back.BytesFree,
             ["count"] = back.Data.Count,
         };
+    }
+
+    /// <summary>
+    /// The account and the key list after a step that answers nothing, which is
+    /// what <c>Clear</c> 42–50 does.
+    /// </summary>
+    static SortedDictionary<string, object> Accounted(string op, LinksetData store) =>
+        new()
+        {
+            ["op"] = op,
+            ["bytes_used"] = store.BytesUsed,
+            ["bytes_free"] = store.BytesFree,
+            ["keys"] = store.Data.Keys.ToList(),
+        };
+
+    /// <summary>
+    /// One step's answer under <paramref name="field"/>, or the throw the pin
+    /// raised instead: `error` carries the exception's type name and `message`
+    /// its text, and the answer field is left out. A caller can tell a
+    /// <c>RegexParseException</c> from an <c>ArgumentOutOfRangeException</c>, and
+    /// which of the two a negative <c>start</c> raises is one of this row's
+    /// claims, so the recording keeps both rather than collapsing them.
+    /// </summary>
+    static SortedDictionary<string, object> Guarded(string op, string field, Func<object> call)
+    {
+        var entry = new SortedDictionary<string, object> { ["op"] = op };
+        try
+        {
+            entry[field] = call();
+        }
+        catch (Exception error)
+        {
+            entry["error"] = error.GetType().FullName;
+            entry["message"] = error.Message;
+        }
+        return entry;
+    }
+
+    /// <summary>
+    /// <c>LinksetDataMultiDelete</c> 270–305. The returned array is the deleted
+    /// keys in the order the pin's iteration produced them; the two <c>out</c>
+    /// counts are recorded beside the account, because a matching key whose
+    /// password does not match stays in the store and is counted, and a key the
+    /// pattern never matched is counted by neither. The account and the surviving
+    /// keys are recorded even when the call threw, which is how a pattern the
+    /// pin refuses is shown to have deleted nothing.
+    /// </summary>
+    static SortedDictionary<string, object> MultiDelete(LinksetData store, Step step)
+    {
+        var entry = new SortedDictionary<string, object> { ["op"] = "multi-delete" };
+        try
+        {
+            string[] matches = store.LinksetDataMultiDelete(
+                step.Pattern, step.Pass, out int deleted, out int not_deleted);
+            entry["deleted_keys"] = matches.ToList();
+            entry["deleted"] = deleted;
+            entry["not_deleted"] = not_deleted;
+        }
+        catch (Exception error)
+        {
+            entry["error"] = error.GetType().FullName;
+            entry["message"] = error.Message;
+        }
+        entry["bytes_used"] = store.BytesUsed;
+        entry["bytes_free"] = store.BytesFree;
+        entry["keys"] = store.Data.Keys.ToList();
+        return entry;
     }
 
     static SortedDictionary<string, object> Accounted(string op, LinksetData store, int ret) =>

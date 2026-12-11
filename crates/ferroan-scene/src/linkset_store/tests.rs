@@ -13,9 +13,12 @@
 
 use std::path::PathBuf;
 
+use ferroan_regex::MatchError;
 use serde_json::{Value, json};
 
-use crate::linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry, code};
+use crate::linkset_store::{
+    LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry, MultiDelete, code, delete,
+};
 use crate::payloads::parse_linkset;
 use crate::xml::{linkset_json, push_json_string};
 
@@ -107,6 +110,16 @@ fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value[field]
         .as_str()
         .unwrap_or_else(|| panic!("step field {field} is not a string: {value}"))
+}
+
+/// A recorded integer that may be negative: `start` reaches `int.MinValue` and
+/// `count` reaches −1 in the recording, and `count` above refuses a negative
+/// number.
+fn signed(value: &Value, field: &str) -> i32 {
+    let number = value[field]
+        .as_i64()
+        .unwrap_or_else(|| panic!("step field {field} is not a number: {value}"));
+    i32::try_from(number).unwrap_or_else(|_| panic!("step field {field} is out of i32: {value}"))
 }
 
 fn count(value: &Value, field: &str) -> usize {
@@ -203,8 +216,112 @@ fn replay(store: &mut LinksetStore, step: &Value) -> Value {
         }
         "order" => json!({ "op": "order", "keys": store.keys().collect::<Vec<_>>() }),
         "fill" => fill(store, step),
+
+        // Q601. `clear` and `delete` answer nothing but the account, which is
+        // what the pin's `Accounted` records; the three pattern steps record the
+        // array or count they answer, or the throw they raised.
+        "clear" => {
+            store.clear();
+            let mut entry = account(store, json!({ "op": "clear" }));
+            entry["keys"] = json!(store.keys().collect::<Vec<_>>());
+            entry
+        }
+        "delete" => {
+            let ret = store.delete_key(text(step, "key"), text(step, "pass"));
+            let mut entry = account(store, json!({ "op": "delete", "ret": ret }));
+            entry["keys"] = json!(store.keys().collect::<Vec<_>>());
+            entry
+        }
+        "sub-list" => json!({
+            "op": "sub-list",
+            "keys": store.sub_list(signed(step, "start"), signed(step, "count")),
+        }),
+        "find" => {
+            let outcome = store.find_keys(
+                text(step, "pattern"),
+                signed(step, "start"),
+                signed(step, "count"),
+            );
+            let mut entry = json!({ "op": "find" });
+            match outcome {
+                Ok(keys) => entry["keys"] = json!(keys),
+                Err(error) => throw(&error, &mut entry),
+            }
+            entry
+        }
+        "count-matches" => {
+            let outcome = store.count_matches(text(step, "pattern"));
+            let mut entry = json!({ "op": "count-matches" });
+            match outcome {
+                Ok(count) => entry["count"] = json!(count),
+                Err(error) => throw(&error, &mut entry),
+            }
+            entry
+        }
+        "multi-delete" => {
+            let outcome = store.multi_delete(text(step, "pattern"), text(step, "pass"));
+            let mut entry = json!({ "op": "multi-delete" });
+            match outcome {
+                Ok(out) => {
+                    entry["deleted_keys"] = json!(out.keys);
+                    entry["deleted"] = json!(out.deleted);
+                    entry["not_deleted"] = json!(out.not_deleted);
+                }
+                Err(error) => throw(&error, &mut entry),
+            }
+            // The account and the surviving keys are recorded even when the call
+            // threw, which is how a pattern the pin refuses is shown to have
+            // deleted nothing.
+            entry["bytes_used"] = json!(store.bytes_used());
+            entry["bytes_free"] = json!(store.bytes_free());
+            entry["keys"] = json!(store.keys().collect::<Vec<_>>());
+            entry
+        }
         other => panic!("the recording holds a step this store does not answer: {other}"),
     }
+}
+
+/// The type name and message a pattern step records when the pin threw.
+///
+/// The pin's three pattern methods build `new Regex(pattern,
+/// RegexOptions.CultureInvariant)`, and a pattern it refuses raises
+/// `RegexParseException` from that constructor before any key is read. The
+/// fixture records the type's full name beside the message, so the mapping below
+/// is checked against the recording by
+/// [`the_recorded_pattern_throws_are_the_pins`] rather than assumed here.
+///
+/// The last two arms have no counterpart in the recording and no counterpart in
+/// .NET: they are Ferroan's own refusals, and a recorded step that ever produced
+/// one would fail that test.
+fn throw_parts(error: &MatchError) -> (String, String) {
+    match error {
+        MatchError::Invalid { message } => (
+            "System.Text.RegularExpressions.RegexParseException".to_owned(),
+            message.clone(),
+        ),
+        MatchError::Timeout { message } => (
+            "System.Text.RegularExpressions.RegexMatchTimeoutException".to_owned(),
+            message.clone(),
+        ),
+        MatchError::Argument { message } => (
+            "System.ArgumentOutOfRangeException".to_owned(),
+            message.clone(),
+        ),
+        MatchError::Limit { id } => (
+            format!("ferroan-limit:{id}"),
+            "a Ferroan bound, not a .NET refusal".to_owned(),
+        ),
+        MatchError::Unsupported => (
+            "ferroan-unsupported".to_owned(),
+            "a pattern this engine does not match".to_owned(),
+        ),
+    }
+}
+
+fn throw(error: &MatchError, entry: &mut Value) {
+    let (kind, message) = throw_parts(error);
+    entry["error"] = json!(kind);
+    entry["message"] = json!(message);
 }
 
 fn fill(store: &mut LinksetStore, step: &Value) -> Value {
@@ -308,7 +425,12 @@ fn normalise(value: &mut Value) {
         Value::Object(map) => {
             for (name, child) in map.iter_mut() {
                 match name.as_str() {
-                    "keys" => {
+                    // `keys` is the store's own list and `deleted_keys` is what
+                    // `LinksetDataMultiDelete` returned. Both come out of the
+                    // pin's cultural `SortedList` order and out of this store's
+                    // ordinal one, so both are compared as sets and the order
+                    // each side really produced is checked apart from this.
+                    "keys" | "deleted_keys" => {
                         if let Some(items) = child.as_array_mut() {
                             items.sort_by_key(|item| item.as_str().unwrap_or_default().to_owned());
                         }
@@ -544,6 +666,13 @@ fn the_recorded_key_order_is_the_pins_and_not_ordinals() {
         );
         for (step, recorded) in steps.iter().zip(log) {
             let replayed = replay(&mut store, step);
+            // A `sub-list` or `find` step's `keys` is a window of the store's
+            // list, not the list, so it is not compared here. Its order is
+            // checked by `the_windowed_arrays_compare_exactly_where_the_two_
+            // orders_agree`, over the case whose two orders agree.
+            if matches!(text(step, "op"), "sub-list" | "find") {
+                continue;
+            }
             let Some(pinned) = recorded["keys"].as_array() else {
                 continue;
             };
@@ -846,4 +975,578 @@ fn a_shrinking_update_gives_the_space_back() {
     assert_eq!(store.bytes_used(), 51);
     assert_eq!(store.add_or_update_key("k", &"x".repeat(10), ""), code::OK);
     assert_eq!(store.bytes_used(), 11);
+}
+
+// ---------------------------------------------------------------- Q601
+
+/// The five lowercase keys `find-window` records, in the order the pin listed
+/// them and in the order this store holds them, which for those five are one
+/// order.
+fn window_store() -> LinksetStore {
+    let mut store = LinksetStore::new();
+    for (key, value) in [
+        ("alpha", "1"),
+        ("beta", "2"),
+        ("gamma", "3"),
+        ("delta", "4"),
+        ("zeta", "5"),
+    ] {
+        assert_eq!(store.add_or_update_key(key, value, ""), code::OK);
+    }
+    store
+}
+
+/// The eight mixed-case keys `find-and-list` records, whose two orders differ.
+fn order_store() -> LinksetStore {
+    let mut store = LinksetStore::new();
+    for (key, value) in [
+        ("zeta", "1"),
+        ("Alpha", "2"),
+        ("beta", "3"),
+        ("é", "4"),
+        ("K0", "5"),
+        ("k0", "6"),
+        ("a-b", "7"),
+        ("a_b", "8"),
+    ] {
+        assert_eq!(store.add_or_update_key(key, value, ""), code::OK);
+    }
+    store
+}
+
+/// Every pattern step the recording threw on threw the pin's own exception.
+///
+/// The row says a bad pattern "throws from `Regex`", and the recording holds
+/// what it throws: `System.Text.RegularExpressions.RegexParseException`, from
+/// `new Regex(pattern, RegexOptions.CultureInvariant)` at 208, 257 and 280, with
+/// the parser's own offset and text. A Ferroan bound or a construct this engine
+/// refuses would carry a different type name and fail here, because
+/// [`throw_parts`] maps those to names .NET does not raise.
+#[test]
+fn the_recorded_pattern_throws_are_the_pins() {
+    let fixture = fixture();
+    let mut checked = 0usize;
+    let mut patterns: Vec<&str> = Vec::new();
+    for case in cases(&fixture) {
+        let name = text(case, "name");
+        for recorded in case["log"].as_array().unwrap() {
+            let Some(kind) = recorded["error"].as_str() else {
+                continue;
+            };
+            checked += 1;
+            assert_eq!(
+                kind,
+                "System.Text.RegularExpressions.RegexParseException",
+                "case {name}: step {} threw {kind}, which is not what the pin's Regex constructor raises",
+                text(recorded, "op")
+            );
+            let message = text(recorded, "message");
+            assert!(
+                message.starts_with("Invalid pattern '"),
+                "case {name}: {message} is not a RegexParseException message"
+            );
+            patterns.push(message);
+        }
+    }
+    // Five: `(bad` and `[` from `find_keys` and `count_matches`, `(bad` from an
+    // empty store's `find_keys`, and `(bad` from `multi_delete`.
+    assert!(
+        checked >= 5,
+        "the recording holds {checked} pattern throws, too few to prove the type"
+    );
+    // Both of the row's two bad patterns, from all three methods that build one.
+    for expected in [
+        "Invalid pattern '(bad' at offset 4. Not enough )'s.",
+        "Invalid pattern '[' at offset 1. Unterminated [] set.",
+    ] {
+        assert!(
+            patterns.contains(&expected),
+            "the recording holds no {expected:?}"
+        );
+    }
+}
+
+/// Find, list and count answer the same keys for the same pattern.
+///
+/// The row's claim is about the three methods agreeing, so the recording is read
+/// across steps rather than within one: for every pattern a case both finds and
+/// counts, the number of keys `find_keys` answers for the whole list is the
+/// number `count_matches` answers. A count that walked the values, or a find
+/// that stopped at the first match, or one that matched the whole key against
+/// the pattern instead of a substring, would disagree here.
+#[test]
+fn find_and_count_agree_on_the_same_pattern() {
+    let fixture = fixture();
+    let mut pairs = 0usize;
+    for case in cases(&fixture) {
+        let name = text(case, "name");
+        let mut found: Vec<(String, usize)> = Vec::new();
+        let mut counted: Vec<(String, i64)> = Vec::new();
+        for (step, recorded) in case["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(case["log"].as_array().unwrap())
+        {
+            match text(step, "op") {
+                // A whole-list find: `start` at or below zero skips nothing and
+                // a `count` below 1 means every match (210–211).
+                "find" if recorded["error"].is_null() => {
+                    if signed(step, "start") <= 0 && signed(step, "count") < 1 {
+                        let keys = recorded["keys"]
+                            .as_array()
+                            .unwrap_or_else(|| panic!("case {name}: a find answers no keys"));
+                        found.push((text(step, "pattern").to_owned(), keys.len()));
+                    }
+                }
+                "count-matches" if recorded["error"].is_null() => {
+                    counted.push((
+                        text(step, "pattern").to_owned(),
+                        recorded["count"]
+                            .as_i64()
+                            .unwrap_or_else(|| panic!("case {name}: a count answers no number")),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        for (pattern, len) in &found {
+            let Some((_, count)) = counted.iter().find(|(other, _)| other == pattern) else {
+                continue;
+            };
+            pairs += 1;
+            assert_eq!(
+                *count as usize, *len,
+                "case {name}: pattern {pattern:?} found {len} keys and counted {count}"
+            );
+        }
+    }
+    assert!(
+        pairs >= 6,
+        "the recording pairs {pairs} pattern between find and count, too few"
+    );
+}
+
+/// `find-window`'s arrays compare exactly, not as sets.
+///
+/// [`the_recorded_steps_match_the_pin`] normalises a key list on both sides,
+/// because the pin's `SortedList` order is cultural and this store's is ordinal.
+/// The five lowercase keys `find-window` records have one order — the recording
+/// holds that, asserted below — so a window into them picks the same keys on
+/// both sides and the normalisation changes nothing. This test replays that case
+/// without normalising, which is what makes `start` and `count` checked by
+/// position rather than by membership: an implementation that ignored `start`,
+/// that took `count` from the end, or that answered the store's list in reverse
+/// fails here and passes the normalised one.
+#[test]
+fn the_windowed_arrays_compare_exactly_where_the_two_orders_agree() {
+    let fixture = fixture();
+    let case = cases(&fixture)
+        .into_iter()
+        .find(|case| text(case, "name") == "find-window")
+        .unwrap_or_else(|| panic!("the recording holds no find-window case"));
+    let name = text(case, "name");
+    let steps = case["steps"].as_array().unwrap();
+    let log = case["log"].as_array().unwrap();
+    assert_eq!(steps.len(), log.len(), "case {name}: the steps and the log disagree");
+
+    // The premise: the pin's own list of those five keys is already ordinal, so
+    // one order serves both sides and a window means the same keys to both.
+    for (step, recorded) in steps.iter().zip(log) {
+        if text(step, "op") != "sub-list" || signed(step, "count") != 0 || signed(step, "start") != 0
+        {
+            continue;
+        }
+        let keys = recorded["keys"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {name}: the whole list answers no keys"));
+        let sorted: Vec<String> = keys
+            .iter()
+            .map(|key| key.as_str().unwrap_or_default().to_owned())
+            .collect();
+        let mut ordinal = sorted.clone();
+        ordinal.sort();
+        assert_eq!(
+            sorted, ordinal,
+            "case {name}: the pin's order of these keys is not ordinal, so a window \
+             would not compare exactly"
+        );
+        assert!(sorted.len() >= 5, "case {name}: the list is too short to window");
+    }
+
+    let mut store = LinksetStore::new();
+    let mut exact = Vec::new();
+    for (step, recorded) in steps.iter().zip(log) {
+        let replayed = replay(&mut store, step);
+        assert_eq!(
+            replayed, *recorded,
+            "case {name}: step {} does not match the recording exactly",
+            text(step, "op")
+        );
+        if replayed["keys"].is_array() || replayed["count"].is_number() {
+            exact.push(replayed);
+        }
+    }
+    let windows = exact
+        .iter()
+        .filter(|entry| matches!(text(entry, "op"), "sub-list" | "find"))
+        .count();
+    assert!(
+        windows >= 14,
+        "the case answers {windows} windows, too few to check start and count"
+    );
+    // The negative starts answered rather than threw, which is the row's claim
+    // about `Skip` measured false at the pin.
+    for (step, recorded) in steps.iter().zip(log) {
+        if !matches!(text(step, "op"), "sub-list" | "find") || signed(step, "start") >= 0 {
+            continue;
+        }
+        assert!(
+            recorded["error"].is_null(),
+            "step {} with a negative start threw: {recorded}",
+            text(step, "op")
+        );
+    }
+}
+
+/// A negative `start` keeps every key and throws nothing.
+///
+/// The row says "A negative start throws from `Skip`". It does not: on .NET 10
+/// `Enumerable.Skip` returns the whole sequence for a count at or below zero, so
+/// `GetLinksetDataSubList` 239 and `FindLinksetDataKeys` 220 answer their whole
+/// list. `docs/found/Q601.md` records the measurement. This holds the behaviour
+/// from both sides — the store answers, and the recording says the pin did too.
+#[test]
+fn a_negative_start_keeps_every_key_and_does_not_throw() {
+    let store = window_store();
+    let whole = store.sub_list(0, 0);
+    assert_eq!(whole.len(), 5);
+    for start in [-1, -2, i32::MIN] {
+        assert_eq!(
+            store.sub_list(start, 2),
+            whole.iter().take(2).cloned().collect::<Vec<_>>(),
+            "sub_list({start}, 2)"
+        );
+        assert_eq!(
+            store.find_keys("eta", start, 0).expect("a negative start answers"),
+            store.find_keys("eta", 0, 0).expect("a negative start answers"),
+            "find_keys(\"eta\", {start}, 0)"
+        );
+    }
+    // A start past the end answers nothing, and a count below 1 means every key.
+    assert!(store.sub_list(5, 2).is_empty());
+    assert!(store.sub_list(i32::MAX, 2).is_empty());
+    assert_eq!(store.sub_list(0, -1), whole);
+    assert_eq!(store.sub_list(0, 0), whole);
+    assert_eq!(store.sub_list(0, 99), whole);
+
+    let fixture = fixture();
+    let mut checked = 0usize;
+    for case in cases(&fixture) {
+        for (step, recorded) in case["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(case["log"].as_array().unwrap())
+        {
+            if !matches!(text(step, "op"), "sub-list" | "find") || signed(step, "start") >= 0 {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                recorded["error"].is_null(),
+                "case {}: a negative start threw at the pin: {recorded}",
+                text(case, "name")
+            );
+        }
+    }
+    assert!(
+        checked >= 4,
+        "the recording holds {checked} negative starts, too few"
+    );
+}
+
+/// The arrays this store answers are in its own key order.
+///
+/// The pin's are in its `SortedList`'s cultural order, so the recording compares
+/// the two as sets. What this holds is the other half: that this side is
+/// consistent and ordinal, which is what [`skip_take`] and the [`BTreeMap`]
+/// together promise and what a reverse, a hash or an insertion order would
+/// break. The keys are `order_store`'s, whose two orders differ, so the
+/// assertion is not true of a list that happened to agree.
+#[test]
+fn the_arrays_this_store_answers_are_in_its_own_key_order() {
+    let mut store = order_store();
+    let ordinal: Vec<String> = store.keys().map(str::to_owned).collect();
+    let mut sorted = ordinal.clone();
+    sorted.sort();
+    assert_eq!(ordinal, sorted, "this store holds its keys ordinally");
+    // The premise that makes the comparison worth anything: the pin listed the
+    // same eight keys in a different order, so the replay's set comparison is
+    // not comparing two orders that happen to agree.
+    let fixture = fixture();
+    let case = cases(&fixture)
+        .into_iter()
+        .find(|case| text(case, "name") == "find-and-list")
+        .unwrap_or_else(|| panic!("the recording holds no find-and-list case"));
+    let pinned = case["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| text(entry, "op") == "order")
+        .and_then(|entry| entry["keys"].as_array())
+        .unwrap_or_else(|| panic!("find-and-list records no order"));
+    let pinned: Vec<String> = pinned
+        .iter()
+        .map(|key| key.as_str().unwrap_or_default().to_owned())
+        .collect();
+    let mut pinned_keys = pinned.clone();
+    pinned_keys.sort();
+    assert_eq!(pinned_keys, ordinal, "the two cases hold the same eight keys");
+    assert_ne!(pinned, ordinal, "the pin's order is this store's, so nothing diverges");
+    assert_eq!(store.sub_list(0, 0), ordinal);
+    assert_eq!(store.sub_list(0, -1), ordinal);
+    assert_eq!(
+        store.find_keys(".", 0, 0).expect("every key matches"),
+        ordinal
+    );
+    assert_eq!(store.find_keys("^a", 0, 0).expect("anchored"), ["a-b", "a_b"]);
+    let deleted = store
+        .multi_delete(".", "")
+        .expect("an unprotected store deletes")
+        .keys;
+    assert_eq!(deleted, ordinal);
+    assert!(store.keys().next().is_none(), "every key was deleted");
+}
+
+/// `DeleteLinksetDataKey` 170–194's three answers and its order of tests.
+///
+/// The blank-key test is before the lock and before the empty-store test, so it
+/// answers −1 either way; the empty-store test then answers −1; then an absent
+/// key; then a stored password that does not match answers 1; and only then is
+/// the key removed and its cost given back. An unprotected key goes by any pass.
+#[test]
+fn the_delete_answers_the_pins_three_codes_in_its_own_order() {
+    let mut empty = LinksetStore::new();
+    assert_eq!(empty.delete_key("alpha", ""), delete::NO_KEY);
+    assert_eq!(empty.delete_key("", ""), delete::NO_KEY);
+    assert_eq!(empty.bytes_used(), 0);
+
+    let mut store = LinksetStore::new();
+    assert_eq!(store.add_or_update_key("alpha", "1", ""), code::OK);
+    assert_eq!(store.add_or_update_key("beta", "2", "pw"), code::OK);
+    assert_eq!(store.add_or_update_key("gamma", "", ""), code::OK);
+    let charged = store.bytes_used();
+    // A blank key is refused before the store is looked at, and costs nothing.
+    for key in ["", " ", "\t\n", " ", " 　"] {
+        assert_eq!(store.delete_key(key, ""), delete::NO_KEY, "delete of {key:?}");
+    }
+    assert_eq!(store.bytes_used(), charged, "a refused delete moved the account");
+    assert_eq!(store.delete_key("epsilon", ""), delete::NO_KEY);
+    // The password is tested after the lookup, so a wrong pass answers 1 and the
+    // key stays.
+    assert_eq!(store.delete_key("beta", ""), delete::PROTECTED);
+    assert_eq!(store.delete_key("beta", "wrong"), delete::PROTECTED);
+    assert_eq!(store.bytes_used(), charged);
+    assert_eq!(store.get("beta"), Some(("2", "pw")));
+    assert_eq!(charged, 48, "alpha 6, beta 37 with the password floor, gamma 5");
+    assert_eq!(store.delete_key("beta", "pw"), delete::REMOVED);
+    // `beta` leaves the account whole: 4 bytes of key, 1 of value and the
+    // 32-byte floor on its two-byte password.
+    assert_eq!(store.bytes_used(), 11);
+    // An unprotected key goes by any supplied pass.
+    assert_eq!(store.delete_key("alpha", "anything"), delete::REMOVED);
+    assert_eq!(store.bytes_used(), 5);
+    // `gamma`'s empty value was never charged, so the 5 that leave are its key.
+    assert_eq!(store.delete_key("gamma", ""), delete::REMOVED);
+    assert_eq!(store.bytes_used(), 0);
+    assert!(store.keys().next().is_none());
+    assert_eq!(store.delete_key("gamma", ""), delete::NO_KEY);
+}
+
+/// `Clear` 42–50 puts the account back to a whole one, including from a store
+/// that carries `BytesUsed` past [`LINKSETDATA_MAX`].
+///
+/// It assigns the two figures rather than running
+/// [`LinksetStore::accounting_delta`], so the clamped `BytesFree` of an
+/// over-cap store is replaced by 131072 and not recomputed. The recording's
+/// `clear-a-full-store` case is the measurement; this holds the property.
+#[test]
+fn a_clear_puts_the_account_back_to_a_whole_store() {
+    let mut store = LinksetStore::new();
+    for index in 0..140 {
+        let key = format!("k{index}");
+        assert_eq!(
+            store.add_or_update_key(&key, &"x".repeat(1_000), ""),
+            if index < 131 { code::OK } else { code::NO_MEMORY }
+        );
+    }
+    assert!(store.over_limit());
+    assert!(store.bytes_used() > LINKSETDATA_MAX, "TB224's overshoot");
+    assert_eq!(store.bytes_free(), 0);
+    store.clear();
+    assert_eq!(store.bytes_used(), 0);
+    assert_eq!(store.bytes_free(), LINKSETDATA_MAX);
+    assert!(!store.over_limit());
+    assert!(store.keys().next().is_none());
+    assert_eq!(store.read_key("k0", ""), "");
+    // A cleared store takes writes again, from the whole account.
+    assert_eq!(store.add_or_update_key("k0", "s", ""), code::OK);
+    assert_eq!(store.bytes_used(), 3);
+    // And clearing an empty store changes nothing.
+    let mut fresh = LinksetStore::new();
+    fresh.clear();
+    assert_eq!(fresh.bytes_used(), 0);
+    assert_eq!(fresh.bytes_free(), LINKSETDATA_MAX);
+}
+
+/// `LinksetDataMultiDelete` 270–305: what it deletes, what it refuses, and what
+/// it counts.
+///
+/// A matching key whose stored password does not match the supplied one stays in
+/// the store and is counted in `not_deleted`; a matching key with an empty stored
+/// password is deleted by any pass; a key the pattern never matched is counted by
+/// neither. The account gives each deleted key's cost back.
+#[test]
+fn a_multi_delete_counts_what_it_deleted_and_what_it_refused() {
+    let mut store = LinksetStore::new();
+    for (key, value, pass) in [
+        ("key1", "v", ""),
+        ("key2", "v", "pw"),
+        ("key3", "v", ""),
+        ("other", "v", ""),
+    ] {
+        assert_eq!(store.add_or_update_key(key, value, pass), code::OK);
+    }
+    let out = store
+        .multi_delete("^key", "")
+        .expect("a pattern the runtime accepts");
+    assert_eq!(out.keys, ["key1", "key3"], "the deleted keys, in key order");
+    assert_eq!(out.deleted, 2);
+    assert_eq!(out.not_deleted, 1, "key2's stored password did not match");
+    assert_eq!(store.keys().collect::<Vec<_>>(), ["key2", "other"]);
+    // 53 were charged — key1 5, key2 37 with the password floor, key3 5, other
+    // 6 — and the two deleted keys give 10 back. What stays is key2's 37 and
+    // other's 6.
+    assert_eq!(store.bytes_used(), 43);
+
+    // The same pattern from a store that holds a key throws, and deletes nothing.
+    let mut full = LinksetStore::new();
+    assert_eq!(full.add_or_update_key("key1", "v", ""), code::OK);
+    let charged = full.bytes_used();
+    let error = full
+        .multi_delete("(bad", "")
+        .expect_err("a pattern the runtime refuses");
+    assert!(
+        matches!(error, MatchError::Invalid { .. }),
+        "{error:?} is not the pin's parse error"
+    );
+    assert_eq!(full.keys().collect::<Vec<_>>(), ["key1"], "a throw deleted nothing");
+    assert_eq!(full.bytes_used(), charged, "a throw moved the account");
+
+    // An empty store answers before it builds a Regex at 280, so the same
+    // pattern answers from it. The recording's `pattern-on-empty-store` case is
+    // the measurement of that, and of the three other early returns beside it.
+    let mut empty = LinksetStore::new();
+    assert_eq!(
+        empty
+            .multi_delete("(bad", "")
+            .expect("an empty store answers before the Regex is built"),
+        MultiDelete::default()
+    );
+
+    // A pattern that matches nothing deletes nothing and counts nothing.
+    assert_eq!(
+        store.multi_delete("zz", "").expect("a pattern that matches nothing"),
+        MultiDelete::default()
+    );
+}
+
+/// A pattern the pin refuses throws from all three methods that build one, and
+/// from `find_keys` only — the other two answer first when the store is empty.
+///
+/// `FindLinksetDataKeys` 205–221 builds its key list at 207 and its `Regex` at
+/// 208 whatever that list holds, so a refused pattern throws from an empty store
+/// too. `LinksetDataCountMatches` 250–267 answers 0 at 254–255 before it builds
+/// one at 257, and `LinksetDataMultiDelete` 270–280 returns at 277–278 before
+/// 280. The recording holds all four verdicts; this holds the rule.
+#[test]
+fn a_refused_pattern_throws_where_the_pin_builds_its_regex() {
+    let mut empty = LinksetStore::new();
+    let error = empty
+        .find_keys("(bad", 0, 0)
+        .expect_err("find_keys builds its Regex at 208 whatever the key list holds");
+    assert!(
+        matches!(&error, MatchError::Invalid { message } if message == "Invalid pattern '(bad' at offset 4. Not enough )'s."),
+        "{error:?}"
+    );
+    assert_eq!(empty.count_matches("(bad").expect("254 answers before 257"), 0);
+    assert_eq!(
+        empty
+            .multi_delete("(bad", "")
+            .expect("277 answers before 280"),
+        MultiDelete::default()
+    );
+    assert!(empty.sub_list(0, 0).is_empty());
+
+    let mut store = window_store();
+    assert!(store.find_keys("[", 0, 0).is_err());
+    assert!(store.count_matches("[[").is_err());
+    assert!(store.multi_delete("[[", "").is_err());
+    assert_eq!(store.keys().collect::<Vec<_>>().len(), 5, "a throw deleted nothing");
+}
+
+/// The bound section 5 item 15 adds: a pattern the pin matches unbounded stops
+/// at [`super::PATTERN_BOUND`] and reports its own limit id.
+///
+/// The pin builds `new Regex(pattern, RegexOptions.CultureInvariant)` at 208,
+/// 257 and 280 with no match timeout and no `REGEX_DEFAULT_MATCH_TIMEOUT` in
+/// `Source/`, so `(a+)+b` against a run of `a`s never answers there. It cannot
+/// be recorded, which is why the fixture keeps the pin's unbounded match and
+/// this test carries the bound. The deadline is one per call, not one per key, so
+/// a store of many keys does not multiply it.
+///
+/// This is the only test in the crate that moves `linkset.pattern-match-timeout`,
+/// and libtest runs test bodies in parallel, so the counter is read as a delta
+/// around this one call rather than compared to a fixed number.
+#[test]
+fn a_pattern_past_the_bound_stops_the_call_and_reports_the_id() {
+    fn hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    let mut store = LinksetStore::new();
+    // 40 `a`s and no `b`: `(a+)+b` backtracks over every split of the run.
+    let key = "a".repeat(40);
+    assert_eq!(store.add_or_update_key(&key, "v", ""), code::OK);
+    let before = hits(ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT);
+    let started = std::time::Instant::now();
+    let error = store
+        .find_keys("(a+)+b", 0, 0)
+        .expect_err("the bound must stop this, as the pin cannot");
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(&error, MatchError::Timeout { message } if message.starts_with("The Regex engine has timed out")),
+        "{error:?} is not a timeout"
+    );
+    assert!(
+        elapsed.as_millis() >= 200,
+        "the call returned in {elapsed:?}, which is inside the 250 ms bound"
+    );
+    assert!(
+        hits(ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT) > before,
+        "the timeout did not report linkset.pattern-match-timeout"
+    );
+    // The same call answers the same refusal from the count and the delete, and
+    // the store is untouched by all three.
+    assert!(store.count_matches("(a+)+b").is_err());
+    assert!(store.multi_delete("(a+)+b", "").is_err());
+    assert_eq!(store.keys().collect::<Vec<_>>(), [key.as_str()]);
 }
