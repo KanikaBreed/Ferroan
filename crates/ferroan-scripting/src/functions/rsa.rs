@@ -702,11 +702,56 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
 -----END PRIVATE KEY-----
 "#;
 
+    /// The generated recording script `tests/rsa_colour.rs` replays, included
+    /// here so the unit test can tie its PKCS#1 constants to the blocks the
+    /// recorded cases actually ran. The replay checks the recording's digest
+    /// and its `script` line against this file; this is the same bytes, read
+    /// at compile time the way the replay reads them.
+    const RSA_COLOUR_LSL: &str = include_str!("../../../../fixtures/script-oracle/rsa-colour.lsl");
+
+    /// The PEM text the generated script's `string <name> = "..." + "...";`
+    /// declaration carries, rebuilt the way the replayed script reads it: the
+    /// quoted literals concatenated and their `\n` escapes turned into line
+    /// breaks. The declaration is one line and its literals hold only base64,
+    /// the marker dashes and `\n`, so splitting on the quote and unescaping
+    /// that one sequence is exact; the trailing assertion says so rather than
+    /// assuming it.
+    fn lsl_pem_declaration(name: &str) -> String {
+        let marker = format!("string {name} = ");
+        let line = RSA_COLOUR_LSL
+            .lines()
+            .find(|l| l.contains(&marker))
+            .expect("the generated fixture declares the name");
+        let rest = line.split_once(&marker).expect("the line matched above").1;
+        let rest = rest.trim_end_matches(';');
+        // `"lit" + "lit" + ...`: the split puts the literal contents at the
+        // odd indices and the `" + "` joins at the even ones, so skip the
+        // leading empty piece and step by two from there.
+        let parts: Vec<&str> = rest.split('"').collect();
+        assert!(
+            parts.len() >= 3,
+            "the {name} declaration holds no string literals"
+        );
+        let mut out = String::new();
+        for part in parts.iter().skip(1).step_by(2) {
+            out.push_str(&part.replace("\\n", "\n"));
+        }
+        assert!(
+            !out.contains('\\'),
+            "the {name} declaration holds an escape this reader does not know"
+        );
+        out
+    }
+
     /// The recording's throwaway 2048-bit pair under the private PKCS#1 label, as
     /// .NET 10.0.15's `ExportRSAPrivateKeyPem` exported it. The unit test below
     /// reads both PKCS#1 labels through the port's public API; the pin's own
     /// answers for the same blocks are the recording's four `*_pkcs1_*` cases,
-    /// and `docs/found/Q344.md` records the probe that measured them.
+    /// and `docs/found/Q344.md` records the probe that measured them. The
+    /// test's first two assertions rebuild both blocks from the generated
+    /// `fixtures/script-oracle/rsa-colour.lsl` and compare them against these
+    /// constants, so the unit test and the recorded cases cannot run on
+    /// different key bytes.
     const PKCS1_PRIV_PEM: &str = r#"-----BEGIN RSA PRIVATE KEY-----
 MIIEpAIBAAKCAQEAqdYxtRz5lVy+cqKjepXRst1AE2avUjrJvcb1WdPJm9F/U2JL
 m3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06D7ZIrwOPmE+zK40Il3PKEv6pekYL
@@ -878,9 +923,31 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
     /// PKCS#1 v1.5 is deterministic - and the empty string from a public
     /// label, which is what the pin's `SignData` refusal becomes; and both
     /// public forms verify the chained signature 1. The recording's four
-    /// `*_pkcs1_*` cases pin the same four answers against the pin itself.
+    /// `*_pkcs1_*` cases pin the same four answers against the pin itself,
+    /// and the first two assertions below tie the constants to the fixture's
+    /// own declarations, so both sides run on the same key bytes.
     #[test]
     fn the_pkcs1_labels_parse_and_answer_what_the_pin_answers() {
+        // The constants are the fixture's blocks. The recorded cases ran the
+        // declarations the generated `.lsl` carries and the replay runs that
+        // source, so a drift in either copy - a re-export that reached one
+        // side and not the other, a regenerated fixture - would leave this
+        // test and the replay green on different key bytes while the claim
+        // that the pin answered for *these* blocks stood. Rebuild both
+        // declarations from the fixture and compare; the fixture's blocks
+        // end with the line break the script's string carries and the
+        // constants do not.
+        assert_eq!(
+            lsl_pem_declaration("privKeyPkcs1"),
+            format!("{PKCS1_PRIV_PEM}\n"),
+            "PKCS1_PRIV_PEM is not the fixture's privKeyPkcs1 block"
+        );
+        assert_eq!(
+            lsl_pem_declaration("pubKeyPkcs1"),
+            format!("{PKCS1_PUB_PEM}\n"),
+            "PKCS1_PUB_PEM is not the fixture's pubKeyPkcs1 block"
+        );
+
         // The parse: the private label imports, and the public half of the
         // private label is the same key the public label carries.
         let priv_key = import_private(PKCS1_PRIV_PEM.as_bytes())
