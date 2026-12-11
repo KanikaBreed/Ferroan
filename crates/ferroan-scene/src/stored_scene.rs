@@ -3857,7 +3857,15 @@ impl StoredScene {
                 uuid_zero: root_part.uuid.is_nil(),
                 temporary: root_part.flags & TEMPORARY_ON_REZ != 0,
                 selected: self.group_selected(root),
-                attachment: false,
+                // `isTimeToPersist` returns false for `IsAttachment`
+                // (`SceneObjectGroup.cs` 293–296), and the attach already took
+                // the group out of the store (`DeleteFromStorage`,
+                // `AttachmentsModule.cs` 1130), so a seated group's later
+                // edits do not reach the region store. The forced save still
+                // stores it (`ProcessBackup`'s `isTimeToPersist() ||
+                // forcedBackup`, `SceneObjectGroup.cs` 3294). No runtime guard
+                // is held here, which `is_attachment`'s own lock needs (Q571a).
+                attachment: self.is_attachment(root),
                 dirty: true,
                 use_backup: policy.use_backup,
                 forced,
@@ -5089,6 +5097,68 @@ mod backup_tests {
         scene.commit_backup(&prepared.roots);
         let again = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert!(again.batch.save.is_empty());
+    }
+
+    /// `isTimeToPersist`'s attachment term (`SceneObjectGroup.cs` 293–296):
+    /// a seated group that later turns dirty is not written to the region
+    /// store by the periodic backup — the pin takes it out of the store at
+    /// the seat (`DeleteFromStorage`, `AttachmentsModule.cs` 1130) and keeps
+    /// it out while it is worn — while the forced save still stores it
+    /// (`ProcessBackup`'s `isTimeToPersist() || forcedBackup`, 3294). The
+    /// control leg is the same call on the same group before it is seated, so
+    /// the skip can only be the registry read; a builder that keeps
+    /// hardcoding `attachment: false` saves the seated group and this test
+    /// goes red (Q571a).
+    #[test]
+    fn a_seated_group_is_skipped_by_the_periodic_backup() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(41);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.set_text(id, Some("due".to_owned()), None));
+
+        // Control: dirty and due, the unseated group is saved.
+        let control = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
+        assert_eq!(
+            control.batch.save.len(),
+            1,
+            "the dirty group is due without the mark"
+        );
+        scene.commit_backup(&control.roots);
+
+        // Seated, then dirty again: the periodic backup skips it and leaves
+        // the mark, and the forced save still stores it.
+        scene.set_attachment(id, 4);
+        assert!(scene.set_text(id, Some("worn".to_owned()), None));
+        let skipped = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
+        assert!(
+            skipped.batch.save.is_empty(),
+            "isTimeToPersist is false for an attachment"
+        );
+        assert!(skipped.roots.is_empty());
+        assert!(
+            scene.runtime().dirty.contains(&id),
+            "the skip leaves the mark for the forced save"
+        );
+        let forced = scene.collect_backup(i64::MAX, &policy(), true, false, &mut || 0);
+        assert_eq!(
+            forced.batch.save.len(),
+            1,
+            "the forced save stores a seated group"
+        );
+        assert_eq!(forced.batch.save[0].parts[0].name, "worn");
+        scene.commit_backup(&forced.roots);
+
+        // Lifted and dirty again: the periodic path is back.
+        scene.clear_attachment(id);
+        assert!(scene.set_text(id, Some("lifted".to_owned()), None));
+        let lifted = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
+        assert_eq!(
+            lifted.batch.save.len(),
+            1,
+            "the lift restores the periodic path"
+        );
+        assert_eq!(lifted.batch.save[0].parts[0].name, "lifted");
     }
 
     /// A removed root stays out of the backup even with a dirty mark on it.
