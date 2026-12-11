@@ -221,13 +221,15 @@ pub struct RegionConfig {
     /// own `MaptileStaticUUID` otherwise (`RegionInfo.cs` 686–691). The zero
     /// UUID means neither key named an asset.
     ///
-    /// Nothing reads it yet. The pin puts the same value on
+    /// Nothing serves it yet. The pin puts the same value on
     /// `RegionInfo.RegionSettings.TerrainImageID`, which the grid region record
     /// (`IGridService.cs` 295, P5.55 Q645) and the world map's HTTP handler
     /// (`WorldMapModule.cs` 1155–1171, P5.55a Q646) read, and which P5.58
     /// (Q674) writes from a generated tile. Ferroan's `RegionSettings` is loaded
     /// from the store, so this is the config half of that branch and the write
-    /// is Q674's.
+    /// is Q674's. A region that names one is reported at startup instead of
+    /// starting quietly: `serve` warns with this value and with the one the
+    /// store holds, so an operator can see what the region will advertise.
     pub maptile_static_uuid: Uuid,
     /// SceneGraph's optional clamp on the scale of restored world prims.
     pub prim_scale_limits: Option<ferroan_scene::PrimScaleLimits>,
