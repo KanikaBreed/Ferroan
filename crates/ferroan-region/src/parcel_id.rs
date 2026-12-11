@@ -56,9 +56,9 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapService};
 use ferroan_llsd::{Llsd, from_xml};
+use ferroan_scene::TerrainFrame;
 use ferroan_scene::land_id::{build_fake_parcel_id, bytes_to_u64_big};
 use ferroan_scene::parcels::ParcelMap;
-use ferroan_scene::TerrainFrame;
 use uuid::Uuid;
 
 /// The cap name `EventManagerOnRegisterCaps` registers.
@@ -222,10 +222,7 @@ mod tests {
         loc.push(Llsd::Real(x));
         loc.push(Llsd::Real(y));
         body.insert("location", loc);
-        body.insert(
-            "region_handle",
-            Llsd::Binary(handle.to_be_bytes().to_vec()),
-        );
+        body.insert("region_handle", Llsd::Binary(handle.to_be_bytes().to_vec()));
         body
     }
 
@@ -399,7 +396,10 @@ mod tests {
         assert_eq!(answer.status, StatusCode::NOT_FOUND);
 
         // A body that is not an LLSD map is the 400.
-        let answer = caps.handle(exchange("POST", b"<llsd><array><integer>1</integer></array></llsd>".to_vec()));
+        let answer = caps.handle(exchange(
+            "POST",
+            b"<llsd><array><integer>1</integer></array></llsd>".to_vec(),
+        ));
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
 
         // Malformed LLSD is the 400.
@@ -494,12 +494,7 @@ mod tests {
         let mut loc = Llsd::new_array();
         loc.push(Llsd::Real(4.0));
         short.insert("location", loc);
-        let refused = client
-            .post(&url)
-            .body(to_xml(&short))
-            .send()
-            .await
-            .unwrap();
+        let refused = client.post(&url).body(to_xml(&short)).send().await.unwrap();
         assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
     }
 }

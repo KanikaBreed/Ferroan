@@ -280,12 +280,8 @@ impl ParcelMap {
             return None;
         }
         let height = self.cells.len() / self.width;
-        let (cx, cy) = crate::land_id::clipped_cell(
-            x,
-            y,
-            (self.width * 4) as i32,
-            (height * 4) as i32,
-        );
+        let (cx, cy) =
+            crate::land_id::clipped_cell(x, y, (self.width * 4) as i32, (height * 4) as i32);
         self.at_cell(cx, cy)
     }
 

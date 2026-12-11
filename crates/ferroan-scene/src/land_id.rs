@@ -141,7 +141,12 @@ pub fn clipped_cell(x: f32, y: f32, size_x: i32, size_y: i32) -> (usize, usize) 
 ///
 /// Returns nothing when no cell carries `local_id`, which a parcel reached by
 /// a lookup never is.
-pub fn last_cell(cells: &[u32], width: usize, height: usize, local_id: i32) -> Option<(usize, usize)> {
+pub fn last_cell(
+    cells: &[u32],
+    width: usize,
+    height: usize,
+    local_id: i32,
+) -> Option<(usize, usize)> {
     let id = u32::try_from(local_id).ok()?;
     let mut last: Option<(usize, usize)> = None;
     for x in 0..width {
@@ -182,7 +187,10 @@ mod tests {
             build_fake_parcel_id(281474976776192, 12, 0).to_string(),
             "00000100-0000-0100-0c00-000000000000"
         );
-        assert_eq!(Uuid::nil().to_string(), "00000000-0000-0000-0000-000000000000");
+        assert_eq!(
+            Uuid::nil().to_string(),
+            "00000000-0000-0000-0000-000000000000"
+        );
     }
 
     #[test]

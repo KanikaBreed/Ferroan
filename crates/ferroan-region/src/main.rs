@@ -324,8 +324,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.handle(),
         config.id,
     ));
-    let inventory_caps =
-        ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
+    let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
