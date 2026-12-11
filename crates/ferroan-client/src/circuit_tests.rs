@@ -411,6 +411,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 }))
             }
             SceneCall::AgentUpdate(_)
+            | SceneCall::InventoryOffer(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
@@ -5488,6 +5489,164 @@ async fn the_rez_object_packet_posts_the_inventory_rez() {
             ray_end_is_intersection: true,
             rez_selected: true,
         }
+    );
+}
+
+/// `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126–9149) reads the
+/// message off the packet and hands it to whatever the sender's client
+/// subscribed; `InventoryTransferModule.OnNewClient` subscribes one (125–129),
+/// and only the `InventoryOffered` dialog has a Ferroan path — the module's
+/// other dialogs fall through its `switch` and post nothing. The two text
+/// fields are read differently (9132–9133): the name with `Util.FieldToString`,
+/// which stops at the first NUL, and the message with `Utils.BytesToString`,
+/// which keeps an embedded one and drops one trailing one.
+#[tokio::test]
+async fn an_inventory_offer_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::OfferPacket>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryOffer(offer) = call {
+                calls.push(offer);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let recipient = Uuid::from_u128(0x625_0002);
+    let item = Uuid::from_u128(0x625_0040);
+    let mut bucket = vec![0u8; 17];
+    bucket[0] = 6; // AssetType.Object
+    bucket[1..].copy_from_slice(item.as_bytes());
+    let offer_packet = |dialog: u8, name: &[u8], message: &[u8]| {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = recipient;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.position = glam::Vec3::new(120.0, 130.0, 25.0);
+        packet.message_block.dialog = dialog;
+        packet.message_block.from_agent_name = name.to_vec();
+        packet.message_block.message = message.to_vec();
+        packet.message_block.binary_bucket = bucket.clone();
+        wire(&packet, 1, &[])
+    };
+
+    // The offer, then a dialog the module routes elsewhere.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &offer_packet(4, b"Giver\0Resident\0\0", b"here\0you go\0"),
+    )
+    .await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &offer_packet(5, b"Giver\0", b"hello\0"),
+    )
+    .await;
+
+    let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "only InventoryOffered posts");
+    assert_eq!(calls[0].recipient, recipient);
+    assert_eq!(
+        calls[0].from_name, "Giver",
+        "FieldToString stops at the first NUL"
+    );
+    assert_eq!(
+        calls[0].message, "here\0you go",
+        "BytesToString keeps an embedded NUL and drops one trailing one"
+    );
+    assert_eq!(calls[0].position, [120.0, 130.0, 25.0]);
+    assert!(!calls[0].from_group);
+    assert_eq!(calls[0].bucket, bucket, "the bucket passes through whole");
+}
+
+/// The captured server datagram of an `ImprovedInstantMessage` the pin sent
+/// (`fixtures/trailing/`, redacted, 191 bytes). Its ten-byte header is the one
+/// `LLClientView.SendInstantMessage` copies: reliable, zero-code skipped, and
+/// message number 254 low.
+const TRAILING_INSTANT_MESSAGE: &[u8] =
+    include_bytes!("../../../fixtures/trailing/improved-instant-message.bin");
+
+/// Q625: the rewritten offer leaves as a reliable and **unencoded** 254,
+/// against the template's `Zerocoded`. `SendInstantMessage` does not use the
+/// packet pool: it copies a fixed ten-byte header (`ImprovedInstantMessageHeader`,
+/// `LLClientView.cs` 1160–1165, whose comment at 1161 reads "not doing spec
+/// zeroencode on this") and writes the body after it. The typed encoder follows
+/// the template and would set both bits, so `im_payload` takes the coding off
+/// it; this test is what keeps that override from being dropped, and the
+/// captured datagram is what says the header is right.
+#[tokio::test]
+async fn the_instant_message_leaves_reliable_and_unencoded() {
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+    message.agent_data.agent_id = Uuid::from_u128(1);
+    message.message_block.to_agent_id = Uuid::from_u128(2);
+    message.message_block.dialog = ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED;
+    message.message_block.binary_bucket = vec![6u8; 17];
+
+    // The template's own answer sets both bits, which is what the override is
+    // for: without it this datagram differs from the capture at byte 0.
+    let templated = encode_payload(&message).unwrap();
+    assert!(
+        matches!(templated.coding, Coding::Zero),
+        "the template marks the message zerocoded"
+    );
+
+    let payload = im_payload(&message).unwrap();
+    assert!(
+        matches!(payload.coding, Coding::Plain),
+        "the pin's hand-built header carries no zero coding"
+    );
+    assert!(payload.reliable);
+    assert_eq!(payload.bytes, templated.bytes, "only the coding differs");
+
+    let payload_len = payload.bytes.len();
+    state
+        .send_payload(&io, peer(), payload, true)
+        .await
+        .unwrap();
+    let raw = io
+        .sent
+        .lock()
+        .unwrap()
+        .first()
+        .cloned()
+        .expect("the datagram");
+    let captured = TRAILING_INSTANT_MESSAGE;
+    assert!(
+        raw.len() > ferroan_protocol::packet::HEADER_SIZE,
+        "the header and a body"
+    );
+    assert_eq!(raw[0], 0x40, "reliable and not zero-coded");
+    assert_eq!(raw[0], captured[0], "the capture's own flag byte");
+    assert_eq!(
+        &raw[5..10],
+        &captured[5..10],
+        "the extra byte and message 254"
+    );
+    assert_eq!(
+        raw[0] & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the packet class's zero coding does not apply"
+    );
+    assert_ne!(raw[0] & ferroan_protocol::PacketFlags::RELIABLE, 0);
+    // The datagram is the LLUDP header over the typed encoding, whose shape
+    // the capture's redaction makes comparable only in length: 191 bytes there.
+    assert_eq!(
+        raw.len(),
+        ferroan_protocol::packet::HEADER_SIZE + payload_len,
+        "the header over the message number and the body"
     );
 }
 

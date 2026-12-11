@@ -149,6 +149,13 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, written
     /// on the task category (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendInstantMessage` (Q625): the rewritten offer a recipient in the
+    /// region is sent once the copy is in their inventory
+    /// (`InventoryTransferModule.cs` 250-257). The packet is built for the
+    /// resolved recipient; the circuit writes it on the unknown category, as
+    /// `m_udpServer.SendUDPPacket(m_udpClient, buf, ThrottleOutPacketType.Unknown)`
+    /// does (`LLClientView.cs` 1255).
+    InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

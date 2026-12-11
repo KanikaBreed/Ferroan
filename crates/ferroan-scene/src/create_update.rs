@@ -108,8 +108,11 @@ const FULL_MASK_PERMISSIONS: u32 = 0x7fff_ffff;
 /// `(uint)saleType * 0x07073096` term stays zero and is not carried.
 const CRC_CREATION_DATE: u32 = 1000;
 const CRC_SALE_PRICE: u32 = 100;
-/// `LLClientView.cs` 2905: `Flags = Item.Flags & 0x2000ff`.
-const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
+/// `Flags = Item.Flags & 0x2000ff`, the same mask at both bulk-update and
+/// create-update call sites (`LLClientView.cs` 2901 and
+/// `EventQueueGetHandlers.cs` 503). It keeps the low byte and bit 21, so the
+/// slam bit (256) a given copy carries is masked out of the wire field.
+pub(crate) const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
 /// `Util.StringToBytes256` (`Util.cs` 2880–2883): `Utils.StringToBytes` with
 /// a maximum that includes the terminator, so the text holds 254 bytes.
 const TEXT_MAX_WITH_NUL: usize = 255;

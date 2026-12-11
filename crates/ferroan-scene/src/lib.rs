@@ -101,6 +101,7 @@ mod frame;
 mod height;
 mod initial;
 pub mod inventory_rez;
+pub mod inventory_transfer;
 mod link;
 mod merge;
 pub mod money;

@@ -213,6 +213,24 @@ async fn install_region_values(
             tracing::warn!("ferroan-region: region location was not installed: {error}");
         }
     }
+    // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
+    // `GridInstantMessage` constructor reads for every instant message it
+    // builds (Q625). A region with no stored settings row sends the nil id,
+    // as the pin's own default `RegionSettings` does.
+    match frame.set_im_region(settings.map(|row| row.region_id).unwrap_or_default()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!(
+                    "ferroan-region: the instant-message region id was not installed: {error}"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the instant-message region id was not installed: {error}"
+            );
+        }
+    }
 }
 
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
@@ -341,6 +359,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut appearance_save = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
+    let mut give_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -485,6 +504,43 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the rez queue was already taken");
             }
         }
+        // The give worker (Q625). An admitted offer waits here for the
+        // inventory service; the frame holds the sender and the worker is the
+        // queue's one receiver. A closed queue — no give worker holds the
+        // receiver, a missing inventory URI, or an inbox already taken — is not
+        // the bound: the offer drops with its own log line instead, and nothing
+        // is copied or sent. Only a full queue reports `region.give-jobs`
+        // (docs/LIMITS.md).
+        match frame.give_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        give_drive = Some(ferroan_region::give_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                            config.propagate_permissions,
+                            bypass,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory offers will not be given; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the give queue was already taken");
+            }
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -501,6 +557,27 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: parcel sender was not installed: {error}");
+            }
+        }
+        // The sink a given copy's bulk-update element is queued through
+        // (Q625): `EventQueueGetModule.SendBulkUpdateInventoryItem` writes the
+        // element to the recipient's own queue, and this is that queue.
+        let give_caps = caps.clone();
+        let installed = frame.set_give_sender(Arc::new(move |agent, element| {
+            if let Err(error) = give_caps.enqueue_raw_for(agent, element, "inventory-give") {
+                tracing::warn!(
+                    "ferroan-region: a given item's bulk update was not queued for {agent}: {error}"
+                );
+            }
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the give sender was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
     }
@@ -616,6 +693,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = task.await;
         }
         if let Some(task) = rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(task) = give_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1541,6 +1622,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
                 rez_selected: rez.rez_selected,
             },
         )),
+        SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
@@ -2437,6 +2519,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
+                }
+                ferroan_scene::AvatarPacket::InstantMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::InstantMessage(packet));
                 }
             }
         }

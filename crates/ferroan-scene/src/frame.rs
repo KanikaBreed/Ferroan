@@ -74,8 +74,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND,
+    REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -100,6 +100,7 @@ use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
+use crate::inventory_transfer;
 use crate::link;
 use crate::money::MoneyAction;
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
@@ -134,6 +135,11 @@ pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
 /// Queues one `ParcelProperties` element for an agent. The region passes
 /// `parcel-properties`, which is the name a limit readout shows.
 pub type ParcelSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
+
+/// Queues one event-queue element for an agent, the shape [`ParcelSender`] has.
+/// The region points it at the recipient's own queue with the caller name a
+/// limit readout shows; Q625's give path passes `inventory-give`.
+pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 
 /// A same-region teleport the circuit already accepted. The frame applies the
 /// landing (`TeleportAgentWithinRegion`) and stores the pose. The circuit
@@ -944,6 +950,32 @@ enum Request {
         deleter: Uuid,
         item: crate::create_update::CreateUpdateItem,
     },
+    /// The module's own refusal of an offered bucket, and a refused give's
+    /// text: `SendAgentAlertMessage(text, false)` to the sender
+    /// (`InventoryTransferModule.cs` 174, 221 and 234).
+    GiveAlert {
+        agent: Uuid,
+        text: String,
+    },
+    /// One admitted offer's answer, posted by the region's give worker with the
+    /// job it took. No answer: the worker does not wait on the delivery, as
+    /// [`Self::inventory_create_update`] does not.
+    GiveDone {
+        job: inventory_transfer::GiveJob,
+        outcome: inventory_transfer::GiveOutcome,
+    },
+    /// Install the sink a given copy's bulk-update element is queued through,
+    /// beside [`Request::ParcelOut`].
+    GiveOut {
+        send: GiveSender,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.RegionSettings.RegionUUID` for an outgoing instant message,
+    /// installed beside [`Request::ParcelRegion`].
+    ImRegion {
+        region_id: Uuid,
+        reply: oneshot::Sender<()>,
+    },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
     Interest {
@@ -1275,6 +1307,21 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
+    /// The sink a given copy's bulk-update element is queued through
+    /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
+    /// points it at the recipient's own event queue, as it does
+    /// [`Self::parcel_out`]. A missing sink logs and drops the element.
+    give_out: Option<GiveSender>,
+    /// `RegionInfo.RegionSettings.RegionUUID` and
+    /// `RegionInfo.EstateSettings.ParentEstateID`, which the pin's
+    /// `GridInstantMessage` constructor reads off the scene
+    /// (`GridInstantMessage.cs` 96-99). Both stay at the zero value until the
+    /// region installs them, as [`Self::parcel_region`] keeps its capture
+    /// defaults until the region installs those.
+    im_region_id: Uuid,
+    /// [`inventory_transfer::DEFAULT_PARENT_ESTATE_ID`], which nothing on the
+    /// region side changes.
+    im_parent_estate_id: u32,
     /// The region's money module (`SampleMoneyModule`), installed from the
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
@@ -1413,6 +1460,12 @@ pub const TAKE_JOBS: usize = 16;
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
 pub const INVENTORY_REZ_JOBS: usize = 16;
 
+/// Offers waiting for the region's give worker (`region.give-jobs`). C# runs
+/// `Scene.GiveInventoryItem` to completion on the packet's own handler thread
+/// (`InventoryTransferModule.cs` 161-271), so this is a Ferroan bound: the
+/// frame thread does no I/O and the inventory service calls need a worker.
+pub const GIVE_JOBS: usize = 16;
+
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
 /// the request or the channel is gone, frees the slot.
 struct RezTicket(Arc<AtomicUsize>);
@@ -1539,6 +1592,10 @@ pub struct TerrainFrame {
     /// [`INVENTORY_REZ_JOBS`].
     inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
     inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
+    /// Inventory offers the frame has admitted and the region's give worker
+    /// has not taken yet, bounded by [`GIVE_JOBS`].
+    give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
+    give_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::GiveJob>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -1695,6 +1752,7 @@ impl TerrainFrame {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
@@ -1707,6 +1765,9 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            give_out: None,
+            im_region_id: Uuid::nil(),
+            im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             money: crate::money::MoneyModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -1790,6 +1851,8 @@ impl TerrainFrame {
             cross_rx: Mutex::new(Some(cross_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
+            give_tx,
+            give_rx: Mutex::new(Some(give_rx)),
             take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
@@ -2238,6 +2301,134 @@ impl TerrainFrame {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
+    }
+
+    /// An `ImprovedInstantMessage` whose dialog is `InventoryOffered`
+    /// (`InventoryTransferModule.cs` 161-271), as the circuit decoded it. The
+    /// bucket's decision is the frame's and needs no I/O: a bucket shorter than
+    /// 17 bytes returns and sends nothing, a link and a zero item id get the
+    /// module's own alert to the sender, and a folder bucket is P5.33 (Q626)
+    /// and sends nothing here. An item goes to the region's give worker, which
+    /// reads it, copies it, stores it and posts the answer back through
+    /// [`Self::give_done`]. A full queue refuses the offer and reports
+    /// [`ferroan_diag::REGION_GIVE_JOBS`]; a closed one, with no worker, drops
+    /// it with a log line. Either way nothing is copied, the sender is not
+    /// alerted and the recipient is not told.
+    pub fn offer_item(
+        &self,
+        agent: Uuid,
+        packet: inventory_transfer::OfferPacket,
+    ) -> Result<(), TerrainError> {
+        let inventory_transfer::OfferPacket {
+            recipient,
+            from_name,
+            message,
+            position,
+            from_group,
+            bucket,
+        } = packet;
+        let offer = inventory_transfer::InventoryOffer {
+            sender: agent,
+            recipient,
+            from_name,
+            message,
+            position,
+            from_group,
+            bucket,
+        };
+        match crate::inventory_transfer::plan_offer(&offer.bucket) {
+            inventory_transfer::Offer::Short | inventory_transfer::Offer::Folder => {}
+            inventory_transfer::Offer::Link => {
+                self.request(Request::GiveAlert {
+                    agent: offer.sender,
+                    text: inventory_transfer::REFUSE_LINK.to_owned(),
+                })?;
+            }
+            inventory_transfer::Offer::ZeroItem => {
+                self.request(Request::GiveAlert {
+                    agent: offer.sender,
+                    text: inventory_transfer::REFUSE_NO_ITEM.to_owned(),
+                })?;
+            }
+            inventory_transfer::Offer::Item(item_id) => {
+                // `GridInstantMessage`'s `addTimestamp` stamp
+                // (`GridInstantMessage.cs` 101-102): the packet's own timestamp
+                // is never read, so the second this offer is admitted is the
+                // one the recipient's message carries.
+                let timestamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as u32;
+                let job = inventory_transfer::GiveJob {
+                    offer,
+                    item_id,
+                    timestamp,
+                };
+                match self.give_tx.try_send(job) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                        refuse(
+                            REGION_GIVE_JOBS,
+                            Kind::Hard,
+                            GIVE_JOBS as u64,
+                            GIVE_JOBS as u64 + 1,
+                            "give",
+                        );
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                        log::warn!(
+                            "ferroan-scene: no give worker; item {} was not given to {}",
+                            job.item_id,
+                            job.offer.recipient
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The region's give worker takes this once.
+    pub fn give_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<inventory_transfer::GiveJob>> {
+        self.give_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One admitted offer's answer, posted by the region's give worker with the
+    /// job it took. The frame resolves the recipient and seats the bulk-update
+    /// element and the instant message; the worker does not wait. A stopped
+    /// frame refuses the post.
+    pub fn give_done(
+        &self,
+        job: inventory_transfer::GiveJob,
+        outcome: inventory_transfer::GiveOutcome,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::GiveDone { job, outcome })
+    }
+
+    /// Install the sink a given copy's bulk-update element is queued through.
+    /// The region points it at one agent's event queue before logins are
+    /// enabled. A missing sink logs and drops the element.
+    pub fn set_give_sender(&self, send: GiveSender) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::GiveOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// `RegionInfo.RegionSettings.RegionUUID`, the second region value an
+    /// outgoing instant message carries. The region calls this once at startup,
+    /// before logins, beside [`Self::set_parcel_region`].
+    ///
+    /// The other, `RegionInfo.EstateSettings.ParentEstateID`, is not a
+    /// parameter: nothing on the region side assigns it, so it stays at
+    /// [`inventory_transfer::DEFAULT_PARENT_ESTATE_ID`] and the frame holds
+    /// that value for the life of the scene.
+    pub fn set_im_region(&self, region_id: Uuid) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ImRegion { region_id, reply })?;
+        Ok(answer)
     }
 
     /// Place, check and add what the item's asset holds. The answer is
@@ -3682,6 +3873,20 @@ fn answer(
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             scene.deliver_create_update(deleter, &item);
+        }
+        Request::GiveAlert { agent, text } => {
+            scene.send(&agent, AvatarPacket::AgentAlert(text));
+        }
+        Request::GiveDone { job, outcome } => {
+            scene.deliver_give(job, outcome);
+        }
+        Request::GiveOut { send, reply } => {
+            scene.give_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::ImRegion { region_id, reply } => {
+            scene.im_region_id = region_id;
+            let _ = reply.send(());
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
@@ -5617,6 +5822,75 @@ impl Scene {
         );
     }
 
+    /// One admitted offer's answer (Q625). `Scene.GetScenePresence(recipientID)`
+    /// decides the branch (`InventoryTransferModule.cs` 167 and 241-262): a
+    /// recipient in the region gets the bulk-update element on their own event
+    /// queue and then the rewritten instant message, in that order, so the copy
+    /// is in their inventory before the message names it. A recipient outside
+    /// the region needs the region instant-message sender (P4.30, P5.35), which
+    /// this row does not have, so it is logged and nothing is sent — as the pin
+    /// does when it has no transfer module either.
+    fn deliver_give(
+        &self,
+        job: inventory_transfer::GiveJob,
+        outcome: inventory_transfer::GiveOutcome,
+    ) {
+        let offer = &job.offer;
+        match outcome {
+            // 234: the scene's refusal text goes to the sender as an alert.
+            inventory_transfer::GiveOutcome::Refused(text) => {
+                self.send(&offer.sender, AvatarPacket::AgentAlert(text));
+            }
+            inventory_transfer::GiveOutcome::Given(copy) => {
+                self.deliver_given_offer(job, copy);
+            }
+        }
+    }
+
+    /// A copy the service stored, for a recipient the frame can see. The
+    /// presence test is the pin's `recipientAgent != null` (238 and 254).
+    fn deliver_given_offer(
+        &self,
+        job: inventory_transfer::GiveJob,
+        copy: inventory_transfer::GiveCopy,
+    ) {
+        let offer = &job.offer;
+        if !self.presences.contains_key(&offer.recipient) {
+            tracing::info!(
+                "ferroan-scene: the offered item {} was copied to {} but they are not in the region; the off-region send is P5.35",
+                copy.id,
+                offer.recipient
+            );
+            return;
+        }
+        // 241: the bulk update goes to the recipient's own queue, with the
+        // viewer's agent id and a fresh transaction id the queue's caller
+        // supplies (`EventQueueGetHandlers.cs` 474).
+        let transaction = Uuid::new_v4();
+        let element = inventory_transfer::bulk_update_element(offer.recipient, transaction, &copy);
+        self.emit_give(offer.recipient, element.as_bytes());
+        // 250-257: the same message, with the session id and the bucket naming
+        // the copy, to the recipient in the region.
+        let message = inventory_transfer::instant_message(
+            &job,
+            &copy,
+            self.im_region_id,
+            self.im_parent_estate_id,
+        );
+        self.send(
+            &offer.recipient,
+            AvatarPacket::InstantMessage(Box::new(message)),
+        );
+    }
+
+    /// Queue one element on an agent's event queue, as `emit_parcel` does for
+    /// the parcel properties.
+    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+        if let Some(send) = &self.give_out {
+            send(agent, element);
+        }
+    }
+
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
     /// the avatar. A child, or no parcel, sends nothing and leaves the stored
     /// id alone. The circuit posts this after `AgentMovementComplete`, and
@@ -6388,7 +6662,10 @@ impl Scene {
     /// of more than one part — a linked object — is not added: nothing is
     /// rezzed, the item stays, and the log says so. Scripts in the rezzed
     /// task inventory do not start (Phase 4), and the refused no-copy item's
-    /// `SendBulkUpdateInventory` has no Ferroan path yet and is logged.
+    /// `SendBulkUpdateInventory` is still logged: Q625's give path built the
+    /// element and the queue sink for a *copy* it just stored
+    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal to
+    /// that same element is a later row.
     fn rez_inventory(&self, agent: Uuid, mut rez: inventory_rez::RezFromInventory) -> bool {
         if !rez.group.is_nil() && !self.login_groups(agent).contains_key(&rez.group) {
             rez.group = Uuid::nil();
@@ -8111,6 +8388,9 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            give_out: None,
+            im_region_id: Uuid::nil(),
+            im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             money: crate::money::MoneyModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -11196,7 +11476,10 @@ mod tests {
                 | AvatarPacket::AgentAlert(_)
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
-                | AvatarPacket::MoneyBalanceReply(_) => None,
+                | AvatarPacket::MoneyBalanceReply(_)
+                // A given offer's instant message (Q625) falls on the
+                // recipient alone, never on an arrival.
+                | AvatarPacket::InstantMessage(_) => None,
             })
             .collect()
     }
@@ -11467,6 +11750,9 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            give_out: None,
+            im_region_id: Uuid::nil(),
+            im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             money: crate::money::MoneyModule::default(),
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
@@ -16790,6 +17076,439 @@ mod tests {
             hits,
             "a closed queue is not this bound"
         );
+    }
+
+    /// Wait for the frame to do something on its own thread, then read it.
+    /// `GiveDone` and `GiveAlert` carry no reply, so a test that posted one
+    /// has to wait for the frame pass that runs it.
+    fn wait_for_give<T>(what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(value) = read() {
+                return value;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {what} arrived within five seconds"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Q625: the whole give path at the frame — the queue slot the circuit's
+    /// post fills, the job the worker reads and answers, the copy's
+    /// bulk-update element on the recipient's own event queue and the rewritten
+    /// instant message on their feed. A refusal alerts the sender and queues no
+    /// job; a short bucket and a folder bucket queue nothing and alert nobody;
+    /// a recipient outside the region gets the copy stored and neither packet,
+    /// as the pin does when it has no transfer module to hand the message to.
+    #[test]
+    fn an_inventory_offer_travels_from_the_queue_to_the_viewer() {
+        use crate::inventory_transfer::{
+            CopyInput, DEFAULT_PARENT_ESTATE_ID, GiveOutcome, GiveSource, OfferPacket, REFUSE_LINK,
+            bulk_update_element, copy_item,
+        };
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let sender = Uuid::from_u128(0x625_0001);
+        let recipient = Uuid::from_u128(0x625_0002);
+        let absent = Uuid::from_u128(0x625_0003);
+        let creator = Uuid::from_u128(0x625_0004);
+        let item_id = Uuid::from_u128(0x625_0040);
+        let asset_id = Uuid::from_u128(0x625_0041);
+        let object_folder = Uuid::from_u128(0x625_0010);
+        let copy_id = Uuid::from_u128(0x625_0077);
+        let region = Uuid::from_u128(0x625_0060);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(sender)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_sender_id, sender_feed, _) = attach(&frame, sender);
+        let (_recipient_id, recipient_feed, _) = attach(&frame, recipient);
+        login(&frame, sender, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, recipient, pose_at([130.0, 128.0, 25.0]));
+        frame
+            .set_im_region(region)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // A login queues its own packets; both feeds start empty.
+        sender_feed.take_avatar_packets(64);
+        recipient_feed.take_avatar_packets(64);
+        let queued = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Vec<u8>)>::new()));
+        let sink = Arc::clone(&queued);
+        frame
+            .set_give_sender(Arc::new(move |agent, bytes| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((agent, bytes.to_vec()));
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // A 17-byte bucket: the asset type byte and the item id (module
+        // 163-164 reads it, 250-252 writes it back).
+        let mut bucket = vec![0u8; 17];
+        bucket[0] = 6; // AssetType.Object
+        bucket[1..].copy_from_slice(item_id.as_bytes());
+        let offer = |to: Uuid| OfferPacket {
+            recipient: to,
+            from_name: "Giver Resident".into(),
+            message: "here you go".into(),
+            position: [120.0, 130.0, 25.0],
+            from_group: false,
+            bucket: bucket.clone(),
+        };
+
+        frame.offer_item(sender, offer(recipient)).unwrap();
+        let mut inbox = frame.give_inbox().unwrap();
+        let job = inbox.try_recv().expect("the admitted offer is queued");
+        assert_eq!(job.item_id, item_id, "the bucket names the item");
+        assert_eq!(
+            job.offer.sender, sender,
+            "the circuit's authenticated agent"
+        );
+        assert_eq!(job.offer.recipient, recipient);
+        assert_eq!(job.offer.from_name, "Giver Resident");
+        assert_eq!(job.offer.message, "here you go");
+        assert_eq!(job.offer.position, [120.0, 130.0, 25.0]);
+        assert!(!job.offer.from_group);
+        assert!(
+            job.timestamp > 0,
+            "the frame stamps the offer it admitted, not the packet's own"
+        );
+        let stamp = job.timestamp;
+
+        // The worker's answer: a copy `copy_item` built from a source the
+        // sender owns and may copy.
+        let source = GiveSource {
+            asset_id,
+            name: "Given Item".into(),
+            description: "a description".into(),
+            asset_type: 6,
+            inv_type: 6,
+            current_permissions: PERM_ALL_AND_EXPORT,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            base_permissions: PERM_ALL_AND_EXPORT,
+            group_permissions: 0,
+            flags: 256,
+            creator_id: creator.to_string(),
+            creator_data: String::new(),
+            owner: sender,
+        };
+        let copy = copy_item(
+            &source,
+            &CopyInput {
+                recipient,
+                sender,
+                folder: object_folder,
+                propagate: true,
+                bypass: false,
+                id: copy_id,
+                creation_date: 1_700_000_456,
+            },
+        )
+        .expect("an item the sender owns and may copy copies");
+        frame
+            .give_done(job, GiveOutcome::Given(copy.clone()))
+            .unwrap();
+
+        // 241: the element goes to the recipient's own queue, and 250-257 the
+        // rewritten message to their feed, in that order.
+        let elements = wait_for_give("the bulk-update element", || {
+            queued
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .first()
+                .cloned()
+        });
+        assert_eq!(elements.0, recipient, "the recipient's own queue");
+        let element = String::from_utf8(elements.1.clone()).expect("the element is text");
+        assert!(
+            element.contains("<key>message</key><string>BulkUpdateInventory</string>"),
+            "the element is a bulk update: {element}"
+        );
+        for (key, id) in [
+            ("AgentID", recipient),
+            ("ItemID", copy.id),
+            ("AssetID", asset_id),
+            ("OwnerID", recipient),
+            ("FolderID", object_folder),
+            ("CreatorID", creator),
+        ] {
+            assert!(
+                element.contains(&format!("<key>{key}</key><uuid>{}</uuid>", id)),
+                "the element names {key} {id}: {element}"
+            );
+        }
+        assert!(
+            element.contains("<key>Name</key><string>Given Item</string>"),
+            "the element carries the copy's name: {element}"
+        );
+        // The transaction id is the frame's own draw (EventQueueGetHandlers.cs
+        // 474), so the element is compared with it read back out.
+        let at = element
+            .find("<key>TransactionID</key><uuid>")
+            .expect("the element carries a transaction id");
+        let from = at + "<key>TransactionID</key><uuid>".len();
+        let transaction = Uuid::parse_str(&element[from..from + 36]).expect("a transaction uuid");
+        assert_eq!(
+            element,
+            bulk_update_element(recipient, transaction, &copy),
+            "the frame queued exactly the element the module builds"
+        );
+
+        let messages = recipient_feed.take_avatar_packets(64);
+        let offered = messages
+            .iter()
+            .find_map(|packet| match packet {
+                AvatarPacket::InstantMessage(message) => Some(message.as_ref().clone()),
+                _ => None,
+            })
+            .expect("the recipient's feed carries the rewritten message");
+        assert_eq!(
+            offered.agent_data.agent_id, sender,
+            "the sender's own agent block"
+        );
+        assert!(
+            offered.agent_data.session_id.is_nil(),
+            "LLClientView.cs 1183"
+        );
+        assert_eq!(offered.message_block.to_agent_id, recipient);
+        assert_eq!(offered.message_block.dialog, 4, "InventoryOffered");
+        assert_eq!(
+            offered.message_block.id, copy.id,
+            "the module replaces it at 243"
+        );
+        assert_eq!(offered.message_block.timestamp, stamp);
+        assert_eq!(offered.message_block.offline, 0, "256 and 262 write 0");
+        assert_eq!(
+            offered.message_block.parent_estate_id,
+            DEFAULT_PARENT_ESTATE_ID
+        );
+        assert_eq!(
+            offered.message_block.region_id, region,
+            "the region installed it"
+        );
+        assert_eq!(
+            offered.message_block.from_agent_name,
+            b"Giver Resident\0".to_vec(),
+            "the name is the packet's, NUL-terminated"
+        );
+        assert_eq!(
+            offered.message_block.message,
+            b"here you go\0".to_vec(),
+            "the message is the packet's, NUL-terminated"
+        );
+        assert_eq!(
+            offered.message_block.binary_bucket,
+            [vec![6u8], copy.id.as_bytes().to_vec()].concat(),
+            "250-252: the asset type back and the copy's id"
+        );
+
+        // 234: a refusal is an alert to the sender and no job.
+        let mut link_bucket = bucket.clone();
+        link_bucket[0] = 24; // AssetType.Link
+        frame
+            .offer_item(sender, offer_with(link_bucket, recipient))
+            .unwrap();
+        let alerts = wait_for_give("the link refusal", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alerts, REFUSE_LINK);
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "a link queues no job"
+        );
+        assert!(
+            queued.lock().unwrap().len() == 1,
+            "a refusal queues no element"
+        );
+        // 232-236: the scene's own refusal comes back through the queue, and
+        // the sender is told the text the worker posted. The expected string
+        // is written here, not read from `refuse_item_not_found`, so a change
+        // there fails this.
+        frame.offer_item(sender, offer(recipient)).unwrap();
+        let job = inbox.try_recv().expect("the offer is queued");
+        frame
+            .give_done(
+                job,
+                GiveOutcome::Refused(format!("Item not found: {item_id}.")),
+            )
+            .unwrap();
+        let alert = wait_for_give("the scene's refusal", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            alert,
+            format!("Item not found: {item_id}."),
+            "the refusal text reaches the sender"
+        );
+        assert_eq!(
+            queued.lock().unwrap().len(),
+            1,
+            "a refusal queues no element"
+        );
+
+        // 163-164: a short bucket returns without an alert and without a job.
+        frame
+            .offer_item(
+                sender,
+                OfferPacket {
+                    recipient,
+                    from_name: "Giver Resident".into(),
+                    message: String::new(),
+                    position: [0.0, 0.0, 0.0],
+                    from_group: false,
+                    bucket: vec![6u8; 16],
+                },
+            )
+            .unwrap();
+        // 178-215: a folder bucket is Q626's and sends nothing.
+        let mut folder_bucket = bucket.clone();
+        folder_bucket[0] = 8; // AssetType.Folder
+        frame
+            .offer_item(sender, offer_with(folder_bucket, recipient))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "a short and a folder bucket queue no job"
+        );
+        assert!(
+            sender_feed.take_avatar_packets(64).is_empty(),
+            "and neither alerts"
+        );
+
+        // 238 and 254: a recipient the frame cannot see gets the copy stored
+        // and neither packet.
+        frame.offer_item(sender, offer(absent)).unwrap();
+        let job = inbox.try_recv().expect("the offer is queued");
+        frame
+            .give_done(job, GiveOutcome::Given(copy.clone()))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            queued.lock().unwrap().len(),
+            1,
+            "an off-region recipient gets no element"
+        );
+        assert!(
+            recipient_feed.take_avatar_packets(64).is_empty(),
+            "and the recipient in the region hears nothing"
+        );
+    }
+
+    /// Q625: the frame's own bound on admitted offers. C# has no queue — the
+    /// module runs `Scene.GiveInventoryItem` to completion on the packet's own
+    /// handler thread (161-271) — so this is Ferroan's, and `docs/LIMITS.md`
+    /// carries it as `region.give-jobs`.
+    #[test]
+    fn the_give_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_transfer::OfferPacket;
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs for
+        // `region.give-jobs`, and the scene README points at that row. The
+        // fills below run from the literal so a constant that drifts off the
+        // documented sixteen fails here and in the queue.
+        assert_eq!(GIVE_JOBS, 16, "docs/LIMITS.md documents sixteen");
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let sender = Uuid::from_u128(0x625_0001);
+        let recipient = Uuid::from_u128(0x625_0002);
+        let offer = |item: u128| {
+            let mut bucket = vec![0u8; 17];
+            bucket[0] = 6;
+            bucket[1..].copy_from_slice(Uuid::from_u128(item).as_bytes());
+            OfferPacket {
+                recipient,
+                from_name: "Giver Resident".into(),
+                message: String::new(),
+                position: [0.0, 0.0, 0.0],
+                from_group: false,
+                bucket,
+            }
+        };
+        let before = crate::parcels::limit_hits("region.give-jobs", "refuse");
+        for item in 1..=16u128 {
+            frame.offer_item(sender, offer(item)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame.offer_item(sender, offer(17)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.give-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        let mut inbox = frame.give_inbox().unwrap();
+        for item in 1..=16u128 {
+            let queued = inbox.try_recv().expect("the offer is queued");
+            assert_eq!(queued.item_id, Uuid::from_u128(item));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the job drops with its
+        // own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.give-jobs", "refuse");
+        frame.offer_item(sender, offer(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.give-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
+    }
+
+    /// An offer with a bucket the test writes itself.
+    fn offer_with(bucket: Vec<u8>, recipient: Uuid) -> crate::inventory_transfer::OfferPacket {
+        crate::inventory_transfer::OfferPacket {
+            recipient,
+            from_name: "Giver Resident".into(),
+            message: "here you go".into(),
+            position: [120.0, 130.0, 25.0],
+            from_group: false,
+            bucket,
+        }
     }
 
     /// Q73 review: both halves of the rez group's membership check
