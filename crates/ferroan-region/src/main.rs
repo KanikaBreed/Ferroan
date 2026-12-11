@@ -1122,6 +1122,15 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[NPC]` module (Q627): the same install point, as the pin's
+    // `NPCModule.Initialise` and `BotManager.Initialise` both run before the
+    // first region is added.
+    frame
+        .set_npc_config(config.npc.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,

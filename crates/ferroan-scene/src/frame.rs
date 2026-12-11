@@ -1008,6 +1008,22 @@ enum Request {
         config: crate::money::MoneyModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// The resolved `[NPC]` section, installed before logins (Q627).
+    NpcConfig {
+        config: crate::npc::NpcModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
+    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
+    /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
+    /// The answer is `None` when the NPC module is off, which is the
+    /// registration gate of `AddRegion` (`NPCModule.cs` 78–82): a region with
+    /// no `[NPC]` section has no `INPCModule`, so no create path exists and
+    /// nothing is seated.
+    AddNpc {
+        agent: Uuid,
+        pose: Presence,
+        reply: oneshot::Sender<Option<Presence>>,
+    },
     /// `ParcelPropertiesRequest`. The answer follows the queued elements.
     ParcelProperties {
         agent: Uuid,
@@ -1273,6 +1289,12 @@ struct Avatar {
     /// 598 and 1316. The heal tick reads it every frame and the door writes it.
     health: AvatarHealth,
     gate: ChildGate,
+    /// `ScenePresence.PresenceType` (`ScenePresence.cs` 130–137), whose setter
+    /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
+    /// every presence the admission, hop and view-child paths seat, and `AddNpc`
+    /// is the only writer of [`PresenceType::Npc`] (Q627). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
+    presence: crate::npc::PresenceType,
     /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
     /// from the parcel under the avatar, and again when a land update or a
     /// move of more than half a metre names a different parcel. Absent when
@@ -1325,6 +1347,11 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// The region's NPC module (`NPCModule`), installed from the resolved
+    /// `[NPC]` section before logins (Q627). The default is the shipped
+    /// region: the section exists with every key commented, so the module is
+    /// enabled with the Nini-default flags and the cap at its field initial.
+    npc: crate::npc::NpcModule,
     /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
@@ -1775,6 +1802,7 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            npc: crate::npc::NpcModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
@@ -2197,6 +2225,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the region's NPC module from the resolved `[NPC]` section. The
+    /// region calls this once at startup, before logins, as the pin's
+    /// `Initialise` runs before the first client (Q627). The default until
+    /// then is the shipped region: the section exists with every key
+    /// commented, so the module is enabled with the Nini-default flags and
+    /// the cap at its field initial, 40.
+    pub fn set_npc_config(
+        &self,
+        config: crate::npc::NpcModuleConfig,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::NpcConfig { config, reply })?;
+        Ok(answer)
+    }
+
     /// `EconomyDataRequest`: the frame queues the money module's
     /// `EconomyData` when the region registered it, and nothing when it did
     /// not (`SampleMoneyModule.OnNewClient` subscribes only the registered
@@ -2555,6 +2598,31 @@ impl TerrainFrame {
             owner,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// Seat an NPC presence at `pose` with no viewer circuit (Q627).
+    ///
+    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)` (`NPCModule.cs` 228).
+    /// The answer is the record the frame thread kept, or `None` when the NPC
+    /// module is off: `AddRegion` registers `INPCModule` only while `Enabled`
+    /// (78–82), so a region with no `[NPC]` section, or one with
+    /// `Enabled = false`, has no create path and seats nothing.
+    ///
+    /// The presence has no `viewers` entry, so it has no UDP session and no
+    /// caps, and the grid presence and grid-user reports never see it; the two
+    /// detectors that would report a root presence both return on `sp.IsNPC`
+    /// first (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
+    /// P5.41's `CreateNPC` drives this and adds the owner, the group title, the
+    /// appearance, the attachments, the in-memory circuit and the cap refusal
+    /// (`NPCModule.cs` 162–166, [`crate::npc::NpcModule::cap_allows`]).
+    pub fn add_npc(
+        &self,
+        agent: Uuid,
+        pose: Presence,
+    ) -> Result<Pending<Option<Presence>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AddNpc { agent, pose, reply })?;
         Ok(answer)
     }
 
@@ -3837,6 +3905,43 @@ fn answer(
             scene.money = crate::money::MoneyModule::new(config);
             let _ = reply.send(());
         }
+        Request::NpcConfig { config, reply } => {
+            scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::AddNpc { agent, pose, reply } => {
+            // `AddRegion` registers `INPCModule` only while `Enabled`
+            // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
+            // missing or false has no create path and nothing to seat. The
+            // refusal is not a bound, so it reports no limit id: the module is
+            // simply not there, as a disabled money module registers no
+            // handler (Q614).
+            if scene.npc.enabled() {
+                // `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`
+                // (`NPCModule.cs` 228): a presence with no viewer circuit.
+                // There is no `viewers` entry, so the presence has no UDP
+                // session and no caps, and neither grid detector reports it —
+                // both return on `sp.IsNPC` before they report
+                // (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
+                // The cap is the module's gate on the create that drives this
+                // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
+                // no owner, group, appearance or attachments until then.
+                let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
+                avatar.presence = crate::npc::PresenceType::Npc;
+                // `AddNewAgent` creates the presence through
+                // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
+                // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
+                // in-memory circuit — is what makes it root. So the seat holds
+                // the actor exactly as a login pose does (`Request::Pose`), and
+                // an NPC walk is the Phase 3 character's (P5.42).
+                avatar.body.set_actor(false);
+                let stored = avatar.pose;
+                scene.presences.insert(agent, avatar);
+                let _ = reply.send(Some(stored));
+            } else {
+                let _ = reply.send(None);
+            }
+        }
         Request::FlySlow { fly_slow, reply } => {
             scene.fly_slow = fly_slow;
             for avatar in scene.presences.values_mut() {
@@ -4078,6 +4183,7 @@ impl Avatar {
             // `FrameTime` as `Scene.FrameTime` (1047–1048).
             health: AvatarHealth::new(FRAME_TIME),
             gate: ChildGate::default(),
+            presence: crate::npc::PresenceType::default(),
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,
@@ -8431,6 +8537,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            npc: crate::npc::NpcModule::default(),
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
             objects,
@@ -11501,6 +11608,191 @@ mod tests {
         assert_eq!(reply.money_data.money_balance, 0);
     }
 
+    /// Q627: the NPC presence. `Scene.AddNewAgent(npcAvatar,
+    /// PresenceType.Npc)` (`NPCModule.cs` 228) seats a presence with no
+    /// `viewers` entry, so it has no UDP session and no caps. The grid presence
+    /// and grid-user reports are unreachable for it structurally: both report
+    /// call sites sit inside a circuit's login loop
+    /// (`crates/ferroan-region/src/main.rs` 2076, 2124) and a presence with no
+    /// viewer has no circuit to reach them, which is what the two detectors
+    /// also do by hand — `PresenceDetector.OnMakeRootAgent` and
+    /// `ActivityDetector`'s each return on `sp.IsNPC` before reporting
+    /// (`PresenceDetector.cs` 64–87, `ActivityDetector.cs` 67–93). A viewer
+    /// login seated beside the NPC stays `User`.
+    #[test]
+    fn an_npc_seats_a_presence_with_no_viewer_circuit() {
+        let mut scene = bare_scene();
+        let user = Uuid::from_u128(6270);
+        let npc = Uuid::from_u128(6271);
+        let (feed, _circuit_open) = open_viewer(&mut scene, user, true);
+        // The login beside the NPC: an attach alone seats no presence.
+        let (login_tx, login) = pending();
+        assert!(answer(
+            Request::Pose {
+                agent: user,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply: login_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(
+            login.blocking_wait().unwrap(),
+            pose_at([128.0, 128.0, 25.0])
+        );
+        // Whatever the attach and the login queued is not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::AddNpc {
+                agent: npc,
+                pose: pose_at([128.0, 130.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        // The answer is the record the frame thread kept.
+        assert_eq!(
+            stored.blocking_wait().unwrap(),
+            Some(pose_at([128.0, 130.0, 25.0]))
+        );
+
+        let avatar = scene.presences.get(&npc).expect("the NPC is seated");
+        assert_eq!(avatar.presence, crate::npc::PresenceType::Npc);
+        // Not a neighbour view child, and not yet root: the actor is held until
+        // arrival samples it, as a login pose is, because the pin's
+        // `AddNewAgent` creates the presence and `CompleteMovement` — P5.41 —
+        // makes it root. A seat that started the actor would report the NPC as
+        // arrived before its create finished.
+        assert!(!avatar.body.child_agent());
+        assert!(avatar.body.is_child());
+        // No viewer entry, so no local id, no session and no circuit.
+        assert!(!scene.viewers.contains_key(&npc));
+        assert!(!scene.viewer_order().iter().any(|(other, _)| *other == npc));
+        // The login beside it is still a user.
+        assert_eq!(
+            scene.presences.get(&user).unwrap().presence,
+            crate::npc::PresenceType::User
+        );
+        // Seating an NPC puts nothing on the viewer's feed: the presence is
+        // absent from what a viewer would be told about the region.
+        assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q627: `AddRegion` registers `INPCModule` only while `Enabled`
+    /// (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is missing or
+    /// false has no create path, and the seat refuses: the answer is `None` and
+    /// nothing is seated. The same seat on the shipped section seats. The
+    /// refusal is not a bound, so it reports no limit id.
+    #[test]
+    fn an_npc_module_off_seats_nothing() {
+        for (config, seated) in [
+            (crate::npc::NpcModuleConfig::disabled(), false),
+            (
+                crate::npc::NpcModuleConfig {
+                    enabled: false,
+                    ..crate::npc::NpcModuleConfig::default()
+                },
+                false,
+            ),
+            (crate::npc::NpcModuleConfig::default(), true),
+        ] {
+            let mut scene = bare_scene();
+            let npc = Uuid::from_u128(6272);
+            // The request takes the config by value, so the message keeps its
+            // own copy of the spelling.
+            let label = format!("{config:?}");
+            let (config_tx, installed) = pending();
+            assert!(answer(
+                Request::NpcConfig {
+                    config,
+                    reply: config_tx,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            installed.blocking_wait().unwrap();
+
+            let (reply, stored) = pending();
+            assert!(answer(
+                Request::AddNpc {
+                    agent: npc,
+                    pose: pose_at([128.0, 130.0, 25.0]),
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            assert_eq!(
+                stored.blocking_wait().unwrap(),
+                seated.then_some(pose_at([128.0, 130.0, 25.0])),
+                "the module is enabled {label}"
+            );
+            assert_eq!(
+                scene.presences.contains_key(&npc),
+                seated,
+                "the module is enabled {label}"
+            );
+        }
+    }
+
+    /// Q627 through the real path: the resolved section is installed on the
+    /// frame thread before logins (`main.rs` calls `set_npc_config` once at
+    /// startup), and the seat answers back through that thread. With the module
+    /// off the answer is `None`; with the shipped section it is the kept
+    /// record. A `set_npc_config` that never reached the module would answer
+    /// the same both times.
+    #[test]
+    fn the_frame_thread_seats_an_npc_only_while_the_module_is_on() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = Uuid::from_u128(6273);
+
+        frame
+            .set_npc_config(crate::npc::NpcModuleConfig::disabled())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .add_npc(npc, pose_at([130.0, 130.0, 25.0]))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            None,
+            "a disabled module seats nothing"
+        );
+
+        frame
+            .set_npc_config(crate::npc::NpcModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .add_npc(npc, pose_at([130.0, 130.0, 25.0]))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(pose_at([130.0, 130.0, 25.0])),
+            "the shipped section seats"
+        );
+    }
+
     /// The agent ids of the full updates, appearances, animations, kills and
     /// create-update replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
@@ -11797,6 +12089,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             money: crate::money::MoneyModule::default(),
+            npc: crate::npc::NpcModule::default(),
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
             objects: Arc::default(),

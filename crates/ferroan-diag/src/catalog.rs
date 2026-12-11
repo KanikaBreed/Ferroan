@@ -117,6 +117,11 @@ pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
+/// Root presences one scene may hold before an NPC create is refused:
+/// `[NPC] MaxNumberNPCsPerScene`, field initial 40 (`NPCModule.cs` 48). The
+/// gate is `m_MaxNumberNPCperScene > 0` (162–166), so a configured 0 and a
+/// negative value are both unlimited (Q627).
+pub const NPC_CAP: &str = "region.npc-cap";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -274,6 +279,8 @@ pub const PHYSICS_SENSOR_SWEEP_HITS: &str = "physics.sensor-sweep-hits";
 pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 /// Unique bodies in one `jolt sensortest` overlap query window.
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
+/// Avatars one `jolt avatarstatus` report may hold.
+pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
