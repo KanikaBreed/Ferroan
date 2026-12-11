@@ -782,6 +782,27 @@ mod tests {
         );
     }
 
+    /// `a_missing_permissions_module_answers_permitted`: `CanUserArchiveObject`
+    /// answers true for a missing permissions module — the pin's "this
+    /// shouldn't happen" (ArchiveWriteRequest.cs 357–358) — before it reads a
+    /// single mask, even under a filter that the masks would fail. Every
+    /// recorded save runs with a module present, so this second guard is
+    /// pinned in memory.
+    #[test]
+    fn a_missing_permissions_module_answers_permitted() {
+        let mut part = blank_part();
+        part.base_mask = 0; // C and T would both fail were a mask read
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        assert!(
+            can_archive_object(Uuid::nil(), &group, Some("CT"), None),
+            "the missing-module guard answers before any mask is read"
+        );
+    }
+
     /// `the_recorded_perm_cases_answer_what_the_pin_answered`: every entity in
     /// the scene with the class the pin's own permissions module answered for
     /// it, under each recorded `--perm` value, against the member list the
