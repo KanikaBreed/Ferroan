@@ -203,6 +203,19 @@ static class Program
             GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
             Update: new Update(GroupID: OtherGroup.ToString(),
                 ParcelFlags: BaseFlags | (uint)ParcelFlags.UsePassList)),
+        // The deed bits' placement (595-597), pinned: they sit inside
+        // `!IsGroupOwned`, so a group-owned parcel that reaches the sale gate
+        // still keeps its stored deed bits when the sent flags differ in all
+        // three. The member holds LandSetSale and the estate allows resell, so
+        // the gate is reached and ForSale stores; bits 13/14/16 stay out of the
+        // delta and the stored side wins over the sent one.
+        new("group-owned-deed-bits-unchanged", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandSetSale,
+            AllowLandResell: true,
+            Update: new Update(ParcelFlags: (BaseFlags & ~(uint)ParcelFlags.AllowDeedToGroup)
+                | (uint)ParcelFlags.ForSale | (uint)ParcelFlags.ContributeWithDeed
+                | (uint)ParcelFlags.SellParcelObjects)),
         // The permission gates. TB233: the helper drops allowManager, so an
         // estate manager who is not the owner and not an administrator is refused.
         new("estate-manager-refused", Actor: "manager", Flags: BaseFlags,

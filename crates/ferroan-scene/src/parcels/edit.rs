@@ -276,9 +276,13 @@ pub fn update_land_properties(
             {
                 next.group = args.group;
             }
+            // The sale gate's deed bits sit inside the same guard (595-597):
+            // a group-owned parcel keeps the deed bits it stores whatever the
+            // update sends, so they stay out of the delta.
+            allowed_delta |= flags::ALLOW_DEED_TO_GROUP
+                | flags::CONTRIBUTE_WITH_DEED
+                | flags::SELL_PARCEL_OBJECTS;
         }
-        allowed_delta |=
-            flags::ALLOW_DEED_TO_GROUP | flags::CONTRIBUTE_WITH_DEED | flags::SELL_PARCEL_OBJECTS;
     }
 
     // FindPlaces (601-609).
@@ -922,7 +926,7 @@ mod tests {
     fn every_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 41,
+            fixture.cases.len() >= 42,
             "the fixture carries {} cases",
             fixture.cases.len()
         );

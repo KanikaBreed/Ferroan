@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandObject.UpdateLandProperties`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
-for 41 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+for 42 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
 over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
 through `Initialise` and `AddRegion` — the path that wires
 `CanEditParcelProperties` into the scene's permission event
@@ -40,6 +40,12 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   and the `GroupID` rule (584-591) for a clear, the current group, an
   administrator, a member, the owner sending a group they are not in, and a
   group-owned parcel that takes no group at all.
+- The sale gate's three deed bits (595-597) sit inside the `!IsGroupOwned`
+  guard, and `group-owned-deed-bits-unchanged` pins the placement: a
+  group-owned parcel that reaches the sale gate (a member holding
+  `LandSetSale`, the estate allowing resell, so `ForSale` stores) keeps its
+  stored deed bits when the sent flags differ in all three — bit 13 cleared,
+  bits 14 and 16 set — the stored side winning over the sent one.
 - `CanResell` (738-743) has one case per reachable input: the estate's
   `AllowLandResell`, an estate manager who is also a group member with the
   power, an administrator; the estate owner who is none of those is refused
