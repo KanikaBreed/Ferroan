@@ -242,8 +242,16 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
     }
     // The dimensions are read from a reader with no bound on them, so an image
     // past the bound is reported as past the bound rather than as a body the
-    // decoder refused: `png`, `gif`, `jpeg` and `tiff` check their own limits
-    // in their constructors, and `bmp`, `ico` and `webp` do not.
+    // decoder refused: no decoder enabled here checks an allocation bound in
+    // its constructor - the `image` crate disables limits in every decoder's -
+    // and `png`, `gif` and `jpeg` first meet their limits in a decode pass or
+    // an allocation this function has not reached. `bmp`, `ico` and `webp`
+    // check no limit at all, and `tiff` has no decoder in this workspace: a
+    // tiff body answers `Unsupported` at format detection, before any limit
+    // can matter. A 12000x12000 patch of each committed format is pinned by
+    // `a_patched_huge_dimension_is_reported_as_past_the_bound_in_every_format`
+    // below, and docs/found/Q602.md carries the measurement of 11 December
+    // 2026 that refuted the claim this comment first made.
     let (width, height) = match open(bytes, Limits::default())?.into_dimensions() {
         Ok(size) => size,
         Err(_) => return Err(ImageError::NotAnImage),
@@ -546,6 +554,81 @@ mod tests {
             .into_dimensions()
             .expect("the header carries the dimensions");
         assert_eq!(probed, (MAX_EDGE + 1, 2));
+    }
+
+    /// A patched dimension in each committed format's real body answers the
+    /// bound with its id, and the probe answers the same dimensions under the
+    /// default limits as under unlimited ones: no decoder enabled in this
+    /// workspace checks an allocation bound before the probe, so a body far
+    /// past the edge is reported as past the edge rather than as a body the
+    /// decoder refused. The 512 MiB ceiling of `Limits::default()` sits above
+    /// the largest decode the bound implies - 64 MiB of pixels - and is met
+    /// only in a decode pass this function's bound prevents, so the ceiling
+    /// cannot intercept the probe. docs/found/Q602.md carries the measurement.
+    #[test]
+    fn a_patched_huge_dimension_is_reported_as_past_the_bound_in_every_format() {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+                }
+            }
+            !crc
+        }
+        /// png.bin: signature 8, IHDR length 8..12, type 12..16, width 16..20,
+        /// height 20..24, the other five IHDR bytes 24..29, CRC 29..33.
+        fn patch_png(w: u32, h: u32) -> Vec<u8> {
+            let mut v = FORMATS[0].1.to_vec();
+            v[16..20].copy_from_slice(&w.to_be_bytes());
+            v[20..24].copy_from_slice(&h.to_be_bytes());
+            let crc = crc32(&v[12..29]);
+            v[29..33].copy_from_slice(&crc.to_be_bytes());
+            v
+        }
+        /// gif.bin: header 6 bytes, then the logical screen descriptor: width
+        /// 6..8 and height 8..10, little-endian.
+        fn patch_gif(w: u16, h: u16) -> Vec<u8> {
+            let mut v = FORMATS[3].1.to_vec();
+            v[6..8].copy_from_slice(&w.to_le_bytes());
+            v[8..10].copy_from_slice(&h.to_le_bytes());
+            v
+        }
+        /// jpeg.bin: a real baseline file; find its SOF0 marker and patch the
+        /// height and width behind it (marker 2, length 2, precision 1).
+        fn patch_jpeg(w: u16, h: u16) -> Vec<u8> {
+            let mut v = FORMATS[1].1.to_vec();
+            let m = v
+                .windows(2)
+                .position(|pair| pair == [0xFF, 0xC0])
+                .expect("the fixture carries a SOF0 marker");
+            v[m + 5..m + 7].copy_from_slice(&h.to_be_bytes());
+            v[m + 7..m + 9].copy_from_slice(&w.to_be_bytes());
+            v
+        }
+        /// bmp.bin: the DIB header's width at 18 and height at 22.
+        fn patch_bmp(edge: i32) -> Vec<u8> {
+            let mut v = FORMATS[4].1.to_vec();
+            v[BMP_WIDTH_OFFSET..BMP_WIDTH_OFFSET + 4].copy_from_slice(&edge.to_le_bytes());
+            v[BMP_WIDTH_OFFSET + 4..BMP_WIDTH_OFFSET + 8].copy_from_slice(&edge.to_le_bytes());
+            v
+        }
+        for (name, body) in [
+            ("png", patch_png(12000, 12000)),
+            ("gif", patch_gif(12000, 12000)),
+            ("jpeg", patch_jpeg(12000, 12000)),
+            ("bmp", patch_bmp(12000)),
+        ] {
+            assert_eq!(
+                decode(&body),
+                Err(ImageError::TooLarge {
+                    configured: MAX_EDGE,
+                    observed: 12000
+                }),
+                "{name}: a body far past the bound must answer the bound, not a decoder refusal"
+            );
+        }
     }
 
     #[test]
