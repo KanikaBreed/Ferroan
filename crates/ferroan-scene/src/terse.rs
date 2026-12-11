@@ -1594,9 +1594,73 @@ mod tests {
             panic!("root terse missing");
         };
         // `0x21`, the byte `LLClientView.cs` 7182's nibble swap produces from
-        // the state `0x12` set above, and not `0x12.rotate_right(4)` recomputed
-        // with the operation `prim_block` is being checked against. (Q571a)
+        // the point `0x12` seated above, and not `0x12.rotate_right(4)`
+        // recomputed with the operation `prim_block` is being checked against.
+        // (Q571a)
         assert_eq!(block[4], 0x21, "byte 4 is still the point");
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [1.0, 2.0, 3.0],
+            "a worn root writes AttachedPos, not the group position"
+        );
+    }
+
+    /// The same worn root seated at a point over a zero stored byte — the
+    /// shape the review's third finding names. The admitted half is immutable,
+    /// so `set_attachment` wrote the registry only, and before the registry
+    /// read byte 4 was built from the stored 0: "worn, at point 0" while
+    /// `IsAttachment` was set. The pin cannot reach that state, because
+    /// `AttachmentPoint`'s setter writes `Shape.State` on the mutable part it
+    /// seats (`SceneObjectGroup.cs` 453–457), so the block follows the seat:
+    /// byte 4 is `0x40`, the nibble swap `LLClientView.cs` 7182–7183 produces
+    /// from 4. The test above pre-sets the stored byte to the seated point
+    /// and cannot see the difference; this one cannot pre-set it and does.
+    /// (Q571a)
+    #[test]
+    fn a_worn_root_over_a_zero_stored_byte_writes_its_registry_point() {
+        use uuid::Uuid;
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        root.attached_pos = [1.0, 2.0, 3.0];
+        root.group_position = [7.0, 8.0, 9.0];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        // The group-side half of the writer the attach path drives (P2.13c).
+        // The registry carries the fact and the point; the stored part keeps
+        // its zero byte.
+        scene.set_attachment(root_id, 4);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert_eq!(
+            block[4], 0x40,
+            "byte 4 is the registry point 4 swapped, not the stored 0"
+        );
         assert_eq!(
             [
                 f32::from_le_bytes(block[6..10].try_into().unwrap()),

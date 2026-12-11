@@ -3368,25 +3368,36 @@ impl StoredScene {
         Some(pose_of(&prim.part, root))
     }
 
-    /// `ParentGroup.AttachmentPoint`: the root's shape state, for every part.
-    /// Only that byte is read. The part is not cloned.
+    /// `ParentGroup.AttachmentPoint`: the seated point when the registry holds
+    /// one, else the root's shape state, for every part. Only those are read.
+    /// The part is not cloned. The registry answers first because
+    /// [`Self::set_attachment`] writes it for every root but the state byte
+    /// only for a runtime root, and the pin's getter reads `m_rootPart.Shape
+    /// .State` (`SceneObjectGroup.cs` 448–451) — the byte the pin's setter
+    /// wrote on a mutable part (453–457), so the two agree there and the
+    /// registry is Ferroan's mutable half for an admitted root. An unseated
+    /// root keeps reading its byte, as the pin's getter does for every group,
+    /// worn or not. (Q571a)
     pub(crate) fn attachment_point(&self, local_id: u32) -> u8 {
         if self.hidden(local_id) {
             return 0;
         }
         {
-            // A runtime linkset member or solo: the root's live shape state
-            // (Q71).
+            // A runtime linkset member or solo: its root's entry, else the
+            // root's live shape state (Q71).
             let runtime = self.runtime();
             let root_local = match runtime.link_of.get(&local_id) {
                 Some(&root) => Some(root),
                 None if runtime.parts.contains_key(&local_id) => Some(local_id),
                 None => None,
             };
-            if let Some(root_local) = root_local
-                && let Some(prim) = runtime.parts.get(&root_local)
-            {
-                return prim.part.shape.state;
+            if let Some(root_local) = root_local {
+                if let Some(&point) = runtime.attachments.get(&root_local) {
+                    return point;
+                }
+                if let Some(prim) = runtime.parts.get(&root_local) {
+                    return prim.part.shape.state;
+                }
             }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
@@ -3403,6 +3414,9 @@ impl StoredScene {
             };
             {
                 let runtime = self.runtime();
+                if let Some(&point) = runtime.attachments.get(&root_local) {
+                    return point;
+                }
                 if let Some(posed) = runtime.posed.get(&root_local) {
                     return posed.part.shape.state;
                 }
@@ -3448,12 +3462,15 @@ impl StoredScene {
     }
 
     /// The group-side half of the attach writer: mark `root` an attachment at
-    /// `point` and — when the root is a live runtime prim — write that same
-    /// point into its one-byte `Shape.State`. Those two are the
-    /// `AttachmentPoint` setter's whole body (`SceneObjectGroup.cs` 453–457),
-    /// and `Shape.State` is the byte `attachment_point` reads back as
-    /// `ParentGroup.AttachmentPoint`, the terse block's byte 4, so the flag and
-    /// the byte cannot disagree while both are written here.
+    /// `point` — the registry every reader queries and
+    /// [`Self::attachment_point`] answers the seated point from — and — when
+    /// the root is a live runtime prim — write that same point into its
+    /// one-byte `Shape.State`. Those two are the `AttachmentPoint` setter's
+    /// whole body (`SceneObjectGroup.cs` 453–457). The pin's getter reads that
+    /// byte off a mutable part, where the setter always wrote it; an admitted
+    /// root's stored byte is immutable here, so the registry is the one source
+    /// of the seated point for every root, and the byte is what an unseated
+    /// root reads back.
     ///
     /// The attach's other field writes are **not** this part's: the parent,
     /// `AttachedPos`, the group position, `AttachedAvatar` and the experience id
@@ -4357,6 +4374,80 @@ mod flag_tests {
         assert!(!scene.is_attachment(root_id));
         assert!(scene.viewer_cachable(root_id, later));
         assert!(!scene.describe(root_id).expect("facts").attachment);
+    }
+
+    /// The registry answers the seated point and the stored byte answers the
+    /// unseated root (Q571a, the review's third finding). The pin's
+    /// `AttachmentPoint` getter reads `m_rootPart.Shape.State`
+    /// (`SceneObjectGroup.cs` 448–451) and its setter writes that byte on a
+    /// mutable part (453–457), so at the pin the flag and the byte are always
+    /// written together and the getter never disagrees with the seat. An
+    /// admitted root here is immutable, so `set_attachment` writes the
+    /// registry only: seated at 4 over a zero stored byte, the point the
+    /// terse block's byte 4 is built from must answer 4, and before the
+    /// registry read this leg answered the stored 0 — "worn, at point 0" —
+    /// while `is_attachment` said worn. The control legs pin both sources:
+    /// an unseated root reads its stored byte, as the pin's getter does for
+    /// every group, and the lift restores that read.
+    #[test]
+    fn an_admitted_root_seated_at_a_point_reads_its_point_back() {
+        let (scene, root_id, child_id) = owned_linkset();
+        // An unseated root reads its stored byte.
+        assert_eq!(scene.attachment_point(root_id), 0);
+        assert_eq!(scene.attachment_point(child_id), 0);
+
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert_eq!(
+            scene.attachment_point(root_id),
+            4,
+            "the seated point answers from the registry, not the stored byte"
+        );
+        assert_eq!(
+            scene.attachment_point(child_id),
+            4,
+            "a member reads its root's entry"
+        );
+
+        scene.clear_attachment(root_id);
+        assert!(!scene.is_attachment(root_id));
+        assert_eq!(
+            scene.attachment_point(root_id),
+            0,
+            "the lift restores the byte read"
+        );
+
+        // The byte source keeps answering an unseated root with a nonzero
+        // stored byte, the half of `IsAttachmentCheckFull` the admission-time
+        // span test reads.
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(51);
+        root.shape.pcode = 9;
+        root.shape.state = 7;
+        let mut next = 10u32;
+        let stored = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let stored_id = stored.groups[0].parts[0].local_id;
+        assert!(!stored.is_attachment(stored_id));
+        assert_eq!(
+            stored.attachment_point(stored_id),
+            7,
+            "an unseated root still reads its stored byte"
+        );
     }
 
     /// A group that leaves the region leaves no mark behind. `remove_group` is
