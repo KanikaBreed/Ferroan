@@ -223,6 +223,35 @@ static class MoneyOracle
         Require(bunchText, "uploadResponse.upload_price = (int)cost;", 0, null);
         Require(bunchText, "if (!mm.UploadCovered(m_HostCapsObj.AgentID, (int)cost))", 0, null);
         Require(bunchText, "error = \"Insufficient funds.\";", 0, null);
+        // The completion's recheck is ungated: the null-module test is its
+        // only gate, no cost gate sits between the module read and the
+        // check, the refusal follows the check, and the whole recheck
+        // precedes the type mapping — the structure the Rust completion
+        // test encodes (a mesh POST at the carried 0 cost is a funds
+        // refusal, not mesh processing), asserted by positions in
+        // `UploadCompleteHandler` the way the charge-before-add pair is,
+        // so a pin that gates or reorders it stops the oracle.
+        string recheckMember = Member(bunchText, "public void UploadCompleteHandler");
+        int readAt = recheckMember.IndexOf(
+            "IMoneyModule mm = m_Scene.RequestModuleInterface<IMoneyModule>();",
+            StringComparison.Ordinal);
+        int nullGateAt = recheckMember.IndexOf("if (mm != null)", StringComparison.Ordinal);
+        int coveredAt = recheckMember.IndexOf(
+            "if (!mm.UploadCovered(m_HostCapsObj.AgentID, (int)cost))",
+            StringComparison.Ordinal);
+        int refusalAt = recheckMember.IndexOf(
+            "error = \"Insufficient funds.\";", StringComparison.Ordinal);
+        int mappingAt = recheckMember.IndexOf("if (inventoryType ==", StringComparison.Ordinal);
+        int costGateAt = readAt >= 0 && coveredAt > readAt
+            ? recheckMember.IndexOf("cost > 0", readAt, coveredAt - readAt, StringComparison.Ordinal)
+            : -1;
+        if (readAt < 0 || nullGateAt <= readAt || coveredAt <= nullGateAt || refusalAt <= coveredAt
+            || mappingAt <= refusalAt || costGateAt >= 0)
+        {
+            Console.Error.WriteLine(
+                "UploadCompleteHandler no longer rechecks ungated, refusing before the type mapping");
+            return 1;
+        }
         Require(bunchText, "AddNewInventoryItem(m_HostCapsObj.AgentID, item, (uint)cost);", 0, null);
         string uploadMember = Member(inventoryText,
             "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)");

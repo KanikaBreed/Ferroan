@@ -66,7 +66,12 @@ price (543), offer covered check (570, 573) and response write (634), the
 completion recheck (692, 694) and the call into the inventory (1171), and
 `Scene.Inventory.cs`'s `AddUploadedInventoryItem` (588–593), whose
 charge-before-add order (591 then 593) it asserts by the two lines'
-positions in the member, not only their presence. The cap itself
+positions in the member, not only their presence; the completion
+recheck's ungated structure — the null-module test its only gate, no
+cost gate between the module read and the check, and the refusal
+following it before the type mapping — it asserts by positions in
+`UploadCompleteHandler`, so a pin that gates or reorders the recheck
+stops the oracle too. The cap itself
 is not driven: it needs the whole listener, scene and asset stack, so the
 fixture carries the module's answers to the calls the cap makes through it
 and the source assertions pin the flow; the Rust side proves the cap reads
