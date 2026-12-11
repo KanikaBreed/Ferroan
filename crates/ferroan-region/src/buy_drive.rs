@@ -239,8 +239,10 @@ async fn copy_job(
             asset_id: item.asset_id,
             folder: item.folder,
             // `Item.CreatorIdAsUuid`: the creator text parsed as a uuid, zero
-            // when it does not parse.
-            creator_id: Uuid::parse_str(&item.creator_id).unwrap_or_default(),
+            // when it does not parse — through the region's `UUID.TryParse`
+            // copy, which takes the space-padded spellings the strict
+            // `Uuid::parse_str` refuses.
+            creator_id: crate::xmlrpc::try_parse_uuid(&item.creator_id).unwrap_or_default(),
             owner_id: item.owner,
             group_id: item.group_id,
             group_owned: item.group_owned,

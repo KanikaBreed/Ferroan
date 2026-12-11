@@ -173,6 +173,48 @@ pub fn null_folder_block() -> FolderData {
     }
 }
 
+/// OpenMetaverse `UUID.TryParse` (`OpenMetaverse.Types/UUID.cs` 846–1056),
+/// the accept set `CreatorIdAsUuid` (`InventoryItemBase.cs` 85–106) reads
+/// the creator text through: skip leading ASCII spaces, then either 36
+/// characters with hyphens at indexes 8, 13, 18 and 23, or 32 hex digits;
+/// only ASCII spaces may follow the body. Braces, a URN prefix and any other
+/// whitespace fail.
+///
+/// The same rule is `ferroan_services::dotnet::parse_uuid` and the region's
+/// `xmlrpc::try_parse_uuid`: the services module is crate-private and the
+/// scene sits below it, so — as the region's xmlrpc copy says of itself —
+/// this file keeps its own rather than widen another crate's API. The
+/// region's copy is probe-confirmed on all nineteen spellings its fixture
+/// records, and the test below pins the two answers that differ from the
+/// strict `Uuid::parse_str`.
+fn try_parse_uuid(raw: &str) -> Option<Uuid> {
+    let rest = raw.trim_start_matches(' ');
+    let chars: Vec<char> = rest.chars().collect();
+    if chars.len() < 32 {
+        return None;
+    }
+    let hyphenated = chars[8] == '-';
+    let body_len = if hyphenated { 36 } else { 32 };
+    if chars.len() < body_len {
+        return None;
+    }
+    if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
+        return None;
+    }
+    if chars[body_len..].iter().any(|ch| *ch != ' ') {
+        return None;
+    }
+    let mut body = String::with_capacity(body_len);
+    for (index, ch) in chars.into_iter().take(body_len).enumerate() {
+        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
+        if !hyphen_slot && !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        body.push(ch);
+    }
+    Uuid::parse_str(&body).ok()
+}
+
 /// `CreateItemDataBlock` (2512–2551): the item's fields with the name and
 /// description through `Util.StringToBytes256`, the flags masked to the
 /// wire's `0x2000ff`, and the CRC over the block's own fields.
@@ -181,8 +223,10 @@ pub fn item_data_block(row: &ItemRow) -> ItemData {
         item_id: row.item_id,
         folder_id: row.folder_id,
         // `Item.CreatorIdAsUuid` (`InventoryItemBase.cs` 95–106): the creator
-        // text parsed, zero when it does not parse.
-        creator_id: Uuid::parse_str(&row.creator_id).unwrap_or_default(),
+        // text parsed, zero when it does not parse — through the TryParse
+        // rule above, which takes the space-padded spellings the strict
+        // `Uuid::parse_str` refuses.
+        creator_id: try_parse_uuid(&row.creator_id).unwrap_or_default(),
         owner_id: row.owner_id,
         group_id: row.group_id,
         base_mask: row.base_mask,
@@ -728,5 +772,73 @@ mod tests {
                 "probe {name}"
             );
         }
+    }
+
+    /// The creator parse is `UUID.TryParse`, not the strict form: the
+    /// space-padded spellings a CHAR column can leave parse here and are
+    /// refused by `Uuid::parse_str`, and the braced, urn, tab and trailing-word
+    /// spellings fail here as they fail there. The block reads a failure as
+    /// the zero uuid.
+    #[test]
+    fn the_creator_parse_takes_the_try_parse_spellings() {
+        let bare = "11f8aa9c-b071-4242-836b-13b7abe0d489";
+        let parsed = Uuid::parse_str(bare).unwrap();
+        assert_eq!(try_parse_uuid(bare), Some(parsed));
+        assert_eq!(
+            try_parse_uuid(&format!("  {bare}")),
+            Some(parsed),
+            "the leading-space spelling the strict parse refuses"
+        );
+        assert_eq!(
+            try_parse_uuid(&format!("{bare}  ")),
+            Some(parsed),
+            "the trailing-space spelling the strict parse refuses"
+        );
+        assert_eq!(
+            try_parse_uuid("11f8aa9cb0714242836b13b7abe0d489"),
+            Some(parsed),
+            "the flat spelling"
+        );
+        assert_eq!(try_parse_uuid(&format!("{{{bare}}}")), None, "braced");
+        assert_eq!(try_parse_uuid(&format!("urn:uuid:{bare}")), None, "urn");
+        assert_eq!(try_parse_uuid(&format!("\t{bare}")), None, "a leading tab");
+        assert_eq!(
+            try_parse_uuid(&format!("{bare} x")),
+            None,
+            "a trailing word"
+        );
+
+        // The wiring: the block carries the parsed creator, and the zero uuid
+        // when the text does not parse.
+        let mut row = ItemRow {
+            item_id: Uuid::from_u128(1),
+            folder_id: Uuid::from_u128(2),
+            creator_id: format!("  {bare}"),
+            owner_id: Uuid::from_u128(3),
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: 0,
+            current_mask: 0,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0,
+            asset_type: 6,
+            inv_type: 6,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: "a".to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            asset_id: Uuid::from_u128(4),
+        };
+        let block = item_data_block(&row);
+        assert_eq!(block.creator_id, parsed, "the padded creator rides");
+        row.creator_id = "{not a uuid}".to_owned();
+        assert_eq!(
+            item_data_block(&row).creator_id,
+            Uuid::nil(),
+            "a failed parse reads as the zero uuid"
+        );
     }
 }
