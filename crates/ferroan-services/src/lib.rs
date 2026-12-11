@@ -37,6 +37,7 @@ pub mod griduser;
 pub mod groups;
 pub mod inventory;
 pub mod library;
+pub mod login;
 pub mod mutelist;
 pub mod presence;
 pub mod regions;
@@ -61,6 +62,7 @@ pub use grid::GridHttp;
 pub use griduser::GridUserHttp;
 pub use groups::{GroupData, GroupsHttp, GroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};
+pub use login::{LoginError, LoginHttp, LoginSetup};
 pub use mutelist::MuteListHttp;
 pub use presence::PresenceHttp;
 
