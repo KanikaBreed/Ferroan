@@ -767,6 +767,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectSaleInfo(_)
+            | SceneCall::ObjectBuy { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -1172,6 +1173,201 @@ async fn the_region_info_packet_carries_the_circuits_own_session() {
         decoded.region_info3.is_empty(),
         "Array.Empty<RegionInfo3Block>"
     );
+}
+
+/// The two blue boxes the buy recording caught: the money module's refusals
+/// through `SendBlueBoxMessage` (3406–3412) and `SendInstantMessage` (1167–1256). The
+/// hand-built header carries the reliable flag only — "not doing spec
+/// zeroencode on this" (1160–1165) — and the low-frequency 254 id, `ff ff`
+/// then the big-endian id, so the body starts at ten. The fields are the
+/// module's and the constructors' defaults, and the total length is the
+/// recorded datagram's: the trailing estate block's four zero bytes ride in
+/// the length the recording proves.
+#[tokio::test(start_paused = true)]
+async fn a_fed_blue_box_is_the_recorded_datagram() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/object-buy/cases.json")).unwrap();
+    let mut recorded: Vec<(String, u64)> = Vec::new();
+    for name in ["price-nonzero-refused", "sell-disabled-refused"] {
+        let case = cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap();
+        for client in case["wire"]["clients"].as_array().unwrap() {
+            for datagram in client["datagrams"].as_array().unwrap() {
+                assert_eq!(datagram["kind"].as_str().unwrap(), "instant_message");
+                assert_eq!(
+                    datagram["flags"].as_u64().unwrap(),
+                    u64::from(PacketFlags::RELIABLE)
+                );
+                recorded.push((
+                    datagram["message"].as_str().unwrap().to_owned(),
+                    datagram["total_len"].as_u64().unwrap(),
+                ));
+            }
+        }
+    }
+    assert_eq!(recorded.len(), 2, "one blue box per refusal");
+
+    let owner = Uuid::parse_str("71110000-0000-4000-8000-0000000000aa").unwrap();
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        for (message, _) in &recorded {
+            // The recorded message carries the NUL `osUTF8Getbytes` appends;
+            // the frame's blue box is the text without it.
+            packets.push(crate::AvatarPacket::BlueBox(crate::blue_box_message(
+                owner,
+                message.trim_end_matches('\0'),
+            )));
+        }
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let boxes: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ImprovedInstantMessage::ID)
+        .collect();
+    assert_eq!(boxes.len(), 2);
+    for (message, total_len) in &recorded {
+        let raw = *boxes
+            .iter()
+            .find(|raw| raw.len() == *total_len as usize)
+            .unwrap_or_else(|| panic!("no recorded-length blue box for {message:?}"));
+        // The header: reliable only, then the hand-built low-frequency id.
+        assert_eq!(raw[0], PacketFlags::RELIABLE, "{message:?}: the flags byte");
+        assert_eq!(&raw[6..10], &[0xff, 0xff, 0, 254], "{message:?}: the id");
+        let decoded: ImprovedInstantMessage = parse_packet(raw).unwrap().decode().unwrap();
+        // The module's fields and the constructors' defaults, the recorded
+        // values field for field; the timestamp is the wall clock the
+        // constructor stamps, which only rides as non-zero.
+        assert_eq!(
+            decoded.agent_data.agent_id,
+            Uuid::nil(),
+            "{message:?}: from"
+        );
+        assert_eq!(
+            decoded.agent_data.session_id,
+            Uuid::nil(),
+            "{message:?}: session"
+        );
+        assert!(!decoded.message_block.from_group, "{message:?}: from group");
+        assert_eq!(decoded.message_block.to_agent_id, owner, "{message:?}: to");
+        assert_eq!(
+            decoded.message_block.parent_estate_id, 0,
+            "{message:?}: estate"
+        );
+        assert_eq!(
+            decoded.message_block.region_id,
+            Uuid::nil(),
+            "{message:?}: region"
+        );
+        let position = decoded.message_block.position;
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (0.0, 0.0, 0.0),
+            "{message:?}: position"
+        );
+        assert_eq!(decoded.message_block.offline, 0, "{message:?}: offline");
+        assert_eq!(decoded.message_block.dialog, 1, "{message:?}: dialog");
+        assert_eq!(decoded.message_block.id, owner, "{message:?}: im session");
+        assert_ne!(decoded.message_block.timestamp, 0, "{message:?}: timestamp");
+        assert!(
+            decoded.message_block.from_agent_name.is_empty(),
+            "{message:?}: name"
+        );
+        assert_eq!(
+            decoded.message_block.message,
+            message.as_bytes(),
+            "{message:?}: the message, terminator included"
+        );
+        assert!(
+            decoded.message_block.binary_bucket.is_empty(),
+            "{message:?}: bucket"
+        );
+        assert_eq!(
+            decoded.estate_block.estate_id, 0,
+            "{message:?}: the estate block"
+        );
+        assert_eq!(
+            raw.len(),
+            *total_len as usize,
+            "{message:?}: the total length"
+        );
+    }
+}
+
+/// The move's folder updates (`SendInventoryFolderDetails` 2432–2495 through
+/// `SendInventoryUpdate`'s `OutPacket`): reliable on the task outbox and
+/// zero-coded as the template declares — the default `encode_payload` gives
+/// the `AvatarPacket::Descendents` arm, and the recording's packet fields
+/// (the buy fixture) are what the same rows decode to in `buy.rs`'s tests.
+#[tokio::test(start_paused = true)]
+async fn a_fed_descendents_packet_is_reliable_and_zerocoded() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::InventoryDescendents;
+
+    let mut packet = InventoryDescendents::default();
+    packet.agent_data.agent_id = Uuid::from_u128(0xCA);
+    packet.agent_data.folder_id = Uuid::from_u128(0xF3);
+    packet.agent_data.version = 1;
+    packet.agent_data.descendents = 3;
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::Descendents(Box::new(packet)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let updates: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == InventoryDescendents::ID)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    let raw = updates[0];
+    assert_eq!(
+        raw[0] & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        PacketFlags::RELIABLE | PacketFlags::ZEROCODED,
+        "the OutPacket's reliable flag and the template's zerocoding"
+    );
+    let decoded: InventoryDescendents = parse_packet(raw).unwrap().decode().unwrap();
+    assert_eq!(decoded.agent_data.agent_id, Uuid::from_u128(0xCA));
+    assert_eq!(decoded.agent_data.folder_id, Uuid::from_u128(0xF3));
+    assert_eq!(decoded.agent_data.version, 1);
+    assert_eq!(decoded.agent_data.descendents, 3);
 }
 
 #[tokio::test(start_paused = true)]
