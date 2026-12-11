@@ -49,7 +49,8 @@ pub struct LoginRequest {
 /// as another variant, and both serializers below grow with it.
 #[derive(Debug, Clone)]
 pub enum LoginReply {
-    /// `LLFailedLoginResponse` and its seven statics.
+    /// `LLFailedLoginResponse` and its eight statics (LLLoginResponse.cs
+    /// 51–58).
     Failed(FailedLoginResponse),
 }
 

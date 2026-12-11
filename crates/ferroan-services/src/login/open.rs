@@ -157,11 +157,18 @@ impl LoginSetup {
     /// The refusal the process answers when the section names a module this
     /// build does not serve yet: the native login service is the next part
     /// of the row (P1.13b, Q36b). The pin's Robust survives a connector
-    /// whose module will not load — `ServerUtils.LoadPlugin` logs and
-    /// returns null, and the connector's surface simply never appears —
-    /// while this build refuses the startup instead, so a grid that enables
-    /// the login connector cannot half-start. `docs/found/Q36a.md` records
-    /// the difference.
+    /// whose module will not load, but not by the surface going missing:
+    /// `ServerUtils.LoadPlugin` logs and returns null (ServerUtils.cs 270,
+    /// 278, 284 and 289), the connector's constructor still calls
+    /// `InitializeHandlers` (LLLoginServiceInConnector.cs 72), and the three
+    /// registrations are served around a null service — so a credentialed
+    /// `login_to_simulator` or `set_login_level` answers the `-32603` fault
+    /// carrying the `NullReferenceException` text, and a credential failure
+    /// answers as usual. The connector is never built only when the section
+    /// or `LocalServiceModule` is absent, where
+    /// `ReadLocalServiceFromConfig` throws (84 and 88). This build refuses
+    /// the startup instead, so a grid that enables the login connector
+    /// cannot half-start. `docs/found/Q36a.md` records the difference.
     pub fn refusal(&self) -> String {
         format!(
             "the login section names {}; this build does not serve a login service yet",
