@@ -1691,7 +1691,16 @@ mod tests {
     }
 
     #[tokio::test]
+    // The counter lock is a test-only serializer, as in `settings.rs`: each
+    // `#[tokio::test]` runs on its own current-thread runtime and no other task
+    // on that thread asks for this lock, so holding the guard across the awaits
+    // cannot deadlock. This test raises `estate.text-bytes` and
+    // `estate.list-rows` many times, so without the lock it would also break
+    // the exact deltas in `a_refused_estate_row_reports_its_limit_id_on_load`.
+    #[allow(clippy::await_holding_lock)]
     async fn an_oversized_list_or_text_cell_is_refused_on_write_and_on_load() {
+        // Serializes the two tests that raise the estate bound ids.
+        let _limits = crate::parcels::limits_lock();
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-limit");
         let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
@@ -1810,6 +1819,103 @@ mod tests {
             }
         ));
         assert!(!error.to_string().contains(bad_cell));
+        drop(pool);
+    }
+
+    /// A bound the estate row crosses reports its own limit id, which is the
+    /// half of [`EstateError::Limit`] the variant does not carry.
+    ///
+    /// Region start treats a refused row as "no row": the model keeps the C#
+    /// fresh `EstateSettings` defaults, the region starts rather than refusing,
+    /// and `crates/ferroan-region/src/main.rs` deliberately does not report the
+    /// same id a second time at that call site. So this counter is the only
+    /// readout that separates "the store has no row" from "a bound refused the
+    /// row", and the test the variant alone is checked in proves neither.
+    ///
+    /// The counter is process-global and cargo runs one binary's tests in
+    /// parallel, so the lock is held for the whole test and each assertion is
+    /// an equality: one refusal is due for the oversize cell and one for the
+    /// oversize list, and a second raiser of either id elsewhere in the binary
+    /// fails these loudly instead of satisfying a `>`.
+    #[tokio::test]
+    // The counter lock is a test-only serializer, as in `settings.rs`: each
+    // `#[tokio::test]` runs on its own current-thread runtime and no other task
+    // on that thread asks for this lock, so holding the guard across the awaits
+    // cannot deadlock. The other test in this module that raises both estate ids
+    // takes the same lock, so the two equalities below are exact.
+    #[allow(clippy::await_holding_lock)]
+    async fn a_refused_estate_row_reports_its_limit_id_on_load() {
+        let _limits = crate::parcels::limits_lock();
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-limit-id");
+        let path = dir.path().join("estate.db");
+        let pool = open_pool(&path).await;
+        let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0003);
+        let sqlite = pool.sqlite().unwrap();
+        let estate = sample(region);
+        let estate_id = i64::from(estate.estate_id);
+        // SQLite only updates a settings row and answers `Missing` when there
+        // is none, so the row is planted as the test above plants it.
+        sqlx::query("INSERT INTO estate_settings (EstateID, EstateName) VALUES (?1, ?2)")
+            .bind(estate_id)
+            .bind(estate.name.as_str())
+            .execute(sqlite)
+            .await
+            .unwrap();
+        // `write_estate` does not write `estate_map` either, and `load_estate`
+        // looks the region up there, so the link is what makes the read reach
+        // the row at all.
+        link_region(&pool, region, estate.estate_id).await.unwrap();
+
+        // The text cell, past `estate.text-bytes`. `sqlite_settings_text`
+        // measures the longest cell of the settings row and the ban time, so
+        // this is the one raise and the load stops there.
+        let text_before = crate::parcels::limit_hits(ferroan_diag::ESTATE_TEXT_BYTES, "refuse");
+        sqlx::query("UPDATE estate_settings SET EstateName = ?1 WHERE EstateID = ?2")
+            .bind("a".repeat(TEXT_BYTES as usize + 1))
+            .bind(estate_id)
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+        ));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::ESTATE_TEXT_BYTES, "refuse"),
+            text_before + 1,
+            "the oversize cell reports estate.text-bytes exactly once"
+        );
+
+        sqlx::query("UPDATE estate_settings SET EstateName = ?1 WHERE EstateID = ?2")
+            .bind(estate.name.as_str())
+            .bind(estate_id)
+            .execute(sqlite)
+            .await
+            .unwrap();
+
+        // The list, past `estate.list-rows`. `sqlite_column_bytes` measures the
+        // longest cell and not the total, so 4097 short UUIDs stay under the
+        // text bound and the row count is what refuses.
+        let list_before = crate::parcels::limit_hits(ferroan_diag::ESTATE_LIST_ROWS, "refuse");
+        for index in 0..=LIST_ROWS {
+            sqlx::query("INSERT INTO estate_users (EstateID, uuid) VALUES (?1, ?2)")
+                .bind(estate_id)
+                .bind(uuid_text(Uuid::from_u128(index as u128)))
+                .execute(sqlite)
+                .await
+                .unwrap();
+        }
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_LIST_ROWS)
+        ));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::ESTATE_LIST_ROWS, "refuse"),
+            list_before + 1,
+            "the oversize list reports estate.list-rows exactly once"
+        );
         drop(pool);
     }
 }
