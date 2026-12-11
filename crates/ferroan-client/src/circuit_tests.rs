@@ -1765,6 +1765,29 @@ async fn the_pay_price_answers_match_the_captured_datagrams() {
     same_body(&custom_reply, custom_bin, "payprice-custom");
     same_body(&child_reply, child_bin, "payprice-child");
 
+    // The captures' header facts on the datagrams the circuit emitted
+    // themselves, not only through `same_body`'s comparison with the
+    // fixtures: the reliable bit is on and the zerocoded bit is off, as
+    // the packet class and the template say. A reply Ferroan wrote
+    // unreliable or zero-coded fails here on its own bytes.
+    for (name, bytes) in [
+        ("payprice", &default_reply),
+        ("payprice-custom", &custom_reply),
+        ("payprice-child", &child_reply),
+    ] {
+        let packet = parse_packet(bytes).unwrap();
+        assert_ne!(
+            packet.flags & PacketFlags::RELIABLE,
+            0,
+            "{name}: the emitted reply is not reliable"
+        );
+        assert_eq!(
+            packet.flags & PacketFlags::ZEROCODED,
+            0,
+            "{name}: the emitted reply is zero-coded"
+        );
+    }
+
     // The decoded fields, so a fixture swap cannot pass silently: the
     // default answers the five −2s, the priced part its values, and the
     // child the root's with the child's id.
