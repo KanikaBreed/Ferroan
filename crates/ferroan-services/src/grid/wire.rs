@@ -464,6 +464,16 @@ pub fn region_document(region: Option<&GridRegion>) -> Result<Vec<u8>, GridRegio
 /// The `get_neighbours` document: `region0`, `region1`, … in the store's
 /// answer order, or the string `null` for an empty list
 /// (`GridServerPostHandler.cs` 241–253).
+///
+/// One key per row and no bound of its own, because the slice cannot outgrow
+/// what the store answers. `regions.results` is 1,024 rows per lookup
+/// (`docs/LIMITS.md`), `MAX_RESULTS` is that at `regions/mod.rs` 94, and each
+/// provider refuses past it reporting `REGIONS_RESULTS`: `get_range` at
+/// `regions/mod.rs` 721 on Null, `rows` at `regions/mysql.rs` 311 and 314 on
+/// MySQL, `read` at `regions/pgsql.rs` 327 and 331 on PostgreSQL. A second
+/// bound here could not fire and would report a limit the store has already
+/// refused. It is tested where it is enforced, at `regions/mysql_tests.rs`
+/// 754 and 774 and `regions/pgsql_tests.rs` 1002.
 pub fn neighbours_document(regions: &[GridRegion]) -> Result<Vec<u8>, GridRegionError> {
     let mut outer = FieldMap::new();
     if regions.is_empty() {
