@@ -24,6 +24,13 @@
 //! break the chain on purpose - another algorithm's signature, another datum,
 //! the key as the data - must answer 0, which is what makes the hash and the
 //! data part of the comparison rather than the key alone. `docs/found/Q344.md` records both.
+//!
+//! The PEM-layout cases of the FIX round - five on each side - read the same
+//! two keys under a one-line body, a 76-column wrap, an indented body and
+//! trailing text, and as two blocks in one argument, which the runtime
+//! refuses; the replay compares all ten against the pin's own answers, and
+//! `docs/found/Q344.md` records what .NET 10.0.15 was measured to answer for
+//! each layout.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -167,6 +174,27 @@ fn the_recorded_script_says_what_the_pin_said() {
     worker.stop().unwrap();
 }
 
+/// True when `needle` occurs in `haystack` as a whole identifier, delimited on
+/// both sides by characters that cannot be part of one - so `privKey` does not
+/// match inside `privKeyOneLine`, and a layout variant cannot stand in for the
+/// canonical block it was built from.
+fn uses_name(haystack: &str, needle: &str) -> bool {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    let mut i = 0;
+    while i + nb.len() <= hb.len() {
+        if &hb[i..i + nb.len()] == nb
+            && (i == 0 || !ident(hb[i - 1]))
+            && (i + nb.len() == hb.len() || !ident(hb[i + nb.len()]))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// The recording holds what the row names, so a name the row drops cannot hide
 /// inside it and a name it keeps cannot be missing.
 #[test]
@@ -203,10 +231,24 @@ fn the_recording_covers_every_name_of_the_row() {
             "no case names the algorithm {algorithm}"
         );
     }
-    // Both key forms the pin's `ImportFromPem` reads, and the one it refuses.
-    for pem in ["privKey", "pubKey", "mismatchedPem"] {
+    // Both key forms the pin's `ImportFromPem` reads, the one it refuses, and
+    // the six layout variants the PEM FIX round added: a one-line body, a
+    // 76-column wrap and an indented body of each block. Each name is matched
+    // as a whole identifier, so every one of them has to be called by its own
+    // name in a case expression.
+    for pem in [
+        "privKey",
+        "pubKey",
+        "mismatchedPem",
+        "privKeyOneLine",
+        "privKeyWidth76",
+        "privKeyIndented",
+        "pubKeyOneLine",
+        "pubKeyWidth76",
+        "pubKeyIndented",
+    ] {
         assert!(
-            called.iter().any(|expr| expr.contains(pem)),
+            called.iter().any(|expr| uses_name(expr, pem)),
             "no case uses the {pem} the prelude builds"
         );
     }

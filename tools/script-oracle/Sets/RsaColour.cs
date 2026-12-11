@@ -26,7 +26,12 @@
 // Each block is held as its 64-character lines joined with `+` and a `\n` between them,
 // which is the form a PEM is written in. The pin's compiler was measured to accept a
 // single 1216-character string literal, so the split is the readable form and not a way
-// round a limit. The three data strings are a fixed ASCII one, a non-ASCII one
+// round a limit. The six layout variants of the PEM FIX round (one-line bodies,
+// a 76-column wrap and two-space indented bodies of each block) are generated
+// from the same two body arrays, the one-line bodies chunked at 512 characters
+// so no literal passes the measured limit; the run-time string is one line
+// either way, and the trailing-text and two-keys cases concatenate at run time.
+// The three data strings are a fixed ASCII one, a non-ASCII one
 // built with `llChar` the way the strings run builds them, and a lone surrogate
 // built with `iwInt2Char(55296)`, the call the strings run already records, so
 // the source stays ASCII. The first two hash the same bytes on both sides. The
@@ -83,61 +88,119 @@ internal static partial class Program
 
     // ── RSA and colour (P4.F1.10) ─────────────────────────────────────────────
 
-    /// <summary>
-    /// The LSL prelude: the two PEM blocks and the third that mixes them, the three data
-    /// strings. Each line is an LSL statement inside `state_entry`, and each PEM literal
-    /// carries the `\n` escape the pin's compiler reads.
-    /// </summary>
-    private const string RsaColourPrelude =
-        "        string privKey = \"-----BEGIN PRIVATE KEY-----\\n\" + " +
-        "\"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCp1jG1HPmVXL5y\\n\" + " +
-        "\"oqN6ldGy3UATZq9SOsm9xvVZ08mb0X9TYkubdcOxFcnhbrdAZ/XbWFch2x5dR+2x\\n\" + " +
-        "\"RaViPToPtkivA4+YT7MrjQiXc8oS/ql6Rgv5VWEQ3gHQVrfOjBbguCydYXEY1f9D\\n\" + " +
-        "\"ASzG4D4wZpGjJYzYGqcbSAQ0xv0DRIZGxknKvY34I1lrsJu+smusASpL3hRQkdMV\\n\" + " +
-        "\"Af+UMdNZfblv6S5BkCrl2fzExnVUahZjfVXr/kdGXLRfAjnyROPfNQhsLVgh7wmw\\n\" + " +
-        "\"uvP1B9zXM1eThefi8tacx/ZBIIc4Sh3ixVWNQxZy56CJxZjVJLQZ8wEs8okYojEv\\n\" + " +
-        "\"E5+NMgwzAgMBAAECggEABe5sTGSRD6pUuTD85jcW3IxL98fj4sp/nGUdnhMYPQNG\\n\" + " +
-        "\"bLJHubIvMQWo+0dTY9ukA0Xei4wl6O2uKD0qcKsUVmzwG0ygiZoFXXjOqAHSbAwz\\n\" + " +
-        "\"/W7QB3ErGdyAnuoOzH12ZXq8WoxT16FoCZfTT7Up9theL1IMZslN5+7OVsy5FJGt\\n\" + " +
-        "\"Y+l0N8XUDrESgNfSGU1otvQO5DUZ0LAUIO6de7xxnIdZsdshXtHBkOU6FJT3x81t\\n\" + " +
-        "\"+YMFk6wQxNNpUx5LpjJ9p1LZGmmYLPezDy+kaOQwAgIef/r3whZ/5hYsD5G9F9O1\\n\" + " +
-        "\"8Dl4I5i3pYTa/1aIS3r03OJI/CrQ0uJnpBF5BUDygQKBgQDuFQWSuwobfPtUC74U\\n\" + " +
-        "\"xiHrpn+fDqb2tVPyE4KXhebxS68DeWWvroGfyM7QvdgjFaz2WexzqrBFb+f7rvoK\\n\" + " +
-        "\"SE9mlWQ3ZEKaFpjxIRbdgDC973X5PtlBLgJDG+nYxVJFethvFWCVLWHpsQTj1q/T\\n\" + " +
-        "\"wZvTZlkuJ72NRoERd9RdM/yawwKBgQC2nlSy/K50kgawyBwTDysS0PwaYErA+W4y\\n\" + " +
-        "\"I9G5wXuWg6IrfkAz/8hCVra6i0mjlcGUTL4sOLXA9IAz4s8llk120mTyRAOBzoEh\\n\" + " +
-        "\"5vBehFfH3WQC6qgHDBvAWzvUAWA2eC/OwO7G91yP1EMjT4CmKOoabvnlFttN3K9K\\n\" + " +
-        "\"1iv9JQBR0QKBgQCZzDqtbuY4m6Q/xtYj1VpUQFpxBaYV+U0hNDlIaNenSJzmQaXO\\n\" + " +
-        "\"t4xFDBOOBRV6lKYG/lAg6EK2mHPjwkUEH3IrcpYqsjnUEIT8P8Plksnp6KbtPAxc\\n\" + " +
-        "\"brxHXeDSh6V9/L2UBNs/gvGdZR0jkaxDvu5KwfMaPdHVUZZPEnm9O7gSwQKBgGHF\\n\" + " +
-        "\"w3NQ9dZTmGFtwhoyNM2ONmuowl0vLmCJ7O+XN6QONfUzUwyEFaPu6UZW7MY4l7ve\\n\" + " +
-        "\"mrLyad01Cq688EsffbnwSzuqTnZhKaINEwSHtre7QKCPIgcj5HfIYO/RDMIc9vur\\n\" + " +
-        "\"MCw2o8gdzRRKrIZJwY0FfaW55xB45yEaKdMOzG0BAoGBAL3wQprIlD0aQixiwWN1\\n\" + " +
-        "\"SjvaxdiM7tOKluULsYlr3gJeb3lUnAmMM+x/orieprwYhv3X7/sVV8JCrXcmyD3w\\n\" + " +
-        "\"g2MeVFqxf5Q20TESUbrMqh820lnZry4v9IF1U72WqfGIJBtAqqrm0LAq2tS4f9rJ\\n\" + " +
-        "\"0k4Hd7s6tBCdYJfj/UnYTe0w\\n\" + \"-----END PRIVATE KEY-----\\n\"\n            ;\n        " +
-        "string pubKey = \"-----BEGIN PUBLIC KEY-----\\n\" + " +
-        "\"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\\n\" + " +
-        "\"st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\\n\" + " +
-        "\"D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\\n\" + " +
-        "\"MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\\n\" + " +
-        "\"WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\\n\" + " +
-        "\"1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\\n\" + \"MwIDAQAB\\n\" + " +
-        "\"-----END PUBLIC KEY-----\\n\";\n        string mismatchedPem = \"-----BEGIN PRIVATE " +
-        "KEY-----\\n\" + \"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\\n\" + " +
-        "\"st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\\n\" + " +
-        "\"D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\\n\" + " +
-        "\"MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\\n\" + " +
-        "\"WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\\n\" + " +
-        "\"1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\\n\" + \"MwIDAQAB\\n\" + " +
-        "\"-----END PRIVATE KEY-----\\n\";\n        string data = \"Ferroan Q344 RSA test data\";\n      " +
-        "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n" +
-        "        string lone = iwInt2Char(55296);\n";
+    // The fixed throwaway 2048-bit key pair of this row, as .NET 10.0.15 exported
+    // them: the PKCS#8 private body and the SubjectPublicKeyInfo public body, each
+    // held as its 64-character lines. Every PEM the prelude declares is built from
+    // these two arrays, so the key text exists once in this file however many
+    // layouts the cases name.
+    /// <summary>The private body's 64-character lines, last one shorter.</summary>
+    private static readonly string[] PrivBody =
+    {
+        "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCp1jG1HPmVXL5y",
+        "oqN6ldGy3UATZq9SOsm9xvVZ08mb0X9TYkubdcOxFcnhbrdAZ/XbWFch2x5dR+2x",
+        "RaViPToPtkivA4+YT7MrjQiXc8oS/ql6Rgv5VWEQ3gHQVrfOjBbguCydYXEY1f9D",
+        "ASzG4D4wZpGjJYzYGqcbSAQ0xv0DRIZGxknKvY34I1lrsJu+smusASpL3hRQkdMV",
+        "Af+UMdNZfblv6S5BkCrl2fzExnVUahZjfVXr/kdGXLRfAjnyROPfNQhsLVgh7wmw",
+        "uvP1B9zXM1eThefi8tacx/ZBIIc4Sh3ixVWNQxZy56CJxZjVJLQZ8wEs8okYojEv",
+        "E5+NMgwzAgMBAAECggEABe5sTGSRD6pUuTD85jcW3IxL98fj4sp/nGUdnhMYPQNG",
+        "bLJHubIvMQWo+0dTY9ukA0Xei4wl6O2uKD0qcKsUVmzwG0ygiZoFXXjOqAHSbAwz",
+        "/W7QB3ErGdyAnuoOzH12ZXq8WoxT16FoCZfTT7Up9theL1IMZslN5+7OVsy5FJGt",
+        "Y+l0N8XUDrESgNfSGU1otvQO5DUZ0LAUIO6de7xxnIdZsdshXtHBkOU6FJT3x81t",
+        "+YMFk6wQxNNpUx5LpjJ9p1LZGmmYLPezDy+kaOQwAgIef/r3whZ/5hYsD5G9F9O1",
+        "8Dl4I5i3pYTa/1aIS3r03OJI/CrQ0uJnpBF5BUDygQKBgQDuFQWSuwobfPtUC74U",
+        "xiHrpn+fDqb2tVPyE4KXhebxS68DeWWvroGfyM7QvdgjFaz2WexzqrBFb+f7rvoK",
+        "SE9mlWQ3ZEKaFpjxIRbdgDC973X5PtlBLgJDG+nYxVJFethvFWCVLWHpsQTj1q/T",
+        "wZvTZlkuJ72NRoERd9RdM/yawwKBgQC2nlSy/K50kgawyBwTDysS0PwaYErA+W4y",
+        "I9G5wXuWg6IrfkAz/8hCVra6i0mjlcGUTL4sOLXA9IAz4s8llk120mTyRAOBzoEh",
+        "5vBehFfH3WQC6qgHDBvAWzvUAWA2eC/OwO7G91yP1EMjT4CmKOoabvnlFttN3K9K",
+        "1iv9JQBR0QKBgQCZzDqtbuY4m6Q/xtYj1VpUQFpxBaYV+U0hNDlIaNenSJzmQaXO",
+        "t4xFDBOOBRV6lKYG/lAg6EK2mHPjwkUEH3IrcpYqsjnUEIT8P8Plksnp6KbtPAxc",
+        "brxHXeDSh6V9/L2UBNs/gvGdZR0jkaxDvu5KwfMaPdHVUZZPEnm9O7gSwQKBgGHF",
+        "w3NQ9dZTmGFtwhoyNM2ONmuowl0vLmCJ7O+XN6QONfUzUwyEFaPu6UZW7MY4l7ve",
+        "mrLyad01Cq688EsffbnwSzuqTnZhKaINEwSHtre7QKCPIgcj5HfIYO/RDMIc9vur",
+        "MCw2o8gdzRRKrIZJwY0FfaW55xB45yEaKdMOzG0BAoGBAL3wQprIlD0aQixiwWN1",
+        "SjvaxdiM7tOKluULsYlr3gJeb3lUnAmMM+x/orieprwYhv3X7/sVV8JCrXcmyD3w",
+        "g2MeVFqxf5Q20TESUbrMqh820lnZry4v9IF1U72WqfGIJBtAqqrm0LAq2tS4f9rJ",
+        "0k4Hd7s6tBCdYJfj/UnYTe0w"
+    };
+
+    /// <summary>The public body's 64-character lines, last one shorter.</summary>
+    private static readonly string[] PubBody =
+    {
+        "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR",
+        "st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06",
+        "D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+",
+        "MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT",
+        "WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc",
+        "1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM",
+        "MwIDAQAB"
+    };
 
     /// <summary>
-    /// The 147 cases, in the order the script says them: 35 for the two RSA functions (18 sign, 17
-    /// verify), 23 for the sRGB conversions and the round trip between them (12 linear, 9 sRGB, 2 round
-    /// trip), 11 for the blackbody fit, 34 for the colour-space conversions and 44 for the name table
+    /// The LSL value of one PEM block: the begin marker, the body literals as
+    /// given (each already carrying its own escapes), and the end marker. The
+    /// literals are joined with <c> + </c> exactly as the recording's first
+    /// declarations were written, so the canonical blocks keep their text.
+    /// </summary>
+    private static string PemValue(string label, IEnumerable<string> bodyLiterals) =>
+        "\"-----BEGIN " + label + "-----\\n\" + " + string.Join(" + ", bodyLiterals) + " + \"-----END " + label + "-----\\n\"";
+
+    /// <summary>One 64-character body line as an LSL literal carrying its newline.</summary>
+    private static string BodyLine(string line) => "\"" + line + "\\n\"";
+
+    /// <summary>The body as one line, chunked so no LSL literal passes the length
+    /// the pin's compiler was measured to accept (1216 characters; the chunks
+    /// here are at most 512) - the run-time string is still one line.</summary>
+    private static IEnumerable<string> OneLineChunks(string joined)
+    {
+        for (int i = 0; i < joined.Length; i += 512)
+        {
+            string chunk = joined.Substring(i, Math.Min(512, joined.Length - i));
+            // The last chunk carries the newline that ends the one-line body, so
+            // the run-time value is begin marker, one body line, end marker.
+            yield return "\"" + chunk + (i + 512 >= joined.Length ? "\\n" : "") + "\"";
+        }
+    }
+
+    /// <summary>The body re-wrapped at <paramref name="width"/> columns.</summary>
+    private static IEnumerable<string> WrappedLines(string joined, int width)
+    {
+        for (int i = 0; i < joined.Length; i += width)
+            yield return BodyLine(joined.Substring(i, Math.Min(width, joined.Length - i)));
+    }
+
+    /// <summary>
+    /// The LSL prelude: the two canonical blocks, the third that carries the
+    /// public body under the private label, and the six layout variants the
+    /// PEM FIX cases name - one-line bodies, a 76-column wrap and two-space
+    /// indented bodies of each block. The trailing-text and two-keys cases
+    /// concatenate at run time instead, so they need no literal of their own.
+    /// </summary>
+    private static string RsaColourPrelude()
+    {
+        string privJoined = string.Concat(PrivBody);
+        string pubJoined = string.Concat(PubBody);
+        var sb = new StringBuilder();
+        sb.Append("        string privKey = ").Append(PemValue("PRIVATE KEY", PrivBody.Select(BodyLine))).Append("\n            ;\n");
+        sb.Append("        string pubKey = ").Append(PemValue("PUBLIC KEY", PubBody.Select(BodyLine))).Append(";\n");
+        sb.Append("        string mismatchedPem = ").Append(PemValue("PRIVATE KEY", PubBody.Select(BodyLine))).Append(";\n");
+        sb.Append("        string privKeyOneLine = ").Append(PemValue("PRIVATE KEY", OneLineChunks(privJoined))).Append(";\n");
+        sb.Append("        string privKeyWidth76 = ").Append(PemValue("PRIVATE KEY", WrappedLines(privJoined, 76))).Append(";\n");
+        sb.Append("        string privKeyIndented = ").Append(PemValue("PRIVATE KEY", PrivBody.Select(l => BodyLine("  " + l)))).Append(";\n");
+        sb.Append("        string pubKeyOneLine = ").Append(PemValue("PUBLIC KEY", OneLineChunks(pubJoined))).Append(";\n");
+        sb.Append("        string pubKeyWidth76 = ").Append(PemValue("PUBLIC KEY", WrappedLines(pubJoined, 76))).Append(";\n");
+        sb.Append("        string pubKeyIndented = ").Append(PemValue("PUBLIC KEY", PubBody.Select(l => BodyLine("  " + l)))).Append(";\n");
+        sb.Append("        string data = \"Ferroan Q344 RSA test data\";\n");
+        sb.Append("        string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n");
+        sb.Append("        string lone = iwInt2Char(55296);\n");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The 157 cases, in the order the script says them: 45 for the two RSA functions (23 sign, 22
+    /// verify - the ten the PEM-layout FIX added are five on each side), 23 for the sRGB conversions
+    /// and the round trip between them (12 linear, 9 sRGB, 2 round trip), 11 for the blackbody fit,
+    /// 34 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
     /// show, plus the two code points whose case fold is an ASCII letter and which the pin's lookup
     /// does not fold). Every input is a literal or made at run time like the vector cases. The one
@@ -177,6 +240,21 @@ internal static partial class Program
         ("sign_lone_surrogate_then_text", "llSignRSA(lone + \"x\", privKey, \"SHA256\")"),
         ("sign_empty_data", "llSignRSA(\"\", privKey, \"SHA256\")"),
         ("sign_sha256_repeat", "llSignRSA(data, privKey, \"SHA256\")"),
+        // The five PEM-layout cases the independent review of 10 Dec asked
+        // for, on the sign side: the same fixed key re-laid out the ways
+        // .NET's ImportFromPem reads, and the one argument it refuses. The
+        // first four must answer the signature `sign_sha256` already
+        // answers - the same key, datum and algorithm under PKCS#1 v1.5 is
+        // deterministic - and a port still reading strict 64-column RFC 7468
+        // answers the empty string for each of them. The fifth holds two
+        // blocks in one argument, which .NET refuses with "The input
+        // contains multiple keys", so the pin answers "" and the recording
+        // pins that.
+        ("sign_one_line_body", "llSignRSA(data, privKeyOneLine, \"SHA256\")"),
+        ("sign_width76", "llSignRSA(data, privKeyWidth76, \"SHA256\")"),
+        ("sign_trailing_text", "llSignRSA(data, privKey + \"\\ntrailing text after the block\\n\", \"SHA256\")"),
+        ("sign_indented_body", "llSignRSA(data, privKeyIndented, \"SHA256\")"),
+        ("sign_two_keys", "llSignRSA(data, privKey + pubKey, \"SHA256\")"),
         ("verify_sha1", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA1\"), pubKey, \"SHA1\")"),
         ("verify_sha256", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
         ("verify_sha384", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA384\"), pubKey, \"SHA384\")"),
@@ -197,6 +275,16 @@ internal static partial class Program
         ("verify_private_pem", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), privKey, \"SHA256\")"),
         ("verify_data_is_key", "llVerifyRSA(pubKey, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
         ("verify_form_feed", "llVerifyRSA(data, llGetSubString(llSignRSA(data, privKey, \"SHA256\"), 0, 99) + llChar(12) + llGetSubString(llSignRSA(data, privKey, \"SHA256\"), 100, 10000), pubKey, \"SHA256\")"),
+        // The same five layouts on the verify side, where the key argument
+        // is the public block: the four accepted layouts must answer 1 over
+        // a chained signature made under the canonical private key, and the
+        // two blocks in one argument must answer 0, which is what .NET's
+        // refusal becomes through the body's catch.
+        ("verify_one_line_body", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyOneLine, \"SHA256\")"),
+        ("verify_width76", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyWidth76, \"SHA256\")"),
+        ("verify_trailing_text", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey + \"\\ntrailing text\\n\", \"SHA256\")"),
+        ("verify_indented_body", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyIndented, \"SHA256\")"),
+        ("verify_two_keys", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey + privKey, \"SHA256\")"),
         ("linear2srgb_zero", "V(llLinear2sRGB(<0.0,0.0,0.0>))"),
         ("linear2srgb_one", "V(llLinear2sRGB(<1.0,1.0,1.0>))"),
         ("linear2srgb_at_threshold", "V(llLinear2sRGB(<0.0031308,0.0031308,0.0031308>))"),
@@ -329,7 +417,7 @@ internal static partial class Program
     {
         var sb = new StringBuilder(ExactText);
         sb.Append("default\n{\n    state_entry()\n    {\n");
-        sb.Append(RsaColourPrelude);
+        sb.Append(RsaColourPrelude());
         foreach (var (name, expr) in RsaColourCases)
         {
             sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
