@@ -47,6 +47,10 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     // BunchOfCaps registers this on every region whose config exists. The
     // seed omits it unless the client lists the name.
     grants.grant("NewFileAgentInventory", CapTarget::Local);
+    // LandManagementModule.EventManagerOnRegisterCaps registers
+    // RemoteParcelRequest on every agent's cap set, independent of the
+    // client-stack section below, so it is granted like the inventory upload.
+    grants.grant("RemoteParcelRequest", CapTarget::Local);
     // MoapModule registers both names on the region's own event, not through
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
@@ -128,9 +132,13 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_section_grants_only_the_upload_cap() {
+    fn a_missing_section_grants_the_two_unconditional_caps() {
+        // BunchOfCaps' upload cap and LandManagementModule's parcel-id cap are
+        // registered on every region; the client-stack caps are not, without
+        // the section.
         let grants = grants("[Startup]\n");
         assert!(grants.contains("NewFileAgentInventory"));
+        assert!(grants.contains("RemoteParcelRequest"));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
     }
