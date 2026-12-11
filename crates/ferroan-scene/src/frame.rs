@@ -682,6 +682,22 @@ fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     (tx, Pending(rx))
 }
 
+/// Tests only: what a root's `SetInertiaData` post left behind — the stored
+/// override and every pair the hand-offs forwarded to the worker. The
+/// worker's empty virtual (`PhysicsActor.cs` 643–645) leaves no trace of a
+/// forward, so this is the observation that the store and the hand-off ran.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(crate) struct InertiaObservation {
+    /// The root's stored override as its part carries it: parsed and as the
+    /// exact cell text the backup writer persists. `None` is a hidden or
+    /// unknown root; the inner `None`s a cleared override or one never set.
+    pub(crate) stored: Option<(Option<crate::PhysicsInertia>, Option<String>)>,
+    /// Every `(root, data)` pair [`submit_inertia`] has forwarded, in
+    /// hand-off order.
+    pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+}
+
 enum Request {
     CameraReply {
         agent: Uuid,
@@ -774,6 +790,25 @@ enum Request {
         x: f32,
         y: f32,
         reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
+    },
+    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571)
+    /// over the worker's readouts for the group's parts. Tests only: Q530's
+    /// OSSL bodies are what call it in a region, as `SceneWaterHeight` waits
+    /// for the region's read-back. `None` is an unknown or hidden part.
+    #[cfg(test)]
+    GetInertiaData {
+        local_id: u32,
+        reply: oneshot::Sender<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
+    },
+    /// Tests only: the stored override at one root and the forwards the
+    /// hand-offs have made, so a `SetInertiaData` post's store and forward
+    /// are observed rather than inferred from the get's answer. The run loop
+    /// answers it after it has drained every post made before the call and
+    /// handed the queue to the worker.
+    #[cfg(test)]
+    InertiaState {
+        root: u32,
+        reply: oneshot::Sender<InertiaObservation>,
     },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
@@ -1116,6 +1151,16 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<crate::PrimFlagEdit>,
     },
+    /// `SceneObjectGroup.SetInertiaData` for one part (`SceneObjectGroup.cs`
+    /// 6573–6590). The frame stores the override on the group's root and the
+    /// next hand-off forwards it to the worker, where the Jolt module's empty
+    /// virtual writes nothing. Tests only: Q530's OSSL bodies are what call
+    /// it in a region.
+    #[cfg(test)]
+    SetInertiaData {
+        local_id: u32,
+        data: crate::PhysicsInertia,
+    },
     /// `ObjectLink`. The parent part, then the child parts in packet order.
     ObjectLink {
         agent: Uuid,
@@ -1225,6 +1270,18 @@ struct Scene {
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
     water_pending: Option<f32>,
+    /// Inertia overrides a `SetInertiaData` post stored that the worker has
+    /// not taken yet, as `(root, data)` pairs. The hand-off pushes them to
+    /// `Physics::set_inertia_data`, where the Jolt module's empty virtual
+    /// writes nothing. Q530's OSSL bodies feed this queue; until then only
+    /// tests post to it.
+    inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
+    /// to the worker, in hand-off order. The worker accepts each value and
+    /// writes nothing, so this record is the only observation that the
+    /// hand-off ran.
+    #[cfg(test)]
+    inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1628,6 +1685,9 @@ impl TerrainFrame {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
+            inertia_pending: Vec::new(),
+            #[cfg(test)]
+            inertia_forwarded: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2827,6 +2887,56 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
+    /// for one part: the frame stores the override on the group's root and
+    /// the next hand-off forwards it to the worker, where the Jolt module's
+    /// empty virtual writes nothing — the body's mass, centre of mass and
+    /// inertia stay the ones it was created with. A negative mass clears the
+    /// stored override, as the C# method nulls it. Tests only: Q530's OSSL
+    /// bodies are what call it in a region.
+    #[cfg(test)]
+    pub(crate) fn set_inertia_data(
+        &self,
+        local_id: u32,
+        data: &crate::PhysicsInertia,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SetInertiaData {
+            local_id,
+            data: data.clone(),
+        })
+    }
+
+    /// `SceneObjectGroup.GetInertiaData` (6547–6571) over the worker's
+    /// readouts for the group's parts: a physical root's actor base data, a
+    /// non-physical part's computed data. `None` is an unknown or hidden
+    /// part. Tests only, as above.
+    #[cfg(test)]
+    pub(crate) fn get_inertia_data(
+        &self,
+        local_id: u32,
+    ) -> Result<
+        Pending<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
+        TerrainError,
+    > {
+        let (reply, answer) = pending();
+        self.request(Request::GetInertiaData { local_id, reply })?;
+        Ok(answer)
+    }
+
+    /// Tests only: one root's stored override and every pair the hand-offs
+    /// have forwarded to the worker. The run loop answers the request after
+    /// it has drained every post made before the call and handed the queue
+    /// to the worker, so the answer observes the post's store and forward.
+    #[cfg(test)]
+    pub(crate) fn inertia_observation(
+        &self,
+        root: u32,
+    ) -> Result<Pending<InertiaObservation>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InertiaState { root, reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -2992,6 +3102,25 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
         Inbound::PrimPermissions { agent, edits } => scene.apply_permission_packet(agent, &edits),
+        #[cfg(test)]
+        Inbound::SetInertiaData { local_id, data } => {
+            // `SetInertiaData` writes the root's stored override and forwards
+            // the value to the worker's actor at the next hand-off. It does
+            // not dirty the group: the C# method leaves `HasGroupChanged`
+            // false (the probe in `fixtures/regionstore/inertia.json`), so
+            // the stored value reaches a backup only after another edit.
+            if let Some(root) = scene.objects.set_inertia_data(local_id, &data) {
+                scene.inertia_pending.push((
+                    root,
+                    ferroan_physics::InertiaData {
+                        mass: data.mass,
+                        center: data.center,
+                        inertia: data.inertia,
+                        rotation: data.rotation,
+                    },
+                ));
+            }
+        }
         Inbound::ObjectLink {
             agent,
             parent,
@@ -3103,6 +3232,18 @@ fn answer(
             // The frame loop answers these with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        }
+        #[cfg(test)]
+        Request::GetInertiaData { reply, .. } => {
+            // The frame loop answers this with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        }
+        #[cfg(test)]
+        Request::InertiaState { root, reply } => {
+            // The frame loop answers this after the drain and the hand-off.
+            // A direct call answers with what the scene holds then.
+            let _ = reply.send(inertia_observation_for_test(scene, root));
         }
         Request::Remove {
             agent,
@@ -4420,6 +4561,37 @@ fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
     sync_prim_bodies(physics, scene, false);
     submit_camera_rays(physics, scene);
     submit_scene_water(physics, scene);
+    submit_inertia(physics, scene);
+}
+
+/// Push the inertia overrides a `SetInertiaData` post stored to the worker,
+/// as the group's `pa?.SetInertiaData` does (`SceneObjectGroup.cs` 6589). The
+/// Jolt module does not override the actor's empty virtual
+/// (`PhysicsActor.cs` 643–645), so the worker accepts each value and writes
+/// nothing; a refusal is logged, as the water push logs one.
+fn submit_inertia(physics: &Physics, scene: &mut Scene) {
+    for (local, data) in scene.inertia_pending.drain(..) {
+        if let Err(error) = physics.set_inertia_data(local, &data) {
+            log::error!("ferroan-scene: the inertia override did not reach the worker: {error}");
+        }
+        // The worker accepts the pair and writes nothing, so the tests
+        // observe the forward here: every drained pair, in hand-off order,
+        // refused ones included — a refusal is logged above, as the water
+        // push logs one.
+        #[cfg(test)]
+        scene.inertia_forwarded.push((local, data));
+    }
+}
+
+/// Tests only: one root's stored override and every pair the hand-offs have
+/// forwarded to the worker — the observation behind [`Request::InertiaState`],
+/// shared by the frame loop's arm and `answer`'s fallback arm.
+#[cfg(test)]
+fn inertia_observation_for_test(scene: &Scene, root: u32) -> InertiaObservation {
+    InertiaObservation {
+        stored: scene.objects.inertia_stored_for_test(root),
+        forwarded: scene.inertia_forwarded.clone(),
+    }
 }
 
 /// Push the water height a `WaterHeight` request stored to the worker, as
@@ -4650,6 +4822,14 @@ fn run(
             }
             Request::SceneTerrainHeight { x, y, reply } => {
                 let _ = reply.send(physics.scene_terrain_height_at(x, y));
+                continue;
+            }
+            Request::GetInertiaData { local_id, reply } => {
+                let _ = reply.send(scene.inertia_answer(&physics, local_id));
+                continue;
+            }
+            Request::InertiaState { root, reply } => {
+                let _ = reply.send(inertia_observation_for_test(&scene, root));
                 continue;
             }
             other => other,
@@ -6946,6 +7126,30 @@ impl Scene {
         self.objects.set_empty_region(!occupied);
     }
 
+    /// `GetInertiaData` end to end: the group's part locals, one worker read
+    /// for them, then the stored computation ([`StoredScene::inertia_data`]).
+    /// An unknown or hidden address is `Ok(None)` without asking the worker;
+    /// a worker that cannot answer is the error, which C# has no equivalent
+    /// of because its actors live in the scene's own process.
+    #[cfg(test)]
+    fn inertia_answer(
+        &self,
+        physics: &Physics,
+        local_id: u32,
+    ) -> Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError> {
+        let Some(locals) = self.objects.group_locals(local_id) else {
+            return Ok(None);
+        };
+        let read = physics.scene_prim_states(&locals)?;
+        let mut states = HashMap::new();
+        for (local, state) in locals.iter().zip(read) {
+            if let Some(state) = state {
+                states.insert(*local, state);
+            }
+        }
+        Ok(self.objects.inertia_data(local_id, &states))
+    }
+
     /// `PeriodicBackup && Frame % m_update_backup == 0`, then `Backup(false)`.
     fn maybe_backup(&mut self, frames: u64) {
         if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
@@ -7806,6 +8010,8 @@ mod tests {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
+            inertia_pending: Vec::new(),
+            inertia_forwarded: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -9879,6 +10085,465 @@ mod tests {
         );
     }
 
+    /// Q573: the physical branch on a real worker. The pin recorded the
+    /// group's `GetInertiaData` for its harness's physical boxes
+    /// (`fixtures/jolt-record/inertia.txt`): the actor's base data — the
+    /// created mass, the centre of mass minus the position, zero inertia and
+    /// zero aux — while the body fell. A `SetInertiaData` override the worker
+    /// accepted changes none of it: the Jolt module does not override the
+    /// actor's empty virtual (`PhysicsActor.cs` 643–645).
+    #[test]
+    fn the_physical_branch_answers_the_actors_base_data_and_an_override_changes_nothing() {
+        let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5731, Uuid::from_u128(0x5732), [40.0, 40.0, 30.5]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        // Two heartbeats: the box falls, and the base data stays the same.
+        for _ in 0..2 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let words = |name: &str| -> Vec<String> {
+            text.lines()
+                .find(|line| line.starts_with(&format!("inertia-get {name} beat 0 ")))
+                .unwrap()
+                .split(' ')
+                .map(|word| word.to_owned())
+                .collect()
+        };
+        let recorded = words("override");
+        let hex = |word: &str| u32::from_str_radix(word, 16).unwrap();
+        let got = scene
+            .inertia_answer(&physics, root)
+            .unwrap()
+            .expect("the physical root");
+        // The line reads: inertia-get <name> beat <n> mass <v> com <3>
+        // inertia <3> aux <4>, so the values sit one past each label.
+        assert_eq!(got.mass.to_bits(), hex(&recorded[5]), "the created mass");
+        assert_eq!(
+            got.center.map(f32::to_bits),
+            [hex(&recorded[7]), hex(&recorded[8]), hex(&recorded[9])],
+            "the centre of mass minus the position"
+        );
+        assert_eq!(
+            got.inertia.map(f32::to_bits),
+            [hex(&recorded[11]), hex(&recorded[12]), hex(&recorded[13])],
+            "zero inertia"
+        );
+        assert_eq!(
+            got.rotation.map(f32::to_bits),
+            [
+                hex(&recorded[15]),
+                hex(&recorded[16]),
+                hex(&recorded[17]),
+                hex(&recorded[18])
+            ],
+            "zero aux"
+        );
+        // The override reaches the worker — and the worker writes nothing.
+        scene.inertia_pending.push((
+            root,
+            ferroan_physics::InertiaData {
+                mass: 500.0,
+                center: [0.25, 0.5, 0.75],
+                inertia: [2.0, 3.0, 4.0],
+                rotation: [0.1, 0.2, 0.3, 0.9],
+            },
+        ));
+        submit_inertia(&physics, &mut scene);
+        assert!(scene.inertia_pending.is_empty(), "the queue drains");
+        let after = scene
+            .inertia_answer(&physics, root)
+            .unwrap()
+            .expect("the physical root");
+        assert_eq!(
+            after.mass.to_bits(),
+            got.mass.to_bits(),
+            "the body kept its mass"
+        );
+        assert_eq!(after.center, got.center, "the body kept its centre");
+        assert_eq!(after.inertia, got.inertia);
+        assert_eq!(after.rotation, got.rotation);
+    }
+
+    /// Q573: the whole surface through the frame thread. A `SetInertiaData`
+    /// post stores the override on the root and the next hand-off forwards it
+    /// to the worker — both observed through [`TerrainFrame::inertia_observation`],
+    /// since the worker's empty virtual leaves no trace of its own; a
+    /// `GetInertiaData` request made after it still answers the actor's base
+    /// data — the recorded created mass, not the override's. An unknown part
+    /// answers `None`.
+    #[test]
+    fn an_override_post_leaves_the_get_answer_at_the_base_data() {
+        let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
+        let created = text
+            .lines()
+            .find_map(|line| line.strip_prefix("created_mass "))
+            .unwrap();
+        let created = u32::from_str_radix(created, 16).unwrap();
+        let agent = Uuid::from_u128(0x5733);
+        let mut group = box_group(0x5734, agent, [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let before = frame
+            .get_inertia_data(root)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the physical root");
+        assert_eq!(before.mass.to_bits(), created, "the recorded created mass");
+        assert_eq!(before.center, [0.0; 3]);
+        let data = crate::PhysicsInertia {
+            mass: 500.0,
+            center: [0.25, 0.5, 0.75],
+            inertia: [2.0, 3.0, 4.0],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+        };
+        // The post and the next request run in one drain: the frame applies
+        // the inbound set before it answers the get that follows it.
+        assert!(frame.set_inertia_data(root, &data).is_ok());
+        let after = frame
+            .get_inertia_data(root)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the physical root");
+        assert_eq!(
+            after.mass.to_bits(),
+            before.mass.to_bits(),
+            "the override never reaches the body"
+        );
+        assert_eq!(after.center, before.center);
+        assert_eq!(after.inertia, before.inertia);
+        assert_eq!(after.rotation, before.rotation);
+        // The post's store and its forward, observed: the root carries the
+        // override parsed and as the pin's recorded `ToXml2` cell text for
+        // these very values (`fixtures/regionstore/inertia.json`, the
+        // `row-values` set case's `store_cell` — the persist round trip
+        // pins the same text through the SQLite writer), and the run loop's
+        // hand-off forwarded exactly that pair to the worker, once.
+        let observed = frame
+            .inertia_observation(root)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        assert_eq!(
+            observed.stored,
+            Some((
+                Some(data.clone()),
+                Some(row["store_cell"].as_str().unwrap().to_owned())
+            )),
+            "the root stores the override, parsed and as the pin's cell text"
+        );
+        assert_eq!(
+            observed.forwarded,
+            vec![(
+                root,
+                ferroan_physics::InertiaData {
+                    mass: data.mass,
+                    center: data.center,
+                    inertia: data.inertia,
+                    rotation: data.rotation,
+                }
+            )],
+            "the hand-off forwarded the pair exactly once and drained"
+        );
+        // An unknown part is answered without the worker.
+        let none = frame
+            .get_inertia_data(9999)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert!(none.is_none());
+    }
+
+    /// The fixture's `row-values` input as the literals those hex words
+    /// spell, and the pin's recorded `ToXml2` cell text for them.
+    fn fixture_row_values() -> (crate::PhysicsInertia, String) {
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        (
+            crate::PhysicsInertia {
+                mass: 500.0,
+                center: [0.25, 0.5, 0.75],
+                inertia: [2.0, 3.0, 4.0],
+                rotation: [0.1, 0.2, 0.3, 0.9],
+            },
+            row["store_cell"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// Q573 review fix: the pin keeps `PhysicsInertia` on the part —
+    /// `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+    /// for every part, and a link never moves the field off the part that
+    /// holds it — so a stored group linked over the runtime layer carries
+    /// its old root's override into the merged linkset, and the merged
+    /// group's backup writes the absorbed root's row with it. The overlay
+    /// this replaced was keyed by the old root and applied only at position
+    /// zero of a group whose root still held that id, so both the merge's
+    /// read of the part and the child's row lost it.
+    #[test]
+    fn a_linked_childs_backup_row_keeps_the_override() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(0x5735);
+        let parent = link_part(0x5735_0001, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(0x5735_0002, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xA1),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, _owner_feed, _alive) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let (data, cell) = fixture_row_values();
+        assert!(frame.set_inertia_data(child_id, &data).is_ok());
+        // The observation answers after the drain that applied the set, so
+        // the merge below reads the posed part.
+        let observed = frame
+            .inertia_observation(child_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            observed.stored,
+            Some((Some(data.clone()), Some(cell.clone()))),
+            "the stored group's root carries the override"
+        );
+        // `HandleObjectLink`: the child's solo group merges under the parent.
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        // The absorbed root keeps the field on its part through the merge:
+        // the link reads the live parts, and the pin never moves the field.
+        let member = frame.objects.view(child_id).expect("member view").part;
+        assert_eq!(
+            member.phys_inertia,
+            Some(data.clone()),
+            "the merge carries the override on the part"
+        );
+        // The merged linkset's backup writes every member's row: the
+        // absorbed root's row keeps the override and the pin's cell text.
+        let policy = crate::persist::BackupPolicy {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: 200,
+            min_ticks: 1,
+            max_ticks: 1,
+        };
+        let prepared = frame
+            .objects
+            .collect_backup(i64::MAX, &policy, true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save.len(),
+            1,
+            "the merged group backs up once"
+        );
+        let group = &prepared.batch.save[0];
+        assert_eq!(group.parts.len(), 2);
+        assert_eq!(group.parts[0].local_id, parent_id);
+        let child_row = &group.parts[1];
+        assert_eq!(child_row.local_id, child_id);
+        assert_eq!(
+            child_row.phys_inertia,
+            Some(data.clone()),
+            "the child's row keeps the override"
+        );
+        assert_eq!(
+            child_row.raw.phys_inertia.as_deref(),
+            Some(cell.as_str()),
+            "as the pin's recorded cell text"
+        );
+    }
+
+    /// Q71 made runtime linksets reachable, and the pin's group method
+    /// always writes `RootPart.PhysicsInertia`
+    /// (`SceneObjectGroup.cs` 6573–6590): an address inside a linked set
+    /// lands the override on the linkset's root part, not on the addressed
+    /// member. The second-pass round's no-op premise — every runtime part
+    /// is its own group's root — held only while no link path existed;
+    /// `docs/found/Q573.md` records the revisit.
+    #[test]
+    fn a_set_on_a_linkset_member_lands_on_the_root_part() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(0x5736);
+        let parent = link_part(0x5736_0001, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(0x5736_0002, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, _owner_feed, _alive) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        let (data, cell) = fixture_row_values();
+        // The address names the member; the group method's field is the
+        // root's.
+        assert!(frame.set_inertia_data(child_id, &data).is_ok());
+        let observed = frame
+            .inertia_observation(parent_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            observed.stored,
+            Some((Some(data.clone()), Some(cell.clone()))),
+            "the root's part carries the override"
+        );
+        let root_part = frame.objects.view(parent_id).expect("root view").part;
+        assert_eq!(root_part.phys_inertia, Some(data.clone()));
+        let member = frame.objects.view(child_id).expect("member view").part;
+        assert!(
+            member.phys_inertia.is_none(),
+            "the member's own field stays clear"
+        );
+    }
+
+    /// The same group resolution through the frame's real get path: a
+    /// `GetInertiaData` request on a linked member walks the merged group
+    /// through the worker read, and one group gives one answer whichever of
+    /// its parts the request names. The solos are non-physical, so the
+    /// computed branch answers with the worker's static readouts: the worker
+    /// reads 10.0 for the default one-cubic-metre box and 80.0 for the
+    /// 2×2×2 box, and the group answer's 90.0 covers both — a member-alone
+    /// read answers 80.0 and a root-alone one 10.0, which is how the
+    /// single-part resolution this replaces failed both assertions. The
+    /// exact weighted centre lives in the stored-level test, whose states
+    /// are hand-set; this one pins the resolution through the real request,
+    /// worker and link path.
+    #[test]
+    fn a_get_on_a_linked_member_reads_the_merged_group_through_the_worker() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(0x5737);
+        let parent = link_part(0x5737_0001, owner, [120.0, 128.0, 30.0]);
+        let mut child = link_part(0x5737_0002, owner, [130.0, 128.0, 30.0]);
+        child.shape.scale = [2.0, 2.0, 2.0];
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, _owner_feed, _alive) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        let got = frame
+            .get_inertia_data(child_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the member resolves its group");
+        let at_root = frame
+            .get_inertia_data(parent_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the root resolves its group");
+        assert_eq!(
+            got.mass.to_bits(),
+            90.0f32.to_bits(),
+            "the group's two static masses, 10.0 and 80.0, summed"
+        );
+        assert_eq!(got, at_root, "one group, one answer");
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
     /// Q77 review: a successful crossing must release the crossed linkset's
     /// physics bodies too. C#'s silent `DeleteSceneObject`
     /// (`EntityTransferModule.cs` 2978–2988 at Pin9) closes the group, and
@@ -10550,6 +11215,8 @@ mod tests {
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
             water_pending: None,
+            inertia_pending: Vec::new(),
+            inertia_forwarded: Vec::new(),
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,

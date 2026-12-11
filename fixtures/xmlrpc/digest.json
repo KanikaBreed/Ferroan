@@ -1,0 +1,8 @@
+{
+  "runtime": ".NET 10.0.15",
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "en-US",
+  "module": "Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs",
+  "cases": 48,
+  "digest": "7a7e3486ba6aa51dbb9174696317526a2eae9058b8216813a9e371c837a0a6f6"
+}
