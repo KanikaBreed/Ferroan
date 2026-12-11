@@ -599,7 +599,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q336 | P4.F1.2: integer conversion and modular power | DONE (#526) |
 | Q337 | P4.F1.3: vector length, distance and angle | DONE (#537) |
 | Q338 | P4.F1.4: rotations, first half | READY after Q232 and Q256 |
-| Q339 | P4.F1.5: rotations, second half, and slerp | DONE (#595) |
+| Q339 | P4.F1.5: rotations, second half, and slerp | READY after Q232, Q253 and Q256 |
 | Q340 | P4.F1.6: random numbers and keys | READY after Q232 and Q256 |
 | Q341 | P4.F1.7: string length, case, and ranges | DONE (#534) |
 | Q342 | P4.F1.8: base64 and URL escape | DONE (#635) |
