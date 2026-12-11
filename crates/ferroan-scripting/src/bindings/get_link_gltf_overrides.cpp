@@ -4,11 +4,15 @@
 // llGetLinkGLTFOverrides (Q505, the G12.8 GLTF and render materials row's
 // read): a link and a face, a list answer. The pin's body is
 // `LSLSystemAPI.cs` 22356-22407 at Pin10 7dbaf74dd6: it reads the first
-// matching link part's stored override data, parses the compact LLSD text
-// and answers one readable key and its value per stored member — the keys
-// renamed (bc to base_color, mf to metallic_factor and the rest), the
-// values as OSD's own text — or "raw" and the text when the data does not
-// parse. The frame thread answers this call (D39): the handler in
+// link part whose overrides list is present — a part whose list is null is
+// skipped and the walk goes on (22363-22364), the "only first matching link
+// part" comment meaning the first part that matches, and `Put` nulls a
+// list when its last entry leaves (GltfMaterialOverride.cs 375) — parses
+// that part's stored override data as the compact LLSD text and answers
+// one readable key and its value per stored member — the keys renamed (bc
+// to base_color, mf to metallic_factor and the rest), the values as OSD's
+// own text — or "raw" and the text when the data does not parse. The frame
+// thread answers this call (D39): the handler in
 // crates/ferroan-scene/src/frame.rs runs that rule against the stored
 // part.
 //

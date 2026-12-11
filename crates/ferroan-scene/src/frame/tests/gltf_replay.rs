@@ -984,7 +984,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &read_materials(&frame, child_uuid),
     );
 
-    // The twelve cases, in the script's order. Each answer is assembled the
+    // The thirteen cases, in the script's order. Each answer is assembled the
     // way the script says it: the dumped list, the cast integer, the verbatim
     // string, the read-back text.
     let mut answers: Vec<String> = Vec::new();
@@ -1062,6 +1062,24 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         )));
     }
     answers.push(readall);
+
+    // glgonull: the root's overrides list is null now — renderall's material
+    // write took its seeded face-one override with it, and the pin's Put
+    // nulls the list when its last entry leaves (GltfMaterialOverride.cs
+    // 375) — so the LINK_SET read passes the root and answers the child's
+    // unparseable seed. A read that stopped at the first part regardless of
+    // its list would answer the empty list here.
+    answers.push(joined(&call(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![-1, -1],
+                ..SceneArgs::default()
+            },
+        },
+    )));
 
     // ovrset: the full-parameter write — every override key at once, the
     // metallic factor the round-to-even midpoint. Phlox answers 1.

@@ -66,8 +66,12 @@
 //   reads before its writes clear them: the root's face one holds
 //   "{'mf':r0.5}", parseable; the child's face zero holds "not llsd at all",
 //   which does not parse. The cases pin llGetLinkGLTFOverrides' face filter,
-//   its readable-key renames and its OSD.ToString() values (the JSON array
-//   text, the real's general format, the boolean's 1), llGetMaterialOverride's
+//   its skip of a part whose overrides list is null — `renderall`'s material
+//   write takes the root's only seeded override with it and the pin's `Put`
+//   nulls the list when its last entry leaves (GltfMaterialOverride.cs 375),
+//   so the later `glgonull` LINK_SET read passes the root and answers the
+//   child — its readable-key renames and its OSD.ToString() values (the JSON
+//   array text, the real's general format, the boolean's 1), llGetMaterialOverride's
 //   verbatim data and empty answer, the full-parameter override write —
 //   whose data string pins the whole ToData order and the round-to-even
 //   midpoint (metallic 0.0625 answers 0.062, where half-up would answer
@@ -249,6 +253,7 @@ internal static partial class Program
         ("glgobreak", "GLGO(LINK_SET, ALL_SIDES)"),
         ("glgone", "GLGO(2, 5)"),
         ("renderall", "RM(\"" + GltfMatName + "\")"),
+        ("glgonull", "GLGO(LINK_SET, ALL_SIDES)"),
         ("ovrset", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, " + GltfFullOverride + ")"),
         ("ovrface", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 99, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, <0.5, 0.25, 0.75>])"),
         ("ovrempty", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, [])"),
