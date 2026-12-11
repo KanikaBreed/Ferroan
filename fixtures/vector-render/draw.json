@@ -13,6 +13,86 @@
     "sha256": "6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c",
     "size_bytes": 759720
   },
+  "formats": [
+    {
+      "name": "bmp",
+      "bytes": 138,
+      "sha256": "6ba050f01a725527e1184a4742ef7c2a8522de52c67749bac0f625ba698cbe46",
+      "decoded": "2x2",
+      "color_type": "Bgra8888",
+      "alpha_type": "Premul",
+      "row_bytes": 8,
+      "pixels": "HhQK/x4UCv8eFAr/HhQK/w=="
+    },
+    {
+      "name": "corrupt-png",
+      "bytes": 86,
+      "sha256": "c24d430c365d4260fa1487bad0643ba0b60435b119df789a7f51a4932b5f7b78",
+      "decoded": null
+    },
+    {
+      "name": "gif",
+      "bytes": 49,
+      "sha256": "b5db0dfb2b47129d5b47df07a1a57fdfa8bfba424082fb3b8a96e1dc029c42f1",
+      "decoded": "2x2",
+      "color_type": "Bgra8888",
+      "alpha_type": "Opaque",
+      "row_bytes": 8,
+      "pixels": "HhQK/x4UCv8eFAr/HhQK/w=="
+    },
+    {
+      "name": "ico",
+      "bytes": 108,
+      "sha256": "4f80e6d45fcf15fa1366931f8394b27fe3d9242a4e1dbd4ec883a73b89900106",
+      "decoded": "2x2",
+      "color_type": "Bgra8888",
+      "alpha_type": "Premul",
+      "row_bytes": 8,
+      "pixels": "HhQK/x4UCv8eFAr/HhQK/w=="
+    },
+    {
+      "name": "jpeg",
+      "bytes": 629,
+      "sha256": "a92fead8357722d67f1165250710c6e42e3627f8a248837175e1ce92f5d05f23",
+      "decoded": "2x2",
+      "color_type": "Bgra8888",
+      "alpha_type": "Opaque",
+      "row_bytes": 8,
+      "pixels": "HhQK/x4UCv8eFAr/HhQK/w=="
+    },
+    {
+      "name": "png",
+      "bytes": 86,
+      "sha256": "0aff3ff9c8eb68e60ba77de0db6b86e026fe12adedf8c2e5b453b0adfde2f551",
+      "decoded": "2x2",
+      "color_type": "Bgra8888",
+      "alpha_type": "Premul",
+      "row_bytes": 8,
+      "pixels": "HhQK/x4UCv8eFAr/HhQK/w=="
+    },
+    {
+      "name": "text",
+      "bytes": 37,
+      "sha256": "43d6ccfbeb55ce97556a0772dfd03e770da243a62b52d7de9b176e03fe376314",
+      "decoded": null
+    },
+    {
+      "name": "tiff",
+      "bytes": 164,
+      "sha256": "bd19d4ec7a1d03442f96d4d8f257b4a5753df0f64f48dc02a3fdda0d516bf515",
+      "decoded": null
+    },
+    {
+      "name": "webp",
+      "bytes": 158,
+      "sha256": "fed1ef2be01741f2fec20daf92be0a6363d461e44651fe5414a7040163e73b59",
+      "decoded": "2x2",
+      "color_type": "Bgra8888",
+      "alpha_type": "Premul",
+      "row_bytes": 8,
+      "pixels": "HhQK/x4UCv8eFAr/HhQK/w=="
+    }
+  ],
   "int_params": [
     {
       "text": "256",

@@ -40,7 +40,9 @@ use super::params::{self, ParamError};
 const FIXTURE: &str = include_str!("../../../../fixtures/vector-render/draw.json");
 
 /// The recording, with its header checked before any of it is believed.
-fn fixture() -> serde_json::Value {
+///
+/// `pub(crate)` because `draw::image`'s tests compare against the same file.
+pub(crate) fn fixture() -> serde_json::Value {
     let value: serde_json::Value = serde_json::from_str(FIXTURE)
         .expect("fixtures/vector-render/draw.json is not the recording");
     let pin = value["pin"]

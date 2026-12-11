@@ -107,7 +107,7 @@ static class Program
         Dictionary<string, object> fixture;
         try
         {
-            fixture = Build(args[3]);
+            fixture = Build(args[3], args[1]);
         }
         catch (Exception error)
         {
@@ -221,7 +221,7 @@ static class Program
     /// <summary>One draw case: the draw list and the extra parameters a script would pass.</summary>
     sealed record Case(string Name, string Data, string Extra);
 
-    static Dictionary<string, object> Build(string revision)
+    static Dictionary<string, object> Build(string revision, string directory)
     {
         var module = NewModule();
         var parseIntParam = PrivateMethod(typeof(VectorRenderModule), "parseIntParam", typeof(string));
@@ -243,12 +243,77 @@ static class Program
             },
             ["culture"] = CultureInfo.CurrentCulture.Name,
             ["font"] = FontRecord(module),
+            ["formats"] = FormatRecords(Path.Combine(directory, "formats")),
             ["int_params"] = IntParams(parseIntParam),
             ["named_colors"] = NamedColors(),
             ["colour_cases"] = ColourCases(parseColor),
             ["cases"] = Cases(module, parseIntParam, parseColor, gdiDraw),
         };
         return fixture;
+    }
+
+    /// <summary>
+    /// The nine files under <c>fixtures/vector-render/formats</c>, decoded by the
+    /// pin's own <c>SKImage.FromEncodedData</c> (1020).
+    ///
+    /// <para>
+    /// Six are the inputs <c>crates/ferroan-modules/src/draw/image.rs</c> decodes
+    /// and three are the negative controls D182's measurement used: a PNG cut in
+    /// half, a text file and a hand-built baseline TIFF. The six were written by
+    /// <c>image</c> 0.25.10's own encoders, so a Ferroan-only test over them
+    /// round trips the crate under test; this is the observation that test is
+    /// compared against, and the three negatives are what prove it can answer
+    /// no. <c>color_type</c> and <c>alpha_type</c> are recorded because Skia holds
+    /// <c>Bgra8888</c> and reports <c>Opaque</c> for the two formats whose decoder
+    /// carries no alpha channel, so the Rust side states the order it converts
+    /// from rather than assuming one.
+    /// </para>
+    /// </summary>
+    static List<object> FormatRecords(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            throw new InvalidOperationException($"no format inputs under {directory}");
+        }
+        var records = new List<object>();
+        string[] files = Directory.GetFiles(directory, "*.bin");
+        Array.Sort(files, StringComparer.Ordinal);
+        foreach (string file in files)
+        {
+            byte[] bytes = File.ReadAllBytes(file);
+            string name = Path.GetFileNameWithoutExtension(file);
+            var record = new Dictionary<string, object>
+            {
+                ["name"] = name,
+                ["bytes"] = bytes.Length,
+                ["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+            };
+            using (SKImage image = SKImage.FromEncodedData(bytes))
+            {
+                if (image is null)
+                {
+                    record["decoded"] = null;
+                    records.Add(record);
+                    continue;
+                }
+                using SKBitmap bitmap = SKBitmap.FromImage(image);
+                byte[] pixels = bitmap.Bytes;
+                int rowBytes = bitmap.RowBytes;
+                if (rowBytes != bitmap.Width * 4 || pixels.Length != rowBytes * bitmap.Height)
+                {
+                    throw new InvalidOperationException(
+                        $"{name}: the decoded bitmap is {bitmap.Width}x{bitmap.Height} "
+                        + $"with a {rowBytes}-byte row and {pixels.Length} bytes");
+                }
+                record["decoded"] = $"{bitmap.Width}x{bitmap.Height}";
+                record["color_type"] = bitmap.ColorType.ToString();
+                record["alpha_type"] = bitmap.AlphaType.ToString();
+                record["row_bytes"] = rowBytes;
+                record["pixels"] = Convert.ToBase64String(pixels);
+            }
+            records.Add(record);
+        }
+        return records;
     }
 
     /// <summary>

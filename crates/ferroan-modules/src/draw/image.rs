@@ -240,15 +240,21 @@ fn open(bytes: &[u8], limits: Limits) -> Result<ImageReader<Cursor<&[u8]>>, Imag
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+
     use super::*;
+    use crate::draw::recordings::fixture;
 
     /// One 2x2 opaque pixel, RGBA 10, 20, 30, 255, in each of the six formats the pin's Skia
     /// decodes, committed under [fixtures/vector-render/formats](../../../../fixtures/vector-render/README.md)
     /// and written once by `image` 0.25.10's own encoders. They are inputs,
-    /// not recordings: what they prove is that this module's decode accepts
-    /// each format. The format list itself is measured twice against the
-    /// pin's own native asset rather than against these files, and both
-    /// measurements are in [docs/found/Q602.md](../../../../docs/found/Q602.md).
+    /// not recordings, and on their own they prove nothing: what they are
+    /// compared against is `every_format_agrees_with_the_pins_skia_decode`,
+    /// which reads the pin's own decode of the same bytes out of the recording.
+    /// The format list itself is measured twice against the pin's own native
+    /// asset rather than against these files, and both measurements are in
+    /// [docs/found/Q602.md](../../../../docs/found/Q602.md).
     const FORMATS: [(&str, &[u8]); 6] = [
         (
             "png",
@@ -276,6 +282,24 @@ mod tests {
         ),
     ];
 
+    /// The three inputs the pin's decoder answers no for. A PNG cut in half and
+    /// a hand-built baseline TIFF are D182's measurement's own controls; the text
+    /// file is the one that shows the probe answers null rather than yes to
+    /// everything. `image` has no TIFF feature enabled, so all three reach
+    /// `ImageError::NotAnImage` by a different route, which is the pin's answer
+    /// for each of them however it gets there.
+    const NEGATIVES: [(&str, &[u8]); 3] = [
+        (
+            "corrupt-png",
+            include_bytes!("../../../../fixtures/vector-render/formats/corrupt-png.bin"),
+        ),
+        ("text", include_bytes!("../../../../fixtures/vector-render/formats/text.bin")),
+        (
+            "tiff",
+            include_bytes!("../../../../fixtures/vector-render/formats/tiff.bin"),
+        ),
+    ];
+
     /// The BMP's own header carries its width at offset 18, and `bmp` checks no
     /// limit of its own, so this is the edge case only this module's bound
     /// answers.
@@ -289,15 +313,104 @@ mod tests {
         Cursor::new(FORMATS[0].1)
     }
 
+    /// The pin's own decoder over the same nine bytes this module decodes.
+    ///
+    /// The six inputs were written by `image` 0.25.10's own encoders, so a test
+    /// over them alone round trips the crate under test and says nothing about
+    /// the pin. This compares against the observation instead: what the compiled
+    /// `VectorRenderModule`'s `SKImage.FromEncodedData` (1020) answered for each
+    /// file, recorded by `cargo xtask vector-render generate` into the
+    /// `formats` section of `fixtures/vector-render/draw.json`. The recording's
+    /// header is checked before any of it is believed, by `fixture()`.
+    ///
+    /// Skia holds `Bgra8888` and premultiplies, and the recording states both, so
+    /// the rows are converted channel by channel here rather than assumed. Every
+    /// alpha is asserted to be 255, which is what makes the pin's premultiplied
+    /// row equal the straight-alpha RGBA `image` decodes to and the comparison
+    /// exact rather than within a tolerance.
     #[test]
-    fn every_format_the_pins_skia_decodes_decodes_to_the_same_pixels() {
-        for (name, bytes) in FORMATS {
-            let decoded = decode(bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(decoded.width(), 2, "{name}");
-            assert_eq!(decoded.height(), 2, "{name}");
-            assert_eq!(decoded.row_bytes(), 8, "{name}");
-            assert_eq!(decoded.data().len(), 16, "{name}");
-            assert_eq!(&decoded.data()[0..4], &[10, 20, 30, 255], "{name}");
+    fn every_format_agrees_with_the_pins_skia_decode() {
+        let recording = fixture();
+        let recorded = recording["formats"]
+            .as_array()
+            .expect("the recording holds no formats section");
+        assert_eq!(
+            recorded.len(),
+            FORMATS.len() + NEGATIVES.len(),
+            "the recording and this module do not hold the same inputs"
+        );
+        for entry in recorded {
+            let name = entry["name"].as_str().expect("a format record names nothing");
+            let input = FORMATS
+                .iter()
+                .chain(NEGATIVES.iter())
+                .find(|(recorded_name, _)| *recorded_name == name)
+                .unwrap_or_else(|| panic!("{name} is recorded and is not one of this module's inputs"))
+                .1;
+            // The recorded observation is of these bytes and not of a file that
+            // has since changed under it.
+            assert_eq!(entry["bytes"].as_u64(), Some(input.len() as u64), "{name}");
+            let digest = format!("{:x}", Sha256::digest(input));
+            assert_eq!(
+                entry["sha256"].as_str(),
+                Some(digest.as_str()),
+                "{name}: the recording is not of the committed file"
+            );
+
+            if !FORMATS.iter().any(|(format_name, _)| *format_name == name) {
+                assert!(
+                    entry["decoded"].is_null(),
+                    "{name}: the pin decoded a file this module refuses"
+                );
+                assert_eq!(decode(input), Err(ImageError::NotAnImage), "{name}");
+                continue;
+            }
+
+            let decoded = decode(input).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let size = entry["decoded"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: the pin answered no size for a file it decoded"));
+            let (width, height) = size
+                .split_once('x')
+                .unwrap_or_else(|| panic!("{name}: {size} is not a width and a height"));
+            assert_eq!(decoded.width(), width.parse::<u32>().expect("a width"), "{name}");
+            assert_eq!(decoded.height(), height.parse::<u32>().expect("a height"), "{name}");
+            assert_eq!(
+                entry["color_type"].as_str(),
+                Some("Bgra8888"),
+                "{name}: the pin's pixels are in an order this test does not convert from"
+            );
+            let alpha_type = entry["alpha_type"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: the recording states no alpha type"));
+            assert!(
+                matches!(alpha_type, "Premul" | "Opaque"),
+                "{name}: {alpha_type} is neither premultiplied nor opaque"
+            );
+
+            let row_bytes = usize::try_from(entry["row_bytes"].as_u64().expect("a row length"))
+                .expect("a row length that fits");
+            assert_eq!(decoded.row_bytes(), row_bytes, "{name}");
+            let pixels = base64::engine::general_purpose::STANDARD
+                .decode(entry["pixels"].as_str().expect("no pixels"))
+                .expect("the recorded pixels are not base64");
+            let height = usize::try_from(decoded.height()).expect("a height that fits");
+            let width = usize::try_from(decoded.width()).expect("a width that fits");
+            assert_eq!(pixels.len(), row_bytes * height, "{name}");
+            for row in 0..height {
+                for column in 0..width {
+                    let pin = row * row_bytes + column * 4;
+                    let ferroan = row * decoded.row_bytes() + column * 4;
+                    // Alpha 255 is what makes the pin's premultiplied row equal
+                    // the straight alpha this module decodes to.
+                    assert_eq!(pixels[pin + 3], 255, "{name}: pixel {column},{row} is not opaque");
+                    assert_eq!(
+                        &decoded.data()[ferroan..ferroan + 4],
+                        &[pixels[pin + 2], pixels[pin + 1], pixels[pin], pixels[pin + 3]],
+                        "{name}: pixel {column},{row} is not what the pin decoded"
+                    );
+                }
+            }
         }
     }
 
