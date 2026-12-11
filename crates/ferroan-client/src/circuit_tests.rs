@@ -6524,7 +6524,12 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
     let mut bucket = vec![0u8; 17];
     bucket[0] = 6; // AssetType.Object
     bucket[1..].copy_from_slice(item.as_bytes());
-    let offer_packet = |dialog: u8, name: &[u8], message: &[u8]| {
+    // Each packet carries its own sequence: a reliable packet whose sequence
+    // the circuit has already noted is dropped as a resend (circuit.rs 2149).
+    // Both packets below carried 1, so the second was dropped by that rule and
+    // never reached the dialog gate this test exists to pin.
+    let mut sequence = 1;
+    let mut offer_packet = |dialog: u8, name: &[u8], message: &[u8]| {
         let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
         packet.agent_data.agent_id = expect.agent_id;
         packet.agent_data.session_id = expect.session_id;
@@ -6535,7 +6540,9 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
         packet.message_block.from_agent_name = name.to_vec();
         packet.message_block.message = message.to_vec();
         packet.message_block.binary_bucket = bucket.clone();
-        wire(&packet, 1, &[])
+        let bytes = wire(&packet, sequence, &[]);
+        sequence += 1;
+        bytes
     };
 
     // The offer, then a dialog the module routes elsewhere.
