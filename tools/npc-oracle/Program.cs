@@ -9,8 +9,11 @@
 // variant, then reads `Enabled` and `NPCOptionFlags` off the module and the
 // private `m_MaxNumberNPCperScene` field by reflection — the field the cap test
 // at NPCModule.cs 162-166 reads. It records what the module resolved, or the
-// exception `Initialise` threw, for each variant. It does not run the create,
-// move, sit or chat paths; those are P5.41 to P5.44.
+// exception `Initialise` threw, for each variant. The cap-gate variants then run
+// the pinned `CreateNPC` and record whether the cap test at 162-166 refused it,
+// which is what makes the row's "a configured 0 is unlimited, and so is a
+// negative value" evidence rather than a reading of five lines. A create it
+// admits is not ported: the move, sit and chat paths are P5.41 to P5.44.
 //
 // It writes fixtures/npc/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
@@ -20,7 +23,10 @@ using System.Security.Cryptography;
 using System.Text;
 using Nini.Config;
 using Nini.Ini;
+using OpenMetaverse;
+using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.OptionalModules.World.NPC;
 
 static class NpcOracle
@@ -149,7 +155,9 @@ static class NpcOracle
         {
             text.Append("variant ").Append(variant.Id).Append('\n');
             text.Append("section ").Append(Escape(variant.Section)).Append('\n');
-            AppendOutcome(text, Run(variant.Section));
+            if (variant.CreateCount is int count)
+                text.Append("create_count ").Append(count).Append('\n');
+            AppendOutcome(text, Run(variant.Section, variant.CreateCount));
         }
 
         // The stock region: the real shipped master ini, parsed as the region
@@ -161,10 +169,10 @@ static class NpcOracle
             throw new InvalidOperationException("the pin's RegionServerDefaults.ini is not embedded");
         text.Append("variant shipped-section\n");
         text.Append("section ").Append(Escape(ExtractSection(shipped, "NPC"))).Append('\n');
-        AppendOutcome(text, Run(ExtractSection(shipped, "NPC")));
+        AppendOutcome(text, Run(ExtractSection(shipped, "NPC"), null));
         text.Append("variant shipped-master\n");
         text.Append("section <the pin's RegionServerDefaults.ini, embedded>\n");
-        AppendOutcome(text, Run(shipped));
+        AppendOutcome(text, Run(shipped, null));
         return text.ToString();
     }
 
@@ -188,6 +196,11 @@ static class NpcOracle
         text.Append("allow_clone_other_avatars ").Append(Bool(outcome.AllowCloneOtherAvatars)).Append('\n');
         text.Append("no_npc_group ").Append(Bool(outcome.NoNpcGroup)).Append('\n');
         text.Append("max ").Append(outcome.Max).Append('\n');
+        if (outcome.Probed)
+        {
+            text.Append("circuits ").Append(outcome.Circuits).Append('\n');
+            text.Append("avatar_exception ").Append(Bool(outcome.AvatarException)).Append('\n');
+        }
     }
 
     /// <summary>
@@ -223,7 +236,15 @@ static class NpcOracle
 
     static string Bool(bool value) => value ? "true" : "false";
 
-    sealed record Variant(string Id, string Section);
+    /// <summary>
+    /// One recorded run. <see cref="CreateCount"/> is the root-presence count the
+    /// cap test at NPCModule.cs 164 is given, and `null` means the variant records
+    /// `Initialise` alone. At the pin that count is `Scene.GetRootNPCCount`, which
+    /// delegates to the root-agent count (Scene.cs 5708-5711, TB308); the oracle
+    /// supplies the number, so no verdict here depends on which counter the pin
+    /// meant and the count's source is P5.41's decision.
+    /// </summary>
+    sealed record Variant(string Id, string Section, int? CreateCount = null);
 
     static List<Variant> Variants() => new()
     {
@@ -269,6 +290,27 @@ static class NpcOracle
     AllowCloneOtherAvatars = false
     NoNPCGroup = false
 """),
+        // One flag false at a time. `flags-false` clears all four and every other
+        // variant sets them, so with those alone the recorded int is 15 or 0 and
+        // a wrong bit position in the comparison would still match: each of these
+        // pins one of `NPCOptionsFlags`' four bits (INPCModule.cs 38-41) on its
+        // own, which is what makes the recorded int worth comparing.
+        new("flags-not-owned-false", """
+[NPC]
+    AllowNotOwned = false
+"""),
+        new("flags-sense-false", """
+[NPC]
+    AllowSenseAsAvatar = false
+"""),
+        new("flags-clone-false", """
+[NPC]
+    AllowCloneOtherAvatars = false
+"""),
+        new("flags-group-false", """
+[NPC]
+    NoNPCGroup = false
+"""),
         // A disabled module reads none of them: the flags stay at None (59)
         // and the cap field keeps its initial 40 (48), because 62-74 are
         // inside `if (Enabled)`.
@@ -289,6 +331,18 @@ static class NpcOracle
     allowcloneotheravatars = false
     nonpcgroup = false
 """),
+        // The cap gate itself: the pinned `CreateNPC` run with the root-presence
+        // count the test at 162-166 is given. A refusal returns before the
+        // circuit at 227, so `circuits 0` is the gate refusing and `circuits 1`
+        // is a create it admitted. The `> 0` test is what makes 0 and a negative
+        // value unlimited, and a field-only recording cannot tell that apart from
+        // a cap of 0 refusing everything.
+        new("gate-cap40-at-40", "[NPC]\n", 40),
+        new("gate-cap40-below-40", "[NPC]\n", 39),
+        new("gate-cap7-at-7", "[NPC]\n    MaxNumberNPCsPerScene = 7\n", 7),
+        new("gate-cap7-below-7", "[NPC]\n    MaxNumberNPCsPerScene = 7\n", 6),
+        new("gate-cap0-unlimited", "[NPC]\n    MaxNumberNPCsPerScene = 0\n", 1000),
+        new("gate-cap-negative-unlimited", "[NPC]\n    MaxNumberNPCsPerScene = -1\n", 1000),
     };
 
     sealed class Outcome
@@ -302,13 +356,16 @@ static class NpcOracle
         public bool AllowCloneOtherAvatars;
         public bool NoNpcGroup;
         public int Max;
+        public bool Probed;
+        public int Circuits;
+        public bool AvatarException;
     }
 
     /// <summary>
     /// Runs the pinned module's real Initialise over one configuration and
     /// reads the three resolved fields, the cap field by reflection.
     /// </summary>
-    static Outcome Run(string section)
+    static Outcome Run(string section, int? createCount)
     {
         var outcome = new Outcome();
         try
@@ -328,6 +385,32 @@ static class NpcOracle
             if (field == null)
                 throw new InvalidOperationException("the pin's cap field moved or was renamed");
             outcome.Max = (int)field.GetValue(module);
+
+            if (createCount is int count)
+            {
+                // The cap test is CreateNPC's first statement (162-166), so a
+                // refusal returns before the circuit is registered (227). The
+                // registered-circuit count is the discriminator: the returned id
+                // cannot be one, because the stub avatar draws none and the real
+                // constructor draws a random id the pin never repeats.
+                var scene = new Scene { RootNPCCount = count };
+                LoggerProvider.Clear();
+                LoggerProvider.Capture = true;
+                try
+                {
+                    module.CreateNPC(
+                        "Probe", "Npc", new Vector3(128, 128, 25),
+                        UUID.Zero, true, scene, new AvatarAppearance());
+                }
+                finally
+                {
+                    LoggerProvider.Capture = false;
+                }
+                outcome.Probed = true;
+                outcome.Circuits = scene.AuthenticateHandler.Circuits;
+                outcome.AvatarException = LoggerProvider.Messages().Any(message =>
+                    message.Contains("exception creating NPC avatar", StringComparison.Ordinal));
+            }
         }
         catch (Exception exception)
         {

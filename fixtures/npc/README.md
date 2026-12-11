@@ -11,8 +11,8 @@ pinned `NPCModule.Initialise` ran on and the fields read back out of it —
 `Enabled`, `NPCOptionFlags` as an int and as the four booleans the pin's own
 enum gives, and `m_MaxNumberNPCperScene`, the private cap field the create test
 at `NPCModule.cs` 162–166 reads — or the exception `Initialise` threw with its
-message. There are twenty-one blocks: nineteen synthetic variants and two runs
-of the pin's shipped `RegionServerDefaults.ini`, `shipped-section` on the
+message. There are thirty-one blocks: twenty-nine synthetic variants and two
+runs of the pin's shipped `RegionServerDefaults.ini`, `shipped-section` on the
 `[NPC]` block extracted from that file (2829–2850, every key commented) and
 `shipped-master` on the whole file. The two agree: `enabled true`, `flags 15`
 — the four option flags at `0x01`, `0x02`, `0x04` and `0x08`; `objectGroup`
@@ -24,6 +24,27 @@ missing section records `enabled false` with the flags at 0, and
 `Enabled` that is neither `true` nor `false` (including empty), `FormatException`
 on `MaxNumberNPCsPerScene = seven` and `OverflowException` on `2147483648`.
 
+The twenty-nine synthetic variants are nineteen configuration cases, four that
+clear exactly one option flag, and six cap-gate cases. The four flag cases exist
+because `flags-false` clears all four and every other variant sets them, so on
+those two alone the recorded int is 15 or 0 and a wrong bit position would still
+match; `flags-not-owned-false`, `flags-sense-false`, `flags-clone-false` and
+`flags-group-false` record 14, 13, 11 and 7, which pins each of the four bits of
+`NPCOptionsFlags` (`INPCModule.cs` 38–41) on its own.
+
+The six `gate-` variants go past `Initialise`: the oracle runs the pinned
+`CreateNPC` with a root-presence count recorded as `create_count`, and records
+`circuits` — how many circuits the create registered at `NPCModule.cs` 227, which
+the cap test at 162–166 returns before — and `avatar_exception`, whether the
+avatar constructor's catch logged (190–194). A refusal at the gate is therefore
+`circuits 0` with no exception, and a create the gate admitted is `circuits 1`.
+The returned id cannot carry that: the stub avatar draws none and the real
+constructor draws a random id. The six are cap 40 at count 40 and at 39, cap 7 at
+7 and at 6, and cap 0 and −1 each at 1000 — the last two are the row's "a
+configured 0 is unlimited, and so is a negative value", recorded rather than read
+off five lines, and the boundary pair at each of the two caps is what tells a `>`
+from a `>=`.
+
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
 newline. The fixture records no runtime line on purpose: neither a Nini read nor
 the module's field assignment consults a runtime table, so a .NET 10 patch
@@ -34,9 +55,10 @@ over the committed files leaves `git status` clean.
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
-`enabled`, the four flags and the cap, asserts that the resolver stops startup
-where the pin threw, and asserts that `shipped-master` — which carries no
-section text, only the marker `<the pin's RegionServerDefaults.ini, embedded>` —
+`enabled`, the four flags, the flag int and the cap, requires `cap_allows` to
+answer what the pin's own cap test answered for the same count, asserts that the
+resolver stops startup where the pin threw, and asserts that `shipped-master` —
+which carries no section text, only the marker `<the pin's RegionServerDefaults.ini, embedded>` —
 is the one variant it skips, so nothing the pin recorded goes unchecked. The
 frame-side behaviour the fixture cannot show (the seat with no viewer circuit,
 and the module-off refusal) is in `crates/ferroan-scene/src/frame.rs`. The

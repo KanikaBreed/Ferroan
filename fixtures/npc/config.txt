@@ -138,6 +138,42 @@ allow_sense_as_avatar false
 allow_clone_other_avatars false
 no_npc_group false
 max 40
+variant flags-not-owned-false
+section [NPC]\n    AllowNotOwned = false
+enabled true
+flags 14
+allow_not_owned false
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant flags-sense-false
+section [NPC]\n    AllowSenseAsAvatar = false
+enabled true
+flags 13
+allow_not_owned true
+allow_sense_as_avatar false
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+variant flags-clone-false
+section [NPC]\n    AllowCloneOtherAvatars = false
+enabled true
+flags 11
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars false
+no_npc_group true
+max 40
+variant flags-group-false
+section [NPC]\n    NoNPCGroup = false
+enabled true
+flags 7
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group false
+max 40
 variant disabled-keeps-initial-cap
 section [NPC]\n    Enabled = false\n    MaxNumberNPCsPerScene = 7\n    AllowNotOwned = false\n    AllowSenseAsAvatar = false\n    AllowCloneOtherAvatars = false\n    NoNPCGroup = false
 enabled false
@@ -156,6 +192,78 @@ allow_sense_as_avatar true
 allow_clone_other_avatars true
 no_npc_group true
 max 40
+variant gate-cap40-at-40
+section [NPC]\n
+create_count 40
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+circuits 0
+avatar_exception false
+variant gate-cap40-below-40
+section [NPC]\n
+create_count 39
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 40
+circuits 1
+avatar_exception false
+variant gate-cap7-at-7
+section [NPC]\n    MaxNumberNPCsPerScene = 7\n
+create_count 7
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 7
+circuits 0
+avatar_exception false
+variant gate-cap7-below-7
+section [NPC]\n    MaxNumberNPCsPerScene = 7\n
+create_count 6
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 7
+circuits 1
+avatar_exception false
+variant gate-cap0-unlimited
+section [NPC]\n    MaxNumberNPCsPerScene = 0\n
+create_count 1000
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max 0
+circuits 1
+avatar_exception false
+variant gate-cap-negative-unlimited
+section [NPC]\n    MaxNumberNPCsPerScene = -1\n
+create_count 1000
+enabled true
+flags 15
+allow_not_owned true
+allow_sense_as_avatar true
+allow_clone_other_avatars true
+no_npc_group true
+max -1
+circuits 1
+avatar_exception false
 variant shipped-section
 section [NPC]\n    ;; Enable Non Player Character (NPC) facilities default true\n    ;;Enabled = true\n\n    ;; max number of NPCs per scene default: 40\n    ;; set to a negative value to allow any number\n    ;; note that a NPC is almost as heavy as a normal avatar, so you should limit them\n    ;; MaxNumberNPCsPerScene = 40\n\n    ;; several options to control NPCs creation\n\n    ;; allow NPCs to be created not Owned {true false} default: true\n    ; AllowNotOwned = true\n\n    ;; allow NPCs to set to be sensed as Avatars {true false} default: true\n    ; AllowSenseAsAvatar = true\n\n    ;; allow NPCs to created cloning any avatar in region {true false} default: true\n    ; AllowCloneOtherAvatars = true\n\n    ;; if true NPCs will have no group title, if false display "- NPC -" for easy identification {true false} default: true\n    ; NoNPCGroup = true\n\n
 enabled true

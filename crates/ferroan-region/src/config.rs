@@ -2191,6 +2191,12 @@ mod tests {
     /// `[NPC]` block extracted from that same file, and the two agreeing is
     /// what proves the stock region: enabled, the four flags at their Nini
     /// defaults, and the cap at the field initial 40.
+    ///
+    /// The six `gate-` variants go past `Initialise`: the oracle runs the pinned
+    /// `CreateNPC` and records how many circuits it registered, which the cap
+    /// test at 162–166 returns before. This test then requires `cap_allows` to
+    /// answer what the pin's gate answered for the same count, so the `> 0` test
+    /// and the `>=` comparison are evidence and not a reading.
     #[test]
     fn npc_verdicts_match_the_npc_oracle() {
         use std::collections::HashMap;
@@ -2244,8 +2250,18 @@ mod tests {
             "cap-garbage",
             "cap-overflow",
             "flags-false",
+            "flags-not-owned-false",
+            "flags-sense-false",
+            "flags-clone-false",
+            "flags-group-false",
             "disabled-keeps-initial-cap",
             "lower-flag-miss",
+            "gate-cap40-at-40",
+            "gate-cap40-below-40",
+            "gate-cap7-at-7",
+            "gate-cap7-below-7",
+            "gate-cap0-unlimited",
+            "gate-cap-negative-unlimited",
         ] {
             assert!(rows.contains_key(required), "the fixture lost {required}");
         }
@@ -2314,6 +2330,37 @@ mod tests {
                 npc.max_npcs_per_scene,
                 "{name}: max"
             );
+            // The cap gate, recorded from the pinned `CreateNPC` rather than read
+            // off its five lines: `circuits` counts the circuits the create
+            // registered (`NPCModule.cs` 227), which the cap test at 162–166
+            // returns before, so 0 is a refusal at the gate and 1 is a create it
+            // admitted. `cap_allows` must answer what the pin's gate answered for
+            // the same count — which is what tells a `>` from a `>=`, and a cap
+            // of 0 that refuses everything from one the gate widens to unlimited.
+            if let (Some(count), Some(circuits)) = (row.get("create_count"), row.get("circuits")) {
+                let gate =
+                    ferroan_scene::npc::NpcModule::new(ferroan_scene::npc::NpcModuleConfig {
+                        enabled: row["enabled"].parse().unwrap(),
+                        allow_not_owned: row["allow_not_owned"].parse().unwrap(),
+                        allow_sense_as_avatar: row["allow_sense_as_avatar"].parse().unwrap(),
+                        allow_clone_other_avatars: row["allow_clone_other_avatars"]
+                            .parse()
+                            .unwrap(),
+                        no_npc_group: row["no_npc_group"].parse().unwrap(),
+                        max_npcs_per_scene: row["max"].parse().unwrap(),
+                    });
+                let admitted = circuits.parse::<i32>().unwrap() == 1;
+                assert_eq!(
+                    row.get("avatar_exception"),
+                    Some(&"false".to_owned()),
+                    "{name}: a create that failed after the gate proves nothing about it"
+                );
+                assert_eq!(
+                    admitted,
+                    gate.cap_allows(count.parse::<usize>().unwrap()),
+                    "{name}: the cap gate at count {count}"
+                );
+            }
             compared += 1;
         }
         assert_eq!(

@@ -84,7 +84,10 @@ pub enum PresenceType {
     User,
     /// `PresenceType.Npc`. An NPC seats with no viewer circuit, no caps and no
     /// grid presence or grid-user report, and becomes a root presence when its
-    /// create completes the movement (P5.41).
+    /// create completes the movement: `CompleteMovement` calls `MakeRootAgent`,
+    /// which swaps the root count carrying `IsNPC` and fires `OnMakeRootAgent`,
+    /// the event both grid detectors answer by returning on `sp.IsNPC`
+    /// (`ScenePresence.cs` 2375, 1435, 1650 and 1659). P5.41.
     Npc,
 }
 

@@ -1,14 +1,16 @@
 # NPC oracle
 
 Runs the pinned `NPCModule` — compiled from the pin as single files — against
-the pin's own Nini, and writes the configuration evidence under
-`fixtures/npc` for Q627: which `[NPC]` section enables the module, the four
-option flags it sets, and the per-scene creation cap it read. For every variant
-it records the three resolved fields and the private `m_MaxNumberNPCperScene`,
-or the exception `Initialise` threw with its message. It also runs the pin's
-shipped `RegionServerDefaults.ini` twice, once through the `[NPC]` block
-extracted from that file and once through the whole file, so the stock region
-is recorded from the pin's own bytes and not from a transcription.
+the pin's own Nini, and writes the evidence under `fixtures/npc` for Q627: which
+`[NPC]` section enables the module, the four option flags it sets, the per-scene
+creation cap it read, and what the cap test at `NPCModule.cs` 162–166 answered.
+For every variant it records the three resolved fields and the private
+`m_MaxNumberNPCperScene`, or the exception `Initialise` threw with its message;
+the six `gate-` variants then run the pinned `CreateNPC` and record whether it
+registered a circuit. It also runs the pin's shipped `RegionServerDefaults.ini`
+twice, once through the `[NPC]` block extracted from that file and once through
+the whole file, so the stock region is recorded from the pin's own bytes and not
+from a transcription.
 
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
@@ -52,25 +54,52 @@ anything else.
 `AuthenticateHandler`, `ScenePresence` and `Scene`, and an `NPCAvatar`
 implementing `INPC`. They exist so the real
 `NPCModule.Initialise` compiles and runs; `Initialise` reads only the
-`IConfigSource`, so **no verdict in the fixture depends on a double**. The
-doubles matter to `CreateNPC`, `DeleteNPC` and the chat paths, which this oracle
-does not drive — those are P5.41 to P5.44, and the bot module's session is
-P5.45.
+`IConfigSource`, so **no configuration verdict in the fixture depends on a
+double**. The cap-gate verdicts depend on two of them and only on their counts:
+`Scene.GetRootNPCCount` answers the number the variant supplies, and
+`AuthenticateHandler` counts the circuits `CreateNPC` registers, which the cap
+test returns before. A create the gate admits reaches `AddNewAgent`, whose stub
+records nothing, and `Scene.TryGetScenePresence` answers false, so the admitted
+path is exercised far enough to count a circuit and no further. The logger
+records only while a gate probe runs, so a configuration recording that reaches
+it still throws. `DeleteNPC` and the chat paths are not driven at all — those are
+P5.41 to P5.44, and the bot module's session is P5.45.
 
 The cap field `m_MaxNumberNPCperScene` (`NPCModule.cs` 48) is private, so the
 oracle reads it by reflection with `BindingFlags.Instance | BindingFlags.NonPublic`
 and throws `the pin's cap field moved or was renamed` if the field is gone,
-rather than recording a default that would look like a verdict.
+rather than recording a default that would look like a verdict. The root-presence
+count the gate compares is `Scene.GetRootNPCCount`, which at this pin delegates
+to the root-agent count (`Scene.cs` 5708–5711, TB308); the oracle supplies that
+number, so no verdict here depends on which counter the pin meant and the
+count's source is P5.41's decision (`docs/found/Q627.md`).
 
 ## Variants
 
-Nineteen synthetic sections plus the two shipped runs. They are chosen to tell
-apart the implementations a wrong port would have: a missing section against a
-bare one (`Configs["NPC"]` null against a keyless section that exists);
-`Enabled` true, false, padded and upper-cased, empty and garbage (the two
-throws); the cap at its default, 0, −1, 7, `+12` and `007`, plus `seven` and
-`2147483648` as the `FormatException` and `OverflowException`; the four flags
-all false; a wrongly cased `enabled` and a wrongly cased set of flags, which
-miss their exact-case reads and leave the defaults; and a disabled section that
-sets the cap to 7 and every flag false, which records the cap still at 40
-because the flag and cap reads sit inside `if (Enabled)` (60–75).
+Twenty-nine synthetic sections plus the two shipped runs, chosen to tell apart
+the implementations a wrong port would have.
+
+Nineteen configuration cases: a missing section against a bare one
+(`Configs["NPC"]` null against a keyless section that exists); `Enabled` true,
+false, padded and upper-cased, empty and garbage (the two throws); the cap at its
+default, 0, −1, 7, `+12` and `007`, plus `seven` and `2147483648` as the
+`FormatException` and `OverflowException`; the four flags all false; a wrongly
+cased `enabled` and a wrongly cased set of flags, which miss their exact-case
+reads and leave the defaults; and a disabled section that sets the cap to 7 and
+every flag false, which records the cap still at 40 because the flag and cap
+reads sit inside `if (Enabled)` (60–75).
+
+Four clear exactly one option flag, because with `flags-false` (all four false)
+and every other variant (all four true) the recorded int is only ever 15 or 0,
+and a comparison that got a bit position wrong would still match. They record
+14, 13, 11 and 7, pinning each of `NPCOptionsFlags`' four bits
+(`INPCModule.cs` 38–41) on its own.
+
+Six run the pinned `CreateNPC` against the cap test: cap 40 at a root count of 40
+and of 39, cap 7 at 7 and at 6, and cap 0 and −1 each at 1000. The boundary pair
+at each cap is what tells a `>` from a `>=`, and the last two are the row's "a
+configured 0 is unlimited, and so is a negative value" recorded from the pin's
+own gate rather than read off its five lines. Each records `circuits`, which the
+cap test returns before (`NPCModule.cs` 162–166 against 227), and
+`avatar_exception`, so a refusal at the gate cannot be confused with a create
+that failed after passing it.

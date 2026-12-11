@@ -5,10 +5,12 @@
 // read. They are not a reimplementation of the module: NPCModule.cs and
 // INPCModule.cs (compiled from the pin beside this file) hold every decision
 // the oracle records, and these types only supply the world the module's other
-// methods would touch. The oracle runs `Initialise` alone, so no stub below is
-// reached in a recording; each mirrors the one member or expression the pin's
-// NPCModule.cs reads, at the pin's own shape and namespace, so both files
-// compile against them unchanged.
+// methods would touch. The configuration recordings run `Initialise` alone and
+// reach none of them; the cap-gate recordings run `CreateNPC` to its first
+// statement and, when the gate admits, to `AddNewCircuit` at NPCModule.cs 227.
+// Each stub mirrors the one member or expression the pin's NPCModule.cs reads,
+// at the pin's own shape and namespace, so both files compile against them
+// unchanged.
 //
 // The interfaces NPCModule implements are the pin's own files, compiled from
 // the checkout, not stubbed here: PresenceType.cs, IRegionModuleBase.cs,
@@ -35,15 +37,32 @@ namespace OpenSim.Framework
     /// </summary>
     public static class LoggerProvider
     {
+        private static readonly List<string> s_messages = new();
+
+        /// <summary>
+        /// On for a create probe only. `CreateNPC` logs one line when the avatar
+        /// constructor throws (NPCModule.cs 190-194), and the recording needs it
+        /// to tell a refusal at the cap test (165) from a create that failed
+        /// after passing it (193). `Initialise` logs nothing, so a configuration
+        /// recording that reaches the logger is still a bug.
+        /// </summary>
+        public static bool Capture { get; set; }
+
+        public static void Clear() => s_messages.Clear();
+
+        public static IReadOnlyList<string> Messages() => s_messages.AsReadOnly();
+
         public static ILogger CreateLogger(Type type) => new CapturingLogger();
+
+        internal static void Record(string message) => s_messages.Add(message);
     }
 
-    /// <summary>An ILogger that records nothing; Initialise logs nothing.</summary>
+    /// <summary>An ILogger that records nothing unless a create probe is on.</summary>
     public sealed class CapturingLogger : ILogger
     {
         public IDisposable BeginScope<TState>(TState state) => throw new NotSupportedException();
 
-        public bool IsEnabled(LogLevel logLevel) => false;
+        public bool IsEnabled(LogLevel logLevel) => LoggerProvider.Capture;
 
         public void Log<TState>(
             LogLevel logLevel,
@@ -52,8 +71,9 @@ namespace OpenSim.Framework
             Exception exception,
             Func<TState, Exception, string> formatter)
         {
-            // Initialise never logs; a recording that reaches here is a bug.
-            throw new NotSupportedException("the NPC module logged during Initialise");
+            if (!LoggerProvider.Capture)
+                throw new NotSupportedException("the NPC module logged outside a create probe");
+            LoggerProvider.Record(formatter(state, exception));
         }
     }
 
@@ -139,16 +159,27 @@ namespace OpenSim.Region.Framework.Scenes
     /// </summary>
     public class AuthenticateHandler
     {
+        /// <summary>
+        /// How many circuits <c>CreateNPC</c> registered (227). The cap test at
+        /// 162-166 returns before it, so 0 with no avatar-construction exception
+        /// is a refusal at the gate and 1 is a create the gate admitted. The
+        /// recorded id cannot say that: the stub avatar draws none, and the real
+        /// one draws a random id the pin never repeats.
+        /// </summary>
+        public int Circuits { get; private set; }
+
         public void AddNewCircuit(AgentCircuitData acd)
         {
+            Circuits++;
         }
     }
 
     /// <summary>
     /// The presence NPCModule.cs reads and writes (123-146, 230-238, 253-284,
     /// 335-341, 371-373): the twelve members the module touches. Every one is
-    /// a storage property or a no-op call; the oracle runs Initialise alone, so
-    /// none of them answers in a recording. Source/OpenSim.Region.Framework/
+    /// a storage property or a no-op call; no recording reads one back, because
+    /// `CreateNPC`'s admitted path never reaches it here — `Scene`'s
+    /// `TryGetScenePresence` answers false. Source/OpenSim.Region.Framework/
     /// Scenes/ScenePresence.cs.
     /// </summary>
     public class ScenePresence
@@ -186,7 +217,11 @@ namespace OpenSim.Region.Framework.Scenes
     /// <summary>
     /// The scene NPCModule.cs reads (78-95, 108-118, 121-148, 158-244,
     /// 246-292, 329-346, 364-381, 417-449): the members the module touches.
-    /// The recordings run Initialise, which touches none of them. Source/
+    /// The configuration recordings run Initialise, which touches none of them;
+    /// the cap-gate recordings run `CreateNPC` far enough to reach its first
+    /// statement, and a gate it admits past reaches `AddNewAgent`, whose stub
+    /// records nothing, so `TryGetScenePresence` answers false and the create
+    /// returns the agent id it drew. Source/
     /// OpenSim.Region.Framework/Scenes/Scene.cs.
     /// </summary>
     public class Scene
@@ -209,7 +244,17 @@ namespace OpenSim.Region.Framework.Scenes
 
         public bool CloseAgent(UUID agentID, bool force) => false;
 
-        public int GetRootNPCCount() => 0;
+        /// <summary>
+        /// The count the cap test at NPCModule.cs 164 compares, which the oracle
+        /// sets per variant. At the pin `Scene.GetRootNPCCount` delegates to
+        /// `SceneGraph.GetRootAgentCount` (Scene.cs 5708-5711, TB308), so the
+        /// number a real scene answers is every root presence; the stub answers
+        /// the number this recording supplies, and no verdict here depends on
+        /// which of the two counters the pin meant.
+        /// </summary>
+        public int RootNPCCount { get; set; }
+
+        public int GetRootNPCCount() => RootNPCCount;
 
         public void RegisterModuleInterface<T>(T instance) where T : class
         {

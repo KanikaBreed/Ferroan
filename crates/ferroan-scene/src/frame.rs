@@ -1243,10 +1243,11 @@ struct Avatar {
     pose: Presence,
     body: Body,
     gate: ChildGate,
-    /// `ScenePresence.PresenceType` (`ScenePresence.cs` 130–137), which sets
-    /// `IsNPC`. Every presence the admission path seats is [`PresenceType::User`];
-    /// `AddNpc` seats [`PresenceType::Npc`], and a child agent keeps the kind
-    /// its root had (Q627).
+    /// `ScenePresence.PresenceType` (`ScenePresence.cs` 130–137), whose setter
+    /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
+    /// every presence the admission, hop and view-child paths seat, and `AddNpc`
+    /// is the only writer of [`PresenceType::Npc`] (Q627). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
     presence: crate::npc::PresenceType,
     /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
     /// from the parcel under the avatar, and again when a land update or a
