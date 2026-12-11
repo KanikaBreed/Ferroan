@@ -30,6 +30,11 @@
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
 //!
+//! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
+//! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
+//! the outbound request bodies it sends to a loopback listener. Neither starts
+//! a region or a Robust server.
+//!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
@@ -76,6 +81,12 @@
 //! `regionstore verify` reloads the object fixture. `regionstore unreadable-root`
 //! writes the pin's load of that fixture with an unreadable root. `regionstore scales` writes
 //! the admitted-scale fixture, and `regionstore scales-verify` checks it.
+//! `regionstore inertia` writes the group-inertia fixture (the set, the stored
+//! cell text and the computed get of actor-less groups),
+//! `regionstore inertia-verify` checks it, and
+//! `regionstore rotation-crosscheck` re-runs the 5000-rotation comparison of
+//! the pin's `Vector3 * Quaternion` operator against the matrix-form
+//! transcription `crates/ferroan-scene/src/obb.rs` ports.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -306,6 +317,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
        cargo xtask groups cross postgres
+       cargo xtask groups membership-generate|membership-verify
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -324,6 +336,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
+       cargo xtask regionstore inertia
+       cargo xtask regionstore inertia-verify
+       cargo xtask regionstore rotation-crosscheck
        cargo xtask regionstore cross
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
@@ -497,6 +512,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/login"),
             "verify",
         ),
+        ["xmlrpc", "generate"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
+            "generate",
+        ),
+        ["xmlrpc", "verify"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -642,6 +669,8 @@ fn main() -> ExitCode {
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
+        ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
+        ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
@@ -669,6 +698,9 @@ fn main() -> ExitCode {
         }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
+        ["regionstore", "inertia"] => regionstore::inertia(true),
+        ["regionstore", "inertia-verify"] => regionstore::inertia(false),
+        ["regionstore", "rotation-crosscheck"] => regionstore::rotation_crosscheck(),
         ["regionstore", "cross"] => regionstore::cross(),
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
