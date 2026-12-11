@@ -98,16 +98,13 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use ferroan_llsd::{Llsd, Map, format_real, to_notation};
+use ferroan_llsd::{Llsd, Map, format_real, to_notation_full};
 use uuid::Uuid;
 
 use crate::environment::{
     Osd, as_integer, as_real, deserialize_document, osd_from_llsd, osd_to_llsd,
 };
 use crate::sky::FrameError;
-
-/// The notation header `SerializeLLSDNotationFull` writes before the element.
-const NOTATION_HEADER: &str = "<? llsd/notation ?>";
 
 /// A model call the C# would answer with an exception: a frames or track
 /// entry that is not a map, or a string component that will not parse. The
@@ -534,7 +531,7 @@ impl ViewerEnvironment {
                     .to_vec(),
             ),
         );
-        format!("{NOTATION_HEADER}{}", to_notation(&Llsd::Map(map)))
+        to_notation_full(&Llsd::Map(map))
     }
 }
 

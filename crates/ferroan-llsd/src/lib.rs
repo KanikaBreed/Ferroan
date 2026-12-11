@@ -56,7 +56,7 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 pub use binary::{from_binary, from_binary_local, to_binary, to_binary_framed};
-pub use notation::{from_notation, to_notation};
+pub use notation::{from_notation, to_notation, to_notation_full};
 // `OSD.AsString` of a real, reused by ports that model the OSD layer (Q222).
 pub use number::format_real;
 pub use xml_llsd::{

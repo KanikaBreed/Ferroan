@@ -614,6 +614,30 @@ pub fn to_notation(v: &Llsd) -> String {
     out
 }
 
+/// The header [`to_notation_full`] writes: nineteen bytes, no separator and no
+/// trailing newline. [`from_notation`] recognises it through its first fifteen,
+/// which is what `Deserialize(string)` tests before it reads the body.
+const NOTATION_HEADER: &str = "<? llsd/notation ?>";
+
+/// One-line LLSD notation with the header, as `SerializeLLSDNotationFull`
+/// writes it: [`NOTATION_HEADER`] followed by [`to_notation`] and nothing else.
+///
+/// This is the form `StoreOnRegion` stores (`EnvironmentModule.cs` 238) and the
+/// one `ViewerEnvironment.ToOSDString` answers, so the two ends of the cell's
+/// text round trip name it. The pin's own output is the evidence: the Pin9
+/// apply fixture records `<? llsd/notation ?>{'day_cycle':…}` for a sample
+/// environment, 215 bytes with no newline at either end, and the Pin10 fixture
+/// `fixtures/regionstore/environment-cell.json` records it again.
+///
+/// A caller that wants the body alone — a frame comparison, a fixture that
+/// prepends the header itself — uses [`to_notation`].
+pub fn to_notation_full(v: &Llsd) -> String {
+    let mut out = String::with_capacity(NOTATION_HEADER.len());
+    out.push_str(NOTATION_HEADER);
+    write(v, &mut out);
+    out
+}
+
 /// OpenMetaverse escapes only the delimiter and the backslash. Newlines and NULs stay raw.
 fn push_escaped(text: &str, delim: char, out: &mut String) {
     for c in text.chars() {
@@ -969,6 +993,23 @@ mod tests {
             assert_eq!(got.get("k").as_str().len(), 256);
         }
         assert!(matches!(read(50, need - 1), Err(LlsdError::TooLarge)));
+    }
+
+    #[test]
+    fn the_full_writer_is_the_header_and_the_body_and_nothing_else() {
+        let value = crate::llsd_map! {"k" => Llsd::Array(vec![Llsd::Real(-0.0)])};
+        let full = to_notation_full(&value);
+        assert_eq!(full, "<? llsd/notation ?>{'k':[r-0]}");
+        // The header is nineteen bytes and the body follows it at once, which
+        // is what the pin's recorded sample shows.
+        assert_eq!(
+            full.len(),
+            NOTATION_HEADER.len() + to_notation(&value).len()
+        );
+        // And the pair round trips: what the parser reads back is the value the
+        // header-less writer would have produced for it.
+        let body = &full[NOTATION_HEADER.len()..];
+        assert_eq!(from_notation(body.as_bytes()).ok(), Some(value));
     }
 
     #[test]

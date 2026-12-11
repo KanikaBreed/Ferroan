@@ -31,7 +31,8 @@ LLSD in XML, binary and notation, matching OpenMetaverse. Maps keep insertion or
 | `to_pretty_xml_string` | Indented viewer form, one element per line |
 | `to_binary` | `SerializeLLSDBinary(value, false)`: the value only |
 | `to_binary_framed` | `SerializeLLSDBinary(value, true)`: `<?llsd/binary?>\n` then the value |
-| `to_notation` | Notation of the value, no header. A notation-header fixture prepends the 19 bytes `<? llsd/notation ?>` |
+| `to_notation` | Notation of the value, no header |
+| `to_notation_full` | `SerializeLLSDNotationFull`: the 19 bytes `<? llsd/notation ?>`, the value, and nothing else. This is what `StoreOnRegion` stores and what `ViewerEnvironment.ToOSDString` answers |
 
 Binary tags are `!`, `1`/`0`, `i` plus a big-endian i32, `r` plus a big-endian f64, `d` plus a little-endian f64 of seconds, `u` plus 16 bytes, `s`/`l`/`b` plus a big-endian length, `[` count items `]`, and `{` count then `k` plus a length and the key bytes. Map order is insertion order.
 
