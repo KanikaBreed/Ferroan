@@ -77,6 +77,7 @@ pub const OAR_LANDDATA_BYTES: &str = "oar.landdata-bytes";
 pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
 pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
 pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
+pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";

@@ -81,7 +81,9 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, OAR_SAVE_MEMBER_BYTES, OAR_SAVE_MEMBERS, OAR_SAVE_PATH_BYTES};
+use ferroan_diag::{
+    Kind, OAR_SAVE_CONTROL_BYTES, OAR_SAVE_MEMBER_BYTES, OAR_SAVE_MEMBERS, OAR_SAVE_PATH_BYTES,
+};
 
 use super::save_console::SaveOarOptions;
 use super::tar_writer::TarWriter;
@@ -116,6 +118,13 @@ const MAX_SAVE_PATH_BYTES: u64 = 1024;
 /// 1,610,612,736 bytes in one member body. The same figure as `oar.member-bytes`
 /// and the widest body the writer's `int` size field holds.
 const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
+/// 8 MiB in the `archive.xml` control file of a saved OAR. The same figure as
+/// `oar.control-bytes`, the read side's cap on a kept `archive.xml`, so a control
+/// file Ferroan writes is one Ferroan's own reader accepts. The pin caps nothing:
+/// `CreateControlFile` returns the whole `StringWriter` whatever the manifest
+/// spans, and a multi-region manifest is quadratic in the regions it holds because
+/// every row it writes walks the whole column span.
+const MAX_SAVE_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
 
 const OAR_ROUTE: &str = "oar";
 
@@ -374,6 +383,13 @@ fn format_hash_zeros(value: f32) -> String {
 /// declares `utf-16`, indents with two spaces per level, separates with a line
 /// feed and writes an element with no content as `<name />`. The document has no
 /// trailing line feed.
+///
+/// The text stops at `oar.save-control-bytes`, the cap this crate's reader
+/// already puts on a kept `archive.xml`. The pin puts none there: a
+/// multi-region manifest is quadratic in the regions it holds, because every row
+/// it writes walks the whole column span and writes a placeholder in each cell
+/// it has no region in, so 64 regions a thousand columns apart reach 65 MiB of
+/// `archive.xml` — an archive Ferroan would then refuse to load.
 pub fn create_control_file(
     group: &ScenesGroup<'_>,
     root: &SaveRegion,
@@ -391,24 +407,24 @@ pub fn create_control_file(
     out.push_str(&format!(
         "<archive major_version=\"{major}\" minor_version=\"{minor}\">\n"
     ));
-    open(&mut out, 1, "creation_info");
-    element(&mut out, 2, "datetime", &created.to_string());
+    open(&mut out, 1, "creation_info")?;
+    element(&mut out, 2, "datetime", &created.to_string())?;
     if !multi_region {
-        element(&mut out, 2, "id", &root.id.to_string());
+        element(&mut out, 2, "id", &root.id.to_string())?;
     }
-    close(&mut out, 1, "creation_info");
+    close(&mut out, 1, "creation_info")?;
     element(
         &mut out,
         1,
         "assets_included",
         if save_assets { "True" } else { "False" },
-    );
+    )?;
     if multi_region {
         write_regions_manifest(group, &mut out)?;
     } else {
-        open(&mut out, 1, "region_info");
-        write_region_info(root, &mut out, 2);
-        close(&mut out, 1, "region_info");
+        open(&mut out, 1, "region_info")?;
+        write_region_info(root, &mut out, 2)?;
+        close(&mut out, 1, "region_info")?;
     }
     out.push_str("</archive>");
     Ok(out)
@@ -417,71 +433,119 @@ pub fn create_control_file(
 /// `WriteRegionsManifest`: the rows from south to north, each an empty `<row />`
 /// when the grid has no region in it, and each cell an empty `<region />` when
 /// the row has a hole.
+///
+/// Every element goes through [`check_room`], so a span wider than the cap is
+/// refused at the element that would carry it past rather than grown to the size
+/// the span implies.
 fn write_regions_manifest(group: &ScenesGroup<'_>, out: &mut String) -> Result<(), SaveError> {
     let (top, bottom) = group.rows_range();
     let (left, right) = group.columns_range();
     if top >= bottom {
         // `WriteStartElement` with nothing written inside it ends as `<name />`.
-        empty(out, 1, "regions");
+        empty(out, 1, "regions")?;
         return Ok(());
     }
-    open(out, 1, "regions");
+    open(out, 1, "regions")?;
     for y in top..bottom {
-        let Some(row) = group.row(y) else {
-            empty(out, 2, "row");
+        // A row the grid holds no region in, and a row whose column span is
+        // empty. `WriteStartElement` with nothing written inside it ends as
+        // `<name />`, which the recorded `multi-empty` control file shows for
+        // `<regions />`; a row of no cells ends the same way. The span is empty
+        // only when `Right` wrapped to 0, which is a region at `u32::MAX` and
+        // the `+ 1` `CalcSceneLocations` gives it.
+        let Some(row) = group.row(y).filter(|_| left < right) else {
+            empty(out, 2, "row")?;
             continue;
         };
-        open(out, 2, "row");
+        open(out, 2, "row")?;
         for x in left..right {
             match row.get(&x).copied().map(|index| group.region(index)) {
                 Some(scene) => {
                     let dir = group
                         .region_dir(scene.id)
                         .ok_or(SaveError::MissingRegionDir(scene.id))?;
-                    open(out, 3, "region");
-                    element(out, 4, "id", &scene.id.to_string());
-                    element(out, 4, "dir", dir);
-                    write_region_info(scene, out, 4);
-                    close(out, 3, "region");
+                    open(out, 3, "region")?;
+                    element(out, 4, "id", &scene.id.to_string())?;
+                    element(out, 4, "dir", dir)?;
+                    write_region_info(scene, out, 4)?;
+                    close(out, 3, "region")?;
                 }
-                None => empty(out, 3, "region"),
+                None => empty(out, 3, "region")?,
             }
         }
-        close(out, 2, "row");
+        close(out, 2, "row")?;
     }
-    close(out, 1, "regions");
+    close(out, 1, "regions")?;
     Ok(())
 }
 
 /// `WriteRegionInfo`: the region's edge lengths, as a `Vector2` of the two sizes.
-fn write_region_info(region: &SaveRegion, out: &mut String, depth: u32) {
+fn write_region_info(region: &SaveRegion, out: &mut String, depth: u32) -> Result<(), SaveError> {
     element(
         out,
         depth,
         "size_in_meters",
         &format!("{},{}", region.size_x, region.size_y),
-    );
+    )
 }
 
-fn open(out: &mut String, depth: u32, name: &str) {
+/// Refuse before `out` grows by `depth` levels of indent and `added` bytes past
+/// `oar.save-control-bytes`.
+///
+/// `added` is counted from lengths and never from a formatted string, so the
+/// control file stops at the cap: the element that would carry it past is
+/// refused before it is built. `observed` is the length that element would have
+/// reached, which is what the readout reports. The `room_appends` test keeps
+/// those counted lengths equal to the bytes the four writers below push.
+fn check_room(out: &str, depth: u32, added: u64) -> Result<(), SaveError> {
+    let observed = out.len() as u64 + u64::from(depth) * 2 + added;
+    if observed > MAX_SAVE_CONTROL_BYTES {
+        ferroan_diag::refuse(
+            OAR_SAVE_CONTROL_BYTES,
+            Kind::Hard,
+            MAX_SAVE_CONTROL_BYTES,
+            observed,
+            OAR_ROUTE,
+        );
+        return Err(SaveError::ControlBytes { observed });
+    }
+    Ok(())
+}
+
+/// `<name>` at `depth`, as `WriteStartElement` writes it.
+fn open(out: &mut String, depth: u32, name: &str) -> Result<(), SaveError> {
+    // `<`, the name, `>` and the line feed.
+    check_room(out, depth, name.len() as u64 + 3)?;
     indent(out, depth);
     out.push_str(&format!("<{name}>\n"));
+    Ok(())
 }
 
-fn close(out: &mut String, depth: u32, name: &str) {
+/// `</name>` at `depth`, as `WriteEndElement` writes it.
+fn close(out: &mut String, depth: u32, name: &str) -> Result<(), SaveError> {
+    // `</`, the name, `>` and the line feed.
+    check_room(out, depth, name.len() as u64 + 4)?;
     indent(out, depth);
     out.push_str(&format!("</{name}>\n"));
+    Ok(())
 }
 
 /// An element `WriteElementString` writes with no content: `<name />`.
-fn empty(out: &mut String, depth: u32, name: &str) {
+fn empty(out: &mut String, depth: u32, name: &str) -> Result<(), SaveError> {
+    // `<`, the name, ` />` and the line feed.
+    check_room(out, depth, name.len() as u64 + 5)?;
     indent(out, depth);
     out.push_str(&format!("<{name} />\n"));
+    Ok(())
 }
 
-fn element(out: &mut String, depth: u32, name: &str, text: &str) {
+/// `<name>text</name>` at `depth`, as `WriteElementString` writes it.
+fn element(out: &mut String, depth: u32, name: &str, text: &str) -> Result<(), SaveError> {
+    // `<`, the name, `>`, the text, `</`, the name, `>` and the line feed.
+    check_room(out, depth, 2 * name.len() as u64 + text.len() as u64 + 6)?;
     indent(out, depth);
     out.push_str(&format!("<{name}>{text}</{name}>\n"));
+    Ok(())
 }
 
 fn indent(out: &mut String, depth: u32) {
@@ -564,6 +628,8 @@ pub enum SaveError {
     PathBytes { observed: u64 },
     /// A member body passed `oar.save-member-bytes`.
     MemberBytes { observed: u64 },
+    /// The `archive.xml` control file passed `oar.save-control-bytes`.
+    ControlBytes { observed: u64 },
     /// The layout names a region directory the group does not hold, where the
     /// pin's `GetRegionDir` throws.
     MissingRegionDir(Uuid),
@@ -587,6 +653,10 @@ impl fmt::Display for SaveError {
                     "oar limit {OAR_SAVE_MEMBER_BYTES}: {observed} body bytes"
                 )
             }
+            Self::ControlBytes { observed } => write!(
+                f,
+                "oar limit {OAR_SAVE_CONTROL_BYTES}: {observed} control-file bytes"
+            ),
             Self::MissingRegionDir(id) => write!(f, "save oar: no region directory for {id}"),
             Self::Io(error) => write!(f, "save oar: {error}"),
         }
@@ -1039,6 +1109,216 @@ mod tests {
         assert!(
             matches!(error, SaveError::PathBytes { observed } if observed == expected),
             "{error}"
+        );
+    }
+
+    /// The refusals this process has reported for one limit id, read the way
+    /// `oar/assets.rs` and `oar/tar.rs` read theirs: a counter per
+    /// `limit` and `action`, which `ferroan_diag` increments on every hit and
+    /// suppresses in the log only after the first.
+    fn limit_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// A `--all` control file over `count` regions, each `step` columns east of
+    /// the last and one row north of the last.
+    ///
+    /// `WriteRegionsManifest` gives every row it writes the whole column span and
+    /// a placeholder in each cell it has no region in, so the manifest is
+    /// `count - 1` rows of `step * (count - 1) + 1` cells.
+    fn scattered_control_file(step: u32, count: u32) -> Result<String, SaveError> {
+        let scenes: Vec<SaveRegion> = (0..count)
+            .map(|i| {
+                region(
+                    &format!("{i:08x}-1111-1111-1111-111111111111"),
+                    "R",
+                    i * step,
+                    i,
+                    256,
+                )
+            })
+            .collect();
+        let mut group = ScenesGroup::new();
+        for scene in &scenes {
+            group.add_scene(scene);
+        }
+        group.calc_scene_locations();
+        create_control_file(&group, &scenes[0], true, true, 0)
+    }
+
+    #[test]
+    fn a_manifest_wider_than_the_control_cap_is_refused() {
+        // 63 rows of 63,001 cells: 3,969,063 placeholders, and the pin writes all
+        // of them, measured at 68,556,045 bytes of `archive.xml` from 64 regions.
+        // `oar.control-bytes` already refuses a kept `archive.xml` over 8 MiB, so
+        // an unbounded manifest writes an archive Ferroan will not load.
+        let error = scattered_control_file(1000, 64).unwrap_err();
+        assert!(
+            matches!(error, SaveError::ControlBytes { observed }
+                // Refused at the element that carries it past the cap, not at the
+                // end of the span: the overshoot is one element.
+                if observed > MAX_SAVE_CONTROL_BYTES
+                    && observed < MAX_SAVE_CONTROL_BYTES + 256),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains(OAR_SAVE_CONTROL_BYTES),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_inside_the_control_cap_is_still_written() {
+        // 31 rows of 6,201 cells, about 3 MiB of manifest: the cap above does not
+        // reach an archive a grid can make, and every placeholder is still there.
+        let text = scattered_control_file(200, 32).unwrap();
+        assert!(
+            (text.len() as u64) <= MAX_SAVE_CONTROL_BYTES,
+            "{} bytes",
+            text.len()
+        );
+        assert!(text.contains("<row>\n"), "{}", &text[..120]);
+        assert!(text.contains("<region />\n"), "{}", &text[..120]);
+        assert!(text.contains("</regions>\n</archive>"), "{text}");
+    }
+
+    #[test]
+    fn one_row_of_placeholders_is_refused_one_element_past_the_cap() {
+        // Two regions 600,000 columns apart put 600,000 placeholders in the one
+        // row the grid holds, 10 MiB of them on their own, so the element that
+        // carries the control file past the cap is a placeholder and not a row's
+        // open or its close. Without this shape a dropped refusal on a placeholder
+        // is invisible: the row's own `open` trips the cap first and reports the
+        // same bound, which is how the mutation battery's
+        // `the-manifest-ignores-the-refusal` passed eight of nine.
+        let west = region("11111111-1111-1111-1111-111111111111", "West", 0, 0, 256);
+        let far = region(
+            "22222222-2222-2222-2222-222222222222",
+            "Far",
+            600_000,
+            0,
+            256,
+        );
+        let mut group = ScenesGroup::new();
+        group.add_scene(&west);
+        group.add_scene(&far);
+        group.calc_scene_locations();
+        let before = limit_hits(OAR_SAVE_CONTROL_BYTES);
+        let error = create_control_file(&group, &west, true, true, 0).unwrap_err();
+        let reports = limit_hits(OAR_SAVE_CONTROL_BYTES) - before;
+        assert!(
+            matches!(error, SaveError::ControlBytes { observed }
+                if observed > MAX_SAVE_CONTROL_BYTES && observed < MAX_SAVE_CONTROL_BYTES + 64),
+            "{error}"
+        );
+        // Reported for the refusal, not for every cell the row still holds after
+        // it. A placeholder's refusal that a caller discards keeps the walk going
+        // and reports each of the 106,552 left in this row, which inflates the
+        // counter the readout is made of while the log suppresses them; the
+        // control file and the error are the same either way, so the counter is
+        // the only thing that tells the two apart. The ceiling is 1,000 rather
+        // than 1 because `a_manifest_wider_than_the_control_cap_is_refused`
+        // raises the same id in another thread and libtest runs the two together,
+        // and a mutant is two orders of magnitude past either.
+        assert!(
+            (1..1000).contains(&reports),
+            "{reports} reports for one refusal"
+        );
+    }
+
+    #[test]
+    fn a_row_with_no_column_span_is_the_self_closing_form() {
+        // `CalcSceneLocations` stores `Right` one past the last cell, so a region
+        // at `u32::MAX` wraps it to 0 and every row's column span is empty. The
+        // pin's column loop then writes nothing inside the row. What
+        // `XmlTextWriter` writes for that was measured on the runtime this oracle
+        // builds against rather than inferred from the recording: a
+        // `WriteStartElement("row")` followed by `WriteEndElement()` gives
+        // `<row />` at the indent, the same form as `WriteElementString("row",
+        // "")` and the one the recorded `multi-empty` control file shows for
+        // `<regions />`.
+        let west = region("11111111-1111-1111-1111-111111111111", "West", 0, 0, 256);
+        let far = region(
+            "22222222-2222-2222-2222-222222222222",
+            "Far",
+            u32::MAX,
+            0,
+            256,
+        );
+        let mut group = ScenesGroup::new();
+        group.add_scene(&west);
+        group.add_scene(&far);
+        group.calc_scene_locations();
+        // The directory still comes out the way the pin's own formula wraps it.
+        assert_eq!(group.region_dir(far.id), Some("0_1_Far"));
+        let text = create_control_file(&group, &west, true, true, 0).unwrap();
+        assert!(text.contains("<row />\n"), "{text}");
+        assert!(!text.contains("<row>\n"), "{text}");
+        assert!(text.contains("</regions>\n</archive>"), "{text}");
+    }
+
+    #[test]
+    fn room_appends() {
+        // `check_room` counts each writer's bytes from lengths, and a count that
+        // drifts from the text the writer pushes is a bound that does not bound:
+        // one byte short and a control file is carried past the cap, one byte over
+        // and a file inside it is refused. Every writer is measured against its
+        // own formula, then driven to exactly the cap and to one byte past it.
+        let writers: [(
+            &str,
+            fn(&mut String, u32, &str) -> Result<(), SaveError>,
+            u64,
+        ); 3] = [("open", open, 3), ("close", close, 4), ("empty", empty, 5)];
+        for (label, write, tag) in writers {
+            for depth in [0, 3, 33] {
+                for name in ["", "row", "size_in_meters"] {
+                    let mut out = String::new();
+                    write(&mut out, depth, name).unwrap();
+                    let added = u64::from(depth) * 2 + name.len() as u64 + tag;
+                    assert_eq!(out.len() as u64, added, "{label} at depth {depth}");
+                    assert!(out.starts_with(&" ".repeat(depth as usize * 2)), "{label}");
+                    assert!(out.ends_with('\n'), "{label}");
+                    let room = (MAX_SAVE_CONTROL_BYTES - added) as usize;
+                    let mut to_cap = "x".repeat(room);
+                    write(&mut to_cap, depth, name).unwrap();
+                    assert_eq!(to_cap.len() as u64, MAX_SAVE_CONTROL_BYTES, "{label}");
+                    let mut past = "x".repeat(room + 1);
+                    assert!(write(&mut past, depth, name).is_err(), "{label}");
+                }
+            }
+        }
+        for depth in [0, 4] {
+            for (name, text) in [
+                ("id", ""),
+                ("dir", "1_1_SaveOar"),
+                ("size_in_meters", "-1,0"),
+            ] {
+                let mut out = String::new();
+                element(&mut out, depth, name, text).unwrap();
+                let added = u64::from(depth) * 2 + 2 * name.len() as u64 + text.len() as u64 + 6;
+                assert_eq!(out.len() as u64, added, "element at depth {depth}");
+                let room = (MAX_SAVE_CONTROL_BYTES - added) as usize;
+                let mut to_cap = "x".repeat(room);
+                element(&mut to_cap, depth, name, text).unwrap();
+                assert_eq!(to_cap.len() as u64, MAX_SAVE_CONTROL_BYTES);
+                let mut past = "x".repeat(room + 1);
+                assert!(element(&mut past, depth, name, text).is_err());
+            }
+        }
+        // The four texts the writers build, spelled out so the counts above are
+        // tied to strings and not to themselves.
+        let mut out = String::new();
+        open(&mut out, 1, "row").unwrap();
+        element(&mut out, 2, "id", "abc").unwrap();
+        empty(&mut out, 2, "region").unwrap();
+        close(&mut out, 1, "row").unwrap();
+        assert_eq!(
+            out, "  <row>\n    <id>abc</id>\n    <region />\n  </row>\n",
+            "{out:?}"
         );
     }
 
