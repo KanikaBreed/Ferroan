@@ -167,6 +167,8 @@ default
         llSay(0, "colorconvert_3_3 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 3, 3))));
         llSay(0, "colorconvert_5_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 5, 1))));
         llSay(0, "colorconvert_neg1_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, -1, 2))));
+        llSay(0, "colorconvert_1_5 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 1, 5))));
+        llSay(0, "colorconvert_3_5 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 3, 5))));
         llSay(0, "colorconvert_grey " + (string)(V(iwColorConvert(<0.5,0.5,0.5>, 0, 1))));
         llSay(0, "colorconvert_grey_hsv " + (string)(V(iwColorConvert(<0.5,0.5,0.5>, 0, 2))));
         llSay(0, "colorconvert_hsv_s_zero " + (string)(V(iwColorConvert(<0.3,0.0,0.7>, 2, 0))));

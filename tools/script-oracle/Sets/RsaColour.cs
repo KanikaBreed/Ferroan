@@ -300,13 +300,13 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The 179 cases, in the order the script says them: 67 for the two RSA functions (35 sign, 32
+    /// The 181 cases, in the order the script says them: 67 for the two RSA functions (35 sign, 32
     /// verify - the ten the PEM-layout FIX added are five on each side, the four the
     /// PKCS#1-label round added are two on each side, and the eighteen the
     /// marker-and-count FIX of 11 December added are ten on the sign side and
     /// eight on the verify side), 23 for the sRGB conversions
     /// and the round trip between them (12 linear, 9 sRGB, 2 round trip), 11 for the blackbody fit,
-    /// 34 for the colour-space conversions and 44 for the name table
+    /// 36 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
     /// show, plus the two code points whose case fold is an ASCII letter and which the pin's lookup
     /// does not fold). Every input is a literal or made at run time like the vector cases. The one
@@ -490,6 +490,17 @@ internal static partial class Program
         ("colorconvert_3_3", "V(iwColorConvert(<0.2,0.4,0.6>, 3, 3))"),
         ("colorconvert_5_1", "V(iwColorConvert(<0.2,0.4,0.6>, 5, 1))"),
         ("colorconvert_neg1_2", "V(iwColorConvert(<0.2,0.4,0.6>, -1, 2))"),
+        // The two the colour sub-round of 11 December added over the pin's
+        // final return (`LSLSystemAPI.cs` 18255): a target outside 1 and 2
+        // answers what the source conversion left, and the recorded cases
+        // pinned that return only at target 0 until now. `1 to 5` is a known
+        // source converted out with nothing converted in; `3 to 5` is both
+        // spaces unknown, so the pin answers the input itself. A port that
+        // treats 0 as the only target outside 1 and 2 - refusing, zeroing or
+        // converting any other - answers something this recording did not
+        // carry.
+        ("colorconvert_1_5", "V(iwColorConvert(<0.2,0.4,0.6>, 1, 5))"),
+        ("colorconvert_3_5", "V(iwColorConvert(<0.2,0.4,0.6>, 3, 5))"),
         ("colorconvert_grey", "V(iwColorConvert(<0.5,0.5,0.5>, 0, 1))"),
         ("colorconvert_grey_hsv", "V(iwColorConvert(<0.5,0.5,0.5>, 0, 2))"),
         ("colorconvert_hsv_s_zero", "V(iwColorConvert(<0.3,0.0,0.7>, 2, 0))"),
