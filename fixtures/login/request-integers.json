@@ -1,0 +1,890 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The CLR type and value XmlRpcRequestDeserializer produced for each \u003Ci4\u003E, \u003Cint\u003E and \u003Cboolean\u003E text, or the exception it threw, and the character references the body carried. The two integer arms answer alike. The boolean arm\u0027s overflow rows name the narrower type it parses with, so every text is recorded under all three members and both ends of that range are carried.",
+  "cases": [
+    {
+      "member": "i4",
+      "input": "42",
+      "xml": "42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": " 42 ",
+      "xml": " 42 ",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": " 2 ",
+      "xml": " 2 ",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "i4",
+      "input": "\t42\r",
+      "xml": "\u0026#9;42\u0026#13;",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": "\n42",
+      "xml": "\u0026#10;42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": "\u000B42",
+      "xml": "\u0026#11;42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": "\f42",
+      "xml": "\u0026#12;42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": "\u00A042",
+      "xml": "\u00A042",
+      "exception": "FormatException: The input string \u0027\u00A042\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "\u008542",
+      "xml": "\u008542",
+      "exception": "FormatException: The input string \u0027\u008542\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "\u300042",
+      "xml": "\u300042",
+      "exception": "FormatException: The input string \u0027\u300042\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "\u000142",
+      "xml": "\u0026#1;42",
+      "exception": "FormatException: The input string \u0027\u000142\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "\u002B42",
+      "xml": "\u002B42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": "\u002B2",
+      "xml": "\u002B2",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "i4",
+      "input": "-42",
+      "xml": "-42",
+      "type": "System.Int32",
+      "value": "-42"
+    },
+    {
+      "member": "i4",
+      "input": "007",
+      "xml": "007",
+      "type": "System.Int32",
+      "value": "7"
+    },
+    {
+      "member": "i4",
+      "input": "02",
+      "xml": "02",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "i4",
+      "input": "0",
+      "xml": "0",
+      "type": "System.Int32",
+      "value": "0"
+    },
+    {
+      "member": "i4",
+      "input": "1",
+      "xml": "1",
+      "type": "System.Int32",
+      "value": "1"
+    },
+    {
+      "member": "i4",
+      "input": "2",
+      "xml": "2",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "i4",
+      "input": "-1",
+      "xml": "-1",
+      "type": "System.Int32",
+      "value": "-1"
+    },
+    {
+      "member": "i4",
+      "input": "-0",
+      "xml": "-0",
+      "type": "System.Int32",
+      "value": "0"
+    },
+    {
+      "member": "i4",
+      "input": "00",
+      "xml": "00",
+      "type": "System.Int32",
+      "value": "0"
+    },
+    {
+      "member": "i4",
+      "input": "7",
+      "xml": "7",
+      "type": "System.Int32",
+      "value": "7"
+    },
+    {
+      "member": "i4",
+      "input": "0x10",
+      "xml": "0x10",
+      "exception": "FormatException: The input string \u00270x10\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "$5",
+      "xml": "$5",
+      "exception": "FormatException: The input string \u0027$5\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "1,5",
+      "xml": "1,5",
+      "exception": "FormatException: The input string \u00271,5\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "1 000",
+      "xml": "1 000",
+      "exception": "FormatException: The input string \u00271 000\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "",
+      "xml": "",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "member": "i4",
+      "input": " ",
+      "xml": " ",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "member": "i4",
+      "input": "\t\t",
+      "xml": "\u0026#9;\u0026#9;",
+      "exception": "FormatException: The input string \u0027\t\t\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "42\u0000",
+      "xml": "42\u0026#0;",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "i4",
+      "input": "42\u0000 ",
+      "xml": "42\u0026#0; ",
+      "exception": "FormatException: The input string \u002742\u0000 \u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "\u0000 42",
+      "xml": "\u0026#0; 42",
+      "exception": "FormatException: The input string \u0027\u0000 42\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "2147483647",
+      "xml": "2147483647",
+      "type": "System.Int32",
+      "value": "2147483647"
+    },
+    {
+      "member": "i4",
+      "input": "2147483648",
+      "xml": "2147483648",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "member": "i4",
+      "input": "-2147483648",
+      "xml": "-2147483648",
+      "type": "System.Int32",
+      "value": "-2147483648"
+    },
+    {
+      "member": "i4",
+      "input": "-2147483649",
+      "xml": "-2147483649",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "member": "i4",
+      "input": "99999999999999",
+      "xml": "99999999999999",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "member": "i4",
+      "input": "32767",
+      "xml": "32767",
+      "type": "System.Int32",
+      "value": "32767"
+    },
+    {
+      "member": "i4",
+      "input": "32768",
+      "xml": "32768",
+      "type": "System.Int32",
+      "value": "32768"
+    },
+    {
+      "member": "i4",
+      "input": "-32768",
+      "xml": "-32768",
+      "type": "System.Int32",
+      "value": "-32768"
+    },
+    {
+      "member": "i4",
+      "input": "-32769",
+      "xml": "-32769",
+      "type": "System.Int32",
+      "value": "-32769"
+    },
+    {
+      "member": "i4",
+      "input": "true",
+      "xml": "true",
+      "exception": "FormatException: The input string \u0027true\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "false",
+      "xml": "false",
+      "exception": "FormatException: The input string \u0027false\u0027 was not in a correct format."
+    },
+    {
+      "member": "i4",
+      "input": "True",
+      "xml": "True",
+      "exception": "FormatException: The input string \u0027True\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "42",
+      "xml": "42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": " 42 ",
+      "xml": " 42 ",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": " 2 ",
+      "xml": " 2 ",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "int",
+      "input": "\t42\r",
+      "xml": "\u0026#9;42\u0026#13;",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": "\n42",
+      "xml": "\u0026#10;42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": "\u000B42",
+      "xml": "\u0026#11;42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": "\f42",
+      "xml": "\u0026#12;42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": "\u00A042",
+      "xml": "\u00A042",
+      "exception": "FormatException: The input string \u0027\u00A042\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "\u008542",
+      "xml": "\u008542",
+      "exception": "FormatException: The input string \u0027\u008542\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "\u300042",
+      "xml": "\u300042",
+      "exception": "FormatException: The input string \u0027\u300042\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "\u000142",
+      "xml": "\u0026#1;42",
+      "exception": "FormatException: The input string \u0027\u000142\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "\u002B42",
+      "xml": "\u002B42",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": "\u002B2",
+      "xml": "\u002B2",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "int",
+      "input": "-42",
+      "xml": "-42",
+      "type": "System.Int32",
+      "value": "-42"
+    },
+    {
+      "member": "int",
+      "input": "007",
+      "xml": "007",
+      "type": "System.Int32",
+      "value": "7"
+    },
+    {
+      "member": "int",
+      "input": "02",
+      "xml": "02",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "int",
+      "input": "0",
+      "xml": "0",
+      "type": "System.Int32",
+      "value": "0"
+    },
+    {
+      "member": "int",
+      "input": "1",
+      "xml": "1",
+      "type": "System.Int32",
+      "value": "1"
+    },
+    {
+      "member": "int",
+      "input": "2",
+      "xml": "2",
+      "type": "System.Int32",
+      "value": "2"
+    },
+    {
+      "member": "int",
+      "input": "-1",
+      "xml": "-1",
+      "type": "System.Int32",
+      "value": "-1"
+    },
+    {
+      "member": "int",
+      "input": "-0",
+      "xml": "-0",
+      "type": "System.Int32",
+      "value": "0"
+    },
+    {
+      "member": "int",
+      "input": "00",
+      "xml": "00",
+      "type": "System.Int32",
+      "value": "0"
+    },
+    {
+      "member": "int",
+      "input": "7",
+      "xml": "7",
+      "type": "System.Int32",
+      "value": "7"
+    },
+    {
+      "member": "int",
+      "input": "0x10",
+      "xml": "0x10",
+      "exception": "FormatException: The input string \u00270x10\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "$5",
+      "xml": "$5",
+      "exception": "FormatException: The input string \u0027$5\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "1,5",
+      "xml": "1,5",
+      "exception": "FormatException: The input string \u00271,5\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "1 000",
+      "xml": "1 000",
+      "exception": "FormatException: The input string \u00271 000\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "",
+      "xml": "",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "member": "int",
+      "input": " ",
+      "xml": " ",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "member": "int",
+      "input": "\t\t",
+      "xml": "\u0026#9;\u0026#9;",
+      "exception": "FormatException: The input string \u0027\t\t\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "42\u0000",
+      "xml": "42\u0026#0;",
+      "type": "System.Int32",
+      "value": "42"
+    },
+    {
+      "member": "int",
+      "input": "42\u0000 ",
+      "xml": "42\u0026#0; ",
+      "exception": "FormatException: The input string \u002742\u0000 \u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "\u0000 42",
+      "xml": "\u0026#0; 42",
+      "exception": "FormatException: The input string \u0027\u0000 42\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "2147483647",
+      "xml": "2147483647",
+      "type": "System.Int32",
+      "value": "2147483647"
+    },
+    {
+      "member": "int",
+      "input": "2147483648",
+      "xml": "2147483648",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "member": "int",
+      "input": "-2147483648",
+      "xml": "-2147483648",
+      "type": "System.Int32",
+      "value": "-2147483648"
+    },
+    {
+      "member": "int",
+      "input": "-2147483649",
+      "xml": "-2147483649",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "member": "int",
+      "input": "99999999999999",
+      "xml": "99999999999999",
+      "exception": "OverflowException: Value was either too large or too small for an Int32."
+    },
+    {
+      "member": "int",
+      "input": "32767",
+      "xml": "32767",
+      "type": "System.Int32",
+      "value": "32767"
+    },
+    {
+      "member": "int",
+      "input": "32768",
+      "xml": "32768",
+      "type": "System.Int32",
+      "value": "32768"
+    },
+    {
+      "member": "int",
+      "input": "-32768",
+      "xml": "-32768",
+      "type": "System.Int32",
+      "value": "-32768"
+    },
+    {
+      "member": "int",
+      "input": "-32769",
+      "xml": "-32769",
+      "type": "System.Int32",
+      "value": "-32769"
+    },
+    {
+      "member": "int",
+      "input": "true",
+      "xml": "true",
+      "exception": "FormatException: The input string \u0027true\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "false",
+      "xml": "false",
+      "exception": "FormatException: The input string \u0027false\u0027 was not in a correct format."
+    },
+    {
+      "member": "int",
+      "input": "True",
+      "xml": "True",
+      "exception": "FormatException: The input string \u0027True\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "42",
+      "xml": "42",
+      "type": "System.String",
+      "value": "42"
+    },
+    {
+      "member": "boolean",
+      "input": " 42 ",
+      "xml": " 42 ",
+      "type": "System.String",
+      "value": " 42 "
+    },
+    {
+      "member": "boolean",
+      "input": " 2 ",
+      "xml": " 2 ",
+      "type": "System.String",
+      "value": " 2 "
+    },
+    {
+      "member": "boolean",
+      "input": "\t42\r",
+      "xml": "\u0026#9;42\u0026#13;",
+      "type": "System.String",
+      "value": "\t42\r"
+    },
+    {
+      "member": "boolean",
+      "input": "\n42",
+      "xml": "\u0026#10;42",
+      "type": "System.String",
+      "value": "\n42"
+    },
+    {
+      "member": "boolean",
+      "input": "\u000B42",
+      "xml": "\u0026#11;42",
+      "type": "System.String",
+      "value": "\u000B42"
+    },
+    {
+      "member": "boolean",
+      "input": "\f42",
+      "xml": "\u0026#12;42",
+      "type": "System.String",
+      "value": "\f42"
+    },
+    {
+      "member": "boolean",
+      "input": "\u00A042",
+      "xml": "\u00A042",
+      "exception": "FormatException: The input string \u0027\u00A042\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "\u008542",
+      "xml": "\u008542",
+      "exception": "FormatException: The input string \u0027\u008542\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "\u300042",
+      "xml": "\u300042",
+      "exception": "FormatException: The input string \u0027\u300042\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "\u000142",
+      "xml": "\u0026#1;42",
+      "exception": "FormatException: The input string \u0027\u000142\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "\u002B42",
+      "xml": "\u002B42",
+      "type": "System.String",
+      "value": "\u002B42"
+    },
+    {
+      "member": "boolean",
+      "input": "\u002B2",
+      "xml": "\u002B2",
+      "type": "System.String",
+      "value": "\u002B2"
+    },
+    {
+      "member": "boolean",
+      "input": "-42",
+      "xml": "-42",
+      "type": "System.String",
+      "value": "-42"
+    },
+    {
+      "member": "boolean",
+      "input": "007",
+      "xml": "007",
+      "type": "System.String",
+      "value": "007"
+    },
+    {
+      "member": "boolean",
+      "input": "02",
+      "xml": "02",
+      "type": "System.String",
+      "value": "02"
+    },
+    {
+      "member": "boolean",
+      "input": "0",
+      "xml": "0",
+      "type": "System.Boolean",
+      "value": "False"
+    },
+    {
+      "member": "boolean",
+      "input": "1",
+      "xml": "1",
+      "type": "System.Boolean",
+      "value": "True"
+    },
+    {
+      "member": "boolean",
+      "input": "2",
+      "xml": "2",
+      "type": "System.String",
+      "value": "2"
+    },
+    {
+      "member": "boolean",
+      "input": "-1",
+      "xml": "-1",
+      "type": "System.String",
+      "value": "-1"
+    },
+    {
+      "member": "boolean",
+      "input": "-0",
+      "xml": "-0",
+      "type": "System.Boolean",
+      "value": "False"
+    },
+    {
+      "member": "boolean",
+      "input": "00",
+      "xml": "00",
+      "type": "System.Boolean",
+      "value": "False"
+    },
+    {
+      "member": "boolean",
+      "input": "7",
+      "xml": "7",
+      "type": "System.String",
+      "value": "7"
+    },
+    {
+      "member": "boolean",
+      "input": "0x10",
+      "xml": "0x10",
+      "exception": "FormatException: The input string \u00270x10\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "$5",
+      "xml": "$5",
+      "exception": "FormatException: The input string \u0027$5\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "1,5",
+      "xml": "1,5",
+      "exception": "FormatException: The input string \u00271,5\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "1 000",
+      "xml": "1 000",
+      "exception": "FormatException: The input string \u00271 000\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "",
+      "xml": "",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "member": "boolean",
+      "input": " ",
+      "xml": " ",
+      "exception": "ArgumentNullException: Value cannot be null. (Parameter \u0027s\u0027)"
+    },
+    {
+      "member": "boolean",
+      "input": "\t\t",
+      "xml": "\u0026#9;\u0026#9;",
+      "exception": "FormatException: The input string \u0027\t\t\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "42\u0000",
+      "xml": "42\u0026#0;",
+      "type": "System.String",
+      "value": "42\u0000"
+    },
+    {
+      "member": "boolean",
+      "input": "42\u0000 ",
+      "xml": "42\u0026#0; ",
+      "exception": "FormatException: The input string \u002742\u0000 \u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "\u0000 42",
+      "xml": "\u0026#0; 42",
+      "exception": "FormatException: The input string \u0027\u0000 42\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "2147483647",
+      "xml": "2147483647",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "2147483648",
+      "xml": "2147483648",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "-2147483648",
+      "xml": "-2147483648",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "-2147483649",
+      "xml": "-2147483649",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "99999999999999",
+      "xml": "99999999999999",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "32767",
+      "xml": "32767",
+      "type": "System.String",
+      "value": "32767"
+    },
+    {
+      "member": "boolean",
+      "input": "32768",
+      "xml": "32768",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "-32768",
+      "xml": "-32768",
+      "type": "System.String",
+      "value": "-32768"
+    },
+    {
+      "member": "boolean",
+      "input": "-32769",
+      "xml": "-32769",
+      "exception": "OverflowException: Value was either too large or too small for an Int16."
+    },
+    {
+      "member": "boolean",
+      "input": "true",
+      "xml": "true",
+      "exception": "FormatException: The input string \u0027true\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "false",
+      "xml": "false",
+      "exception": "FormatException: The input string \u0027false\u0027 was not in a correct format."
+    },
+    {
+      "member": "boolean",
+      "input": "True",
+      "xml": "True",
+      "exception": "FormatException: The input string \u0027True\u0027 was not in a correct format."
+    }
+  ]
+}
