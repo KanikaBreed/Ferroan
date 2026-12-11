@@ -60,7 +60,8 @@ namespace Ferroan.VectorRenderOracle;
 /// </para>
 ///
 /// <para>
-/// The font is the one both sides name. The pin resolves a font by family name
+/// The font is the one both sides name, and the file is committed beside the
+/// fixture. The pin resolves a font by family name
 /// (<c>m_fontName</c> at 99, read from <c>[VectorRender] font_name</c> at 227,
 /// then <c>SKTypeface.FromFamilyName</c> at 583), and its default is
 /// <c>Arial</c>, which this host does not have. The manager's instruction of
@@ -68,9 +69,14 @@ namespace Ferroan.VectorRenderOracle;
 /// is set through the configuration key rather than by writing the field, so
 /// every module here is built by <c>Initialise</c> over an INI source whose
 /// <c>[VectorRender]</c> section names that family. The family the module holds
-/// afterwards is recorded beside the file fontconfig resolves for it, with the
-/// file's SHA-256, so the Rust side can name the same file and the recording
-/// carries the proof that 227 answered.
+/// afterwards is recorded beside <c>fonts/DejaVuSans.ttf</c> under the fixture
+/// directory, the typeface built from that file, and the file's SHA-256 and
+/// size, so the Rust side opens the same file and the recording carries the
+/// proof that 227 answered. What the host's fontconfig resolves for a family
+/// is a fact about the host and not about the pin, so no part of the recording
+/// is read from it; the culture is forced to the invariant one at the top of
+/// <see cref="Main"/> for the same reason, and D184 records the divergence the
+/// forcing keeps out of the recording.
 /// </para>
 /// </summary>
 static class Program
@@ -81,6 +87,14 @@ static class Program
     const string FontFamily = "DejaVu Sans";
 
     /// <summary>
+    /// The committed file under <c>fixtures/vector-render/fonts</c> that
+    /// carries that family. The recording names this file and its digest
+    /// rather than whatever the host's fontconfig resolves, so the recording
+    /// is the same on every host.
+    /// </summary>
+    const string FontFile = "DejaVuSans.ttf";
+
+    /// <summary>
     /// The largest bitmap whose pixels are recorded in full. Above it only the
     /// SHA-256 of the raw rows is recorded, because a 2048-edge case is a clamp
     /// test and its bitmap is the clear colour.
@@ -89,6 +103,24 @@ static class Program
 
     static int Main(string[] args)
     {
+        // The recording is defined at the invariant culture, and the culture is
+        // forced here rather than inherited from the caller's shell. `Draw`
+        // lowercases the extra parameters at 304 and `parseIntParam` parses at
+        // 495 under CultureInfo.CurrentCulture, and D184 measures the answers
+        // parting there: under en-US `WİDTH:16` folds to `width:16` and is
+        // honoured, and under the invariant culture U+0130 is left alone and
+        // the case answers the 256 default. The fixture is the invariant
+        // recording, so forcing the culture is what makes the same commit
+        // verify under an en-US shell, under a POSIX shell and on the CI
+        // runner alike, instead of recording whatever locale the host had.
+        // This answers D184's open question: the oracle names the culture it
+        // runs under rather than recording the empty one the host happened to
+        // have.
+        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+
         if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
             || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
         {
@@ -242,7 +274,7 @@ static class Program
                 "Source/OpenSim.Region.CoreModules/Scripting/DynamicTexture/DynamicTexture.cs",
             },
             ["culture"] = CultureInfo.CurrentCulture.Name,
-            ["font"] = FontRecord(module),
+            ["font"] = FontRecord(module, directory),
             ["formats"] = FormatRecords(Path.Combine(directory, "formats")),
             ["int_params"] = IntParams(parseIntParam),
             ["named_colors"] = NamedColors(),
@@ -360,66 +392,55 @@ static class Program
     }
 
     /// <summary>
-    /// The font file fontconfig resolves for the family, with its SHA-256, and
-    /// the family the typeface the pin would build actually reports.
+    /// The font record: the family both sides name, the family the module holds
+    /// after the pin's own configuration read answered, and the committed file
+    /// beside the fixture that carries the family, with the typeface built from
+    /// that file and the file's SHA-256 and size.
+    ///
+    /// <para>
+    /// The file is read from the fixture directory, not from fontconfig: what
+    /// a host's fontconfig resolves for a family is a fact about the host and
+    /// not about the pin, and a recording that carried it named an absolute
+    /// host path no other host's font directory can match, over a font state
+    /// the repository does not control. The committed file is the one file
+    /// both sides can name, the typeface is built from it, so the recorded
+    /// family is a property of the file and not of the machine, and the Rust
+    /// replay opens the same file and compares the digest it records. The
+    /// first-pass review of 11 December 2026 is what settled this: with the
+    /// culture forced at the top of <see cref="Main"/> and the file committed,
+    /// nothing in the recording is read from the host.
+    /// </para>
     /// </summary>
-    static Dictionary<string, object> FontRecord(VectorRenderModule module)
+    static Dictionary<string, object> FontRecord(VectorRenderModule module, string directory)
     {
         var record = new Dictionary<string, object>
         {
             ["family"] = FontFamily,
             ["module_family"] = ModuleFamily(module),
         };
-        string typefaceFamily;
-        using (var typeface = SKTypeface.FromFamilyName(FontFamily, SKFontStyle.Normal))
+        string committed = Path.Combine(directory, "fonts", FontFile);
+        if (!File.Exists(committed))
         {
-            typefaceFamily = typeface?.FamilyName;
+            throw new InvalidOperationException(
+                $"the committed font {committed} is missing; the recording names the file both sides use");
         }
-        record["typeface_family"] = typefaceFamily;
-        string path = FontConfigMatch(FontFamily);
-        record["path"] = path;
-        if (path != null && File.Exists(path))
+        byte[] bytes = File.ReadAllBytes(committed);
+        // The collection index overload with index 0: DejaVuSans.ttf is one
+        // face, not a TrueType collection.
+        using (var typeface = SKTypeface.FromFile(committed, 0))
         {
-            byte[] bytes = File.ReadAllBytes(path);
-            record["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            record["size_bytes"] = bytes.Length;
-        }
-        else
-        {
-            record["sha256"] = null;
-            record["size_bytes"] = 0;
-        }
-        return record;
-    }
-
-    /// <summary>
-    /// <c>fc-match</c>'s file for a family, which is the resolution SkiaSharp's
-    /// fontconfig backend makes. <see langword="null"/> when fontconfig is not
-    /// on this host.
-    /// </summary>
-    static string FontConfigMatch(string family)
-    {
-        try
-        {
-            var start = new ProcessStartInfo("fc-match", $"-f %{{file}} \"{family}\"")
+            string family = typeface?.FamilyName;
+            if (family != FontFamily)
             {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var process = Process.Start(start);
-            if (process == null)
-            {
-                return null;
+                throw new InvalidOperationException(
+                    $"the committed font reports the family {family ?? "<null>"}, not {FontFamily}");
             }
-            string output = process.StandardOutput.ReadToEnd().Trim();
-            process.WaitForExit();
-            return process.ExitCode == 0 && output.Length > 0 ? output : null;
+            record["typeface_family"] = family;
         }
-        catch (Exception)
-        {
-            return null;
-        }
+        record["path"] = $"fonts/{FontFile}";
+        record["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        record["size_bytes"] = bytes.Length;
+        return record;
     }
 
     /// <summary>

@@ -9,7 +9,7 @@
     "family": "DejaVu Sans",
     "module_family": "DejaVu Sans",
     "typeface_family": "DejaVu Sans",
-    "path": "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "path": "fonts/DejaVuSans.ttf",
     "sha256": "6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c",
     "size_bytes": 759720
   },

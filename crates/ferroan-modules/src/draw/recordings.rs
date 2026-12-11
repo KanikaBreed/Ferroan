@@ -147,15 +147,19 @@ fn the_recording_is_this_modules_at_the_pinned_revision() {
         cases.len()
     );
     // The culture `Draw`'s lowercase (304) and `Convert.ToInt32` ran under. The
-    // oracle host reports the invariant culture, whose name is the empty string,
-    // and that is what the port's lowercase and its integer edges assume: the
-    // recording holds `'１２'` answering -1 and `'5'` answering 5, which a
-    // culture with native digits or a Turkish one would answer differently.
+    // oracle forces the invariant culture at startup — D184 measures the
+    // answers parting under a host locale, and the fixture is the invariant
+    // recording — so the culture the recording names is the empty string on
+    // every host, and that is what the port's lowercase and its integer edges
+    // assume: the recording holds `'１２'` answering -1 and `'5'` answering 5,
+    // which a culture with native digits or a Turkish one would answer
+    // differently.
     assert_eq!(
         value["culture"].as_str(),
         Some(""),
-        "the recording ran under {:?}, and the port's lowercase and integer edges are \
-         the invariant culture's; regenerate it on the culture the pin ships",
+        "the recording ran under {:?}, and the oracle forces the invariant culture \
+         the port's lowercase and integer edges assume; a recording under any \
+         other culture is not the one this port was measured against",
         value["culture"].as_str()
     );
 }
@@ -175,30 +179,48 @@ fn the_font_is_the_one_file_both_sides_name() {
         font["family"].as_str(),
         "the pin did not take the font from [VectorRender] font_name"
     );
-    // The family the pin's typeface resolved to. A fallback would name another
-    // family, and then the two sides would not be drawing with one font.
+    // The family the typeface built from the committed file reports. A renamed
+    // or substituted file would name another family, and then the two sides
+    // would not be drawing with one font.
     assert_eq!(
         font["typeface_family"].as_str(),
         Some("DejaVu Sans"),
-        "the pin did not resolve DejaVu Sans, so the two sides name different fonts"
+        "the committed font does not report DejaVu Sans, so the two sides name \
+         different fonts"
     );
+    // The recording names a file inside its own fixture directory, so the path
+    // is the same on every host, and this test opens that file and hashes it:
+    // a stale path, a deleted font or a wrong digest fails here instead of
+    // passing over a record nobody can check.
     let path = font["path"]
         .as_str()
         .unwrap_or_else(|| panic!("the recording names no font file"));
-    assert!(
-        !path.is_empty(),
-        "fontconfig resolved no file for DejaVu Sans"
+    assert_eq!(
+        path, "fonts/DejaVuSans.ttf",
+        "the recording names a font file outside the fixture directory: {path}"
     );
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/vector-render")
+        .join(path);
+    let bytes = std::fs::read(&file).unwrap_or_else(|error| {
+        panic!(
+            "the font file {} the recording names cannot be read: {error}",
+            file.display()
+        )
+    });
     let digest = font["sha256"]
         .as_str()
         .expect("the font file has no digest");
+    let actual = hex(&Sha256::digest(&bytes));
     assert_eq!(
-        digest.len(),
-        64,
-        "the font digest is not 64 hex digits: {digest}"
+        actual, digest,
+        "the committed font file hashes to {actual} and the recording carries {digest}"
     );
-    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert!(font["size_bytes"].as_u64().is_some_and(|size| size > 0));
+    assert_eq!(
+        font["size_bytes"].as_u64(),
+        Some(bytes.len() as u64),
+        "the recording's font size is not the committed file's"
+    );
 }
 
 #[test]
