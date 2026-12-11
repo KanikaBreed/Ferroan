@@ -210,6 +210,10 @@ That sequence is one clock per parcel, shared by every client. `parcel.reply` ca
 
 The element reads Regions.ini `MaxPrims`, the regionsettings `ObjectBonus`, and estate `TaxFree` and `AllowEnviromentOverride`, and its prim tally counts only the groups admitted at startup (runtime rez, moves, selection and sitting are not counted; MySQL and PostgreSQL regions send the stored object bonus and the stored estate tax-free and allow-environment flags when those rows are present). Before logins the region installs the sender and points it at that agent's event queue.
 
+### Fake parcel ids and the clipped lookup
+
+`land_id` builds the synthetic parcel id `Util.BuildFakeParcelID` packs — the region handle little-endian at bytes 0–7, x at 8–9, y at 12–13 — and `uuid::Uuid::from_bytes` renders it to the same string the pinned `OpenMetaverse.UUID` does. `ParcelMap::at_metres_clipped` is `GetLandObjectClippedXY`'s round-half-to-even and clamp into the 4 m cells, distinct from the truncating `at_metres`, which refuses a point off the region; `ParcelMap::parcel_fake_id` walks the parcel's marked cells x-outer and y-inner and packs the final one, the per-parcel `LandData.FakeID`. `ferroan-region`'s `RemoteParcelRequest` cap resolves a viewer point with these, and [tools/parcel-id-oracle](../../tools/parcel-id-oracle/README.md) records the packing, the clipped cells and both LLSD reply forms from the pinned libraries at Pin10.
+
 ### Hidden avatars
 
 A root whose parcel has `SeeAVs` off is hidden from a viewer on a different parcel. The hide bit is stored with the parcel id. A walk onto another parcel runs `ParcelCrossCheck`: the full update, the appearance and the animations when that viewer should see the avatar, and `KillObject` when it should not. A near hop kills every other root on that hidden parcel on the leaver's viewer, then clears the parcel id. `MakeChildAgent` clears it too. The provisional child flag does not. Two roots that change parcels in one frame are cross-checked one at a time, so each check still sees the other on the parcel it has not left.
