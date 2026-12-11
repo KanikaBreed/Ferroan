@@ -45,6 +45,7 @@ pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
+pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -73,6 +74,22 @@ pub const OAR_TERRAIN_BYTES: &str = "oar.terrain-bytes";
 pub const OAR_TERRAIN_MEMBER: &str = "oar.terrain-member";
 pub const OAR_SETTINGS_BYTES: &str = "oar.settings-bytes";
 pub const OAR_LANDDATA_BYTES: &str = "oar.landdata-bytes";
+pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
+pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
+pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
+pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
+pub const IAR_MEMBERS: &str = "iar.members";
+pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
+pub const IAR_PATH_BYTES: &str = "iar.path-bytes";
+pub const IAR_LOAD_FOLDERS: &str = "iar.load-folders";
+pub const IAR_LOAD_ITEMS: &str = "iar.load-items";
+pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
+/// One `archive.xml` control file of an IAR load.
+pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
+/// One `inventory/` member of an IAR load.
+pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
+/// The deferred-link buffer one IAR load retains.
+pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -116,10 +133,30 @@ pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
+/// Root presences one scene may hold before an NPC create is refused:
+/// `[NPC] MaxNumberNPCsPerScene`, field initial 40 (`NPCModule.cs` 48). The
+/// gate is `m_MaxNumberNPCperScene > 0` (162–166), so a configured 0 and a
+/// negative value are both unlimited (Q627).
+pub const NPC_CAP: &str = "region.npc-cap";
+/// Visual-parameter and baked-texture bytes one NPC create or NPC appearance
+/// change may carry in total (Q628). The pin's module reads no cap off the
+/// `AvatarAppearance` it copies (`NPCModule.cs` 137–139, 204–212); Ferroan
+/// bounds the bytes before it keeps them, at the same 1 MiB the avatar service
+/// puts on stored appearance rows (`avatar.row-bytes`).
+pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
+/// Bytes one NPC name or group title may carry at the create door (Q628). The
+/// pin's module reads no cap. 255 is the class the pin itself writes these
+/// strings in: `SendAgentDataUpdate` carries first, last and group title
+/// through `Util.StringToBytes256`, which truncates at 255
+/// (`LLClientView.cs` 3174–3178, `Util.cs` 2880–2883). The avatar block's
+/// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
+/// text with no bound would eventually wrap the block it lands in.
+pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
 pub const REGION_AGENT_CAPS: &str = "region.agent-caps";
+pub const OBJECT_MEDIA_LLSD: &str = "region.object-media-llsd";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -128,6 +165,9 @@ pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
+pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
+pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
+pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
@@ -140,6 +180,9 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
+/// Most bytes a `prims.linksetdata` cell can carry and still load into a
+/// store (Q667).
+pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -152,6 +195,14 @@ pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
+/// Text fields of the `RegionInfo` packet, cut to the one-byte length the
+/// template gives them.
+pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
+/// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
+/// builds are the physics frame's, one entry per contact, which
+/// `JoltScene._contactBufMax` caps.
+pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
@@ -261,8 +312,14 @@ pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
 pub const PHYSICS_PRIM_FINITE: &str = "physics.prim-finite";
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Maximum hits one sensor sweep cast or collide collector retains.
+pub const PHYSICS_SENSOR_SWEEP_HITS: &str = "physics.sensor-sweep-hits";
+/// Maximum sensor pairs one update's sweep mark set retains.
+pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 /// Unique bodies in one `jolt sensortest` overlap query window.
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
+/// Avatars one `jolt avatarstatus` report may hold.
+pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
@@ -322,6 +379,14 @@ pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
+/// The bytes one scene-call list argument carries (Q432c): sixty-four per
+/// element — the wire width of one `FerroanSceneElement` — plus every text
+/// element's bytes, charged before the boundary copies any of it.
+pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
+/// The nesting depth one scene-call list may carry (Q432c).
+pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
+/// The bytes one scene-call key argument may carry (Q432c).
+pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
@@ -419,3 +484,26 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+/// Wind volumes alive at one time in one region.
+pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
+
+/// Wind volumes alive at one time that one creating object holds.
+pub const WIND_VOLUMES_OBJECT: &str = "wind.volumes-object";
+
+/// The horizontal radius of one wind volume, in metres, and for a sphere its
+/// radius. A refusal reports whole metres: the cap rounds down and the refused
+/// radius rounds up, so the pair always reads as the radius past the cap.
+pub const WIND_VOLUME_RADIUS: &str = "wind.volume-radius";
+
+/// The vertical extent of one cylindrical wind volume, in metres, reported in
+/// whole metres under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_HEIGHT: &str = "wind.volume-height";
+
+/// The longest velocity one wind volume may be given, in metres per second, and
+/// the clamp on the sum of all volumes at a point, reported in whole metres per
+/// second under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
+
+/// The longest lifetime one wind volume may be given, in seconds, reported in
+/// whole seconds under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";

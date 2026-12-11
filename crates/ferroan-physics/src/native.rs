@@ -80,15 +80,17 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::c_void;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
 
 use oxijolt_sys::{
-    JPH_Activation_DontActivate, JPH_BackFaceMode_CollideWithBackFaces,
+    JPH_Activation_DontActivate, JPH_ActiveEdgeMode_CollideOnlyWithActive,
+    JPH_ActiveEdgeMode_CollideWithAll, JPH_BackFaceMode_CollideWithBackFaces,
     JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction, JPH_Body_GetID,
     JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity, JPH_Body_GetRestitution,
-    JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic, JPH_BodyCreationSettings_Create3,
-    JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
+    JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic, JPH_Body_IsSensor,
+    JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
+    JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetAngularVelocity,
     JPH_BodyCreationSettings_SetFriction, JPH_BodyCreationSettings_SetGravityFactor,
     JPH_BodyCreationSettings_SetIsSensor, JPH_BodyCreationSettings_SetLinearDamping,
@@ -98,24 +100,27 @@ use oxijolt_sys::{
     JPH_BodyCreationSettings_SetUserData, JPH_BodyID, JPH_BodyInterface,
     JPH_BodyInterface_ActivateBody, JPH_BodyInterface_CreateAndAddBody,
     JPH_BodyInterface_DeactivateBody, JPH_BodyInterface_GetAngularVelocity,
-    JPH_BodyInterface_GetGravityFactor, JPH_BodyInterface_GetLinearVelocity,
-    JPH_BodyInterface_GetMotionType, JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation,
-    JPH_BodyInterface_GetShape, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_IsSensor, JPH_BodyInterface_RemoveAndDestroyBody,
-    JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetFriction,
-    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetIsSensor,
-    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
-    JPH_BodyInterface_SetMotionType, JPH_BodyInterface_SetObjectLayer,
-    JPH_BodyInterface_SetRestitution, JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape,
-    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_LockWrite,
-    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
-    JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
-    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BodyInterface_GetCenterOfMassPosition, JPH_BodyInterface_GetGravityFactor,
+    JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetMotionQuality,
+    JPH_BodyInterface_GetMotionType, JPH_BodyInterface_GetObjectLayer,
+    JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetShape,
+    JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive, JPH_BodyInterface_IsSensor,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetAngularVelocity,
+    JPH_BodyInterface_SetFriction, JPH_BodyInterface_SetGravityFactor,
+    JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetMotionType,
+    JPH_BodyInterface_SetObjectLayer, JPH_BodyInterface_SetRestitution,
+    JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape, JPH_BodyLockInterface_LockRead,
+    JPH_BodyLockInterface_LockWrite, JPH_BodyLockInterface_UnlockRead,
+    JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead, JPH_BodyLockWrite, JPH_BodyType_Rigid,
+    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
-    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
-    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
-    JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
-    JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
+    JPH_CollideShapeResult, JPH_CollideShapeSettings, JPH_CollideShapeSettings_Init,
+    JPH_CollisionCollectorType_AllHit, JPH_CollisionCollectorType_AllHitSorted,
+    JPH_CollisionEstimationResult, JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener,
+    JPH_ContactListener_Create, JPH_ContactListener_Destroy, JPH_ContactListener_Procs,
+    JPH_ContactListener_SetProcs, JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
     JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
@@ -123,29 +128,33 @@ use oxijolt_sys::{
     JPH_EstimateCollisionResponse, JPH_HeightFieldShapeSettings_Create,
     JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
     JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_Mat4,
-    JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
+    JPH_MotionProperties_GetInverseMassUnchecked, JPH_MotionProperties_GetLinearDamping,
+    JPH_MotionQuality_Discrete, JPH_MotionQuality_LinearCast, JPH_MotionType_Dynamic,
     JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay,
-    JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
-    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
-    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
-    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
-    JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
-    JPH_PhysicsStepListener_Create, JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
+    JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3, JPH_NarrowPhaseQuery_CastShape2,
+    JPH_NarrowPhaseQuery_CollideShape2, JPH_ObjectLayer, JPH_ObjectLayerFilter_Create,
+    JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs,
+    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_ObjectLayerPairFilterTable_EnableCollision, JPH_ObjectVsBroadPhaseLayerFilter_Destroy,
+    JPH_ObjectVsBroadPhaseLayerFilterTable_Create, JPH_OverrideMassProperties_CalculateInertia,
+    JPH_PhysicsSettings, JPH_PhysicsStepListener, JPH_PhysicsStepListener_Create,
+    JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
     JPH_PhysicsStepListener_SetProcs, JPH_PhysicsStepListenerContext, JPH_PhysicsSystem,
     JPH_PhysicsSystem_AddStepListener, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
-    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_GetBodyInterfaceNoLock,
-    JPH_PhysicsSystem_GetBodyLockInterface, JPH_PhysicsSystem_GetNarrowPhaseQuery,
+    JPH_PhysicsSystem_GetActiveBodies, JPH_PhysicsSystem_GetBodyInterface,
+    JPH_PhysicsSystem_GetBodyInterfaceNoLock, JPH_PhysicsSystem_GetBodyLockInterface,
+    JPH_PhysicsSystem_GetNarrowPhaseQuery, JPH_PhysicsSystem_GetNumActiveBodies,
     JPH_PhysicsSystem_GetPhysicsSettings, JPH_PhysicsSystem_RemoveStepListener,
     JPH_PhysicsSystem_SetContactListener, JPH_PhysicsSystem_SetGravity,
     JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
-    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RayCastResult, JPH_RayCastSettings,
-    JPH_RotatedTranslatedShapeSettings_Create2, JPH_RotatedTranslatedShapeSettings_CreateShape,
-    JPH_Shape, JPH_Shape_Destroy, JPH_Shape_GetCenterOfMass, JPH_Shape_GetVolume,
-    JPH_ShapeSettings_Destroy, JPH_SphereShape_Create, JPH_SubShapeIDPair,
-    JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator,
-    JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4,
-    JobSystemThreadPoolConfig,
+    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RMat4_RotationTranslation, JPH_RayCastResult,
+    JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
+    JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
+    JPH_Shape_GetCenterOfMass, JPH_Shape_GetInnerRadius, JPH_Shape_GetVolume, JPH_ShapeCastResult,
+    JPH_ShapeCastSettings, JPH_ShapeCastSettings_Init, JPH_ShapeSettings_Destroy,
+    JPH_SphereShape_Create, JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID,
+    JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator, JPH_TempAllocator_Create,
+    JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
 
 use crate::jolt_config::BasicForces;
@@ -547,6 +556,30 @@ const MIN_RAY_DIRECTION: f32 = 1.0e-12;
 /// Maximum requested output span. Coincident raw hits do not consume a slot.
 pub(crate) const RAY_COLLECT_CAP: usize = 256;
 const MIN_VELOCITY_FOR_RESTITUTION: f32 = 1.0;
+/// Jolt's `PhysicsSettings` linear cast threshold, the value the backend reads
+/// into `_linearCastThreshold` (`JoltPhysicsBackend.cs` 468 and 1008, Pin9).
+/// A `WhenFast` body is `LinearCast` for an update only when the speed would
+/// carry it further in one collision step than this times the shape's inner
+/// radius — the test Jolt itself makes in `PhysicsSystem::JobIntegrateVelocity`
+/// (`PhysicsSettings.h` 56).
+const LINEAR_CAST_THRESHOLD: f32 = 0.75;
+/// `SensorSweepMinTravel` (`JoltPhysicsBackend.cs` 3467, Pin9): the metres an
+/// update must move a body for its path to be swept against the sensors.
+const SENSOR_SWEEP_MIN_TRAVEL: f32 = 0.1;
+/// The hits one sweep collector keeps, the path cast and the end-overlap
+/// probe alike. Pin9's sweep lists are unbounded; a collector past this cap
+/// drops and counts, and the update reports `physics.sensor-sweep-hits` once
+/// with the real dropped total.
+const SWEEP_HIT_CAP: usize = 256;
+/// The sensor pairs one update's mark set keeps (`physics.sensor-sweep-pairs`).
+/// Pin9's dictionary is unbounded; every `BeginSensorSweep` clears it.
+const SWEEP_PAIR_CAP: usize = 256;
+/// `JoltCollisionTolerance` and `JoltPenetrationTolerance`
+/// (`JoltPhysicsBackend.cs` 4734–4735, Pin9): Jolt's
+/// `cDefaultCollisionTolerance` and `cDefaultPenetrationTolerance`, which the
+/// query settings the sweep casts with seed and the backend's defaults restore.
+const JOLT_COLLISION_TOLERANCE: f32 = 1.0e-4;
+const JOLT_PENETRATION_TOLERANCE: f32 = 1.0e-4;
 #[cfg(test)]
 const HEARTBEAT_HZ: f64 = 11.0;
 pub(crate) const REGION_METRES: usize = 256;
@@ -722,10 +755,11 @@ struct HeldPrim {
     /// The welded compound the body holds (`_compoundShape`), or null.
     compound: *mut JPH_Shape,
     /// `JoltBodyRecord.Mass`, the mass `GetBodyMass` returns: what the body
-    /// was created with, or the `LinksetMass` a rebuild wrote over it, or the
-    /// `LoneMass` a re-cook of a lone part wrote over it
-    /// (`JoltPhysicsBackend.cs` 2113–2123, 2413, 2405–2425 and 2610). Zero for
-    /// a body that is not dynamic, and for a part that has none.
+    /// was created with, the `LinksetMass` a rebuild wrote over it, the
+    /// `LoneMass` a re-cook of a lone part wrote over it, or the mass a
+    /// toggle's new body was created with (`JoltPhysicsBackend.cs`
+    /// 2113–2123, 2150–2158, 2405–2425 and 2610). Zero for a body that is not
+    /// dynamic, and for a part that has none.
     body_mass: f32,
     /// The welded children in link order (`_linkChildren`). Each left
     /// `prims` when it was welded and has no body of its own.
@@ -736,8 +770,24 @@ struct HeldPrim {
     /// What a weld reads from a dynamic part's actor. `None` for a static or
     /// kinematic part.
     weld: Option<WeldPart>,
+    /// The actor's `_velocity` and `_rotationalVelocity` as the last dynamic
+    /// phase left them (`JoltPrim.cs` 573–574, 717–721, 1571–1605): what
+    /// `CreateBodyInternal` hands to the next body a recreate makes, and what
+    /// the readout answers for a part whose body never moves and never drains.
+    /// Placement and a delink start it at the zero the body is born with; the
+    /// spin setter writes it whatever the part's kind; the toggle to
+    /// non-physical writes it from the body it removes.
+    motion: RetainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
+    /// The descriptor the part was placed with. `RecreateBody` re-cooks from
+    /// the part's own shape, flags and material (`JoltPrim.cs` 1196–1221),
+    /// so the toggle reads them back from here; the body's density and
+    /// gravity come from the actor, and the toggle leaves this descriptor's
+    /// `dynamics` mirroring the actor's stored fields.
+    prim: ScenePrim,
+    /// How the current shape was cooked and the facts the actor keeps from it.
+    cook: CookFacts,
     /// The part's `RayFilterFlags` kind bits (`JoltScene.cs` 2303–2307):
     /// physical or nonphysical, plus phantom and volume detect. [`RaycastActor`]
     /// answers a part only when its kind is in the flags the caller asked for,
@@ -748,9 +798,49 @@ struct HeldPrim {
     /// read and write (`JoltPrim.cs` 1292–1309, 1382–1400 and 1436–1447).
     actor: ActorFields,
     /// Where the part sits, which `WakeWhatRestsOn` queries around
-    /// (`JoltPrim.cs` 1129–1137). Only a non-physical part reads it, and such
-    /// a part never steps here, so the placed pose stays the live one.
+    /// (`JoltPrim.cs` 1129–1137). Only a non-physical part reads it; the
+    /// toggles that leave a part keep the box current, rewriting its center
+    /// and rotation from the carried pose, so the box is the live pose when
+    /// a static part's material setter reads it.
     place: PlacedBox,
+}
+
+/// The motion the actor keeps between bodies: the pin's `_velocity` and
+/// `_rotationalVelocity` fields, which the drain leaves behind (`JoltPrim.cs`
+/// 717–721), the setters write whatever the part's kind (1571–1605), and
+/// `CreateBodyInternal` hands to the next body it makes (573–574). A static
+/// body is never drained, so this is what survives a part's static phase: the
+/// motion of the body the toggle to non-physical removed, which `toggle-cells`
+/// 's static2 phase lines record (`C0635D6E` while the static body reads
+/// zero).
+#[derive(Clone, Copy, Debug)]
+struct RetainedMotion {
+    /// `_velocity`.
+    velocity: [f32; 3],
+    /// `_rotationalVelocity`.
+    angular: [f32; 3],
+}
+
+impl Default for RetainedMotion {
+    fn default() -> Self {
+        Self {
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+        }
+    }
+}
+
+/// The cook facts a part's actor keeps: `_shapeKind`'s side, `HullCount`,
+/// `_massVolume` and `_massFactor` (`JoltPrim.cs` 409–424, 266 and 369). The
+/// actor holds them whether the part has a body of its own or is a sub-shape
+/// of its root's compound, so the scene holds them either way and a `delink`
+/// gives the part back with them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CookFacts {
+    kind: PrimCookKind,
+    hulls: u32,
+    mass_volume: Option<f64>,
+    mass_factor: f32,
 }
 
 /// The `JoltPrim` fields a live setter stores and re-reads: the actor's
@@ -804,6 +894,12 @@ struct WeldedChild {
     local: u32,
     shape: *mut JPH_Shape,
     part: WeldPart,
+    /// The descriptor the part was placed with, which a `delink` gives its
+    /// entry back so a later toggle re-cooks from the part and not from the
+    /// compound (`RecreateBody`'s own path, `JoltPrim.cs` 1210–1221).
+    prim: ScenePrim,
+    /// The part's own cook facts, which its entry kept until it was welded.
+    cook: CookFacts,
     /// The child's own [`HeldPrim::kind`], which the weld moves here with it.
     kind: u32,
     /// The child actor's stored fields (`JoltPrim` of the child), which its
@@ -916,6 +1012,15 @@ struct HeldBody {
     /// `JoltBodyRecord.Mass`, the mass `GetBodyMass` returns. Zero on a static box.
     #[cfg(test)]
     mass: f32,
+}
+
+/// One fast-body sweep note (`SweptBody`, `JoltPhysicsBackend.cs`
+/// 3469–3475, Pin9): the body's Jolt id, the centre-of-mass position `BeginSensorSweep`
+/// noted it at, and the turn it held then.
+struct SweptBody {
+    id: JPH_BodyID,
+    from: [f32; 3],
+    rotation: [f32; 4],
 }
 
 /// One narrow-phase hit. `user_data` is the body user data.
@@ -1164,9 +1269,13 @@ pub(crate) struct PrimRead {
 /// recorder's reads off the live part — `GetShapeVolume` and `GetBodyMass`
 /// (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) and `JoltPrim.ShapeKind`
 /// and `HullCount` (`JoltPrim.cs` 178, 264–267). The kind is the joltc
-/// shape subtype: `hull(mesher)` is the one convex hull,
-/// `JPH_ShapeSubType_ConvexHull`, and the cells compound is a compound
-/// subtype whose count `hulls` carries.
+/// shape subtype of the part's own shape, what Ferroan built:
+/// `hull(mesher)` is the one convex hull, `JPH_ShapeSubType_ConvexHull`,
+/// and a cells cook is a compound subtype whose count `hulls` carries —
+/// except the shared unit cook, which wraps its cells compound in a scaled
+/// shape (`CookPrimCellsShared`, `JoltScene.cs` 1395–1451): that one
+/// reports `JPH_ShapeSubType_Scaled`, and no joltc accessor reads the
+/// compound back through the wrapper, so its `hulls` stays at one.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PrimCook {
@@ -1235,6 +1344,103 @@ pub struct SceneCounts {
     pub shapes: usize,
 }
 
+/// How `CookPrimShape` (`JoltScene.cs` 1217–1290) built a placed part's
+/// shape. The recording reads the same facts as `_shapeKind`'s label, the
+/// hull count and the weight; this is the side's own vocabulary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimCookKind {
+    /// The uncut box, sphere or cylinder fast path, or a bounding box a
+    /// mesher cook fell back to.
+    Analytic,
+    /// A non-physical part's triangle mesh, `mesh(mesher)`.
+    Mesh,
+    /// One convex hull, `hull(mesher)`.
+    Hull,
+    /// A physical PRIM part's compound of convex cells, `hulls(prim xN)`.
+    Cells,
+}
+
+/// What one placed part's body reports: its handle, layer, motion, sensor bit
+/// and pose, beside the cook facts its entry stores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimBodyState {
+    /// The scene handle of the body (`BodyHandle`), 0 when none.
+    pub handle: u32,
+    /// The object layer, one of the crate's `LAYER_*` values.
+    pub layer: u32,
+    /// The Jolt motion type value: 0 static, 1 kinematic, 2 dynamic.
+    pub motion: u32,
+    /// The backend sensor bit (`IsSensor`).
+    pub sensor: bool,
+    /// The body is awake (`IsActive`).
+    pub active: bool,
+    /// World position.
+    pub position: [f32; 3],
+    /// Linear velocity.
+    pub velocity: [f32; 3],
+    /// Angular velocity.
+    pub angular: [f32; 3],
+    /// Body orientation, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
+    /// How the shape was cooked.
+    pub kind: PrimCookKind,
+    /// `HullCount` (`JoltPrim.cs` 266): the winning candidate's cell
+    /// count for a cells cook, else 1.
+    pub hulls: u32,
+    /// `_massVolume` (`JoltPrim.cs` 369) as `f64` bits; 0 when the cook gave
+    /// no weight.
+    pub mass_volume_bits: u64,
+    /// `_massFactor` (`ShapeMassFactorOf`, `JoltPrim.cs` 1339–1343) as
+    /// `f32` bits.
+    pub mass_factor_bits: u32,
+}
+
+/// What a physical toggle read from the old body and wrote into the new
+/// body's descriptor: `RecreateBody` keeps the transform and the velocity
+/// (`JoltPrim.cs` 1196–1221, `CreateBodyInternal` 569–574). The pose is the
+/// old body's; the motion is keyed on the old body's motion type, not the
+/// flag: a dynamic body's own reads are the cache the drain leaves written
+/// from it (`ApplyStepState` 678–727, the write at 717–721), and a static or
+/// kinematic one — which the drain never writes (the kinematic skip at
+/// 681–682) — leaves it to the retained `_velocity` and
+/// `_rotationalVelocity`, a static phase holding the removed body's motion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarriedPose {
+    /// The old body's position.
+    pub position: [f32; 3],
+    /// The linear velocity the new body is created with: the old body's own
+    /// reads when it is dynamic, the retained motion when it is static or
+    /// kinematic.
+    pub velocity: [f32; 3],
+    /// The angular velocity the new body is created with, from the same two
+    /// sources as [`CarriedPose::velocity`].
+    pub angular: [f32; 3],
+    /// The old body's rotation, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
+}
+
+/// `JoltPrim.IsPhysical`'s answer for one placed part.
+///
+/// `applied` is false when the part is not placed, its physical flag already
+/// holds the value asked for, it is a welded part whose root's compound is
+/// P3.12b, or a root or a child whose weld the next drain has not run yet —
+/// the toggle writes the `weld` the rebuild reads, and one taken in that
+/// window would lose the queued weld for good; then nothing changed and both
+/// fields below are `None`. A part whose new body the backend refuses is an
+/// `Err` and not a `PrimToggle`: the scene drops the entry, as the weld sync
+/// does for a failed compound rebuild, where Pin9 leaves a bodyless prim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimToggle {
+    /// The recreate ran and the part's new body is in the scene.
+    pub applied: bool,
+    /// The new body's state, or `None` when the toggle was not applied.
+    pub state: Option<PrimBodyState>,
+    /// What the recreate carried — the old body's pose and the motion the new
+    /// body is created with (see [`CarriedPose`]) — or `None` when the toggle
+    /// was not applied.
+    pub carried: Option<CarriedPose>,
+}
+
 /// Frozen contact-law numbers the step listener reads, plus the scene's
 /// contact-report state.
 ///
@@ -1259,6 +1465,26 @@ struct ContactLaw {
     /// carried at create (`AddBody`'s record, 2157) and cleared at every
     /// destroy that retires the id (`RemoveBody`, 2241).
     wants: RwLock<std::collections::BTreeMap<u32, bool>>,
+    /// The sensor sweep of fast bodies is mid-update (`_sensorSweepActive`,
+    /// `JoltPhysicsBackend.cs` 3466, Pin9): `BeginSensorSweep` sets it when it
+    /// noted at least one body and `FinishSensorSweep` clears it, and the
+    /// contact callbacks read it to mark the sensor pairs the engine found in
+    /// this update, so the sweep does not raise them again (1614–1616).
+    sweep_active: AtomicBool,
+    /// The sensor pairs one update's sweep must not raise: the pairs the
+    /// engine's own callbacks reported while [`Self::sweep_active`] was set,
+    /// keyed [`sensor_pair_key`] and cleared by every `BeginSensorSweep`
+    /// (3489–3497). Bounded by [`SWEEP_PAIR_CAP`]
+    /// (`physics.sensor-sweep-pairs`); a mark past the cap is counted and not
+    /// held. The job workers write it inside `Update2`; the physics thread
+    /// reads and clears it outside.
+    sensor_pairs: RwLock<std::collections::BTreeSet<u64>>,
+    /// Marks the cap dropped this update, reported at the sweep's end.
+    pair_drops: AtomicU64,
+    /// The begins the sweep has raised that the engine did not
+    /// (`_sensorCrossingsRaised`, 3483–3485): incremented with each raise,
+    /// read by the readback the `fast-body` recording compares.
+    crossings: AtomicU64,
     /// The report ring the added and persisted callbacks push. At most
     /// [`CONTACT_RING_CAP`] reports between drains; the rest are counted.
     ring: Mutex<ReportRing>,
@@ -1309,6 +1535,10 @@ impl ContactLaw {
             step_seconds: AtomicU32::new(0),
             parts: RwLock::new(std::collections::BTreeMap::new()),
             wants: RwLock::new(std::collections::BTreeMap::new()),
+            sweep_active: AtomicBool::new(false),
+            sensor_pairs: RwLock::new(std::collections::BTreeSet::new()),
+            pair_drops: AtomicU64::new(0),
+            crossings: AtomicU64::new(0),
             ring: Mutex::new(ReportRing::new()),
         }
     }
@@ -1349,6 +1579,92 @@ impl ContactLaw {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&body);
+    }
+
+    /// `SensorPairKey` (`JoltPhysicsBackend.cs` 3487, Pin9): one `u64` for a
+    /// sensor pair, the smaller body id first.
+    fn sensor_pair_key(a: u32, b: u32) -> u64 {
+        if a < b {
+            (u64::from(a) << 32) | u64::from(b)
+        } else {
+            (u64::from(b) << 32) | u64::from(a)
+        }
+    }
+
+    /// Whether the sensor sweep is mid-update, as the engine's callback reads
+    /// it (1614, `Volatile.Read`).
+    fn sweep_active(&self) -> bool {
+        self.sweep_active.load(Ordering::Acquire)
+    }
+
+    /// C#'s `Volatile.Write` (3513 and 3520): the sweep's state for this
+    /// update.
+    fn set_sweep_active(&self, active: bool) {
+        self.sweep_active.store(active, Ordering::Release)
+    }
+
+    /// `BeginSensorSweep`'s clear (3491): every update starts with an empty
+    /// mark set, and the marks the last update's cap dropped are reported
+    /// here, once, the way the ring's drops are reported at the drain.
+    fn clear_sensor_pairs(&self) {
+        let drops = self.pair_drops.swap(0, Ordering::AcqRel);
+        if drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_SENSOR_SWEEP_PAIRS,
+                ferroan_diag::Kind::Hard,
+                SWEEP_PAIR_CAP as u64,
+                (SWEEP_PAIR_CAP as u64).saturating_add(drops),
+                "physics.sweep",
+            );
+        }
+        self.sensor_pairs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The engine's mark (1614–1616): a sensor pair the engine reported in
+    /// this update needs no help from the sweep. `false` when the pair was
+    /// already marked, and when the cap is full — a mark past
+    /// [`SWEEP_PAIR_CAP`] is counted and not held.
+    fn mark_sensor_pair(&self, a: u32, b: u32) -> bool {
+        let mut pairs = self
+            .sensor_pairs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = Self::sensor_pair_key(a, b);
+        if pairs.contains(&key) {
+            return false;
+        }
+        if pairs.len() >= SWEEP_PAIR_CAP {
+            self.pair_drops.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        pairs.insert(key);
+        true
+    }
+
+    /// Whether the sweep must skip this pair: the engine reported it in this
+    /// update (3541).
+    fn pair_reported(&self, a: u32, b: u32) -> bool {
+        let key = Self::sensor_pair_key(a, b);
+        self.sensor_pairs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&key)
+    }
+
+    /// The sweep raises one pair (3545–3547): the mark stops a second raise
+    /// in the same update, and the count is `_sensorCrossingsRaised`.
+    fn note_crossing(&self, a: u32, b: u32) {
+        self.mark_sensor_pair(a, b);
+        self.crossings.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The begins the sweep has raised that the engine did not
+    /// (`SensorCrossingsRaised`, 3484).
+    fn crossings(&self) -> u64 {
+        self.crossings.load(Ordering::Acquire)
     }
 
     /// Push one report from a callback. The ring mutex is the only shared
@@ -1728,12 +2044,31 @@ pub(crate) struct RegionScene {
     /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
     water_height: f32,
     /// The backend's `_rejectedNonFinite` (`JoltPhysicsBackend.cs` 496, moved by
-    /// `CountRejectedNonFinite` 2044-2045): the non-finite water heights
-    /// `SetWaterHeight` refused. The stored water stays; the counter still moves.
+    /// `CountRejectedNonFinite` 2044-2045): the non-finite values the backend
+    /// refused — the water heights `SetWaterHeight`, the speeds
+    /// `SetBodyLinearVelocity` (2380–2382) and the spins
+    /// `SetBodyAngularVelocity` (2394–2396), one counter for all of them, as
+    /// Pin9 keeps it. The stored value stays; the counter still moves. The
+    /// actor's own guards (`JoltPrim.cs` 1575–1576, 1598–1599) return before
+    /// the backend and are not counted here.
     rejected_non_finite: u64,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
+    /// The backend's `_sensorBodies` (`JoltPhysicsBackend.cs` 3465, Pin9):
+    /// the bodies on the Sensor layer now. The sweep skips entirely while it
+    /// reads zero (3492–3496), as the volatile read does. Every create that
+    /// lands a body on the layer raises it and every destroy that retires one
+    /// lowers it, reading the body's layer before the id goes.
+    sensor_bodies: u32,
+    /// This update's fast-body sweep notes (`_sensorSwept`, 3469–3475,
+    /// step-thread only): the awake dynamic-layer bodies whose speed would
+    /// carry them past [`SENSOR_SWEEP_MIN_TRAVEL`], with the centre of mass
+    /// and the turn each was noted at.
+    swept: Vec<SweptBody>,
+    /// Scratch for the system's active rigid-body list, reused across updates
+    /// and held within the configured `MaxBodies`.
+    active_ids: Vec<u32>,
     /// Restored prims by local id. Each entry owns its body and its shape.
     prims: std::collections::BTreeMap<u32, HeldPrim>,
     /// Each welded child's root, by the child's local id. One entry per
@@ -1801,6 +2136,9 @@ impl RegionScene {
             rejected_non_finite: 0,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
+            sensor_bodies: 0,
+            swept: Vec::new(),
+            active_ids: Vec::new(),
             prims: std::collections::BTreeMap::new(),
             linked_to: std::collections::BTreeMap::new(),
             dirty_roots: Vec::new(),
@@ -1848,7 +2186,9 @@ impl RegionScene {
     /// attempt, and the padded field is retained either way, as Pin9 stores
     /// `_terrainField` after the swap attempt; the refusal of a swap that
     /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
-    /// `pad_heightfield` stores.
+    /// `pad_heightfield` stores. After the swap attempt, either way, the
+    /// buried-avatar lift runs (`ReGroundAvatarsOnTerrainChange`, P3.14a):
+    /// [`Self::re_ground_on_terrain_change`].
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
@@ -1856,100 +2196,119 @@ impl RegionScene {
         if field.len() != n * n {
             return Err(NativeError::Bounds);
         }
-        let _guard = system_lock();
-        // SAFETY:
-        // Ownership: `field` is the padded square `SetTerrain` cooks, and
-        // `cook_heightfield` returns its wrapper and inner shapes with one owner
-        // ref each. A held terrain body and its two shapes are removed and
-        // destroyed here once the new body is created; the new shapes are stored
-        // on this scene until the next swap or `Drop`. On a failed cook nothing
-        // is touched; on a refused body both new shapes are destroyed here, and
-        // the previous pair is released as well because its body is already
-        // removed, as the C# scene releases the previous shape after the swap
-        // attempt either way.
-        // Lifetime: the old body is removed before its shapes are destroyed, so
-        // no step or query reaches either afterwards.
-        // Threading: the physics thread holds `system_lock`, so no `Update2`,
-        // create or destroy runs during the call, as the backend's lock does.
-        // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
-        // copies stay inside that buffer. The calls take those pointers and one
-        // body id from this system. They do not index a layer.
-        unsafe {
-            let (wrapper, inner) = cook_heightfield(&field, n)?;
-            let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
-            let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
-            let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
-            // The backend's `SetTerrain`: remove the held terrain body, then
-            // create the new one with DontActivate. The released handle's slot
-            // goes to the new body at the next generation, as the handle table
-            // reuses it.
-            if old_body != INVALID_BODY {
-                JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
-                self.release_handle(old_body);
-            }
-            match add_static_body(
-                self.bodies,
-                wrapper,
-                JPH_Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                TERRAIN_FRICTION,
-                TERRAIN_RESTITUTION,
-                LAYER_TERRAIN,
-            ) {
-                Ok(id) => {
-                    // The old handle is released after the body swap, as
-                    // `JoltScene.SetTerrain` releases `_terrainShape` once
-                    // `backend.SetTerrain` replaced its body.
-                    if !old_shape.is_null() {
-                        JPH_Shape_Destroy(old_shape);
-                    }
-                    if !old_inner.is_null() {
-                        JPH_Shape_Destroy(old_inner);
-                    }
-                    self.terrain_body = id;
-                    self.terrain_shape = wrapper;
-                    self.terrain_inner = inner;
-                    self.register_handle(id);
-                    // Retain the cooked samples for `TerrainHeightAt`, as
-                    // `JoltScene.SetTerrain` retains `_terrainField` after the
-                    // swap (`JoltScene.cs` 3592-3595): the exact field the
-                    // collision surface was built from, so heights agree with
-                    // contacts.
-                    self.terrain_field = field;
-                    self.terrain_field_m = n;
+        let swapped = {
+            let _guard = system_lock();
+            // SAFETY:
+            // Ownership: `field` is the padded square `SetTerrain` cooks, and
+            // `cook_heightfield` returns its wrapper and inner shapes with one owner
+            // ref each. A held terrain body and its two shapes are removed and
+            // destroyed here once the new body is created; the new shapes are stored
+            // on this scene until the next swap or `Drop`. On a failed cook nothing
+            // is touched; on a refused body both new shapes are destroyed here, and
+            // the previous pair is released as well because its body is already
+            // removed, as the C# scene releases the previous shape after the swap
+            // attempt either way.
+            // Lifetime: the old body is removed before its shapes are destroyed, so
+            // no step or query reaches either afterwards.
+            // Threading: the physics thread holds `system_lock`, so no `Update2`,
+            // create or destroy runs during the call, as the backend's lock does.
+            // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
+            // copies stay inside that buffer. The calls take those pointers and one
+            // body id from this system. They do not index a layer.
+            unsafe {
+                let (wrapper, inner) = cook_heightfield(&field, n)?;
+                let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
+                let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
+                let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
+                // The backend's `SetTerrain`: remove the held terrain body, then
+                // create the new one with DontActivate. The released handle's slot
+                // goes to the new body at the next generation, as the handle table
+                // reuses it.
+                if old_body != INVALID_BODY {
+                    JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
+                    self.release_handle(old_body);
+                    // The pin's `SetTerrain` removes the old terrain body
+                    // through `RemoveBody`, which notes the id while characters
+                    // exist (`JoltPhysicsBackend.cs` 2243-2244), so an avatar
+                    // that stood on it refreshes its contacts at its next step
+                    // (4112-4114) and finds the swapped surface — a lowered
+                    // field releases the ground hold at once and the avatar
+                    // falls on the swap's own step.
+                    self.note_removed_body(old_body);
                 }
-                Err(error) => {
-                    // The refused attempt still retained the padded field, as
-                    // `JoltScene.SetTerrain` stores `_terrainField` and
-                    // `_terrainFieldM` after the body attempt and before it
-                    // releases the previous shape (`JoltScene.cs` 3587-3595):
-                    // the backend's refusal flags `TerrainBodyMissing` and
-                    // returns without throwing (`JoltPhysicsBackend.cs`
-                    // 4573-4582), so `TerrainHeightAt` reads the refused map.
-                    // C# holds the new shape until the next swap; that is not
-                    // observable, and destroying it here is fine.
-                    self.terrain_field = field;
-                    self.terrain_field_m = n;
-                    JPH_Shape_Destroy(wrapper);
-                    JPH_Shape_Destroy(inner);
-                    // The refused attempt still released the previous pair, as
-                    // `JoltScene.SetTerrain` releases `_terrainShape` after the
-                    // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
-                    // the old body is removed above, so the old wrapper and inner
-                    // shape have no holder left and `Drop` cannot reach them.
-                    if !old_shape.is_null() {
-                        JPH_Shape_Destroy(old_shape);
+                match add_static_body(
+                    self.bodies,
+                    wrapper,
+                    JPH_Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    TERRAIN_FRICTION,
+                    TERRAIN_RESTITUTION,
+                    LAYER_TERRAIN,
+                ) {
+                    Ok(id) => {
+                        // The old handle is released after the body swap, as
+                        // `JoltScene.SetTerrain` releases `_terrainShape` once
+                        // `backend.SetTerrain` replaced its body.
+                        if !old_shape.is_null() {
+                            JPH_Shape_Destroy(old_shape);
+                        }
+                        if !old_inner.is_null() {
+                            JPH_Shape_Destroy(old_inner);
+                        }
+                        self.terrain_body = id;
+                        self.terrain_shape = wrapper;
+                        self.terrain_inner = inner;
+                        self.register_handle(id);
+                        // Retain the cooked samples for `TerrainHeightAt`, as
+                        // `JoltScene.SetTerrain` retains `_terrainField` after the
+                        // swap (`JoltScene.cs` 3592-3595): the exact field the
+                        // collision surface was built from, so heights agree with
+                        // contacts.
+                        self.terrain_field = field;
+                        self.terrain_field_m = n;
+                        Ok(())
                     }
-                    if !old_inner.is_null() {
-                        JPH_Shape_Destroy(old_inner);
+                    Err(error) => {
+                        // The refused attempt still retained the padded field, as
+                        // `JoltScene.SetTerrain` stores `_terrainField` and
+                        // `_terrainFieldM` after the body attempt and before it
+                        // releases the previous shape (`JoltScene.cs` 3587-3595):
+                        // the backend's refusal flags `TerrainBodyMissing` and
+                        // returns without throwing (`JoltPhysicsBackend.cs`
+                        // 4573-4582), so `TerrainHeightAt` reads the refused map.
+                        // C# holds the new shape until the next swap; that is not
+                        // observable, and destroying it here is fine.
+                        self.terrain_field = field;
+                        self.terrain_field_m = n;
+                        JPH_Shape_Destroy(wrapper);
+                        JPH_Shape_Destroy(inner);
+                        // The refused attempt still released the previous pair, as
+                        // `JoltScene.SetTerrain` releases `_terrainShape` after the
+                        // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
+                        // the old body is removed above, so the old wrapper and inner
+                        // shape have no holder left and `Drop` cannot reach them.
+                        if !old_shape.is_null() {
+                            JPH_Shape_Destroy(old_shape);
+                        }
+                        if !old_inner.is_null() {
+                            JPH_Shape_Destroy(old_inner);
+                        }
+                        Err(error)
                     }
-                    return Err(error);
                 }
             }
-        }
+        };
+        // `ReGroundAvatarsOnTerrainChange` (`JoltScene.cs` 3605-3607 and
+        // 3672-3689): the lift runs after the swap attempt either way — Pin9's
+        // `SetTerrain` logs a refused terrain body and carries on to the lift
+        // with the retained field — and outside the swap's lock, as the pass
+        // takes its own. A cook that failed returned above before the lift, as
+        // the pin's cook throws out of `SetTerrain` before the lift.
+        self.re_ground_on_terrain_change();
+        swapped?;
         self.carry_wants(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
@@ -1988,12 +2347,23 @@ impl RegionScene {
         self.water_height
     }
 
-    /// The backend's `_rejectedNonFinite`: the non-finite water heights this
-    /// scene refused and counted. The swap replay reads it on the running
-    /// scene beside the retained water.
+    /// The backend's `_rejectedNonFinite`: the non-finite values this scene
+    /// refused and counted. The swap replay reads it on the running scene
+    /// beside the retained water, and the refusal test reads it for the
+    /// speeds.
     #[cfg(test)]
     pub(crate) fn rejected_non_finite(&self) -> u64 {
         self.rejected_non_finite
+    }
+
+    /// The `_sensorBodies` count for the sweep gate's lifecycle test: C#'s
+    /// backend counts a body when its record's layer is Sensor
+    /// (`JoltPhysicsBackend.cs` 2169–2170) and lowers it at the destroy
+    /// (2245–2246), and the sweep skips entirely while the count reads zero
+    /// (3492–3496).
+    #[cfg(test)]
+    pub(crate) fn sensor_body_count(&self) -> u32 {
+        self.sensor_bodies
     }
 
     /// The retained padded field: the samples `SetTerrain` cooked into the
@@ -2066,8 +2436,9 @@ impl RegionScene {
     }
 
     fn update(&mut self, delta_time: f32, collision_steps: i32) -> Result<(), NativeError> {
+        let step_seconds = delta_time / collision_steps.max(1) as f32;
         if let Some(law) = self.sink.law() {
-            law.set_step_seconds(delta_time / collision_steps.max(1) as f32);
+            law.set_step_seconds(step_seconds);
         }
         let _guard = system_lock();
         // Phase 1 of Step (`JoltPhysicsBackend.cs` 5131-5147): every
@@ -2079,6 +2450,15 @@ impl RegionScene {
         // Jolt entry point in this repo runs under this lock, so no two calls
         // ever share the global allocator.
         self.step_characters(delta_time);
+        // The order `StepCore` keeps (`JoltPhysicsBackend.cs` 5148–5175,
+        // Pin9): the cast-by-speed pass over the active bodies, the sensor
+        // sweep's notes, the update itself, then the sweep's raises. All three
+        // run here on the physics thread under the lock; the engine's contact
+        // callbacks run inside `Update2` and read the law's sweep state
+        // through the listener's user data, marking the sensor pairs they
+        // report so the sweep does not raise them twice.
+        self.update_cast_by_speed(step_seconds);
+        self.begin_sensor_sweep(delta_time);
         // SAFETY: `system`, `temp` and `jobs` are the pointers `new` stored.
         // `collision_steps` is 6 or the `CollisionStepsAt` result, at least 1.
         // The physics thread holds the lock, so create and destroy do not run.
@@ -2093,6 +2473,7 @@ impl RegionScene {
                 self.jobs,
             )
         };
+        self.finish_sensor_sweep();
         self.note(format!(
             "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
             delta_time.to_bits()
@@ -2101,6 +2482,401 @@ impl RegionScene {
             Ok(())
         } else {
             Err(NativeError::System)
+        }
+    }
+
+    /// Fills [`Self::active_ids`] with the system's active rigid bodies and
+    /// returns how many. C# walks its own `_activeBodies` plus the activation
+    /// queue (`UpdateCastBySpeed` 2903–2910, `BeginSensorSweep` 3506–3511);
+    /// the listener fires synchronously from `BodyManager::ActivateBodies` and
+    /// `DeactivateBodies`, so the queue's net state is the system's active
+    /// list at every point of an update, and the two are the same set.
+    fn active_rigid_ids(&mut self) -> usize {
+        // SAFETY:
+        // Ownership: the calls read the system's active-set count and copy ids
+        // into this scene's scratch buffer; they take no ownership.
+        // Lifetime: `active_ids` outlives the calls, and the ids are copies of
+        // values the system holds.
+        // Threading: the physics thread holds `system_lock`, so no create,
+        // destroy or update runs alongside, and job workers do not call this.
+        // Bounds: the count is the system's own active-body count, which the
+        // `MaxBodies` table bounds, and the scratch is resized to exactly that
+        // many slots before the copy, clamped to the configured count.
+        unsafe {
+            let count = JPH_PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid)
+                .min(self.settings.max_bodies);
+            self.active_ids.clear();
+            self.active_ids.resize(count as usize, 0);
+            if count > 0 {
+                JPH_PhysicsSystem_GetActiveBodies(
+                    self.system,
+                    JPH_BodyType_Rigid,
+                    self.active_ids.as_mut_ptr(),
+                    count,
+                );
+            }
+            count as usize
+        }
+    }
+
+    /// `UpdateCastBySpeed` (`JoltPhysicsBackend.cs` 2901–2928, Pin9): before
+    /// the update, every `WhenFast` body is `LinearCast` for this update only
+    /// when its speed would carry it further in one collision step than
+    /// [`LINEAR_CAST_THRESHOLD`] times the shape's inner radius — the test
+    /// Jolt itself makes in `PhysicsSystem::JobIntegrateVelocity` — and
+    /// `Discrete` otherwise, and the motion quality is written only on the
+    /// change. The bodies looked at are the system's active rigid bodies; the
+    /// `WhenFast` test is the motion type, because every dynamic body the
+    /// region scene creates is a physical prim, which is `WhenFast`
+    /// (`JoltPrim.cs` 529), and every static or kinematic body is `Off` (531).
+    /// The current motion quality is the record's `CastingBySpeed`: only this
+    /// pass and the create-time `Discrete` write it.
+    fn update_cast_by_speed(&mut self, step_seconds: f32) {
+        let count = self.active_rigid_ids();
+        for index in 0..count {
+            let id = self.active_ids[index];
+            // SAFETY:
+            // Ownership: the reads and the one write take no ownership of the
+            // body; `bodies` is the interface `new` stored and lives until
+            // `Drop`.
+            // Lifetime: `id` is an active body of this system, taken from the
+            // scratch the count above filled; the shape pointer belongs to the
+            // body and is read inside the same lock.
+            // Threading: the physics thread holds `system_lock`, outside any
+            // callback, so no update or destroy runs alongside.
+            // Bounds: the id is one this system issued; the velocity and the
+            // inner radius are finite solver state; the quality write names one
+            // of the two enum values.
+            unsafe {
+                if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Dynamic {
+                    continue;
+                }
+                let mut velocity = zero_vec();
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                let shape = JPH_BodyInterface_GetShape(self.bodies, id);
+                let inner = if shape.is_null() {
+                    0.0
+                } else {
+                    JPH_Shape_GetInnerRadius(shape)
+                };
+                let travel =
+                    (velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
+                        .sqrt()
+                        * step_seconds;
+                let cast = travel > LINEAR_CAST_THRESHOLD * inner;
+                let quality = JPH_BodyInterface_GetMotionQuality(self.bodies, id);
+                if cast == (quality == JPH_MotionQuality_LinearCast) {
+                    continue;
+                }
+                JPH_BodyInterface_SetMotionQuality(
+                    self.bodies,
+                    id,
+                    if cast {
+                        JPH_MotionQuality_LinearCast
+                    } else {
+                        JPH_MotionQuality_Discrete
+                    },
+                );
+            }
+        }
+    }
+
+    /// `BeginSensorSweep` (`JoltPhysicsBackend.cs` 3489–3515, Pin9): when the
+    /// region holds a sensor, every awake dynamic-layer body whose speed would
+    /// carry it past [`SENSOR_SWEEP_MIN_TRAVEL`] in this update is noted with
+    /// the centre of mass and the turn it holds before the update, and the
+    /// sweep is marked active when at least one body was noted. The mark set
+    /// starts empty, as 3491 clears it. The region scene holds no character
+    /// markers, so the `IsCharacterMarker` test at 3504 has nothing to skip.
+    fn begin_sensor_sweep(&mut self, delta_time: f32) {
+        self.swept.clear();
+        if let Some(law) = self.sink.law() {
+            law.clear_sensor_pairs();
+            law.set_sweep_active(false);
+        }
+        if self.sensor_bodies == 0 {
+            return;
+        }
+        let count = self.active_rigid_ids();
+        for index in 0..count {
+            let id = self.active_ids[index];
+            // SAFETY:
+            // Ownership: the reads take no ownership; `bodies` is the interface
+            // `new` stored and lives until `Drop`.
+            // Lifetime: `id` is an active body of this system; the noted
+            // values are copies of the position and rotation Jolt fills.
+            // Threading: the physics thread holds `system_lock`, outside any
+            // callback.
+            // Bounds: the id is one this system issued; the motion type, the
+            // layer and the velocity are finite solver state, and the speed
+            // product cannot overflow for a capped, finite velocity.
+            unsafe {
+                if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Dynamic {
+                    continue;
+                }
+                if JPH_BodyInterface_GetObjectLayer(self.bodies, id) != LAYER_DYNAMIC {
+                    continue;
+                }
+                let mut velocity = zero_vec();
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                let speed =
+                    (velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
+                        .sqrt();
+                if speed * delta_time <= SENSOR_SWEEP_MIN_TRAVEL {
+                    continue;
+                }
+                let mut from = zero_vec();
+                JPH_BodyInterface_GetCenterOfMassPosition(self.bodies, id, &mut from);
+                let mut rotation = identity_quat();
+                JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
+                self.swept.push(SweptBody {
+                    id,
+                    from: [from.x, from.y, from.z],
+                    rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                });
+            }
+        }
+        if let Some(law) = self.sink.law() {
+            law.set_sweep_active(!self.swept.is_empty());
+        }
+    }
+
+    /// `FinishSensorSweep` (`JoltPhysicsBackend.cs` 3517–3570, Pin9): after
+    /// the update, each noted body's path from where it was to where the
+    /// update left it is cast against the Sensor query filter, and a sensor
+    /// the path passed, that the engine did not report in this update, and
+    /// that the body does not overlap where it ended gets one begin contact:
+    /// the point on the sensor, the negated penetration axis (or `UnitZ` on a
+    /// degenerate one), the speed along that normal the body now holds, and no
+    /// impulse. A noted body whose real displacement this update fell to
+    /// `SENSOR_SWEEP_MIN_TRAVEL` or under is skipped before the cast, as
+    /// 3529–3531 skips it. A hit whose layer is not Sensor is skipped, as
+    /// 3549–3551 skips it, and the phantom the filter allows is one such
+    /// hit. The overlap probe at the end pose feeds the skip set
+    /// (3541–3548); the engine's own marks feed the pair skip (3541).
+    fn finish_sensor_sweep(&mut self) {
+        let swept = std::mem::take(&mut self.swept);
+        let Some(law) = self.sink.law() else {
+            return;
+        };
+        if !law.sweep_active() {
+            return;
+        }
+        law.set_sweep_active(false);
+        // SAFETY: `system` is the pointer `new` stored and lives until
+        // `Drop`; the call reads the system's narrow-phase query and takes no
+        // ownership. The physics thread holds `system_lock`, outside any
+        // callback.
+        let query = unsafe { JPH_PhysicsSystem_GetNarrowPhaseQuery(self.system) };
+        if query.is_null() {
+            return;
+        }
+        // `FilterFor(QueryFilter.Sensor)` (3538 and 3546): the Sensor mask,
+        // which allows the Sensor and Phantom layers and nothing else. An
+        // allocation failure here skips the raises of this update; Pin9 has no
+        // failure mode at this point.
+        let mut bits = QUERY_SENSOR;
+        // SAFETY: `bits` is this function's local `u32` holding the Sensor
+        // mask; `open_query_filter` installs the process-wide query procs and
+        // hands back a filter this function destroys below. The physics thread
+        // holds `system_lock`.
+        let opened = unsafe { open_query_filter(&mut bits) };
+        let Ok(filter) = opened else {
+            return;
+        };
+        let mut collide_settings = std::mem::MaybeUninit::<JPH_CollideShapeSettings>::uninit();
+        let mut cast_settings = std::mem::MaybeUninit::<JPH_ShapeCastSettings>::uninit();
+        // SAFETY:
+        // Ownership: the two settings objects are stack locals joltc fills and
+        // this function owns; none is allocated by Jolt.
+        // Lifetime: both outlive every query below.
+        // Threading: the physics thread holds `system_lock`, outside any
+        // callback.
+        // Bounds: the field writes name enum values and finite tolerances.
+        unsafe {
+            JPH_CollideShapeSettings_Init(collide_settings.as_mut_ptr());
+            JPH_ShapeCastSettings_Init(cast_settings.as_mut_ptr());
+            // `DefaultCollideSettings` (4737–4744): the tolerances Jolt seeds
+            // and the probe's own edge, back-face and separation choices.
+            let collide = collide_settings.as_mut_ptr();
+            (*collide).base.activeEdgeMode = JPH_ActiveEdgeMode_CollideOnlyWithActive;
+            (*collide).base.collisionTolerance = JOLT_COLLISION_TOLERANCE;
+            (*collide).base.penetrationTolerance = JOLT_PENETRATION_TOLERANCE;
+            (*collide).maxSeparationDistance = 0.0;
+            (*collide).backFaceMode = JPH_BackFaceMode_IgnoreBackFaces;
+            // `DefaultCastSettings` (4746–4755): the same tolerances, the
+            // cast's all-edges mode, both back-face modes, and the two false
+            // switches.
+            let cast = cast_settings.as_mut_ptr();
+            (*cast).base.activeEdgeMode = JPH_ActiveEdgeMode_CollideWithAll;
+            (*cast).base.collisionTolerance = JOLT_COLLISION_TOLERANCE;
+            (*cast).base.penetrationTolerance = JOLT_PENETRATION_TOLERANCE;
+            (*cast).backFaceModeTriangles = JPH_BackFaceMode_IgnoreBackFaces;
+            (*cast).backFaceModeConvex = JPH_BackFaceMode_IgnoreBackFaces;
+            (*cast).returnDeepestPoint = false;
+            (*cast).useShrunkenShapeAndConvexRadius = false;
+        }
+        let mut cast_hits: Vec<SweepCastHit> = Vec::new();
+        let mut end_ids: Vec<u32> = Vec::new();
+        // The dropped total across this update's collectors, reported once
+        // below — the real count, the way the pair set's drops are reported
+        // at the clear.
+        let mut hit_drops: u64 = 0;
+        for body in swept.iter() {
+            let id = body.id;
+            cast_hits.clear();
+            end_ids.clear();
+            // SAFETY:
+            // Ownership: the shape belongs to the body and is read inside the
+            // lock; the collectors are stack locals this loop owns and lend
+            // their addresses to the two synchronous queries below.
+            // Lifetime: `id` is a noted body of this system, still live; the
+            // filter, the settings and the transforms outlive the calls.
+            // Threading: the physics thread holds `system_lock`; the queries
+            // run on this thread and their callbacks do not re-enter it.
+            // Bounds: the path, the transforms and the settings are finite
+            // values read from the solver; each collector stops keeping hits
+            // at `SWEEP_HIT_CAP` and counts the rest.
+            unsafe {
+                let shape = JPH_BodyInterface_GetShape(self.bodies, id);
+                if shape.is_null() {
+                    continue;
+                }
+                let mut to = zero_vec();
+                JPH_BodyInterface_GetCenterOfMassPosition(self.bodies, id, &mut to);
+                let path = [
+                    to.x - body.from[0],
+                    to.y - body.from[1],
+                    to.z - body.from[2],
+                ];
+                // FinishSensorSweep's own re-check
+                // (`JoltPhysicsBackend.cs` 3529–3531):
+                // `!(path.Length() > SensorSweepMinTravel)`. The note gate at
+                // 3510 reads the velocity the body held at the update's start;
+                // this reads where it ended — a body a collision stopped
+                // mid-update can fall under the minimum travel after being
+                // noted, and Pin9 casts nothing for it.
+                let path_len = (path[0] * path[0] + path[1] * path[1] + path[2] * path[2]).sqrt();
+                if path_len <= SENSOR_SWEEP_MIN_TRAVEL {
+                    continue;
+                }
+                let rotation = JPH_Quat {
+                    x: body.rotation[0],
+                    y: body.rotation[1],
+                    z: body.rotation[2],
+                    w: body.rotation[3],
+                };
+                let mut start = std::mem::MaybeUninit::<JPH_Mat4>::uninit();
+                JPH_RMat4_RotationTranslation(
+                    start.as_mut_ptr(),
+                    &rotation,
+                    &native_vec(body.from),
+                );
+                let mut end_quat = identity_quat();
+                JPH_BodyInterface_GetRotation(self.bodies, id, &mut end_quat);
+                let mut end = std::mem::MaybeUninit::<JPH_Mat4>::uninit();
+                JPH_RMat4_RotationTranslation(end.as_mut_ptr(), &end_quat, &to);
+                let mut zero = zero_vec();
+                let one = native_vec([1.0; 3]);
+                {
+                    let mut cast_collector = SweepCastHits {
+                        hits: &mut cast_hits,
+                        dropped: 0,
+                    };
+                    JPH_NarrowPhaseQuery_CastShape2(
+                        query,
+                        shape,
+                        start.as_ptr(),
+                        &native_vec(path),
+                        cast_settings.as_ptr(),
+                        &mut zero,
+                        JPH_CollisionCollectorType_AllHit,
+                        Some(on_sweep_cast_hit),
+                        (&raw mut cast_collector).cast(),
+                        std::ptr::null(),
+                        filter,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    );
+                    hit_drops = hit_drops.saturating_add(cast_collector.dropped);
+                }
+                {
+                    let mut end_collector = SweepEnds {
+                        ids: &mut end_ids,
+                        dropped: 0,
+                    };
+                    JPH_NarrowPhaseQuery_CollideShape2(
+                        query,
+                        shape,
+                        &one,
+                        end.as_ptr(),
+                        collide_settings.as_ptr(),
+                        &mut zero,
+                        JPH_CollisionCollectorType_AllHit,
+                        Some(on_sweep_end),
+                        (&raw mut end_collector).cast(),
+                        std::ptr::null(),
+                        filter,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    );
+                    hit_drops = hit_drops.saturating_add(end_collector.dropped);
+                }
+                for hit in cast_hits.iter() {
+                    let sensor = hit.body;
+                    if sensor == id || end_ids.contains(&sensor) || law.pair_reported(id, sensor) {
+                        continue;
+                    }
+                    if JPH_BodyInterface_GetObjectLayer(self.bodies, sensor) != LAYER_SENSOR {
+                        continue;
+                    }
+                    law.note_crossing(id, sensor);
+                    let axis_len = (hit.axis[0] * hit.axis[0]
+                        + hit.axis[1] * hit.axis[1]
+                        + hit.axis[2] * hit.axis[2])
+                        .sqrt();
+                    let normal = if axis_len > 1e-6 {
+                        [
+                            -hit.axis[0] / axis_len,
+                            -hit.axis[1] / axis_len,
+                            -hit.axis[2] / axis_len,
+                        ]
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    };
+                    let mut velocity = zero_vec();
+                    JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                    law.push_report(StoredReport {
+                        a: id,
+                        b: sensor,
+                        phase: PHASE_BEGIN,
+                        point: hit.point,
+                        normal,
+                        relative_speed: dot(
+                            velocity,
+                            native_vec([-normal[0], -normal[1], -normal[2]]),
+                        ),
+                        impulse: 0.0,
+                    });
+                }
+            }
+        }
+        // The update's dropped total, reported once — the real count past
+        // the cap, the way the pair set's drops are reported at the clear.
+        if hit_drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_SENSOR_SWEEP_HITS,
+                ferroan_diag::Kind::Hard,
+                SWEEP_HIT_CAP as u64,
+                (SWEEP_HIT_CAP as u64).saturating_add(hit_drops),
+                "physics.sweep",
+            );
+        }
+        // SAFETY: the filter is the one `open_query_filter` created for this
+        // call; destroying it here returns it to joltc before the borrow of
+        // the scene ends.
+        unsafe {
+            JPH_ObjectLayerFilter_Destroy(filter);
         }
     }
 
@@ -2377,6 +3153,7 @@ impl RegionScene {
             // Threading: the physics thread holds `system_lock`.
             // Bounds: the id is one this system issued.
             unsafe {
+                self.note_sensor_destroyed(held.id);
                 JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 if !held.compound.is_null() {
                     JPH_Shape_Destroy(held.compound);
@@ -2391,6 +3168,8 @@ impl RegionScene {
                 local,
                 shape: held.shape,
                 part,
+                prim: held.prim,
+                cook: held.cook,
                 kind: held.kind,
                 actor: held.actor,
                 place: held.place,
@@ -2548,6 +3327,7 @@ impl RegionScene {
                 };
                 Some(compound)
             };
+            self.note_sensor_destroyed(old_id);
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
             self.note_removed_body(old_id);
             self.release_handle(old_id);
@@ -2637,6 +3417,7 @@ impl RegionScene {
         };
         self.register_handle(id);
         self.carry_wants(id);
+        self.note_sensor_created(root_part.layer);
         if !compound.is_null()
             && let Some(law) = self.sink.law()
         {
@@ -2717,7 +3498,10 @@ impl RegionScene {
 
     /// The shape `CookPrimShape` cooks for a part (`JoltScene.cs` 1217–1290)
     /// and what the cook leaves on the actor: `_massVolume` (`JoltPrim.cs` 369,
-    /// 421–424) and `HullCount` (266, 422). The analytic fast path, or the
+    /// 421–424), `HullCount` (266, 422) and the kind the winning cook made,
+    /// not the kind asked for (`CookMeshShapeCore`'s cells arm falls through
+    /// to `hull(mesher)` when the split gives no usable candidate), which the
+    /// entry's [`CookFacts`] stores. The analytic fast path, or the
     /// mesher's profile cook under `CookAsHull` and `UseHullList`
     /// (`JoltPrim.cs` 253–262), with the bounding box when the profile cook
     /// gives nothing usable. A profile part is never a mesh asset. The shape
@@ -2725,7 +3509,7 @@ impl RegionScene {
     fn cook_shape(
         &self,
         prim: &ScenePrim,
-    ) -> Result<(*mut JPH_Shape, Option<f64>, u32), NativeError> {
+    ) -> Result<(*mut JPH_Shape, Option<f64>, u32, PrimCookKind), NativeError> {
         let (kind, size, _, _) = Self::cook_inputs(prim);
         let shape_type = if prim.convex { "convex" } else { "prim" };
         let cook = if crate::cook_select::use_hull_list(prim.physical, shape_type) {
@@ -2742,7 +3526,9 @@ impl RegionScene {
                 return Err(NativeError::Cook);
             };
             return Ok(match ellipsoid::cook_profile(&profile, cook) {
-                Some((shape, cost)) => (shape, cost.mass_volume, cost.count),
+                Some((shape, mass_volume, count, cook_kind)) => {
+                    (shape, mass_volume, count, cook_kind)
+                }
                 // `CookPrimShape` 1271–1275: the bounding box, one hull and no
                 // mass volume.
                 // SAFETY:
@@ -2761,6 +3547,7 @@ impl RegionScene {
                     unsafe { cook_analytic(AnalyticKind::Box, size) }?.0,
                     None,
                     1,
+                    PrimCookKind::Analytic,
                 ),
             });
         };
@@ -2773,7 +3560,12 @@ impl RegionScene {
         // Bounds: the size is finite and positive, checked by every caller, so
         // a cylinder's clamped radius is positive and a box's convex radius
         // stays inside the half extent.
-        Ok((unsafe { cook_analytic(kind, size) }?.0, None, 1))
+        Ok((
+            unsafe { cook_analytic(kind, size) }?.0,
+            None,
+            1,
+            PrimCookKind::Analytic,
+        ))
     }
 
     /// One restored prim at its world pose. An analytic part's cooked shape
@@ -2873,7 +3665,11 @@ impl RegionScene {
         let id = unsafe {
             // `_massVolume`: the real volume a concave part cooked as cells
             // weighs (`JoltScene.cs` 1214–1222); 0 for any other cook.
-            let (shape, mass_volume, _) = self.cook_shape(prim)?;
+            // `HullCount` (`JoltPrim.cs` 266, 422): the winning candidate's
+            // cell count, else 1, beside the winning kind the entry stores.
+            // `_massFactor` (`ShapeMassFactorOf`, 1339–1343) follows the cook.
+            let (shape, mass_volume, hulls, cook_kind) = self.cook_shape(prim)?;
+            let factor = mass_factor(shape, mass_volume.unwrap_or(0.0));
             // A decorated shape is the scaled record the cells cook builds over
             // the unit cells compound, and that compound is a shape registered
             // in its own right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), so
@@ -2972,7 +3768,17 @@ impl RegionScene {
                             children: Vec::new(),
                             pending: prim.dynamics.is_some(),
                             weld,
+                            // A placed part's body is born at rest, and the
+                            // actor's cache starts at the same zero.
+                            motion: RetainedMotion::default(),
                             link_root: prim.link_root,
+                            prim: *prim,
+                            cook: CookFacts {
+                                kind: cook_kind,
+                                hulls,
+                                mass_volume,
+                                mass_factor: factor,
+                            },
                             kind: crate::ray_casts::kind_bits(
                                 prim.physical,
                                 prim.phantom,
@@ -2992,6 +3798,7 @@ impl RegionScene {
         };
         self.register_handle(id);
         self.carry_wants(id);
+        self.note_sensor_created(layer);
         self.note(format!(
             "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
             prim.local,
@@ -3154,7 +3961,14 @@ impl RegionScene {
         // part's entry does not.
         let compound_root = entry.is_some_and(|compound| !compound.is_null());
         let _guard = system_lock();
-        let (shape, mass_volume, hulls) = self.cook_shape(prim)?;
+        // The four facts the pin's actor keeps from the cook (`CookOwnShape`,
+        // `JoltPrim.cs` 421–424): `_shapeKind`'s side, `HullCount`,
+        // `_massVolume` and `_massFactor`. Every branch below writes them onto
+        // whatever holds the part, because the pin's cook rewrites them on the
+        // actor on every route that reaches one — `Rebuild` (974),
+        // `RecookLinkedShape` (502) and `RecreateBody` (1210) all run
+        // `CookOwnShape` — and a part's entry is that actor.
+        let (shape, mass_volume, hulls, cook_kind) = self.cook_shape(prim)?;
         // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
         // (`MakeShapePrivate`, `JoltPrim.cs` 389–397), after this resize: the
         // pin's `Size` setter leaves the new `_size` on the actor before
@@ -3182,6 +3996,22 @@ impl RegionScene {
         let scaled_base = unsafe {
             oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated
         };
+        // `_massFactor` (`CookOwnShape`, `JoltPrim.cs` 424): the cook's own
+        // reading of the shape it left — the weight over the cells' volume, and
+        // one when the cook weighed nothing. It joins the kind, the hulls and
+        // the volume below, as the pin's actor keeps all four together on every
+        // cook. The read takes no reference, and the shape is the one this call
+        // cooked, still owned here until the branch below hands it on.
+        // SAFETY:
+        // Ownership: `shape` is the one `cook_shape` returned and this method
+        // owns; `mass_factor` reads its volume and retains nothing, and the
+        // shape is not destroyed until after this call.
+        // Lifetime: `bodies` and `system` live until `Drop`, and `_guard` is
+        // held across every call below.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the shape is one this system cooked in this call; the read
+        // indexes nothing.
+        let factor = unsafe { mass_factor(shape, mass_volume.unwrap_or(0.0)) };
         // SAFETY:
         // Ownership: the cooked shape carries one reference this method owns.
         // `SetShape` retains the body's own before the old handle is destroyed,
@@ -3219,6 +4049,27 @@ impl RegionScene {
                 // The wake box a delink carries onto the part's new entry
                 // follows the new size too.
                 child.place.half = half;
+                // The descriptor and the cook facts a `delink` gives the part's
+                // own entry back follow the swap, as the pin's actor fields do.
+                // The `Size` and `Shape` setters write `_size` and `_pbs` before
+                // `Rebuild` (`JoltPrim.cs` 1141–1153, 1155–1163), and
+                // `RecreateBody` re-cooks from those live fields (1210), so a
+                // child re-cooked at a new size that left `child.prim` at the
+                // placement would have a `delink` hand its entry back the old
+                // descriptor and the next toggle recreate the body at the old
+                // size and shape. The toggle's own `physical` and `dynamics`
+                // stay: which flag the part carries and which material its body
+                // was built from are not what a `Size` or `Shape` setter writes,
+                // and `set_prim_physical` mirrors both onto the descriptor when
+                // it recreates the body.
+                child.prim.shape = prim.shape;
+                child.prim.convex = prim.convex;
+                child.cook = CookFacts {
+                    kind: cook_kind,
+                    hulls,
+                    mass_volume,
+                    mass_factor: factor,
+                };
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
                 }
@@ -3251,6 +4102,24 @@ impl RegionScene {
                     part.profile = profile;
                     part.scaled_base = scaled_base;
                 }
+                // As the welded child's: the entry's own descriptor and cook
+                // facts follow the swap. The pin's `RecookLinkedShape` (494–509)
+                // runs `CookOwnShape` on the root's actor, which rewrites
+                // `_shapeKind`, `HullCount`, `_massVolume` and `_massFactor`
+                // (421–424) and leaves `_pbs` and `_size` as the `Shape` and
+                // `Size` setters wrote them (1141–1163), so the entry — the
+                // actor's store here — takes the new shape's fields and the new
+                // cook's four facts. A later `RecreateBody` on this root, or a
+                // `rebuild` carrying `held.prim` and `held.cook` onto a child,
+                // reads what the part holds now and not what it was placed with.
+                held.prim.shape = prim.shape;
+                held.prim.convex = prim.convex;
+                held.cook = CookFacts {
+                    kind: cook_kind,
+                    hulls,
+                    mass_volume,
+                    mass_factor: factor,
+                };
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
                 }
@@ -3305,6 +4174,25 @@ impl RegionScene {
                 part.profile = profile;
                 part.scaled_base = scaled_base;
             }
+            // The entry's descriptor and cook facts follow the swap, as in the
+            // other two branches: the pin's `Rebuild` runs `CookOwnShape` on the
+            // actor (972–974), which rewrites its four cook facts (421–424), and
+            // the `Size` and `Shape` setters leave `_size` and `_pbs` before it
+            // (1141–1163). `set_prim_physical` takes `stored_prim` from this
+            // descriptor (`JoltPrim.cs` 1196–1221's `RecreateBody` re-cooks from
+            // the live `_pbs` and `_size`), so leaving it at the placement would
+            // recreate the body at the old size and shape after a resize, and
+            // `prim_body_state` would answer the placement's kind, hulls, volume
+            // and factor. The toggle's own `physical` and `dynamics` stay, as in
+            // the other branches.
+            held.prim.shape = prim.shape;
+            held.prim.convex = prim.convex;
+            held.cook = CookFacts {
+                kind: cook_kind,
+                hulls,
+                mass_volume,
+                mass_factor: factor,
+            };
             let previous = std::mem::replace(&mut held.shape, shape);
             if !previous.is_null() {
                 JPH_Shape_Destroy(previous);
@@ -3684,7 +4572,13 @@ impl RegionScene {
             return PrimSet::Unchanged;
         }
         // `_friction` and `_restitution` on the part's actor, which a later
-        // rebuild reads (`JoltPrim.cs` 2122–2124).
+        // rebuild reads (`JoltPrim.cs` 2122–2124). The descriptor a toggle
+        // re-cooks from carries them too: the pin keeps one material on the
+        // one actor — its setters write `_friction` and `_restitution`
+        // (1382–1432) and `CreateBodyInternal` reads them off the part
+        // (579–580) — so an entry holding a placement-time pair beside the
+        // actor's would recreate the body at a material the frame has already
+        // replaced. A welded child's descriptor travels with its `delink`.
         if let Some(held) = self.prims.get_mut(&local) {
             held.actor.friction = friction;
             held.actor.restitution = restitution;
@@ -3692,6 +4586,8 @@ impl RegionScene {
                 part.friction = friction;
                 part.restitution = restitution;
             }
+            held.prim.friction = friction;
+            held.prim.restitution = restitution;
         } else if let Some(held) = self
             .linked_to
             .get(&local)
@@ -3702,6 +4598,8 @@ impl RegionScene {
             child.actor.restitution = restitution;
             child.part.friction = friction;
             child.part.restitution = restitution;
+            child.prim.friction = friction;
+            child.prim.restitution = restitution;
         }
         // The root's body, and the placed box a non-physical part wakes around.
         let Some(held) = self.prims.get(&root) else {
@@ -3724,13 +4622,13 @@ impl RegionScene {
                 JPH_BodyInterface_SetRestitution(self.bodies, id, restitution);
             }
             // `WakeBody` (1370–1374): the root, when it is physical and not
-            // waiting for its first activation. `root_physical` is the
-            // placement-time weld flag, and it is this body's live dynamic
-            // state: the scene never changes a body's motion type after
-            // placement — `rebuild` requires the weld and makes the body
-            // dynamic again, and holds and position sets live on the step
-            // owner's world, a separate native system — so `MayWake`'s
-            // selected clause (1376) has no input here.
+            // waiting for its first activation. `root_physical` is the weld
+            // flag, and it is this body's live dynamic state: the recreate
+            // toggle writes it together with the body it makes, `rebuild`
+            // requires the weld and makes the body dynamic again, and holds
+            // and position sets live on the step owner's world, a separate
+            // native system — so `MayWake`'s selected clause (1376) has no
+            // input here.
             if root_physical && !pending {
                 JPH_BodyInterface_ActivateBody(self.bodies, id);
             }
@@ -3862,6 +4760,527 @@ impl RegionScene {
         self.sink.law()?.part_entry(id, local)
     }
 
+    /// `RecreateBody` for one placed part (`JoltPrim.IsPhysical` 1168–1187,
+    /// `RecreateBody` 1196–1221). A Static-born body has no MotionProperties
+    /// and cannot be promoted (`SetBodyMotionType` throws), so the toggle
+    /// recreates the body: the new shape is cooked first, the old body is
+    /// removed, the new body is created from the carried pose and velocity,
+    /// and the old shape is released last — "Transform + velocity carry
+    /// over". The cook follows [`Self::place_prim`]'s selection, so a hollow
+    /// part becomes its cells when physical and its triangle mesh when not.
+    ///
+    /// The carried pose is the old body's state as Jolt holds it, which is
+    /// what Pin9's per-step drain wrote into `_position`/`_orientation`/
+    /// `_velocity`/`_rotationalVelocity` before the toggle read them (the
+    /// drain, `ApplyStepState` 678–727 at 717–721, and `CreateBodyInternal`
+    /// 569–574). The
+    /// rotation round trip is Pin9's too: the drain removes the axis
+    /// correction (`Conjugate(_axisCorrection) * body`, 693) and
+    /// `CreateBodyInternal` applies it again (`BodyOrientationOf`, 236–237).
+    /// A toggle to physical creates a dynamic body — `IsPhysical` selects
+    /// `Dynamic` outright (581) — at the actor's material: `dynamics`, the
+    /// frame's read of the part, where the frame supplies one, else the
+    /// actor's stored density, gravity modifier and buoyancy, as
+    /// `CreateBodyInternal` reads `PhysicalDensity` and `ScriptGravityFactor`
+    /// off the part (`JoltPrim.cs` 585, 592, 1311, 1813–1819) and the live
+    /// setters write them without touching any descriptor (1292–1309,
+    /// 1436–1447). A toggle to non-physical creates a static body: the
+    /// backend gives a Static body no velocity, damping or gravity
+    /// (`JoltPhysicsBackend.cs` `CreateBody`, the movable-only branch), so
+    /// the carried velocity is dropped and its record mass is the zero a
+    /// static body's record holds. Either way the entry follows the toggle:
+    /// the actor stores what the frame supplied under the setters' own
+    /// rules, the descriptor mirrors the actor, the wake box moves to the
+    /// carried pose, and `body_mass` answers the new body — the pin's actor
+    /// is the body's one store, and a recreate leaves nothing of the removed
+    /// body's record behind (`JoltPrim.cs` 585 and 1291–1311).
+    ///
+    /// `dynamics` is the caller's read of the part's material; `None`
+    /// rebuilds at what the actor holds. A welded root is not applied: its
+    /// body is the compound, whose rebuild is P3.12b. Neither is a root or
+    /// a child whose weld the next drain has not run yet — Pin9 has no
+    /// pending-weld guard
+    /// either (`RecreateBody` 1196–1221 recreates a marked root's body and
+    /// `DrainDirtyLinksets` 2768–2784 then welds whatever is marked), and this
+    /// row refuses because the toggle would write the `weld` the rebuild reads
+    /// and take the part out of a compound it cannot rebuild. A part that is
+    /// not placed, or whose flag did not change, is not applied either. Pin9
+    /// leaves a prim whose new body could not be created bodyless; the scene
+    /// drops the entry instead, as the weld sync does for a failed compound
+    /// rebuild, and the next sync re-places it.
+    pub(crate) fn set_prim_physical(
+        &mut self,
+        local: u32,
+        physical: bool,
+        dynamics: Option<PrimDynamics>,
+    ) -> Result<PrimToggle, NativeError> {
+        let untouched = || PrimToggle {
+            applied: false,
+            state: None,
+            carried: None,
+        };
+        let (old_id, old_shape, stored_prim, mut actor, retained) = {
+            let Some(held) = self.prims.get(&local) else {
+                return Ok(untouched());
+            };
+            if !held.children.is_empty() {
+                return Ok(untouched());
+            }
+            // A weld the drain has not run yet is the same compound one beat
+            // earlier, for this part as a root or as a child. The toggle below
+            // writes `held.weld`, which is what [`Self::rebuild`] reads to
+            // decide whether there is a compound to rebuild, so a toggle in
+            // this window would take the queued weld's part out of it for
+            // good: the root's rebuild returns early and the sync never marks
+            // it again, now that its `weld` is gone.
+            if self
+                .dirty_links
+                .iter()
+                .any(|entry| entry.root == local || entry.weld.contains(&local))
+            {
+                return Ok(untouched());
+            }
+            if held.prim.physical == physical {
+                return Ok(untouched());
+            }
+            (held.id, held.shape, held.prim, held.actor, held.motion)
+        };
+        let (friction, restitution) = stored_prim.material();
+        let gravity_z = self.settings.gravity_z;
+        // The material the new dynamic body reads. Pin9's `CreateBodyInternal`
+        // builds the body from the actor's own stored fields — `PhysicalDensity`
+        // from `_simDensity` and `ScriptGravityFactor` from `_gravityModifier`
+        // and `_buoyancy` (`JoltPrim.cs` 585, 592, 1311, 1813–1819) — and the
+        // live setters write those fields and no descriptor (`JoltPrim.cs`
+        // 1292–1309, 1436–1447). The caller's `dynamics` is the frame's read
+        // of the part's material, the pin's setter calls that precede the
+        // toggle, so it replaces what the actor holds wherever the setters'
+        // rules accept it; the build below reads the actor either way, and a
+        // toggle that supplies none rebuilds from what the actor already
+        // holds. A part placed without a descriptor starts its actor at the
+        // SOP defaults `AddToPhysics` hands over (`place_prim`'s
+        // `ActorFields`: 1000, 1, 0), which is what the old fallback chain's
+        // last resort was (`SceneObjectPart.cs` 5072–5076, `JoltPrim.cs`
+        // 1294–1311).
+        //
+        // Where the frame supplies one, the actor stores it under the
+        // setters' own rules — a finite density clamps to 1..=22587 and a
+        // finite modifier to −1..=28, a non-finite one is refused and leaves
+        // the stored field (`JoltPrim.cs` 1297, 1441) — so the write-back
+        // below and a later setter's equality guard both compare against the
+        // value the new body holds, and the build reads those same stored
+        // fields.
+        if let Some(supplied) = dynamics {
+            if let Some(clamped) = crate::materials::density_set(supplied.density) {
+                actor.sim_density = clamped;
+            }
+            if let Some(clamped) = crate::materials::modifier_set(supplied.gravity_modifier) {
+                actor.gravity_modifier = clamped;
+            }
+            if supplied.buoyancy.is_finite() {
+                actor.buoyancy = supplied.buoyancy;
+            }
+        }
+        // The build reads the actor alone, as `CreateBodyInternal` reads the
+        // part's own fields: the supplied material above has already landed
+        // on the actor under the setters' rules, so a clamped supply builds
+        // clamped and a refused one builds at what was stored. Reading the
+        // supplied fields raw instead would build the body at
+        // `PrimDynamics`' own fallbacks for a field the setter would have
+        // refused — the unscaled `BODY_DEFAULT_DENSITY` where a non-finite
+        // density was refused, modifier 1, buoyancy 0 — and the body, the
+        // actor and the mirrored descriptor would then each hold a different
+        // material.
+        let (density, gravity_factor) = (
+            actor.physical_density(),
+            crate::gravity::script_gravity_factor(
+                actor.buoyancy,
+                actor.gravity_modifier,
+                crate::gravity::GravityScale {
+                    max_linear: MAX_LINEAR_SPEED,
+                    step_rate: MAX_PHYSICS_STEP_RATE,
+                    gravity_length: gravity_z.abs(),
+                },
+            ),
+        );
+        // `JoltPrim.BodyLayer` (`JoltPrim.cs` 241–245): a volume detector
+        // wins over the phantom, the phantom over the physical layer.
+        let layer = if stored_prim.sensor {
+            LAYER_SENSOR
+        } else if stored_prim.phantom {
+            LAYER_PHANTOM
+        } else if physical {
+            LAYER_DYNAMIC
+        } else {
+            LAYER_STATIC
+        };
+        let (kind, size, _rotation, axis_correction) = Self::cook_inputs(&stored_prim);
+        let cook = profile_cook(physical, stored_prim.convex, self.settings.two_sided_meshes);
+        // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389–397). An analytic part has no
+        // profile and never takes it.
+        let profile = match stored_prim.shape {
+            ScenePrimShape::Profile(profile) => Some(profile),
+            _ => None,
+        };
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the old body and the old shape are each destroyed once —
+        // the body by `RemoveAndDestroyBody`, the shape by `JPH_Shape_Destroy`
+        // after the new body holds the new shape (`RecreateBody`'s order). On
+        // a refused create the entry leaves `prims` and `destroy_held_shapes`
+        // is the one destroy of what it holds. The new shape is owned here
+        // until the entry stores it. `note_sensor_destroyed` takes no
+        // ownership either: it reads the layer off the live body and moves a
+        // counter, and it runs before the destroy that invalidates the id.
+        // Lifetime: `bodies` lives until `Drop`. The cook's settings objects
+        // are destroyed inside the cook before it returns. `pose` is a local
+        // Jolt copies before the create returns.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the body count does not grow (one leaves before one is
+        // made), so no admission is due; the carried pose comes from a live
+        // body and the carried motion from the actor's retained fields — a
+        // body read or the setter's finite guard — and both are finite. The
+        // sizes are the stored part's, validated at placement, and a mesher
+        // cook checks every triangle index. `old_id` is the id the entry this
+        // function already read holds, so it is one this system issued.
+        let (carried, state) = unsafe {
+            // `CookOwnShape` first, while the old body is still in the scene.
+            let (shape, mass_volume, hulls, cook_kind) = match kind {
+                Some(analytic) => (
+                    cook_analytic(analytic, size)?.0,
+                    None,
+                    1,
+                    PrimCookKind::Analytic,
+                ),
+                None => {
+                    let ScenePrimShape::Profile(profile) = stored_prim.shape else {
+                        return Err(NativeError::Cook);
+                    };
+                    match ellipsoid::cook_profile(&profile, cook) {
+                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cooked.3),
+                        None => (
+                            cook_analytic(AnalyticKind::Box, size)?.0,
+                            None,
+                            1,
+                            PrimCookKind::Analytic,
+                        ),
+                    }
+                }
+            };
+            // As `place_prim`: a decorated shape is the scaled record the
+            // cells cook builds over the unit cells compound, which is a shape
+            // registered in its own right (`ScaledFromBase`, `JoltScene.cs`
+            // 1512–1531), so the recreated part costs two live shapes and not
+            // one when its cells cook scales. The read takes no reference.
+            let scaled_base =
+                oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated;
+            // The carried pose: the old body's transform, and the motion the
+            // recreate puts on the new body. `CreateBodyInternal` hands the
+            // actor's `_velocity`/`_rotationalVelocity` cache to the body it
+            // makes (573–574), and the cache outlives the body: the drain
+            // writes it from the dynamic bodies the step reports (678–727,
+            // the write at 717–721) and never from a static or kinematic one
+            // (the kinematic skip at 681–682), so the toggle to non-physical
+            // left the removed body's motion in it, and `toggle-cells.txt`'s
+            // static2 phase lines record it — the drained velocity `C0635D6E`
+            // while the new static body's own velocity reads zero. The old
+            // body's motion type is therefore the key, not the flag: a
+            // dynamic old body's own reads are the cache a toggle carries,
+            // and a static or kinematic one leaves the cache to the event
+            // writes the entry retains. The flag cannot tell the two — a part
+            // synced `physical: false` with a material is a dynamic body
+            // already, because `place_prim` matches on the descriptor's
+            // dynamics, and the recreate must carry its reads.
+            let mut position = zero_vec();
+            let mut rotation = identity_quat();
+            let mut velocity = zero_vec();
+            let mut angular = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, old_id, &mut position);
+            JPH_BodyInterface_GetRotation(self.bodies, old_id, &mut rotation);
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, old_id, &mut velocity);
+            JPH_BodyInterface_GetAngularVelocity(self.bodies, old_id, &mut angular);
+            let old_motion = JPH_BodyInterface_GetMotionType(self.bodies, old_id);
+            let (carried_velocity, carried_angular) = if old_motion == JPH_MotionType_Dynamic {
+                (
+                    [velocity.x, velocity.y, velocity.z],
+                    [angular.x, angular.y, angular.z],
+                )
+            } else {
+                (retained.velocity, retained.angular)
+            };
+            let carried = CarriedPose {
+                position: [position.x, position.y, position.z],
+                velocity: carried_velocity,
+                angular: carried_angular,
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+            };
+            // `RemoveBody`: the old body and its handle slot leave before the
+            // new body is created (`JoltPrim.cs` 1214–1216), and its contact
+            // record with it (`JoltPhysicsBackend.cs` 2241). The `_sensorBodies`
+            // count moves with the destroy exactly as it does at `rebuild`'s
+            // (`JoltPhysicsBackend.cs` 2245–2246), and the read takes the layer
+            // off the live body, so it runs before the destroy: a toggle whose
+            // create is then refused would otherwise leave the count one body
+            // above what the scene holds, and the entry that leaves `prims` has
+            // no `Drop` left to retire it.
+            self.note_sensor_destroyed(old_id);
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
+            self.release_handle(old_id);
+            if let Some(law) = self.sink.law() {
+                law.clear_parts(old_id);
+            }
+            self.retire_wants(old_id);
+            // The rotation round trip the drain and `CreateBodyInternal`
+            // make between them: the correction off, then on again.
+            let prim_rotation =
+                crate::analytic::numerics_multiply(conjugate(axis_correction), carried.rotation);
+            let body_rotation = crate::analytic::numerics_multiply(axis_correction, prim_rotation);
+            let pose = PosedStatic {
+                position: vec3_of(carried.position),
+                rotation: quat_of(body_rotation),
+                friction,
+                restitution,
+                layer,
+                user_data: u64::from(local),
+                sensor: stored_prim.sensor,
+                kinematic: false,
+            };
+            let mut weld = None;
+            // `JoltBodyRecord.Mass`: what the new body is created with, and
+            // the zero a static body's record holds — the backend computes a
+            // mass only for a dynamic body (`JoltPhysicsBackend.cs`
+            // `float mass = 0f`, 2113–2123 and 2150–2158).
+            let mut new_mass = 0.0;
+            let added = if physical {
+                weld = Some(WeldPart {
+                    position: carried.position,
+                    prim_rotation,
+                    axis: axis_correction,
+                    // The body below is created with `body_rotation` =
+                    // `BodyOrientationOf(prim_rotation)` (`JoltPrim.cs` 236–237,
+                    // 572), so the correction it was created with is this one,
+                    // and the next rebuild unwraps the body with it.
+                    body_axis: axis_correction,
+                    body_rotation,
+                    linear: carried.velocity,
+                    angular: carried.angular,
+                    density,
+                    mass_volume: mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0),
+                    profile,
+                    scaled_base,
+                    friction,
+                    restitution,
+                    gravity_factor,
+                    layer,
+                    sensor: stored_prim.sensor,
+                });
+                // As `place_prim`: `LoneMass` for a part with a mass volume,
+                // else the cooked shape's volume times the density, and never
+                // below `MIN_DYNAMIC_MASS` (`JoltPrim.cs` 586–588, 1322).
+                let volume = match mass_volume {
+                    Some(volume) if volume > 0.0 => volume as f32,
+                    _ => JPH_Shape_GetVolume(shape),
+                };
+                new_mass = (volume * density).max(MIN_DYNAMIC_MASS);
+                add_dynamic_posed(
+                    self.bodies,
+                    shape,
+                    &pose,
+                    new_mass,
+                    gravity_factor,
+                    [carried.velocity, carried.angular],
+                )
+            } else {
+                add_posed_static(self.bodies, shape, &pose)
+            };
+            match added {
+                Ok(id) => {
+                    // `ReleaseShape(old)`: the old shape leaves after the new
+                    // body holds the new one (`JoltPrim.cs` 1217–1218).
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    self.register_handle(id);
+                    self.carry_wants(id);
+                    // The count the new body joins, in the same place
+                    // `rebuild`'s create puts it: a volume detector that
+                    // toggles keeps the sweep's gate open, and a part that is
+                    // not one adds nothing (`JoltPhysicsBackend.cs`
+                    // 2169–2170).
+                    self.note_sensor_created(layer);
+                    let factor = mass_factor(shape, mass_volume.unwrap_or(0.0));
+                    let mut position = zero_vec();
+                    let mut rotation = identity_quat();
+                    let mut velocity = zero_vec();
+                    let mut angular = zero_vec();
+                    JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
+                    JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
+                    JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                    JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
+                    let state = PrimBodyState {
+                        handle: self.handle_of(id),
+                        layer: oxijolt_sys::JPH_BodyInterface_GetObjectLayer(self.bodies, id),
+                        motion: JPH_BodyInterface_GetMotionType(self.bodies, id) as u32,
+                        sensor: JPH_BodyInterface_IsSensor(self.bodies, id),
+                        active: JPH_BodyInterface_IsActive(self.bodies, id),
+                        position: [position.x, position.y, position.z],
+                        velocity: [velocity.x, velocity.y, velocity.z],
+                        angular: [angular.x, angular.y, angular.z],
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                        kind: cook_kind,
+                        hulls,
+                        mass_volume_bits: mass_volume.map_or(0, f64::to_bits),
+                        mass_factor_bits: factor.to_bits(),
+                    };
+                    if let Some(held) = self.prims.get_mut(&local) {
+                        held.id = id;
+                        held.shape = shape;
+                        // `RegisterPendingActivation` for the dynamic body; a
+                        // static one is never woken (`JoltPrim.cs` 632–640).
+                        held.pending = physical;
+                        held.weld = weld;
+                        // The actor's motion follows the recreate: a toggle
+                        // to physical rewrites the retained values the new
+                        // body was born with (the same values, a no-op), and
+                        // a toggle to non-physical stores the removed body's
+                        // motion, which the next toggle to physical carries
+                        // and the readout answers while the part is static
+                        // (`JoltPrim.cs` 573–574, 717–721).
+                        held.motion = RetainedMotion {
+                            velocity: carried.velocity,
+                            angular: carried.angular,
+                        };
+                        // The actor and the descriptor hold one material, as
+                        // the pin's actor is the body's only store: the
+                        // descriptor mirrors the actor the new body was built
+                        // from, so a later setter's equality guard compares
+                        // against the value the body holds and not against a
+                        // placement a live set has moved on from
+                        // (`JoltPrim.cs` 585, 592, 1292–1311, 1436–1447).
+                        held.actor = actor;
+                        held.prim = ScenePrim {
+                            physical,
+                            dynamics: Some(PrimDynamics {
+                                density: actor.sim_density,
+                                gravity_modifier: actor.gravity_modifier,
+                                buoyancy: actor.buoyancy,
+                            }),
+                            ..stored_prim
+                        };
+                        // The wake box follows the part: the carried pose is
+                        // where the toggle left it, and a static part's
+                        // material setter wakes around the box
+                        // (`JoltPrim.cs` 1129–1137). The size does not change
+                        // with the flag, so the half extents stay.
+                        held.place.center = carried.position;
+                        held.place.rotation = prim_rotation;
+                        // `GetBodyMass` reads the record the new body was
+                        // created with (`JoltPhysicsBackend.cs` 2520–2523),
+                        // so the cache answers the new body's mass and the
+                        // zero of a static one, not the removed body's.
+                        held.body_mass = new_mass;
+                        held.cook = CookFacts {
+                            kind: cook_kind,
+                            hulls,
+                            mass_volume,
+                            mass_factor: factor,
+                        };
+                    }
+                    (carried, state)
+                }
+                Err(error) => {
+                    // The old body is already gone and the new one could not
+                    // be made. Pin9 leaves the prim bodyless; the scene drops
+                    // the entry, as the weld sync does for a failed compound
+                    // rebuild, and the next sync re-places it.
+                    JPH_Shape_Destroy(shape);
+                    if let Some(held) = self.prims.remove(&local) {
+                        Self::destroy_held_shapes(&held, &_guard);
+                    }
+                    self.note(format!(
+                        "RecreateBody refused prim user={local:X} physical={physical}"
+                    ));
+                    return Err(error);
+                }
+            }
+        };
+        self.note(format!(
+            "RecreateBody prim user={local:X} physical={physical} layer={layer} \
+             handle={}",
+            state.handle
+        ));
+        Ok(PrimToggle {
+            applied: true,
+            state: Some(state),
+            carried: Some(carried),
+        })
+    }
+
+    /// What one placed part's body reports now: its handle, layer, motion,
+    /// sensor bit, pose and the cook facts its entry stores. `None` for an id
+    /// that is not placed. The read is the recording's `TryGetBodyState`
+    /// beside the actor's `_shapeKind`, `HullCount`, `_massVolume` and
+    /// `_massFactor` (`JoltPrim.cs` 409–424).
+    pub(crate) fn prim_body_state(&self, local: u32) -> Option<PrimBodyState> {
+        let held = self.prims.get(&local)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls read the body; they neither take nor free it.
+        // Lifetime: `held.id` is a body an entry of `prims` holds; `bodies`
+        // lives until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index; the
+        // out-params are locals.
+        unsafe {
+            let mut position = zero_vec();
+            let mut rotation = identity_quat();
+            let mut velocity = zero_vec();
+            let mut angular = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, held.id, &mut position);
+            JPH_BodyInterface_GetRotation(self.bodies, held.id, &mut rotation);
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut velocity);
+            JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
+            Some(PrimBodyState {
+                handle: self.handle_of(held.id),
+                layer: oxijolt_sys::JPH_BodyInterface_GetObjectLayer(self.bodies, held.id),
+                motion: JPH_BodyInterface_GetMotionType(self.bodies, held.id) as u32,
+                sensor: JPH_BodyInterface_IsSensor(self.bodies, held.id),
+                active: JPH_BodyInterface_IsActive(self.bodies, held.id),
+                position: [position.x, position.y, position.z],
+                velocity: [velocity.x, velocity.y, velocity.z],
+                angular: [angular.x, angular.y, angular.z],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                kind: held.cook.kind,
+                hulls: held.cook.hulls,
+                mass_volume_bits: held.cook.mass_volume.map_or(0, f64::to_bits),
+                mass_factor_bits: held.cook.mass_factor.to_bits(),
+            })
+        }
+    }
+
+    /// The mass one placed part's built body holds, read back from the backend
+    /// ([`body_mass`]), or `None` for an id that is not placed and for a body
+    /// that is not dynamic. This is the live-body counterpart of the pin's
+    /// `JoltPrim.Mass` for a lone dynamic part (`JoltPrim.cs` 1228–1236),
+    /// which reads the backend's creation-time record (`GetBodyMass`,
+    /// `JoltPhysicsBackend.cs` 2518–2523); the record and the body agree
+    /// because the create hands Jolt the mass it records
+    /// (`JoltPhysicsBackend.cs` 2121–2123).
+    pub(crate) fn prim_mass(&self, local: u32) -> Option<f32> {
+        let held = self.prims.get(&local)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls read the body's motion properties; they neither
+        // take nor free them.
+        // Lifetime: `held.id` is a body an entry of `prims` holds; `system`
+        // and `bodies` live until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`;
+        // the body's own read lock serialises the motion-property read.
+        // Bounds: the id is one this system issued, not an index.
+        unsafe { body_mass(self.system, self.bodies, held.id) }
+    }
+
     /// `RemovePrim` for a restored prim (`Destroy`, `JoltPrim.cs` 987–1011).
     /// A placed part's body leaves the scene with its shape. A welded root's
     /// children go with it: `Destroy` orphans them and the group's teardown
@@ -3889,6 +5308,7 @@ impl RegionScene {
         // Threading: the physics thread holds `system_lock`.
         // Bounds: the id is one this system issued, not an index.
         unsafe {
+            self.note_sensor_destroyed(held.id);
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
         }
         Self::destroy_held_shapes(&held, &_guard);
@@ -4036,9 +5456,10 @@ impl RegionScene {
         let Some(root) = self.linked_to.get(&local).copied() else {
             return false;
         };
-        // The root's actor fields now and the child's place on the object,
-        // copied out before the scene is edited.
-        let (root_part, offset, relative, shape, part, kind, actor, mut place) =
+        // The root's actor fields now, the child's place on the object, and the
+        // child's descriptor and cook facts, all copied out before the scene is
+        // edited.
+        let (root_part, offset, relative, shape, part, placed, cook, kind, actor, mut place) =
             match self.prims.get(&root) {
                 Some(held) => match self.current_part(held) {
                     Some(root_part) => {
@@ -4051,6 +5472,8 @@ impl RegionScene {
                             child.relative,
                             child.shape,
                             child.part,
+                            child.prim,
+                            child.cook,
                             child.kind,
                             child.actor,
                             child.place,
@@ -4134,12 +5557,22 @@ impl RegionScene {
             Ok(pair) => pair,
             Err(_) => return false,
         };
+        self.note_sensor_created(moved.layer);
         if let Some(held) = self.prims.get_mut(&root) {
             held.children.retain(|child| child.local != local);
         }
         self.linked_to.remove(&local);
         place.center = position;
         place.rotation = prim_rotation;
+        // The descriptor the part was welded with, as its entry kept it: the
+        // material the setter last gave it and its own root now, so a later
+        // toggle re-cooks from the part and not from the compound. Its pose is
+        // the placed one, as every entry's is; the body the part has now is
+        // read off the body, not off the descriptor.
+        let mut prim = placed;
+        prim.friction = moved.friction;
+        prim.restitution = moved.restitution;
+        prim.link_root = local;
         self.prims.insert(
             local,
             HeldPrim {
@@ -4152,7 +5585,13 @@ impl RegionScene {
                 // Asleep until the drain wakes it, as a created body is.
                 pending: true,
                 weld: Some(moved),
+                // The delinked part is dynamic from here, and a dynamic
+                // part's answer is its body's, never the cache; the first
+                // toggle to non-physical writes the removed body's into it.
+                motion: RetainedMotion::default(),
                 link_root: local,
+                prim,
+                cook,
                 kind,
                 actor,
                 place,
@@ -4173,7 +5612,10 @@ impl RegionScene {
     /// cache takes the value, and a part with a live dynamic body is pushed
     /// through, so a script's spin reaches the body the engine steps. A welded
     /// child has no body: its cache takes the value and a `delink` overwrites
-    /// it (2011). False for a local the scene does not hold.
+    /// it (2011). False for a local the scene does not hold. The refusal is
+    /// the actor's guard's (`JoltPrim.cs` 1598–1599), which returns before the
+    /// backend, so it does not move the backend's `_rejectedNonFinite` — 2396
+    /// counts `SetBodyAngularVelocity`'s own call site's refusals.
     pub(crate) fn set_prim_angular(&mut self, local: u32, angular: [f32; 3]) -> bool {
         // `JoltPrim.RotationalVelocity`'s guard (`JoltPrim.cs` 1599): the spin
         // is not a number, so the part keeps its last one. The note is the call
@@ -4202,6 +5644,13 @@ impl RegionScene {
         if let Some(part) = held.weld.as_mut() {
             part.angular = angular;
         }
+        // The pin's field is the actor's alone and takes the value whatever
+        // the part's kind; only the push is gated on `_isPhysical`
+        // (`JoltPrim.cs` 1594–1605). For a part with no dynamic body this is
+        // the retained motion a later toggle to physical carries onto the new
+        // body — a spin set while static reaches the body when the part turns
+        // physical again.
+        held.motion.angular = angular;
         let id = held.id;
         let _guard = system_lock();
         // SAFETY:
@@ -4220,6 +5669,72 @@ impl RegionScene {
         self.note(format!(
             "SetAngularVelocity local={local:X} ang={}",
             fmt3(angular)
+        ));
+        true
+    }
+
+    /// The speed a script's `llSetVelocity` reaches a placed part (`Velocity`
+    /// on the actor, which `SetBodyLinearVelocity`
+    /// (`JoltPhysicsBackend.cs` 2380–2392, Pin9) pushes to the body). The
+    /// part's cache keeps it for a later rebuild and delink, as the angular
+    /// setter's does; only a dynamic part's body is pushed, and Jolt wakes a
+    /// sleeping body whose new speed is not near zero. A speed that is not a
+    /// number is refused and leaves the last one. False for a local the scene
+    /// does not hold. The refusal is the actor's guard's (`JoltPrim.cs`
+    /// 1575–1576: `NonFiniteGuard.Rejected` logs and returns before the
+    /// backend), so it does not move the backend's `_rejectedNonFinite` —
+    /// [`set_more_linear`] is the backend call site's own face and its
+    /// refusal counts, as 2382's does.
+    pub(crate) fn set_prim_linear(&mut self, local: u32, linear: [f32; 3]) -> bool {
+        if !linear.iter().all(|value| value.is_finite()) {
+            self.note(format!("SetLinearVelocity refused local={local:X}"));
+            return false;
+        }
+        if let Some(root) = self.linked_to.get(&local).copied() {
+            if let Some(held) = self.prims.get_mut(&root)
+                && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+            {
+                child.part.linear = linear;
+            }
+            self.note(format!("SetLinearVelocity welded child={local:X}"));
+            return true;
+        }
+        let Some(held) = self.prims.get_mut(&local) else {
+            return false;
+        };
+        // `_velocity`, which a later rebuild and a delink read. Only a dynamic
+        // part has one, and only a dynamic body is pushed.
+        let dynamic = held.weld.is_some();
+        if let Some(part) = held.weld.as_mut() {
+            part.linear = linear;
+        }
+        // The pin's field is the actor's alone and takes the value whatever
+        // the part's kind; only the push is gated on `_isPhysical
+        // (`JoltPrim.cs` 1571–1592, beside 1594–1605 for the spin). For a
+        // part with no dynamic body this is the retained motion a later
+        // toggle to physical carries onto the new body, and `prim_state`
+        // answers it while the part is static — a speed set while static
+        // reaches the body when the part turns physical again, exactly as
+        // the angular setter's does.
+        held.motion.velocity = linear;
+        let id = held.id;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the call neither takes nor frees the body.
+        // Lifetime: `id` is a body an entry of `prims` holds; `bodies` lives
+        // until `Drop`, and `linear` is a local Jolt copies before returning.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index, and the
+        // speed was checked finite. A part with no dynamic body is not pushed,
+        // as the setter's `_isPhysical` gate leaves it.
+        unsafe {
+            if dynamic {
+                JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &vec3_of(linear));
+            }
+        }
+        self.note(format!(
+            "SetLinearVelocity local={local:X} lin={}",
+            fmt3(linear)
         ));
         true
     }
@@ -4510,6 +6025,173 @@ impl RegionScene {
         Ok(self.more_bodies.len() - 1)
     }
 
+    /// A static box on any layer for the `fast-body` recording: the wall, the
+    /// thin sensor slab and the phantom box, with the sensor bit the slab
+    /// carries (`CreateBody`, `JoltPhysicsBackend.cs` 2058–2160, Pin9, and
+    /// the harness's static parts). The material is the wood box's, as the
+    /// scenario's statics are, and the record carries no watcher, as
+    /// `BodyDesc.Default` leaves it. A body on the Sensor layer raises the
+    /// scene's sensor count, as the backend's create does (2169–2170).
+    ///
+    /// Returns the held index the other `more` methods take.
+    #[cfg(test)]
+    pub(crate) fn add_scenario_static(
+        &mut self,
+        half: [f32; 3],
+        position: [f32; 3],
+        layer: JPH_ObjectLayer,
+        sensor: bool,
+    ) -> Result<usize, NativeError> {
+        self.admit_body()?;
+        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+            || layer >= REGION_LAYERS
+        {
+            return Err(NativeError::Bounds);
+        }
+        let position_v = JPH_Vec3 {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+        };
+        let convex = convex_radius(half);
+        let _guard = system_lock();
+        // SAFETY: half extents are the caller's finite box, and the convex
+        // radius is the clamped `CreateBoxShape` value. At most the configured
+        // `MaxBodies` less the terrain slot are stored, the same table size
+        // the system was created with. The physics thread holds the lock.
+        // `Drop` removes the body and destroys the shape.
+        let id = unsafe {
+            let shape = JPH_BoxShape_Create(&native_vec(half), convex);
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            let shape = shape.cast();
+            let result = add_posed_static(
+                self.bodies,
+                shape,
+                &PosedStatic {
+                    position: position_v,
+                    rotation: identity_quat(),
+                    friction: BOX_FRICTION,
+                    restitution: BOX_RESTITUTION,
+                    layer,
+                    user_data: 0,
+                    sensor,
+                    kinematic: false,
+                },
+            );
+            self.more_shapes.push(shape);
+            result?
+        };
+        if let Some(law) = self.sink.law() {
+            law.set_wants(id, false);
+        }
+        self.note_sensor_created(layer);
+        self.register_handle(id);
+        self.more_bodies.push(HeldBody {
+            id,
+            dynamic: false,
+            activated: false,
+            #[cfg(test)]
+            mass: 0.0,
+        });
+        Ok(self.more_bodies.len() - 1)
+    }
+
+    /// A dynamic sphere for the `fast-body` recording: the shot ball. The
+    /// wood material, the prim damping and the `WhenFast` CCD the scene's
+    /// dynamic bodies carry ([`add_dynamic_posed`]), created asleep and woken
+    /// by `activate_more` as the pending-activation drain wakes a physical
+    /// prim; `linear` is the creation velocity, which does not wake the body,
+    /// and the recording sets its speed after activation. `wants` is the
+    /// record's watcher flag `PushContact` gates on. Its mass is the
+    /// `ComputeMass` product of Jolt's volume and the scaled density, so
+    /// [`Self::more_mass`] returns the recording's `ball_mass` bit for bit.
+    ///
+    /// Returns the held index the other `more` methods take.
+    #[cfg(test)]
+    pub(crate) fn add_scenario_sphere(
+        &mut self,
+        radius: f32,
+        position: [f32; 3],
+        linear: [f32; 3],
+        wants: bool,
+    ) -> Result<usize, NativeError> {
+        self.admit_body()?;
+        if !(radius.is_finite() && radius > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+            || !linear.iter().all(|v| v.is_finite())
+        {
+            return Err(NativeError::Bounds);
+        }
+        let position_v = JPH_Vec3 {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+        };
+        let _guard = system_lock();
+        #[cfg(test)]
+        let recorded_mass;
+        // SAFETY: the radius is the caller's finite positive one and the
+        // position and velocity finite. At most the configured `MaxBodies`
+        // less the terrain slot are stored, the table the system was created
+        // with. The physics thread holds the lock. `Drop` removes the body and
+        // destroys the shape.
+        let id = unsafe {
+            let shape = JPH_SphereShape_Create(radius);
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            let shape = shape.cast();
+            let volume = JPH_Shape_GetVolume(shape);
+            // `ComputeMass` (`JoltPhysicsBackend.cs` 2192–2199, Pin9): one f32
+            // product of the shape's volume and the density — the same one
+            // product the placed-prim path takes, `place_prim` multiplying the
+            // volume by `physical_density()`, the sim units' 1000 scaled by
+            // 0.01, which as f32 is exactly 10. Folding the two scale factors
+            // into one keeps a single rounding: the two-step
+            // `(volume * SIM_DENSITY) * DENSITY_SCALE` rounds twice and lands
+            // an ulp below the recording's ball mass.
+            let mass = (volume * (SIM_DENSITY * DENSITY_SCALE)).max(MIN_DYNAMIC_MASS);
+            #[cfg(test)]
+            {
+                recorded_mass = mass;
+            }
+            let result = add_dynamic_posed(
+                self.bodies,
+                shape,
+                &PosedStatic {
+                    position: position_v,
+                    rotation: identity_quat(),
+                    friction: BOX_FRICTION,
+                    restitution: BOX_RESTITUTION,
+                    layer: LAYER_DYNAMIC,
+                    user_data: 0,
+                    sensor: false,
+                    kinematic: false,
+                },
+                mass,
+                1.0,
+                [linear, [0.0; 3]],
+            );
+            self.more_shapes.push(shape);
+            result?
+        };
+        if let Some(law) = self.sink.law() {
+            law.set_wants(id, wants);
+        }
+        self.register_handle(id);
+        self.more_bodies.push(HeldBody {
+            id,
+            dynamic: true,
+            activated: false,
+            #[cfg(test)]
+            mass: recorded_mass,
+        });
+        Ok(self.more_bodies.len() - 1)
+    }
+
     /// The reports the updates since the last drain pushed, in push order,
     /// with the scene's handles resolved. A body the scene no longer holds
     /// reads handle 0, as `BodyId.Invalid` does. A drain past the ring cap
@@ -4711,6 +6393,84 @@ impl RegionScene {
         })
     }
 
+    /// The motion quality the system holds for one held body — 0 Discrete,
+    /// 1 LinearCast — as `BodyMotionQualityForTest`
+    /// (`JoltPhysicsBackend.cs` 2930–2936, Pin9) reads it for the
+    /// `fast-body` recording. None for an index the table does not hold.
+    #[cfg(test)]
+    pub(crate) fn more_quality(&self, index: usize) -> Option<i32> {
+        let id = self.more_bodies.get(index).map(|held| held.id)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read takes no ownership of the body.
+        // Lifetime: `id` is a body an entry of `more_bodies` holds until
+        // `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued.
+        Some(unsafe { JPH_BodyInterface_GetMotionQuality(self.bodies, id) } as i32)
+    }
+
+    /// `SetBodyLinearVelocity` on a held body (`JoltPhysicsBackend.cs`
+    /// 2380–2392, Pin9): the speed the `fast-body` recording sets on its shot
+    /// ball, which Jolt wakes a sleeping body for when the new speed is not
+    /// near zero. A speed that is not a number is refused and counted, as
+    /// `CountRejectedNonFinite` (2044–2045) does for the water heights this
+    /// scene's counter also carries. False for an index the table does not
+    /// hold.
+    #[cfg(test)]
+    pub(crate) fn set_more_linear(&mut self, index: usize, velocity: [f32; 3]) -> bool {
+        let Some(id) = self.more_bodies.get(index).map(|held| held.id) else {
+            return false;
+        };
+        if !velocity.iter().all(|value| value.is_finite()) {
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            self.note(format!("SetLinearVelocity refused index={index}"));
+            return false;
+        }
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the call neither takes nor frees the body.
+        // Lifetime: `id` is a body an entry of `more_bodies` holds until
+        // `Drop`, and `velocity` is a local Jolt copies before returning.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index, and the
+        // speed was checked finite.
+        unsafe {
+            JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &vec3_of(velocity));
+        }
+        true
+    }
+
+    /// The begins the fast-body sweep has raised that the engine did not
+    /// (`SensorCrossingsRaised`, `JoltPhysicsBackend.cs` 3483–3485, Pin9):
+    /// the readback the `fast-body` recording compares per beat. A scene whose
+    /// sink is not the law reads 0.
+    pub(crate) fn sensor_crossings(&self) -> u64 {
+        self.sink.law().map_or(0, |law| law.crossings())
+    }
+
+    /// The system's active rigid-body count: the Jolt-side equal of
+    /// `StepResult.ActiveBodyCount`. C#'s `_activeBodies` and its activation
+    /// queue net to the system's active list at every point of a step (the
+    /// listener fires synchronously from `BodyManager::ActivateBodies` and
+    /// `DeactivateBodies`, and `StepCore` folds the queue only after the
+    /// update), so the two counts agree.
+    ///
+    /// Gated with D150's platform, as its only caller is: the readback feeds
+    /// the `fast-body` recording's per-beat active-count compare, which exists
+    /// on linux-x64 alone, so the readout is gated with it rather than left
+    /// unused — and unbound — on the hosts that cannot compare the count.
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn active_body_count(&self) -> u32 {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read takes no ownership.
+        // Lifetime: `system` lives until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the count is the system's own.
+        unsafe { JPH_PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid) }
+    }
+
     /// One part's actor readouts, as [`ScenePrimState`] lists them. None for a
     /// local the scene does not hold.
     pub(crate) fn prim_state(&self, local: u32) -> Option<ScenePrimState> {
@@ -4771,20 +6531,42 @@ impl RegionScene {
             // exact, so reading the body there would answer a rotation the
             // actor does not hold: one ULP off the identity for an upright
             // cylinder, and one ULP off the pose a `delink` gave the part back.
-            // Every other part has been drained, so its cache is the body's and
-            // the correction is undone here, from the entry's own copy, as it is
-            // for a part with no dynamics — whose body never moves and never
-            // drains.
+            // A dynamic part has been drained, so its cache is the body's and
+            // the correction is undone here, from the entry's own copy. A
+            // static part's body never moves and never drains: its answer is
+            // the retained motion the toggle to non-physical left behind —
+            // `toggle-cells.txt`'s static2 phase lines hold the drained
+            // velocity `C0635D6E` while the new static body's own velocity
+            // reads zero — and a kinematic part keeps the body read, because
+            // the drain skips it (681–682) and Jolt holds the move's velocity
+            // there, which is the speed a rider would take.
             let (position, rotation, linear, angular) = match part {
                 Some(part) if held.pending => {
                     (part.position, part.prim_rotation, part.linear, part.angular)
                 }
-                _ => (
-                    body_position,
-                    crate::physical_limits::quaternion_mul(conjugate(axis), body),
-                    linear,
-                    angular,
-                ),
+                _ => {
+                    // The body's motion type is the key, not the descriptor's
+                    // flag: a dynamic body's reads are the cache the drain
+                    // writes (717–721), a kinematic one keeps its move's reads
+                    // (the drain skips it, 681–682), and only a static body
+                    // answers the retained motion. A part synced
+                    // `physical: false` with a material is a dynamic body
+                    // already — `place_prim` matches on the descriptor's
+                    // dynamics — and its answer is the body's.
+                    let (lin, ang) = if JPH_BodyInterface_GetMotionType(self.bodies, held.id)
+                        == JPH_MotionType_Static
+                    {
+                        (held.motion.velocity, held.motion.angular)
+                    } else {
+                        (linear, angular)
+                    };
+                    (
+                        body_position,
+                        crate::physical_limits::quaternion_mul(conjugate(axis), body),
+                        lin,
+                        ang,
+                    )
+                }
             };
             let density = part.map_or(DEFAULT_PART_DENSITY, |part| part.density);
             let mass_volume = part.map_or(0.0, |part| part.mass_volume);
@@ -5039,6 +6821,37 @@ impl RegionScene {
     fn retire_wants(&self, body: u32) {
         if let Some(law) = self.sink.law() {
             law.clear_wants(body);
+        }
+    }
+
+    /// The raise `_sensorBodies` carries at a create: the backend counts a
+    /// body when its record's layer is Sensor (`JoltPhysicsBackend.cs`
+    /// 2169–2170, Pin9). The sweep skips entirely while the count reads zero
+    /// (3492–3496).
+    fn note_sensor_created(&mut self, layer: JPH_ObjectLayer) {
+        if layer == LAYER_SENSOR {
+            self.sensor_bodies = self.sensor_bodies.saturating_add(1);
+        }
+    }
+
+    /// The lowering `_sensorBodies` carries at a destroy: the backend counts
+    /// the record's layer (`JoltPhysicsBackend.cs` 2245–2246, Pin9). In the
+    /// region scene the body's native layer is that record's layer — no held
+    /// body changes layer in place, as `SetBodyLayer` (2305–2320) does on the
+    /// backend's live prims — so the read below is the record's.
+    ///
+    /// # Safety
+    /// The caller holds `system_lock`, and `id` is a live body of this system
+    /// whose destroy is about to run.
+    unsafe fn note_sensor_destroyed(&mut self, id: JPH_BodyID) {
+        // SAFETY:
+        // Ownership: the read takes no ownership of the body.
+        // Lifetime: `id` is live until the destroy that follows this call.
+        // Threading: the physics thread holds `system_lock`, so no update or
+        // destroy runs alongside.
+        // Bounds: the id is one this system issued.
+        if unsafe { JPH_BodyInterface_GetObjectLayer(self.bodies, id) } == LAYER_SENSOR {
+            self.sensor_bodies = self.sensor_bodies.saturating_sub(1);
         }
     }
 
@@ -5524,10 +7337,20 @@ impl Drop for RegionScene {
                     JPH_Shape_Destroy(entry.wrapper);
                     JPH_Shape_Destroy(entry.inner);
                 }
+                // The sensor count falls with each held body whose layer is
+                // Sensor, as `note_sensor_destroyed` does; the loop borrows
+                // the entries, so the read and the lower are inline. The
+                // terrain body is on the Terrain layer and never counts.
                 for held in self.prims.values() {
+                    if JPH_BodyInterface_GetObjectLayer(self.bodies, held.id) == LAYER_SENSOR {
+                        self.sensor_bodies = self.sensor_bodies.saturating_sub(1);
+                    }
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 }
                 for held in &self.more_bodies {
+                    if JPH_BodyInterface_GetObjectLayer(self.bodies, held.id) == LAYER_SENSOR {
+                        self.sensor_bodies = self.sensor_bodies.saturating_sub(1);
+                    }
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 }
                 if self.terrain_body != INVALID_BODY {
@@ -5798,6 +7621,25 @@ unsafe fn cook_heightfield(
     Ok((wrapper.cast(), inner.cast()))
 }
 
+/// `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262) for a profile
+/// part: a physical PRIM part is cooked as the cells of its shape
+/// (`CookPrimCells`), a physical CONVEX part as the one hull, and any other
+/// part as its triangle mesh. Returns the cook asked for; the kind the
+/// part's entry stores is what the cook made, which a cells cook that found
+/// no usable candidate reports as its one hull (`ellipsoid::cook_profile`).
+/// A profile part is never a mesh asset, so the hull-list path does not
+/// apply here.
+fn profile_cook(physical: bool, convex: bool, two_sided: bool) -> ellipsoid::ProfileCook {
+    let shape_type = if convex { "convex" } else { "prim" };
+    if crate::cook_select::use_hull_list(physical, shape_type) {
+        ellipsoid::ProfileCook::Cells
+    } else if crate::cook_select::cook_as_hull(physical, shape_type, false, false) {
+        ellipsoid::ProfileCook::Hull
+    } else {
+        ellipsoid::ProfileCook::Mesh { two_sided }
+    }
+}
+
 struct PosedStatic {
     position: JPH_Vec3,
     rotation: JPH_Quat,
@@ -5943,6 +7785,54 @@ unsafe fn write_body_mass(
     }
     JPH_BodyLockInterface_UnlockWrite(lock_iface, &mut held);
     applied
+}
+
+/// The mass the body holds, read back from the backend: Jolt keeps a dynamic
+/// body's inverse mass in its motion properties (`mInvMass = 1.0f / mass`,
+/// `MotionProperties.cpp` 32 of the joltc this crate links), so the reading is
+/// `1.0 / inverse_mass`. `None` when the body is not dynamic — a static body
+/// has no motion properties, and the pin's backend records no mass for one
+/// either (`JoltPhysicsBackend.cs` 2080 and 2113–2158: `mass` is initialised
+/// to 0 and only the dynamic branch computes it) — or when the lock, the body
+/// or the properties are not there, or the inverse mass is not finite and
+/// positive.
+///
+/// # Safety
+/// The caller is the physics thread, outside `Update2`. `id` is a live body
+/// of `system` and `bodies`: a dead or unassigned id fails the motion-type
+/// read, and the read lock refuses it. The body and motion-property pointers
+/// are borrowed only inside the lock and are not kept; the cast to a mutable
+/// pointer reads through a non-const joltc entry point without writing.
+unsafe fn body_mass(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    id: JPH_BodyID,
+) -> Option<f32> {
+    if JPH_BodyInterface_GetMotionType(bodies, id) != JPH_MotionType_Dynamic {
+        return None;
+    }
+    let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(system);
+    if lock_iface.is_null() {
+        return None;
+    }
+    let mut held = JPH_BodyLockRead {
+        lockInterface: std::ptr::null(),
+        mutex: std::ptr::null_mut(),
+        body: std::ptr::null(),
+    };
+    JPH_BodyLockInterface_LockRead(lock_iface, id, &mut held);
+    let mut mass = None;
+    if !held.body.is_null() {
+        let properties = JPH_Body_GetMotionProperties(held.body.cast_mut());
+        if !properties.is_null() {
+            let inverse = JPH_MotionProperties_GetInverseMassUnchecked(properties);
+            if inverse.is_finite() && inverse > 0.0 {
+                mass = Some(1.0 / inverse);
+            }
+        }
+    }
+    JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held);
+    mass
 }
 
 fn vec3_of(v: [f32; 3]) -> JPH_Vec3 {
@@ -7454,16 +9344,104 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
     JPH_MotionProperties_GetLinearDamping(motion)
 }
 
-/// `PushContact`'s report path for the region scene (`JoltPhysicsBackend.cs`
-/// 1607–1683, Pin9): the Persist gate, the point on body 1 at manifold index
-/// 0, the manifold normal, the relative speed and the impulse estimate, then
-/// the ring.
+/// One hit the sweep's path cast kept (`_sensorCastHits`,
+/// `JoltPhysicsBackend.cs` 3477, Pin9): the struck body's id, the contact
+/// point on it, and the penetration axis. The struck-part children the C#
+/// report carries belong to the linkset rows, as in [`push_scene_report`].
+struct SweepCastHit {
+    body: u32,
+    point: [f32; 3],
+    axis: [f32; 3],
+}
+
+/// The path cast's collector: the hits it keeps, and how many past
+/// [`SWEEP_HIT_CAP`] it dropped. Pin9's list is unbounded; a dropped hit is
+/// counted here, and the update reports the total once as
+/// `physics.sensor-sweep-hits` with the real count.
+struct SweepCastHits<'a> {
+    hits: &'a mut Vec<SweepCastHit>,
+    dropped: u64,
+}
+
+/// `Some(on_sweep_cast_hit)`: the cast callback. joltc hands every result over
+/// and the callback returns nothing, so a full collector drops the hit and
+/// counts it rather than stopping the query; the kept hits are the sweep's
+/// reading of the path.
 ///
-/// The sensor-sweep note and the `BodyHadContact` stamps (1614–1626) are
-/// backend scene state this row does not port, and the struck-part children
-/// (1678–1682) belong to the linkset rows. The gate and the estimator switch
-/// read the same wants flags `SetBodyWantsContactEvents` and the create-time
-/// descriptor write.
+/// # Safety
+/// `context` is the [`SweepCastHits`] the sweep exclusively lends for one
+/// synchronous [`JPH_NarrowPhaseQuery_CastShape2`] on the physics thread, and
+/// `result` is joltc's for one hit of that cast, live for the call.
+unsafe extern "C" fn on_sweep_cast_hit(context: *mut c_void, result: *const JPH_ShapeCastResult) {
+    // SAFETY:
+    // Ownership: the collector is a stack local of the lending frame; the hit
+    // is copied out and nothing is taken.
+    // Lifetime: joltc calls this inside the cast, before that frame returns,
+    // and the collector outlives the call.
+    // Threading: the cast runs on the physics thread inside `Update2`'s
+    // sibling query, outside any callback, and does not take `system_lock`.
+    // Bounds: the push happens only below the cap and the count past it
+    // saturates; the slice reads are the one result joltc passed.
+    unsafe {
+        let collector = &mut *context.cast::<SweepCastHits>();
+        if collector.hits.len() >= SWEEP_HIT_CAP {
+            collector.dropped = collector.dropped.saturating_add(1);
+            return;
+        }
+        collector.hits.push(SweepCastHit {
+            body: (*result).bodyID2,
+            point: [
+                (*result).contactPointOn2.x,
+                (*result).contactPointOn2.y,
+                (*result).contactPointOn2.z,
+            ],
+            axis: [
+                (*result).penetrationAxis.x,
+                (*result).penetrationAxis.y,
+                (*result).penetrationAxis.z,
+            ],
+        });
+    }
+}
+
+/// The end-overlap probe's collector: the ids it keeps, and how many past
+/// [`SWEEP_HIT_CAP`] it dropped, as the cast's does.
+struct SweepEnds<'a> {
+    ids: &'a mut Vec<u32>,
+    dropped: u64,
+}
+
+/// `Some(on_sweep_end)`: the collide callback of the probe where the body
+/// ended (`_sensorEndOverlaps`, 3478 and 3544–3548).
+///
+/// # Safety
+/// `context` is the [`SweepEnds`] the sweep exclusively lends for one
+/// synchronous [`JPH_NarrowPhaseQuery_CollideShape2`] on the physics thread,
+/// and `result` is joltc's for one overlap, live for the call.
+unsafe extern "C" fn on_sweep_end(context: *mut c_void, result: *const JPH_CollideShapeResult) {
+    // SAFETY: as [`on_sweep_cast_hit`]: the collector is the lending frame's
+    // stack local, the id is copied out, the call is synchronous on the
+    // physics thread, and the push happens only below the cap while the count
+    // past it saturates.
+    unsafe {
+        let collector = &mut *context.cast::<SweepEnds>();
+        if collector.ids.len() >= SWEEP_HIT_CAP {
+            collector.dropped = collector.dropped.saturating_add(1);
+            return;
+        }
+        collector.ids.push((*result).bodyID2);
+    }
+}
+
+/// `PushContact`'s report path for the region scene (`JoltPhysicsBackend.cs`
+/// 1607–1683, Pin9): the sensor-pair mark while the sweep is active, the
+/// Persist gate, the point on body 1 at manifold index 0, the manifold normal,
+/// the relative speed and the impulse estimate, then the ring.
+///
+/// The `BodyHadContact` stamps (1618–1626) are backend scene state a later row
+/// ports, and the struck-part children (1678–1682) belong to the linkset rows.
+/// The gate and the estimator switch read the same wants flags
+/// `SetBodyWantsContactEvents` and the create-time descriptor write.
 ///
 /// # Safety
 /// The arguments are joltc's for one added or persisted call, all non-null
@@ -7485,10 +9463,19 @@ unsafe fn push_scene_report(
     // Threading: the wants table is the `RwLock` the physics thread writes
     // outside `Update2`, and the ring the `Mutex` the workers push and the
     // physics thread drains between updates. A job worker may be the caller.
+    // The sweep's active flag and mark set are the atomic and `RwLock` the
+    // callbacks share with the physics thread around `Update2`, as C#'s
+    // volatile read and concurrent dictionary do.
     // Bounds: a point is read only when the manifold says its count is at
     // least 1, and the index is 0.
     let id1 = JPH_Body_GetID(body1);
     let id2 = JPH_Body_GetID(body2);
+    // The sensor-pair mark (1614–1616): a sensor pair the engine found in
+    // this update needs no help from the sweep. The mark exists only while a
+    // sweep is mid-update, and `FinishSensorSweep` skips marked pairs (3541).
+    if law.sweep_active() && (JPH_Body_IsSensor(body1) || JPH_Body_IsSensor(body2)) {
+        law.mark_sensor_pair(id1, id2);
+    }
     let listening = law.wants(id1) || law.wants(id2);
     // The Persist gate (1633–1635): a continuing pair neither side wants is
     // not forwarded. Begin is never gated.
@@ -11617,6 +13604,1585 @@ mod tests {
         }
     }
 
+    /// One recorded beat of the `fast-body` fixture: the beat's motion quality
+    /// `q` as Jolt holds it after the step and the flags byte, which every host
+    /// compares, plus the bits D150 pins to linux-x64 — `a` the backend's
+    /// active body count, `c` the sensor crossings the sweep has raised so far,
+    /// the ball's post-step state, and the reports the beat pushed in ring
+    /// order.
+    ///
+    /// The solver's contact law carries the platform logarithm past the first
+    /// touch, so the pinned bits are not evidence on any other host. They are
+    /// gated with the linux-x64 block of `fast_body_matches_the_recording`
+    /// that reads them, rather than parsed everywhere and left dead on the
+    /// hosts that cannot compare them; [`parse_fast_body_beats`] still checks
+    /// the whole beat line's grammar and every value's radix on every host.
+    #[derive(Debug)]
+    struct FastBodyBeat {
+        quality: i32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        active: u32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        crossings: u64,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        pos: [u32; 3],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        rot: [u32; 4],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        vel: [u32; 3],
+        flags: u8,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        reports: Vec<RecordedReport>,
+    }
+
+    /// The beat [`parse_fast_body_beats`] is reading: the state lines arrive
+    /// between the beat header and its reports. The two counters D150 pins to
+    /// linux-x64 are gated with [`FastBodyBeat`]'s, for the same reason; the
+    /// header's own words are consumed and parsed on every host.
+    struct FastBodyCur {
+        kept: usize,
+        quality: i32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        active: u32,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        crossings: u64,
+        pos: Option<[u32; 3]>,
+        rot: Option<[u32; 4]>,
+        vel: Option<[u32; 3]>,
+        flags: Option<u8>,
+        reports: Vec<RecordedReport>,
+    }
+
+    fn fast_body_hex(case: &str, word: &str, what: &str) -> u32 {
+        u32::from_str_radix(word, 16).unwrap_or_else(|_| panic!("{case}: {what} {word}"))
+    }
+
+    /// The recorded beats of one `fast-body` case, in beat order, with the
+    /// header's own report count checked against the report lines and the
+    /// state lines required complete.
+    fn parse_fast_body_beats(block: &str, case: &str, beats: usize) -> Vec<FastBodyBeat> {
+        let mut curs: Vec<FastBodyCur> = Vec::new();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("beat ") {
+                let mut words = rest.split_whitespace();
+                let index: usize = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: beat index"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: beat index"));
+                assert_eq!(index, curs.len(), "{case}: beat order");
+                assert_eq!(words.next(), Some("n"), "{case}: beat header");
+                let kept: usize = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: n value"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: n value"));
+                assert_eq!(words.next(), Some("q"), "{case}: beat header");
+                let quality: i32 = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: q value"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: q value"));
+                assert_eq!(words.next(), Some("a"), "{case}: beat header");
+                let active: u32 = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: a value"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: a value"));
+                assert_eq!(words.next(), Some("c"), "{case}: beat header");
+                let crossings: u64 = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: c value"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: c value"));
+                assert!(words.next().is_none(), "{case}: beat line trailing");
+                // Off-host the two D150-pinned counters are parsed and
+                // dropped: the header's grammar and the values' radix stay
+                // checked on every host, and binding them into the beat would
+                // leave a field no compare there reads.
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                let _ = (active, crossings);
+                curs.push(FastBodyCur {
+                    kept,
+                    quality,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    active,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    crossings,
+                    pos: None,
+                    rot: None,
+                    vel: None,
+                    flags: None,
+                    reports: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("state px=") {
+                let cur = curs
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{case}: state before its beat"));
+                let mut words = rest.split_whitespace();
+                cur.pos = Some(std::array::from_fn(|axis| {
+                    fast_body_hex(
+                        case,
+                        words.next().unwrap_or_else(|| panic!("{case}: pos {axis}")),
+                        "pos",
+                    )
+                }));
+            } else if let Some(rest) = line.strip_prefix("state rot ") {
+                let cur = curs
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{case}: state before its beat"));
+                let mut words = rest.split_whitespace();
+                cur.rot = Some(std::array::from_fn(|slot| {
+                    fast_body_hex(
+                        case,
+                        words.next().unwrap_or_else(|| panic!("{case}: rot {slot}")),
+                        "rot",
+                    )
+                }));
+            } else if let Some(rest) = line.strip_prefix("state vel ") {
+                let cur = curs
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{case}: state before its beat"));
+                let mut words = rest.split_whitespace();
+                cur.vel = Some(std::array::from_fn(|slot| {
+                    fast_body_hex(
+                        case,
+                        words.next().unwrap_or_else(|| panic!("{case}: vel {slot}")),
+                        "vel",
+                    )
+                }));
+                assert_eq!(words.next(), Some("flags"), "{case}: state vel flags");
+                let flags_word = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: flags value"));
+                // The recorder writes this byte in decimal (`FastBodyOracle.cs`
+                // 344, `((byte)state.Flags).ToString(InvariantCulture)`), not in
+                // the hex the rest of the state line's words are. The recorded
+                // values (1 and 5) are single digits and read the same in either
+                // radix, and Pin9's `BodyStateFlags` tops out at 7
+                // (`IPhysicsBackend.cs` 194–203: Active 1, JustDeactivated 2,
+                // JustActivated 4), so the two agree today; a hex parse would
+                // silently read any value 10 and above wrong, and
+                // `fast_body_flags_parse_as_the_recorder_writes_them` binds the
+                // format with a value the radices read differently.
+                cur.flags = Some(
+                    flags_word
+                        .parse::<u8>()
+                        .unwrap_or_else(|_| panic!("{case}: flags {flags_word}")),
+                );
+                assert!(words.next().is_none(), "{case}: state vel trailing");
+            } else if let Some(rest) = line.strip_prefix("report ") {
+                let cur = curs
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{case}: report before its beat"));
+                cur.reports.push(parse_report(case, rest));
+            }
+        }
+        assert_eq!(curs.len(), beats, "{case}: beat count");
+        curs.into_iter()
+            .enumerate()
+            .map(|(index, cur)| {
+                assert!(
+                    cur.pos.is_some()
+                        && cur.rot.is_some()
+                        && cur.vel.is_some()
+                        && cur.flags.is_some(),
+                    "{case} beat {index}: incomplete state"
+                );
+                assert_eq!(
+                    cur.reports.len(),
+                    cur.kept,
+                    "{case} beat {index}: recorded {kept} reports, held {held}",
+                    kept = cur.kept,
+                    held = cur.reports.len()
+                );
+                FastBodyBeat {
+                    quality: cur.quality,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    active: cur.active,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    crossings: cur.crossings,
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    pos: cur.pos.unwrap(),
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    rot: cur.rot.unwrap(),
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    vel: cur.vel.unwrap(),
+                    flags: cur.flags.unwrap(),
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    reports: cur.reports,
+                }
+            })
+            .collect()
+    }
+
+    /// The `flags` word is the recorder's decimal byte (`FastBodyOracle.cs`
+    /// 344), not the hex the state line's other words are. The recorded values
+    /// (1 and 5) parse the same in either radix, so this case feeds the parser
+    /// a value the two radices read differently and binds it to the decimal
+    /// format the recorder writes.
+    #[test]
+    fn fast_body_flags_parse_as_the_recorder_writes_them() {
+        let beats = parse_fast_body_beats(
+            "beat 0 n 0 q 0 a 0 c 0\n\
+             state px=00000000 00000000 00000000\n\
+             state rot 00000000 00000000 00000000 3F800000\n\
+             state vel 00000000 00000000 00000000 flags 12\n",
+            "synthetic",
+            1,
+        );
+        assert_eq!(beats[0].flags, 12, "the flags word is decimal");
+    }
+
+    /// One beat the Rust scene gathered: the counters the recording reads
+    /// after the step, whether the beat set the ball's speed, the ball's
+    /// post-step state and the reports the drain held. The active body count
+    /// is D150-pinned like [`FastBodyBeat`]'s, and gated with it for the same
+    /// reason: the linux-x64 block is its only reader.
+    #[derive(Debug)]
+    struct FastBodyGather {
+        quality: Option<i32>,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        active: u32,
+        crossings: u64,
+        shot: bool,
+        state: SceneBodyState,
+        reports: Vec<SceneContactReport>,
+    }
+
+    /// The fast-body recording (Q180): a ball shot slow for three beats and
+    /// then fast, first against a thin solid wall, then against the harness's
+    /// thin detectors and a phantom box, recorded on the pinned backend
+    /// itself (`FastBodyOracle.cs`). The Rust scene builds the same bodies in
+    /// the same creation order — the handles the reports name are the scene's,
+    /// so a different order fails the compare — wakes the ball as the
+    /// pending-activation drain does, and steps the same heartbeats, setting
+    /// the speed through the scene's own setter where the recording sets it
+    /// through the backend's. On every host the shot schedule and the ball's
+    /// motion quality compare against the recording — the quality is the
+    /// speed-triggered cast's own integer readback, and its two travels sit
+    /// far from the cast threshold on either side, so the cast is proved
+    /// everywhere, not only under D150's gate. On linux-x64 every other
+    /// recorded bit compares (D150): the active count, the crossings raised,
+    /// the ball's pose and every report field. The flags byte's Active bit is
+    /// the body's awake state; its JustActivated/JustDeactivated bits are the
+    /// C# activation fold's bookkeeping (`IPhysicsBackend.cs` 194–203, the
+    /// fold at `JoltPhysicsBackend.cs` 5186–5203), which the region scene
+    /// performs as the explicit drain before the first step: JustDeactivated
+    /// stays clear on every beat and JustActivated is pinned to beat 0 alone,
+    /// the fold's proof the ball wakes during that step. Elsewhere the run
+    /// still proves the path: the reports finite, the wall pair's Begin
+    /// closing, the sensor crossings raised, both detectors' engine begins,
+    /// and the phantom never reported.
+    #[test]
+    fn fast_body_matches_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/fast-body.txt");
+        assert_eq!(fixture_word(recording, "format"), "1");
+        assert_eq!(fixture_word(recording, "channel"), "backend");
+        assert_eq!(fixture_word(recording, "scenario"), "fast-body");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(recording, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+        let collision_steps: i32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("collision steps");
+        // The tie the scene-contacts test makes: the oracle drives the
+        // backend directly, one step per heartbeat, with the shipped
+        // config's count, so the fixture's slice count is the rate-0
+        // region's worker count through the production computation.
+        let loaded = crate::jolt_config::load(
+            &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
+                .expect("the startup config parses"),
+            heartbeat,
+        );
+        assert_eq!(
+            collision_steps,
+            collision_steps_at(
+                0.0,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps
+            ),
+            "the fixture's slice count is not the rate-0 region's worker count"
+        );
+        assert_eq!(
+            fixture_word(recording, "gravity_z"),
+            format!("{:08X}", GRAVITY_Z.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "velocity_iterations"),
+            VELOCITY_STEPS.to_string()
+        );
+        assert_eq!(
+            fixture_word(recording, "position_iterations"),
+            POSITION_STEPS.to_string()
+        );
+        assert_eq!(
+            fixture_word(recording, "speculative_contact"),
+            format!("{:08X}", SPECULATIVE_CONTACT_M.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "sleep_velocity"),
+            format!("{:08X}", SLEEP_VELOCITY.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "min_velocity_for_restitution"),
+            format!("{:08X}", MIN_VELOCITY_FOR_RESTITUTION.to_bits())
+        );
+        // The two constants the cast and the sweep carry, as the port holds
+        // them: the effective cast threshold and the sweep's minimum travel.
+        assert_eq!(
+            fixture_word(recording, "cast_threshold"),
+            format!("{:08X}", LINEAR_CAST_THRESHOLD.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "sensor_sweep_min_travel"),
+            format!("{:08X}", SENSOR_SWEEP_MIN_TRAVEL.to_bits())
+        );
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        for case in ["wall", "detector"] {
+            let block = case_block(recording, case);
+            let detector = case == "detector";
+            let beats: usize = fixture_word(block, "beats").parse().expect("beats");
+            let fast_beat: usize = fixture_word(block, "fast_beat").parse().expect("fast beat");
+            let slow = hex_f32(fixture_word(block, "slow_speed"));
+            let fast = hex_f32(fixture_word(block, "fast_speed"));
+            let radius = hex_f32(fixture_word(block, "ball_radius"));
+            let ball_pos = from_bits(fixture_bits(block, "ball_pos"));
+            let wall_half = from_bits(fixture_bits(block, "wall_half"));
+            let wall_pos = from_bits(fixture_bits(block, "wall_pos"));
+            let step_seconds = hex_f32(fixture_word(block, "collision_step_seconds"));
+            // The step the cast compares travel against: the heartbeat in
+            // whole slices, and the travels the two speeds carry in one.
+            assert_eq!(
+                step_seconds.to_bits(),
+                (heartbeat / collision_steps as f32).to_bits(),
+                "{case}: collision step seconds"
+            );
+            assert_eq!(
+                hex_f32(fixture_word(block, "cast_travel_slow")).to_bits(),
+                (slow * step_seconds).to_bits(),
+                "{case}: the slow travel"
+            );
+            assert_eq!(
+                hex_f32(fixture_word(block, "cast_travel_fast")).to_bits(),
+                (fast * step_seconds).to_bits(),
+                "{case}: the fast travel"
+            );
+            // The cast test's own sides: the sphere's inner radius is its
+            // radius, and the two speeds sit on either side of the threshold.
+            let threshold = hex_f32(fixture_word(block, "cast_threshold"));
+            let inner = hex_f32(fixture_word(block, "cast_inner_radius"));
+            assert_eq!(inner.to_bits(), radius.to_bits(), "{case}: inner radius");
+            assert!(
+                slow * step_seconds <= threshold * inner,
+                "{case}: the slow shot would already cast"
+            );
+            assert!(
+                fast * step_seconds > threshold * inner,
+                "{case}: the fast shot would not cast"
+            );
+            // The ball's own inputs, as the scene's dynamic bodies carry
+            // them: the wood material, the prim damping, unit gravity, the
+            // watcher and the WhenFast CCD every physical prim gets.
+            assert_eq!(
+                hex_f32(fixture_word(block, "ball_friction")).to_bits(),
+                BOX_FRICTION.to_bits(),
+                "{case}: friction"
+            );
+            assert_eq!(
+                hex_f32(fixture_word(block, "ball_restitution")).to_bits(),
+                BOX_RESTITUTION.to_bits(),
+                "{case}: restitution"
+            );
+            assert_eq!(
+                hex_f32(fixture_word(block, "ball_lin_damping")).to_bits(),
+                LINEAR_DAMPING.to_bits(),
+                "{case}: linear damping"
+            );
+            assert_eq!(
+                hex_f32(fixture_word(block, "ball_ang_damping")).to_bits(),
+                ANGULAR_DAMPING.to_bits(),
+                "{case}: angular damping"
+            );
+            assert_eq!(
+                hex_f32(fixture_word(block, "ball_gravity_factor")).to_bits(),
+                1.0f32.to_bits(),
+                "{case}: gravity factor"
+            );
+            assert_eq!(
+                fixture_word(block, "ball_wants"),
+                "1",
+                "{case}: the ball watches"
+            );
+            assert_eq!(
+                fixture_word(block, "ball_ccd"),
+                "when-fast",
+                "{case}: the ball's CCD"
+            );
+            // The handles the creation order gives: the wall first, the
+            // detector case's statics in its own order, the ball last. The
+            // reports' own a and b bits bind the scene's handles to these.
+            let handle = |key: &str| -> u32 {
+                u32::from_str_radix(fixture_word(block, key), 16)
+                    .unwrap_or_else(|_| panic!("{case}: {key}"))
+            };
+            assert_eq!(handle("wall_handle"), 0x0100_0000, "{case}: wall handle");
+            assert_eq!(
+                handle("ball_handle"),
+                0x0100_0000 + 1 + u32::from(detector) * 3,
+                "{case}: ball handle"
+            );
+            if detector {
+                assert_eq!(handle("slab_handle"), 0x0100_0001, "{case}: slab handle");
+                assert_eq!(handle("slab2_handle"), 0x0100_0002, "{case}: slab2 handle");
+                assert_eq!(
+                    handle("phantom_handle"),
+                    0x0100_0003,
+                    "{case}: phantom handle"
+                );
+                assert_eq!(
+                    fixture_word(block, "slab_layer"),
+                    "sensor",
+                    "{case}: slab layer"
+                );
+                assert_eq!(
+                    fixture_word(block, "slab2_layer"),
+                    "sensor",
+                    "{case}: slab2 layer"
+                );
+                assert_eq!(
+                    fixture_word(block, "phantom_layer"),
+                    "phantom",
+                    "{case}: phantom layer"
+                );
+            }
+            let (slab_half, slab_pos, slab2_half, slab2_pos, phantom_half, phantom_pos) =
+                if detector {
+                    (
+                        from_bits(fixture_bits(block, "slab_half")),
+                        from_bits(fixture_bits(block, "slab_pos")),
+                        from_bits(fixture_bits(block, "slab2_half")),
+                        from_bits(fixture_bits(block, "slab2_pos")),
+                        from_bits(fixture_bits(block, "phantom_half")),
+                        from_bits(fixture_bits(block, "phantom_pos")),
+                    )
+                } else {
+                    ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3])
+                };
+            // The parser's own asserts (beat order, beat count, the report
+            // counts against the headers) run on every host, and the beats
+            // bind everywhere: the quality column is the cast pass's integer
+            // classification, its two travels far from the threshold product
+            // on either side, so the shared loop below compares it on every
+            // host. The rest of the compare is the bit compare, gated with
+            // D150's platform.
+            let recorded = parse_fast_body_beats(block, case, beats);
+            let (mass, got) = run_scene(move |scene| {
+                scene.add_scenario_static(wall_half, wall_pos, LAYER_STATIC, false)?;
+                if detector {
+                    scene.add_scenario_static(slab_half, slab_pos, LAYER_SENSOR, true)?;
+                    scene.add_scenario_static(slab2_half, slab2_pos, LAYER_SENSOR, true)?;
+                    scene.add_scenario_static(phantom_half, phantom_pos, LAYER_PHANTOM, false)?;
+                }
+                let ball = scene.add_scenario_sphere(radius, ball_pos, [0.0; 3], true)?;
+                // The pending-activation drain at the top of the first
+                // Simulate: the ball wakes before the first step, as the
+                // recording's ActivateBody does.
+                scene.activate_more();
+                let mass = scene.more_mass(ball).expect("the ball's mass");
+                let mut out = Vec::with_capacity(beats);
+                for beat in 0..beats {
+                    let shot = if beat == 0 {
+                        scene.set_more_linear(ball, [slow, 0.0, 0.0])
+                    } else if beat == fast_beat {
+                        scene.set_more_linear(ball, [fast, 0.0, 0.0])
+                    } else {
+                        false
+                    };
+                    scene.update(heartbeat, collision_steps)?;
+                    let states = scene.read_more()?;
+                    let Some((state, _)) = states.first() else {
+                        return Err(NativeError::Bounds);
+                    };
+                    out.push(FastBodyGather {
+                        quality: scene.more_quality(ball),
+                        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                        active: scene.active_body_count(),
+                        crossings: scene.sensor_crossings(),
+                        shot,
+                        state: *state,
+                        reports: scene.drain_contacts(),
+                    });
+                }
+                Ok((mass, out))
+            });
+            assert_eq!(got.len(), beats, "{case}: heartbeat count");
+            assert_eq!(
+                format!("{:08X}", mass.to_bits()),
+                fixture_word(block, "ball_mass"),
+                "{case}: the ball's mass"
+            );
+            for (beat, (gather, want)) in got.iter().zip(recorded.iter()).enumerate() {
+                assert_eq!(
+                    gather.shot,
+                    beat == 0 || beat == fast_beat,
+                    "{case} beat {beat}: the shot schedule"
+                );
+                // The motion quality is the speed-triggered cast's own
+                // integer readback, and the slow beats' travel and the fast
+                // beats' sit far from the threshold product on either side,
+                // so it is platform-stable and proves the cast on every
+                // host, not only under the D150 gate below.
+                assert_eq!(
+                    gather.quality,
+                    Some(want.quality),
+                    "{case} beat {beat}: motion quality"
+                );
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                for (beat, (want, gather)) in recorded.iter().zip(got.iter()).enumerate() {
+                    let at = format!("{case} beat {beat}");
+                    assert_eq!(gather.active, want.active, "{at}: active count");
+                    assert_eq!(gather.crossings, want.crossings, "{at}: crossings");
+                    assert_eq!(bits3(&gather.state).0, want.pos, "{at}: position");
+                    assert_eq!(
+                        gather.state.rotation.map(f32::to_bits),
+                        want.rot,
+                        "{at}: rotation"
+                    );
+                    assert_eq!(bits3(&gather.state).1, want.vel, "{at}: velocity");
+                    // The flags byte: the Active bit is the body's awake
+                    // state, compared against the body's own; JustDeactivated
+                    // stays clear on every beat; and the fold's JustActivated
+                    // bit is beat 0 alone — the recording's 5 there is the
+                    // fold waking the ball during that step, and the pose and
+                    // velocity compares above pin its effect: the ball is
+                    // integrated from beat 0.
+                    assert_eq!(
+                        want.flags & 2,
+                        0,
+                        "{at}: the recording marks the ball JustDeactivated"
+                    );
+                    assert_eq!(gather.state.active, want.flags & 1 == 1, "{at}: awake");
+                    assert_eq!(
+                        want.flags & 4 != 0,
+                        beat == 0,
+                        "{at}: the fold's JustActivated bit"
+                    );
+                    assert_eq!(
+                        gather.reports.len(),
+                        want.reports.len(),
+                        "{at}: report count\nexpected {want:?}\ngot {gather:?}"
+                    );
+                    for (index, (report, got_report)) in
+                        want.reports.iter().zip(gather.reports.iter()).enumerate()
+                    {
+                        assert_eq!(
+                            got_report.phase,
+                            if report.persist {
+                                SceneContactPhase::Persist
+                            } else {
+                                SceneContactPhase::Begin
+                            },
+                            "{at} report {index}: phase"
+                        );
+                        assert_eq!(got_report.a, report.a, "{at} report {index}: a");
+                        assert_eq!(got_report.b, report.b, "{at} report {index}: b");
+                        for axis in 0..3 {
+                            assert_eq!(
+                                got_report.point[axis].to_bits(),
+                                report.point[axis],
+                                "{at} report {index}: point {axis}"
+                            );
+                            assert_eq!(
+                                got_report.normal[axis].to_bits(),
+                                report.normal[axis],
+                                "{at} report {index}: normal {axis}"
+                            );
+                        }
+                        assert_eq!(
+                            got_report.relative_speed.to_bits(),
+                            report.speed,
+                            "{at} report {index}: relative speed"
+                        );
+                        assert_eq!(
+                            got_report.impulse.to_bits(),
+                            report.impulse,
+                            "{at} report {index}: impulse"
+                        );
+                    }
+                }
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            {
+                // D150 pins the report bits to Linux x64; the solver's
+                // contact law carries the platform logarithm past the first
+                // touch. The path itself still has to hold everywhere.
+                let all: Vec<&SceneContactReport> =
+                    got.iter().flat_map(|beat| beat.reports.iter()).collect();
+                assert!(!all.is_empty(), "{case}: no report arrived");
+                for report in &all {
+                    assert!(
+                        report
+                            .point
+                            .iter()
+                            .chain(&report.normal)
+                            .all(|v| v.is_finite())
+                            && report.relative_speed.is_finite()
+                            && report.impulse.is_finite(),
+                        "{case}: a report carried a non-finite field"
+                    );
+                }
+                let touches = |report: &SceneContactReport, first: u32, second: u32| {
+                    (report.a == first && report.b == second)
+                        || (report.a == second && report.b == first)
+                };
+                let wall = 0x0100_0000;
+                let ball = 0x0100_0000 + 1 + u32::from(detector) * 3;
+                let Some(wall_begin) = all.iter().find(|report| {
+                    report.phase == SceneContactPhase::Begin && touches(report, wall, ball)
+                }) else {
+                    panic!("{case}: the wall never began");
+                };
+                assert!(
+                    wall_begin.relative_speed < 0.0,
+                    "{case}: the wall contact did not close ({})",
+                    wall_begin.relative_speed
+                );
+                if !detector {
+                    // The wall case's first report is that Begin: nothing
+                    // else is near the ball before the shot.
+                    assert_eq!(
+                        all[0].phase,
+                        SceneContactPhase::Begin,
+                        "{case}: first phase"
+                    );
+                    assert!(
+                        touches(all[0], wall, ball),
+                        "{case}: the first pair was [ {:08X} {:08X} ]",
+                        all[0].a,
+                        all[0].b
+                    );
+                }
+                // The deflection: the ball turned around and never passed
+                // the wall.
+                let last = got.last().expect("beats");
+                assert!(
+                    last.state.velocity[0] < 0.0,
+                    "{case}: the ball did not turn around"
+                );
+                let max_x = got
+                    .iter()
+                    .map(|gather| gather.state.position[0])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    max_x <= wall_pos[0] + 0.5,
+                    "{case}: the ball tunneled the wall to {max_x}"
+                );
+                if detector {
+                    let (slab, slab2, phantom) = (0x0100_0001, 0x0100_0002, 0x0100_0003);
+                    let zero = 0.0f32.to_bits();
+                    for report in &all {
+                        assert!(
+                            report.a != phantom && report.b != phantom,
+                            "{case}: the phantom was reported"
+                        );
+                    }
+                    let sensor_begins: Vec<&&SceneContactReport> = all
+                        .iter()
+                        .filter(|report| {
+                            report.phase == SceneContactPhase::Begin
+                                && (touches(report, slab, ball) || touches(report, slab2, ball))
+                        })
+                        .collect();
+                    assert!(!sensor_begins.is_empty(), "{case}: no detector pair began");
+                    assert!(
+                        sensor_begins
+                            .iter()
+                            .all(|report| report.impulse.to_bits() == zero),
+                        "{case}: a detector begin carried an impulse"
+                    );
+                    assert!(
+                        sensor_begins
+                            .iter()
+                            .any(|report| touches(report, slab, ball)),
+                        "{case}: the first detector never began"
+                    );
+                    assert!(
+                        sensor_begins
+                            .iter()
+                            .any(|report| touches(report, slab2, ball)),
+                        "{case}: the second detector never began"
+                    );
+                    assert!(last.crossings >= 1, "{case}: the sweep raised no crossing");
+                }
+            }
+        }
+    }
+
+    /// The fast-body scene end to end through the worker: the production
+    /// path places the five prims (`sync_scene_prims` → `place_prim`, which
+    /// counts the two sensors), the speed schedule reaches the ball through
+    /// `set_scene_prim_linear`, and the heartbeats step the sweep the
+    /// recording proves bit for bit. The wiring this proves: the sensor count
+    /// the sweep gates on survives placement, the sweep raises the crossing
+    /// the engine missed (`scene_sensor_crossings` reads at least 1), the
+    /// reports name both detector pairs with no impulse, the wall deflects
+    /// the ball and holds it, and the phantom on the path is never reported.
+    #[test]
+    fn the_worker_path_delivers_the_fast_body_scene() {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let prim = |local: u32,
+                    shape: crate::AnalyticShape,
+                    position: [f32; 3],
+                    sensor: bool,
+                    phantom: bool,
+                    physical: bool,
+                    dynamics: Option<crate::PrimDynamics>| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(shape),
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor,
+            phantom,
+            physical,
+            convex: false,
+            dynamics,
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        let box_shape = |half: [f32; 3]| crate::AnalyticShape::Box { half };
+        // The recording's detector scene: the wall 2 m beyond the first thin
+        // sensor, the second thin sensor on the return beat's end-overlap
+        // window, the phantom box on the path, and the ball. The handles
+        // follow the placement order: 1 wall, 2 slab, 3 slab2, 4 phantom,
+        // 5 ball.
+        let placed = physics
+            .sync_scene_prims(
+                Vec::new(),
+                vec![
+                    prim(
+                        1,
+                        box_shape([0.05, 3.0, 3.0]),
+                        [130.0, 128.0, 28.0],
+                        false,
+                        false,
+                        false,
+                        None,
+                    ),
+                    prim(
+                        2,
+                        box_shape([0.05, 3.0, 3.0]),
+                        [128.0, 128.0, 28.0],
+                        true,
+                        false,
+                        false,
+                        None,
+                    ),
+                    prim(
+                        3,
+                        box_shape([0.05, 3.0, 3.0]),
+                        [127.325, 128.0, 28.0],
+                        true,
+                        false,
+                        false,
+                        None,
+                    ),
+                    prim(
+                        4,
+                        box_shape([0.25, 3.0, 3.0]),
+                        [126.9, 128.0, 28.0],
+                        false,
+                        true,
+                        false,
+                        None,
+                    ),
+                    prim(
+                        5,
+                        crate::AnalyticShape::Sphere { radius: 0.1 },
+                        [125.85, 128.0, 28.0],
+                        false,
+                        false,
+                        true,
+                        Some(crate::PrimDynamics {
+                            density: 1000.0,
+                            gravity_modifier: 1.0,
+                            buoyancy: 0.0,
+                        }),
+                    ),
+                ],
+            )
+            .expect("sync");
+        assert_eq!(placed, 5, "the scene did not place the fast-body prims");
+        let (wall, slab, slab2, phantom, ball) = (
+            0x0100_0000,
+            0x0100_0001,
+            0x0100_0002,
+            0x0100_0003,
+            0x0100_0004,
+        );
+        let mut reports: Vec<SceneContactReport> = Vec::new();
+        let mut max_x = f32::NEG_INFINITY;
+        let mut last_velocity = [0.0f32; 3];
+        for beat in 0..16u32 {
+            if beat == 0 {
+                assert!(
+                    physics
+                        .set_scene_prim_linear(5, [3.0, 0.0, 0.0])
+                        .expect("the slow shot"),
+                    "the slow shot was refused"
+                );
+            }
+            if beat == 3 {
+                assert!(
+                    physics
+                        .set_scene_prim_linear(5, [50.0, 0.0, 0.0])
+                        .expect("the fast shot"),
+                    "the fast shot was refused"
+                );
+            }
+            physics.heartbeat(f64::from(dt)).expect("heartbeat");
+            reports.extend(physics.scene_contacts().expect("drain"));
+            let state = physics
+                .scene_prim_state(5)
+                .expect("state")
+                .expect("the ball is held");
+            max_x = max_x.max(state.position[0]);
+            last_velocity = state.velocity;
+        }
+        // The production path's mass: the placed-prim path takes the one
+        // product `volume × physical_density()` the pin's `ComputeMass`
+        // takes — the sim units' 1000 scaled by 0.01 is exactly 10 as f32 —
+        // so the placed ball's records carry the recording's own `ball_mass`
+        // bits, and the test ties the production path to the fixture, not
+        // only the backend test's builder.
+        // The detector case's own `ball_mass`: this test builds the detector
+        // scene, and a whole-file read takes the wall case's line first — the
+        // same bit today because both cases place the same ball, but the
+        // binding must be the case this test runs.
+        let ball_mass = u32::from_str_radix(
+            fixture_word(
+                case_block(
+                    include_str!("../../../fixtures/jolt-record/fast-body.txt"),
+                    "detector",
+                ),
+                "ball_mass",
+            ),
+            16,
+        )
+        .expect("the fixture's ball mass");
+        let state = physics
+            .scene_prim_state(5)
+            .expect("state")
+            .expect("the ball is held");
+        assert_eq!(state.mass.to_bits(), ball_mass, "the placed ball's mass");
+        assert_eq!(
+            state.body_mass.to_bits(),
+            ball_mass,
+            "the placed ball's body mass"
+        );
+        let crossings = physics.scene_sensor_crossings().expect("crossings");
+        assert!(
+            crossings >= 1,
+            "the sweep raised no crossing the engine missed"
+        );
+        let touches = |report: &SceneContactReport, first: u32, second: u32| {
+            (report.a == first && report.b == second) || (report.a == second && report.b == first)
+        };
+        let zero = 0.0f32.to_bits();
+        for report in &reports {
+            assert!(
+                report
+                    .point
+                    .iter()
+                    .chain(&report.normal)
+                    .all(|v| v.is_finite())
+                    && report.relative_speed.is_finite()
+                    && report.impulse.is_finite(),
+                "a report carried a non-finite field"
+            );
+            assert!(
+                report.a != phantom && report.b != phantom,
+                "the phantom was reported"
+            );
+        }
+        assert!(
+            reports
+                .iter()
+                .any(|report| report.phase == SceneContactPhase::Begin
+                    && touches(report, wall, ball)),
+            "the wall never began"
+        );
+        let sensor_begins: Vec<&SceneContactReport> = reports
+            .iter()
+            .filter(|report| {
+                report.phase == SceneContactPhase::Begin
+                    && (touches(report, slab, ball) || touches(report, slab2, ball))
+            })
+            .collect();
+        assert!(!sensor_begins.is_empty(), "no detector pair began");
+        assert!(
+            sensor_begins
+                .iter()
+                .all(|report| report.impulse.to_bits() == zero),
+            "a detector begin carried an impulse"
+        );
+        assert!(
+            sensor_begins
+                .iter()
+                .any(|report| touches(report, slab, ball)),
+            "the first detector never began"
+        );
+        assert!(
+            sensor_begins
+                .iter()
+                .any(|report| touches(report, slab2, ball)),
+            "the second detector never began"
+        );
+        // The deflection: the ball turned around at the wall and never
+        // passed it.
+        assert!(
+            last_velocity[0] < 0.0,
+            "the ball did not turn around at the wall"
+        );
+        assert!(
+            max_x <= 130.0 + 0.5,
+            "the ball tunneled the wall to {max_x}"
+        );
+    }
+
+    /// The `drop`-action counter for a limit id, the `contact_drops` read
+    /// generalised to any bound.
+    fn drop_count(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The id's most recent event line from the diag render — the log line
+    /// carries the configured, observed and route fields the counter does
+    /// not. `None` when the id never fired or the per-id 60 s log rate
+    /// suppressed the line (the counter still counts).
+    fn limit_event(id: &str) -> Option<String> {
+        ferroan_diag::render()
+            .lines()
+            .rfind(|line| line.starts_with(&format!("limit {id} ")))
+            .map(str::to_owned)
+    }
+
+    /// The pair cap's count and report: 257 marks in one update keep 256,
+    /// count the 257th and refuse to hold it, and the update's clear reports
+    /// `physics.sensor-sweep-pairs` once with the real observed count and
+    /// route — not a fixed overshoot. The cleared set takes a new mark. This
+    /// test is the only one that fires the pair id, so its event line is
+    /// deterministically its own.
+    #[test]
+    fn the_sweep_pair_cap_counts_its_drops_and_reports_once() {
+        let _limits = crate::terrain::test_refusal_lock();
+        let law = ContactLaw::new(std::ptr::null_mut(), GRAVITY_Z, 0.02, 0.36);
+        let id = ferroan_diag::PHYSICS_SENSOR_SWEEP_PAIRS;
+        let before = drop_count(id);
+        for n in 0..SWEEP_PAIR_CAP as u32 {
+            assert!(
+                law.mark_sensor_pair(1_000 + n, 7),
+                "mark {n} was refused under the cap"
+            );
+        }
+        assert!(
+            !law.mark_sensor_pair(2_000, 7),
+            "the mark past the cap was held"
+        );
+        law.clear_sensor_pairs();
+        assert_eq!(
+            drop_count(id),
+            before + 1,
+            "the clear did not report the pair cap once"
+        );
+        let event = limit_event(id).expect("the pair report left no event line");
+        // The documented cap and the observed count as literals: the report
+        // must read the values docs/LIMITS.md's `physics.sensor-sweep-pairs`
+        // row carries, and no other check binds them - the catalog validation
+        // matches ids only, and the end-to-end test leaves the pair cap quiet.
+        // Retuning SWEEP_PAIR_CAP without moving the row fails here.
+        assert!(
+            event.starts_with(&format!(
+                "limit {id} hard drop configured=256 observed=257 route=physics.sweep"
+            )),
+            "the pair report read {event}"
+        );
+        assert!(
+            law.mark_sensor_pair(3_000, 7),
+            "the cleared set did not take a new mark"
+        );
+    }
+
+    /// The collectors' own bound, on fabricated results: joltc hands every
+    /// result over and the callback cannot stop the query, so a run past the
+    /// cap keeps exactly [`SWEEP_HIT_CAP`] and counts the rest — the count
+    /// [`finish_sensor_sweep`] reports. Both collectors, no physics system
+    /// and no diagnostic involved.
+    #[test]
+    fn the_sweep_collectors_stop_at_the_cap_and_count_the_rest() {
+        let total = (SWEEP_HIT_CAP + 44) as u32;
+        let mut kept: Vec<SweepCastHit> = Vec::new();
+        let mut collector = SweepCastHits {
+            hits: &mut kept,
+            dropped: 0,
+        };
+        for n in 0..total {
+            // SAFETY: the zeroed result is this frame's stack local of plain
+            // data — integers, floats, a false bool and null face pointers —
+            // and `assume_init` over `MaybeUninit::zeroed` is valid for it.
+            let mut result =
+                unsafe { std::mem::MaybeUninit::<JPH_ShapeCastResult>::zeroed().assume_init() };
+            result.bodyID2 = 1_000 + n;
+            // SAFETY:
+            // Ownership: the collector is this frame's stack local and the
+            // result the next one's; the callback copies the three fields out
+            // and takes nothing.
+            // Lifetime: both outlive the call, which runs inside them.
+            // Threading: no physics system is involved; the callback touches
+            // only the two locals.
+            // Bounds: the callback keeps at most `SWEEP_HIT_CAP` and counts
+            // the rest; the only reads are the one result passed.
+            unsafe {
+                on_sweep_cast_hit((&raw mut collector).cast(), &raw const result);
+            }
+        }
+        let cast_dropped = collector.dropped;
+        // 256 as a literal: the cap docs/LIMITS.md's `physics.sensor-sweep-hits`
+        // row documents. The seeding above stays parametric (the constant plus
+        // 44), so retuning SWEEP_HIT_CAP without moving the row fails here.
+        assert_eq!(kept.len(), 256, "the cast collector kept past its cap");
+        assert_eq!(cast_dropped, 44, "the cast collector miscounted its drops");
+        let mut ids: Vec<u32> = Vec::new();
+        let mut ends = SweepEnds {
+            ids: &mut ids,
+            dropped: 0,
+        };
+        for n in 0..total {
+            // SAFETY: as above for the cast result: plain data, zeroed, and
+            // the null face pointers are never read.
+            let mut result =
+                unsafe { std::mem::MaybeUninit::<JPH_CollideShapeResult>::zeroed().assume_init() };
+            result.bodyID2 = 2_000 + n;
+            // SAFETY: as the cast callback's: the collector and the result
+            // are this frame's stack locals, the callback copies the id out,
+            // no physics system is involved, and the only reads are the one
+            // result passed.
+            unsafe {
+                on_sweep_end((&raw mut ends).cast(), &raw const result);
+            }
+        }
+        let end_dropped = ends.dropped;
+        assert_eq!(ids.len(), 256, "the end collector kept past its cap");
+        assert_eq!(end_dropped, 44, "the end collector miscounted its drops");
+    }
+
+    /// The hit cap end to end: a ball shot at 50 m/s crosses a wall of 260
+    /// sensor slabs a millimetre apart in one update, so the path cast meets
+    /// all 260 and runs past [`SWEEP_HIT_CAP`]. The update completes: the
+    /// collector keeps 256, the sweep raises all 256 begins, and
+    /// `physics.sensor-sweep-hits` reports once with the real dropped total
+    /// (260 observed). Every substep start falls clear of the wall — the
+    /// first 0.198 m short of it, the second 0.096 m past it — so the engine
+    /// raises no sensor report, marks no pair, and the pair cap stays quiet;
+    /// the marks' drops, when a later update clears them, belong to the pair
+    /// test above.
+    #[test]
+    fn the_sweep_completes_past_its_hit_cap() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let hits_id = ferroan_diag::PHYSICS_SENSOR_SWEEP_HITS;
+        let pairs_id = ferroan_diag::PHYSICS_SENSOR_SWEEP_PAIRS;
+        let hits_before = drop_count(hits_id);
+        let pairs_before = drop_count(pairs_id);
+        let crossings = run_scene(move |scene| {
+            // The wall: 260 sensor slabs, 2 mm thick, 1 mm apart, from
+            // x = 127.0 to 127.261 — wholly inside the ball's 4.545 m path
+            // and clear of all six substep starts.
+            for n in 0..260u32 {
+                let x = 127.0 + n as f32 * 0.001;
+                scene.add_scenario_static(
+                    [0.001, 3.0, 3.0],
+                    [x, 128.0, 28.0],
+                    LAYER_SENSOR,
+                    true,
+                )?;
+            }
+            let ball = scene.add_scenario_sphere(0.1, [126.7, 128.0, 28.0], [0.0; 3], true)?;
+            scene.activate_more();
+            assert!(
+                scene.set_more_linear(ball, [50.0, 0.0, 0.0]),
+                "the shot was refused"
+            );
+            scene.update(heartbeat, 6)?;
+            Ok(scene.sensor_crossings())
+        });
+        assert_eq!(
+            crossings, 256,
+            "the sweep did not raise the 256 kept begins"
+        );
+        assert_eq!(
+            drop_count(hits_id),
+            hits_before + 1,
+            "the hit cap did not report once"
+        );
+        assert_eq!(
+            drop_count(pairs_id),
+            pairs_before,
+            "the quiet pair cap reported"
+        );
+        let event = limit_event(hits_id).expect("the hit report left no event line");
+        assert!(
+            event.starts_with(&format!(
+                "limit {hits_id} hard drop configured={} observed={} route=physics.sweep",
+                SWEEP_HIT_CAP,
+                SWEEP_HIT_CAP + 4
+            )),
+            "the hit report read {event}"
+        );
+    }
+
+    /// The placed prim's full state as bits: the pose, the velocities, the
+    /// two masses and the two handle facts a refusal must leave untouched.
+    /// The rotation is the quaternion, four words like the body state's.
+    type PlacedBits = ([u32; 3], [u32; 4], [u32; 3], [u32; 3], u32, u32, bool, bool);
+    /// The scenario ball's pose as bits.
+    type BallBits = ([u32; 3], [u32; 3], [u32; 3], [u32; 4]);
+
+    fn placed_bits(state: &crate::ScenePrimState) -> PlacedBits {
+        (
+            state.position.map(f32::to_bits),
+            state.rotation.map(f32::to_bits),
+            state.velocity.map(f32::to_bits),
+            state.angular.map(f32::to_bits),
+            state.mass.to_bits(),
+            state.body_mass.to_bits(),
+            state.body,
+            state.welded,
+        )
+    }
+
+    fn ball_bits(state: &crate::SceneBodyState) -> BallBits {
+        (
+            state.position.map(f32::to_bits),
+            state.velocity.map(f32::to_bits),
+            state.angular.map(f32::to_bits),
+            state.rotation.map(f32::to_bits),
+        )
+    }
+
+    /// Both bodies' state after the last beat, the refusal control's compare.
+    fn refusal_end(scene: &mut RegionScene) -> Result<(PlacedBits, BallBits), NativeError> {
+        let placed = scene.prim_state(5).expect("the placed prim");
+        let states = scene.read_more()?;
+        let (ball, _) = *states.first().expect("the scenario ball");
+        Ok((placed_bits(&placed), ball_bits(&ball)))
+    }
+
+    /// The shared scene: a placed dynamic sphere shot at 3 m/s and, two metres
+    /// away in z so the two never meet, a scenario sphere on the same shot,
+    /// then two beats. Returns the scenario sphere's index.
+    fn build(scene: &mut RegionScene, heartbeat: f32) -> Result<usize, NativeError> {
+        let prim = crate::ScenePrim {
+            local: 5,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius: 0.1 }),
+            position: [125.85, 128.0, 28.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 5,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(&prim)),
+            1,
+            "the placed prim was not placed"
+        );
+        let scenario = scene.add_scenario_sphere(0.1, [125.85, 128.0, 30.0], [0.0; 3], true)?;
+        scene.activate_more();
+        assert!(
+            scene.set_prim_linear(5, [3.0, 0.0, 0.0]),
+            "the placed shot was refused"
+        );
+        assert!(
+            scene.set_more_linear(scenario, [3.0, 0.0, 0.0]),
+            "the scenario shot was refused"
+        );
+        for _ in 0..2 {
+            scene.update(heartbeat, 6)?;
+        }
+        Ok(scenario)
+    }
+
+    /// The setters' documented refusals, proven to leave state untouched: a
+    /// NaN speed or spin on the placed part, an unknown local, a NaN speed and
+    /// an unknown index on the scenario setter — every one refused — and the
+    /// two bodies' state afterwards bit-identical to a control run that never
+    /// saw the refusals. The counter moves only where the pin's backend call
+    /// site counts it: the actor's `Velocity`/`RotationalVelocity` setters
+    /// guard before the backend (`JoltPrim.cs` 1575–1576 and 1598–1599:
+    /// `NonFiniteGuard.Rejected` logs and returns), so the placed-part
+    /// refusals leave `_rejectedNonFinite` where it was, while
+    /// `set_more_linear` is `SetBodyLinearVelocity`'s own face and its refusal
+    /// counts as 2382's does.
+    #[test]
+    fn a_refused_speed_leaves_the_placed_body_alone() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let refused = run_scene(move |scene| {
+            let scenario = build(scene, heartbeat)?;
+            let rejected_before = scene.rejected_non_finite();
+            assert!(
+                !scene.set_prim_linear(5, [f32::NAN, 0.0, 0.0]),
+                "a NaN speed was accepted"
+            );
+            assert!(
+                !scene.set_prim_angular(5, [f32::NAN, 0.0, 0.0]),
+                "a NaN spin was accepted"
+            );
+            assert!(
+                !scene.set_prim_linear(77, [3.0, 0.0, 0.0]),
+                "an unknown local was accepted"
+            );
+            assert!(
+                !scene.set_more_linear(scenario, [f32::NAN, 0.0, 0.0]),
+                "a NaN scenario speed was accepted"
+            );
+            assert!(
+                !scene.set_more_linear(scenario + 9, [3.0, 0.0, 0.0]),
+                "an unknown index was accepted"
+            );
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected_before + 1,
+                "the refusals did not count where the pin counts"
+            );
+            for _ in 0..3 {
+                scene.update(heartbeat, 6)?;
+            }
+            refusal_end(scene)
+        });
+        let control = run_scene(move |scene| {
+            build(scene, heartbeat)?;
+            for _ in 0..3 {
+                scene.update(heartbeat, 6)?;
+            }
+            refusal_end(scene)
+        });
+        assert_eq!(
+            refused, control,
+            "a refusal left an observable mark on the bodies"
+        );
+    }
+
+    /// The sweep gate's lifecycle: `sensor_bodies` is maintained at every
+    /// create and destroy site (C# 2169–2170, 2245–2246), and the sweep skips
+    /// entirely while it reads zero (3492–3496). The count moves exactly —
+    /// the scenario sensor and the placed sensor count at their creates, the
+    /// removal retires the placed one, the re-place counts again; a sensor
+    /// child counts at its create and the weld retires its body; a sensor
+    /// root survives its rebuild at the same count with a new body; the
+    /// delink counts the part's own body once; and the final removals retire
+    /// both sensor bodies — and while the gate is open a shot across the two
+    /// slabs raises both begins the engine missed. A create site that forgets
+    /// the increment silently disables the notification the row exists to
+    /// prove; a destroy site that forgets the decrement keeps the sweep
+    /// casting for the region's life.
+    #[test]
+    fn the_sensor_count_gates_the_sweep_and_moves_with_its_bodies() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            assert_eq!(
+                scene.sensor_body_count(),
+                0,
+                "a fresh scene counts no sensor"
+            );
+            // The scenario sensor counts at its create.
+            scene.add_scenario_static(
+                [0.05, 3.0, 3.0],
+                [128.5, 128.0, 28.0],
+                LAYER_SENSOR,
+                true,
+            )?;
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the scenario sensor was not counted"
+            );
+            // The placed static sensor counts at its create, retires at its
+            // removal and counts again at its re-place.
+            let slab = |local: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.05, 3.0, 3.0],
+                }),
+                position: [128.0, 128.0, 28.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: true,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(
+                scene.sync_prims(&[], &[slab(9)]),
+                1,
+                "the slab was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                2,
+                "the placed sensor was not counted"
+            );
+            assert!(
+                scene.remove_prim(9, &mut Vec::new()),
+                "the placed sensor was not removed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the removal did not retire the count"
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[slab(9)]),
+                1,
+                "the re-place did not take"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                2,
+                "the re-placed sensor was not counted"
+            );
+            // The gate is open: the shot crosses both slabs wholly between
+            // substep starts — the engine raises nothing — and the sweep
+            // raises one begin for each.
+            let ball = scene.add_scenario_sphere(0.1, [126.7, 128.0, 28.0], [0.0; 3], true)?;
+            scene.activate_more();
+            assert!(
+                scene.set_more_linear(ball, [50.0, 0.0, 0.0]),
+                "the shot was refused"
+            );
+            scene.update(heartbeat, 6)?;
+            assert_eq!(
+                scene.sensor_crossings(),
+                2,
+                "the two crossed sensors did not both raise"
+            );
+            // The linkset paths: a dynamic sensor root and a plain physical
+            // child, then the drain that welds the child away and rebuilds
+            // the root — the count comes back to what the root's create
+            // left, and the root's body is a new one.
+            let floating =
+                |local: u32, link: u32, sensor: bool, half: [f32; 3], y: f32| ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+                    position: [132.0, y, 28.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 0.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: link,
+                    friction: 0.6,
+                    restitution: 0.5,
+                };
+            assert_eq!(
+                scene.sync_prims(&[], &[floating(20, 20, true, [0.5; 3], 128.0)]),
+                1,
+                "the sensor root was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                3,
+                "the sensor root was not counted"
+            );
+            let root1 = scene.prims[&20].id;
+            assert_eq!(
+                scene.sync_prims(&[], &[floating(21, 20, false, [0.25; 3], 129.0)]),
+                1,
+                "the plain child was not placed"
+            );
+            assert_eq!(scene.sensor_body_count(), 3, "a plain child does not count");
+            scene.drain_dirty_links();
+            let root2 = scene.prims[&20].id;
+            assert_ne!(root2, root1, "the rebuild replaced the root's body");
+            assert_eq!(
+                scene.sensor_body_count(),
+                3,
+                "the plain weld moved the count"
+            );
+            // A sensor child counts at its create and the weld retires its
+            // body; the root's rebuild replaces it at the same count.
+            assert_eq!(
+                scene.sync_prims(&[], &[floating(22, 20, true, [0.25; 3], 130.0)]),
+                1,
+                "the sensor child was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                4,
+                "the sensor child was not counted"
+            );
+            scene.drain_dirty_links();
+            assert_eq!(
+                scene.sensor_body_count(),
+                3,
+                "the weld did not retire the sensor child's body"
+            );
+            // The delink gives the child its own body back, counted once.
+            assert!(scene.delink_prim(22), "the sensor child was not delinked");
+            scene.drain_dirty_links();
+            assert_eq!(
+                scene.sensor_body_count(),
+                4,
+                "the delink's own body does not count once"
+            );
+            // The removals retire the root's compound body and the delinked
+            // part's own; the welded plain child has no body to retire.
+            scene.sync_prims(&[20, 22], &[]);
+            assert_eq!(
+                scene.sensor_body_count(),
+                2,
+                "the removals did not retire both sensor bodies"
+            );
+            Ok(())
+        });
+    }
+
+    /// The toggle destroys one body and creates another, so it is a create and
+    /// a destroy site like `rebuild`'s, and the count must not move across it:
+    /// the part keeps its layer on both sides (C# 2169–2170, 2245–2246). Each
+    /// half is asserted on its own because each half alone is wrong — a create
+    /// with no matching destroy counts a volume detector twice, and a destroy
+    /// with no matching create closes the sweep's gate on a detector the scene
+    /// still holds. The new body's layer, motion and sensor bit prove the
+    /// recreate happened rather than the toggle being refused, and the removal
+    /// retires the count to where the scene started.
+    #[test]
+    fn a_toggle_keeps_the_sensor_count_across_the_body_it_recreates() {
+        let _hold = hold_jolt();
+        run_scene(move |scene| {
+            let detector = |local: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.05, 3.0, 3.0],
+                }),
+                position: [128.0, 128.0, 28.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: true,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(
+                scene.sensor_body_count(),
+                0,
+                "a fresh scene counts no sensor"
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[detector(31)]),
+                1,
+                "the detector was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the placed detector was not counted"
+            );
+            let placed = scene.prims[&31].id;
+            // To physical: a dynamic body on the sensor layer, on a body of its
+            // own, at the count the placement left.
+            let on = scene.set_prim_physical(31, true, None)?;
+            assert!(on.applied, "the toggle to physical was refused");
+            let on_state = on.state.expect("the new body reports");
+            let on_id = scene.prims[&31].id;
+            assert_ne!(on_id, placed, "the body was not recreated");
+            assert_eq!(
+                on_state.layer, LAYER_SENSOR,
+                "the detector left the sensor layer"
+            );
+            assert!(on_state.sensor, "the new body is not a sensor");
+            assert_eq!(on_state.motion, 2, "a physical part is dynamic");
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the toggle to physical moved the count"
+            );
+            // Back to static: the same count again, and a static body.
+            let off = scene.set_prim_physical(31, false, None)?;
+            assert!(off.applied, "the toggle back was refused");
+            let off_state = off.state.expect("the new body reports");
+            assert_eq!(
+                off_state.layer, LAYER_SENSOR,
+                "the detector left the layer on the way back"
+            );
+            // The motion type is the recreate's own signature on this leg: the
+            // body that was dynamic is now static, so the count below is a
+            // second body's and not the first body still standing.
+            assert_eq!(off_state.motion, 0, "static");
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the toggle back moved the count"
+            );
+            // The removal retires the one body the scene holds.
+            assert!(
+                scene.remove_prim(31, &mut Vec::new()),
+                "the detector was not removed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                0,
+                "the removal did not retire the count"
+            );
+            Ok(())
+        });
+    }
+
     /// The quiet case proves the two gates on the same drop the watched case
     /// steps: with no watcher every Begin carries no estimate and the Persist
     /// gate forwards nothing, while the watched drop estimates and persists.
@@ -15587,6 +19153,9 @@ mod tests {
         marker_body: u32,
         active: u32,
         placed: bool,
+        /// The module's latch bit (`latched`), which only the airborne-jump
+        /// recording carries (Q147): `None` where the line has no such word.
+        latched: Option<bool>,
     }
 
     /// One `sample` line: the harness's own read after the drain.
@@ -15680,6 +19249,20 @@ mod tests {
                 .parse()
                 .unwrap_or_else(|e| panic!("{key}: {e}"))
         }
+
+        /// A field the writer emits as eight hex digits of float bits, or
+        /// `default` where the run predates the field. Q574's `speed_modifier`
+        /// is one: the channels recorded before it ran at the harness's own 1f
+        /// default and write no line, and a recording that does carry one is
+        /// read rather than assumed.
+        fn field_f32_or(&self, key: &str, default: f32) -> f32 {
+            match self.fields.get(key) {
+                Some(bits) => f32::from_bits(
+                    u32::from_str_radix(bits, 16).unwrap_or_else(|error| panic!("{key}: {error}")),
+                ),
+                None => default,
+            }
+        }
     }
 
     fn parse_avatar_state(words: &[&str]) -> AvatarState {
@@ -15729,6 +19312,10 @@ mod tests {
             marker_body: hex("marker_body"),
             active: one("active").parse().expect("active"),
             placed: flag("placed"),
+            latched: values
+                .get("latched")
+                .and_then(|taken| taken.first().copied())
+                .map(|word| word == "1"),
         }
     }
 
@@ -15947,7 +19534,11 @@ mod tests {
                 bits(desired[2])
             )
         );
-        // No recording in this set jumps; the jump row (P3.14a) owns that.
+        // The attach-time read of the record's jump flag is zero in every
+        // recording, the jump row's included: `avatar-jump` fires its
+        // `AvatarJump` mid-run (at 1 s), long after the attach reads the
+        // record the scenario's Setup left. The jump itself closes on the
+        // state lines the launch step writes, not on this field.
         assert_eq!(rec.field("intent_jump"), "0");
         assert_eq!(rec.field("intent_flying"), if flying { "1" } else { "0" });
         assert_eq!(rec.field("carry"), "00000000 00000000 00000000");
@@ -16115,6 +19706,15 @@ mod tests {
         /// added (`JoltCharacter.cs` 173-174), so the record holds it at attach and
         /// the scenario never changes it.
         intent_beat: Option<usize>,
+        /// The heartbeat whose Input first fires the scenario's jump
+        /// (`avatar-jump`: `r.ReleaseAt = 1.0`, and the harness sets
+        /// `r.Now = k * r.Dt` before each Input — Harness.cs 1908-1916 — so
+        /// k = 11 at 11 Hz is the first at or after it). `None` is a scenario
+        /// with no jump. The push before that heartbeat carries the latch
+        /// (`JoltCharacter.AvatarJump` 370-376 latches and pushes, and
+        /// `PushMovement` 239-248 forwards the field), exactly as the
+        /// harness's one `Actor.AvatarJump(0f)` does.
+        jump_beat: Option<usize>,
         /// The harness's ledge scenario (the constants above).
         ledge: bool,
         /// True when the pin measured the run with `SteadyFromPath`
@@ -16275,8 +19875,18 @@ mod tests {
             fly: jolt.avatar_fly_speed_factor,
             fly_down: jolt.avatar_fly_down_speed_factor,
         };
+        // Q574 (P3.87): the speed modifier this run asked under, read out of the
+        // recording's own header. The harness scenario multiplies its request by
+        // `r.Options.AvatarSpeedModifier` (`Harness.cs` 1180-1181 and 1203), the
+        // product `ScenePresence.AddNewMovement` forms with its `SpeedModifier`
+        // (`ScenePresence.cs` 4022 at Pin10) and hands the actor as its
+        // `TargetVelocity`; the replay scales the request the same way, so the
+        // intent below is what the pin's character received. The two channels
+        // recorded before this row ran at the harness's 1f default and carry no
+        // line, which reads as 1.0 and leaves their request untouched.
+        let modifier = rec.field_f32_or("speed_modifier", 1.0);
         let desired = crate::desired_velocity(crate::Intent {
-            target: spec.target,
+            target: scaled_request(spec.target, modifier),
             flying: spec.flying,
             always_run: spec.always_run,
             factors,
@@ -16324,6 +19934,19 @@ mod tests {
                 physics
                     .set_scene_character_movement(handle, desired, false, spec.flying)
                     .expect("movement");
+            }
+            if spec.jump_beat == Some(beat) {
+                // The harness's Input fires `Actor.AvatarJump(0f)` before
+                // this heartbeat's step (Harness.cs 1253-1260): the module
+                // latches the jump and pushes the movement with the latch
+                // (`JoltCharacter.cs` 370-376, 239-248), so the record's jump
+                // flag is set for this step, with the scenario's intent —
+                // zero here, the avatar stands — going with it. The step
+                // consumes the flag (4239) and nothing pushes again: the
+                // harness marks itself released and its Input stays quiet.
+                physics
+                    .set_scene_character_movement(handle, desired, true, spec.flying)
+                    .expect("jump movement");
             }
             physics.heartbeat(f64::from(dt)).expect("beat");
             if beat == 0 {
@@ -16397,6 +20020,20 @@ mod tests {
         )
     }
 
+    /// The request the harness hands the actor at one speed modifier (Q574):
+    /// every lane times the modifier, and a lane the scenario does not move
+    /// stays `+0.0` instead of becoming `-0.0` the way the product would —
+    /// `Harness.cs` 1181 and 1203 write `0f` on the lanes they do not move, and
+    /// the pin's `DesiredVelocity` (`JoltCharacter.cs` 264) scales that `+0.0`
+    /// to `+0.0`. A non-finite lane stays non-finite and the movement call
+    /// refuses it.
+    fn scaled_request(target: [f32; 3], modifier: f32) -> [f32; 3] {
+        target.map(|lane| {
+            let scaled = lane * modifier;
+            if scaled == 0.0 { 0.0 } else { scaled }
+        })
+    }
+
     fn stand_spec() -> AvatarSpec<'static> {
         AvatarSpec {
             name: "avatar-stand",
@@ -16409,6 +20046,7 @@ mod tests {
             flying: false,
             buoyancy: 0.0,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             // The stand scenario sets no SteadyFromPath, so the pin's number
             // is the mean of the samples its Steady predicate accepts
@@ -16429,6 +20067,7 @@ mod tests {
             flying: false,
             buoyancy: 0.0,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             steady_path: true,
         }
@@ -16446,6 +20085,7 @@ mod tests {
             flying: false,
             buoyancy: 0.0,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             steady_path: true,
         }
@@ -16471,6 +20111,1182 @@ mod tests {
         run_avatar_channel(run_spec());
     }
 
+    /// The walk channel's own spec at another recording (Q574): the same
+    /// scenario, spawn and request, with the recording naming the speed
+    /// modifier the run asked under.
+    fn walk_mod_spec(fixture: &'static str) -> AvatarSpec<'static> {
+        AvatarSpec {
+            fixture,
+            ..walk_spec()
+        }
+    }
+
+    /// The run channel's own spec at another recording (Q574).
+    fn run_mod_spec(fixture: &'static str) -> AvatarSpec<'static> {
+        AvatarSpec {
+            fixture,
+            ..run_spec()
+        }
+    }
+
+    /// Q574 (P3.87): the walk channel at the four non-default speed modifiers
+    /// the row names, each one a full recording of the harness scenario of that
+    /// name. `run_avatar_channel` closes every line of each — the terrain, the
+    /// descriptor, the intent the character received, every state and sample,
+    /// and the pin's own steady-speed measurement against the Rust side's — and
+    /// what this adds is the row's criterion on top: the steady speed is the
+    /// documented walk speed times the modifier, inside the 2 percent band
+    /// `AvatarSpeedTests.cs` 25-53 sets and P3.13b uses. The modifier-1 point
+    /// is `avatar_walk_matches_the_recording` above, which the harness ran at
+    /// its own 1f default.
+    #[test]
+    fn avatar_walk_at_the_other_speed_modifiers_stays_in_the_band() {
+        for (fixture, modifier, expected) in [
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-2.txt"),
+                2.0f32,
+                6.40f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-4.txt"),
+                4.0f32,
+                12.80f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-0.txt"),
+                0.0f32,
+                0.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-walk-mod-neg.txt"),
+                -1.0f32,
+                3.20f32,
+            ),
+        ] {
+            let replay = run_avatar_channel(walk_mod_spec(fixture));
+            let last = replay.positions.len() - 1;
+            let travel = replay.positions[last][0] - replay.positions[0][0];
+            // The direction the modifier gives: a negative one walks the other
+            // way, and the speed the harness measured is a distance over time,
+            // so it is the magnitude either way.
+            assert_eq!(
+                travel > 0.0,
+                modifier > 0.0,
+                "the walk went the wrong way at modifier {modifier}: {travel} m east"
+            );
+            let measured = walk_speed_measure(&replay.positions, &replay.times);
+            if modifier == 0.0 {
+                // A zero modifier asks nothing at all: the avatar stands where
+                // the course put it and the harness measures no speed.
+                assert!(
+                    measured.abs() < 0.05,
+                    "a zero modifier moved the avatar: {measured} m/s"
+                );
+                assert_eq!(
+                    travel, 0.0,
+                    "a zero modifier moved the avatar {travel} m east"
+                );
+            } else {
+                within_band(
+                    expected,
+                    2.0,
+                    measured,
+                    &format!("the walk speed at modifier {modifier}"),
+                );
+            }
+        }
+    }
+
+    /// One indented line of a `write` block: its key and the words after it.
+    struct GuardField {
+        key: String,
+        values: Vec<String>,
+    }
+
+    /// One `write` block of `avatar-guard.txt`: the name the probe gave it and
+    /// its indented `key value…` lines, in the order they were written.
+    struct GuardWrite {
+        name: String,
+        fields: Vec<GuardField>,
+    }
+
+    impl GuardWrite {
+        /// The words one key was written with, by the key's own name.
+        fn value(&self, key: &str) -> &[String] {
+            self.fields
+                .iter()
+                .find(|field| field.key == key)
+                .unwrap_or_else(|| panic!("{} has no {key}", self.name))
+                .values
+                .as_slice()
+        }
+    }
+
+    fn parse_guard_writes(text: &str) -> Vec<GuardWrite> {
+        let mut out: Vec<GuardWrite> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("write ") {
+                out.push(GuardWrite {
+                    name: rest.trim().to_string(),
+                    fields: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("  ") {
+                let words: Vec<String> = rest.split_whitespace().map(String::from).collect();
+                let (key, values) = words.split_first().expect("a key on every indented line");
+                out.last_mut()
+                    .expect("an indented line before the first write block")
+                    .fields
+                    .push(GuardField {
+                        key: (*key).to_string(),
+                        values: values.to_vec(),
+                    });
+            }
+        }
+        out
+    }
+
+    /// A three-lane field of eight hex digits of float bits (`AvatarOracle.F`).
+    fn guard_bits(values: &[String]) -> [f32; 3] {
+        assert_eq!(values.len(), 3, "a three-lane field");
+        let mut lane = [0.0f32; 3];
+        for (slot, word) in lane.iter_mut().zip(values) {
+            *slot = f32::from_bits(u32::from_str_radix(word, 16).expect("eight hex digits"));
+        }
+        lane
+    }
+
+    /// A one-word flag, and one word of decimal text.
+    fn guard_flag(values: &[String]) -> bool {
+        assert_eq!(values.len(), 1, "a one-word flag");
+        match values[0].as_str() {
+            "0" => false,
+            "1" => true,
+            other => panic!("not a flag: {other}"),
+        }
+    }
+
+    fn guard_word(text: &str, key: &str) -> Vec<String> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key).map(str::trim))
+            .map(|rest| rest.split_whitespace().map(String::from).collect())
+            .unwrap_or_else(|| panic!("{key} is missing"))
+    }
+
+    fn guard_bit(text: &str, key: &str) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(&guard_word(text, key)[0], 16).expect("eight hex digits"),
+        )
+    }
+
+    /// The descriptor `CreateCharacter` received, read out of the guard
+    /// recording so the test builds the character the pin built rather than one
+    /// of its own choosing.
+    fn parse_guard_desc(text: &str) -> crate::MarkerDesc {
+        let orientation = guard_word(text, "desc_orientation");
+        assert_eq!(orientation.len(), 4, "the descriptor's orientation");
+        crate::MarkerDesc {
+            position: guard_bits(&guard_word(text, "desc_position")),
+            orientation: [
+                f32::from_bits(u32::from_str_radix(&orientation[0], 16).expect("hex")),
+                f32::from_bits(u32::from_str_radix(&orientation[1], 16).expect("hex")),
+                f32::from_bits(u32::from_str_radix(&orientation[2], 16).expect("hex")),
+                f32::from_bits(u32::from_str_radix(&orientation[3], 16).expect("hex")),
+            ],
+            half_height: guard_bit(text, "desc_half_height"),
+            radius: guard_bit(text, "desc_radius"),
+            mass: guard_bit(text, "desc_mass"),
+            friction: guard_bit(text, "desc_friction"),
+            max_slope_angle: guard_bit(text, "desc_max_slope"),
+            step_height: guard_bit(text, "desc_step_height"),
+            push_strength: guard_bit(text, "desc_push_strength"),
+            jump_speed: guard_bit(text, "desc_jump_speed"),
+            wants_contact_events: guard_flag(&guard_word(text, "desc_wants_contact_events")),
+            user_data: guard_word(text, "desc_user_data")[0]
+                .parse()
+                .expect("the user data"),
+        }
+    }
+
+    /// Q574 (P3.87): the movement guard. `SetCharacterMovement` (3954-3966)
+    /// checks the desired velocity before it takes the character gate, so a
+    /// non-finite one is refused and the last finite one stands; the pin asserts
+    /// the same in `NonFiniteGuardTests.Mutator_drops_and_counts_non_finite`
+    /// for this call and in `Actor_setters_call_the_guard_first` for
+    /// `JoltCharacter.cs`'s `TargetVelocity` (352-362 at Pin10), which is the
+    /// setter ScenePresence routes `AddNewMovement`'s product to. This port
+    /// keeps no actor object: the actor's guard law is `store_target`
+    /// (`character.rs`, P3.13a1) and the refusal below it is
+    /// `set_scene_character_movement`.
+    ///
+    /// `avatar-guard.txt` is the pin's own record of it, taken with the backend
+    /// driven directly: each write's name, the value it asked for, and the
+    /// record's three intent fields and the character state read back after it.
+    /// Every refusal asks for the jump and flying flags flipped, which is what
+    /// tells "the guard returned first" from "the guard ran after the store".
+    /// The test drives the same five writes through the thread API and compares
+    /// all nine fields of each, then steps the character to show the consequence
+    /// on the body: the last finite intent is what moves it.
+    #[test]
+    fn a_non_finite_movement_is_refused_and_the_last_finite_one_stands() {
+        let text = include_str!("../../../fixtures/jolt-record/avatar-guard.txt");
+        let writes = parse_guard_writes(text);
+        assert_eq!(writes.len(), 5, "the guard's writes");
+        let desc = parse_guard_desc(text);
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let handle = physics.add_scene_character(desc).expect("character");
+
+        for (at, write) in writes.iter().enumerate() {
+            let name = &write.name;
+            let asked = guard_bits(write.value("asked"));
+            let asked_jump = guard_flag(write.value("asked_jump"));
+            let asked_flying = guard_flag(write.value("asked_flying"));
+            let result =
+                physics.set_scene_character_movement(handle, asked, asked_jump, asked_flying);
+            if at == 0 {
+                assert!(result.is_ok(), "the finite write was refused");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(crate::NativeError::Bounds),
+                    "{name} was accepted"
+                );
+            }
+            // What this port stored, against what the pin's record held.
+            let (stored, stored_jump, stored_flying) = physics
+                .scene_character_desired(handle)
+                .expect("read-out")
+                .expect("the character left the scene");
+            assert_eq!(
+                stored.map(f32::to_bits),
+                guard_bits(write.value("stored")).map(f32::to_bits),
+                "{name}: the stored intent moved"
+            );
+            assert_eq!(
+                stored_jump,
+                guard_flag(write.value("stored_jump")),
+                "{name}: the stored jump flag moved"
+            );
+            assert_eq!(
+                stored_flying,
+                guard_flag(write.value("stored_flying")),
+                "{name}: the stored flying flag moved"
+            );
+            // The character state, which the probe read after every write too.
+            let state = &physics.scene_character_states().expect("states")[0];
+            assert_eq!(
+                state.position.map(f32::to_bits),
+                guard_bits(write.value("state_position")).map(f32::to_bits),
+                "{name}: the position moved"
+            );
+            assert_eq!(
+                state.linear_velocity.map(f32::to_bits),
+                guard_bits(write.value("state_velocity")).map(f32::to_bits),
+                "{name}: the reported velocity moved"
+            );
+            assert_eq!(
+                state.supported,
+                guard_flag(write.value("state_supported")),
+                "{name}: the support changed"
+            );
+        }
+
+        // The consequence, which the probe does not step for: the intent it kept
+        // is the one that moves the body. Two seconds at 3.20 m/s east is some
+        // six metres, and the character starts five metres above the field, so
+        // the bound leaves the fall and the settling out of the claim.
+        let before = physics.scene_character_states().expect("states")[0].position;
+        for _ in 0..22 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let after = physics.scene_character_states().expect("states")[0].position;
+        assert!(
+            after[0] - before[0] > 1.0,
+            "the refused writes stopped the avatar: {} m east",
+            after[0] - before[0]
+        );
+    }
+
+    /// Q574: the run channel at the three modifiers whose run stays on the
+    /// course. The run's intent is the run factor's speed against the request,
+    /// so the band is 5.13 times the modifier, and `avatar-run` above is its
+    /// modifier-1 point.
+    ///
+    /// The run channel's modifier-4 point has no recording and no test here,
+    /// and that is a measured departure rather than an omission: 20.52 m/s east
+    /// from x 170 for the scenario's 5 s asks for 102.60000228881836 m of travel
+    /// on a 256 m course, so the pin holds the avatar at its own region clamp
+    /// (`JoltCharacter.KeepInRegion` 221-234, called from the drain at 187, at
+    /// `RegionSizeX - EdgeMargin`) from sample 46 through 54 and measures
+    /// 16.36751937866211 m/s over the clamped span, which is the recording's own
+    /// `steady_horizontal` and 3.74 m/s below the band's floor. Ferroan ports no
+    /// actor object, so that drain has no caller here and the replay parts from
+    /// the recording on that same sample 46, at x 257.6760559082031 against the
+    /// pin's 255.99000549316406. docs/found/Q574.md carries the numbers, D188
+    /// records the departure in the registry, and P3.14c (Q149) is the row that
+    /// owns the clamp; `AvatarOracle.cs`'s
+    /// list says the same beside it.
+    #[test]
+    fn avatar_run_at_the_other_speed_modifiers_stays_in_the_band() {
+        for (fixture, modifier, expected) in [
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-2.txt"),
+                2.0f32,
+                10.26f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-0.txt"),
+                0.0f32,
+                0.0f32,
+            ),
+            (
+                include_str!("../../../fixtures/jolt-record/avatar-run-mod-neg.txt"),
+                -1.0f32,
+                5.13f32,
+            ),
+        ] {
+            let replay = run_avatar_channel(run_mod_spec(fixture));
+            let last = replay.positions.len() - 1;
+            let travel = replay.positions[last][0] - replay.positions[0][0];
+            assert_eq!(
+                travel > 0.0,
+                modifier > 0.0,
+                "the run went the wrong way at modifier {modifier}: {travel} m east"
+            );
+            let measured = walk_speed_measure(&replay.positions, &replay.times);
+            if modifier == 0.0 {
+                assert!(
+                    measured.abs() < 0.05,
+                    "a zero modifier moved the avatar: {measured} m/s"
+                );
+                assert_eq!(
+                    travel, 0.0,
+                    "a zero modifier moved the avatar {travel} m east"
+                );
+            } else {
+                within_band(
+                    expected,
+                    2.0,
+                    measured,
+                    &format!("the run speed at modifier {modifier}"),
+                );
+            }
+        }
+    }
+
+    /// Q147 (P3.14a): the jump. The harness's `avatar-jump` (Harness.cs
+    /// 1245-1261) stands an avatar on level ground at (170, 60) and fires
+    /// `Actor.AvatarJump(0f)` once, on the first heartbeat at or after 1 s —
+    /// k = 11 at 11 Hz, the harness setting `r.Now = k * r.Dt` before each
+    /// Input (1908-1916). The recording carries the whole arc: the launch
+    /// step's asked velocity (the jump speed less half a step of gravity,
+    /// 4198-4206), the rise and the fall under the same half-and-half split,
+    /// the landing and the rest after it, and the pin's own release
+    /// measurement (`release_t`, `peak_rise`, Harness.Summarise 2122-2133)
+    /// that `AvatarJumpTests.cs` 20-48 bounds.
+    const JUMP_BEAT: usize = 11;
+
+    fn jump_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-jump",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-jump.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: Some(JUMP_BEAT),
+            ledge: false,
+            // The scenario sets neither Steady nor SteadyFromPath, so the
+            // pin's steady numbers are NaN and there is nothing to measure
+            // against.
+            steady_path: false,
+        }
+    }
+
+    /// The launch constants `AvatarJumpTests.cs` 20-21 hard-codes: the
+    /// `[Jolt] AvatarJumpSpeed` default and the standard gravity. The test
+    /// proves the recording's own jump speed and the config's gravity against
+    /// them before it uses them.
+    const LAUNCH_SPEED: f32 = 4.0;
+    const STANDARD_GRAVITY: f32 = 9.80665;
+
+    #[test]
+    fn avatar_jump_matches_the_recording() {
+        let replay = run_avatar_channel(jump_spec());
+        let rec = AvatarRecording::parse(jump_spec().fixture);
+        // The pin's launch: the recording's own jump speed and the settings'
+        // gravity, against the test's two constants.
+        assert_eq!(
+            hex_field(&rec, "desc_jump_speed").to_bits(),
+            LAUNCH_SPEED.to_bits(),
+            "the recording's jump speed"
+        );
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let gravity = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32)
+            .config
+            .gravity;
+        assert_eq!(gravity, -STANDARD_GRAVITY, "the settings' gravity");
+        // `Math.Ceiling(1.0 * rate - 1e-9) / rate` (AvatarJumpTests.cs 32).
+        let rate = 11.0f64;
+        let launch = ((1.0 * rate - 1e-9).ceil()) / rate;
+        assert!((launch - 1.0).abs() < 1e-12, "the launch sample");
+        // The release sample: the last at or after the release (Summarise's
+        // `relZ`, Harness.cs 2126-2131), the one at 1.0 s at 11 Hz.
+        let rel = replay
+            .times
+            .iter()
+            .rposition(|t| *t <= launch + 1e-9)
+            .expect("a release sample at or before the launch");
+        let z0 = replay.positions[rel][2];
+        // The pin's own release measurement, from the recording.
+        let release_t: f64 = rec.field("release_t").parse().expect("release_t");
+        assert!((release_t - launch).abs() < 1e-12, "the pin's release time");
+        let pin_peak = hex_field(&rec, "peak_rise");
+        // The Rust side's peak rise: the highest sample after the release
+        // above the release sample's Z (Harness.cs 2133), starting at zero
+        // as the field does.
+        let peak_rise = replay.positions[rel + 1..]
+            .iter()
+            .map(|p| p[2] - z0)
+            .fold(0.0f32, f32::max);
+        // On the pinned host the replay is the recording bit for bit, so the
+        // Rust peak rise is the pin's own measurement's bits; elsewhere D150
+        // relaxes the float compares, and the rise's two ends can each be
+        // 0.01 m off in opposite directions.
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        if pinned {
+            assert_eq!(
+                peak_rise.to_bits(),
+                pin_peak.to_bits(),
+                "the peak rise against the pin's"
+            );
+            // The envelope's sampled-peak half (AvatarJumpTests.cs 45-48)
+            // runs where the recording is authoritative: on the pinned host
+            // the replay answers the pin's bits, so the rule holds there
+            // exactly. Off-host the rise carries D150's worst case — its two
+            // ends can each be 0.01 m off in opposite directions — wider
+            // than the rule's band, so the else branch's derived 0.02
+            // compare stands in for it there.
+            //
+            // The sampled peak rule: the analytic peak `v² / 2g` and the
+            // sampling slack `g dt² / 8` plus 1 mm, in the test's own
+            // arithmetic.
+            let peak = LAUNCH_SPEED * LAUNCH_SPEED / (2.0f32 * STANDARD_GRAVITY);
+            let slack = (STANDARD_GRAVITY as f64 / (8.0 * rate * rate)) as f32 + 0.001f32;
+            assert!(
+                peak_rise >= peak - slack && peak_rise <= peak + 0.001f32,
+                "the peak rise {peak_rise} outside [{}, {}]",
+                peak - slack,
+                peak + 0.001f32
+            );
+        } else {
+            assert!(
+                (peak_rise - pin_peak).abs() <= 0.02,
+                "the peak rise: {peak_rise} against the pin's {pin_peak}"
+            );
+        }
+        // The envelope's ballistic-Z half (AvatarJumpTests.cs 36-43) runs on
+        // every host, as the reference's own test runs it unconditionally.
+        // Its inputs are host-independent: the parabola hangs on the
+        // replay's own release sample `z0`, so a host's constant offset in
+        // the arc cancels; `LAUNCH_SPEED` is the recording's own
+        // `desc_jump_speed`, asserted equal above; `STANDARD_GRAVITY` is the
+        // settings', asserted equal above; and `launch` is computed. No
+        // recorded bit enters the check, so the pinned host's bit-for-bit
+        // answer is not what makes it hold — only the arc's shape does, and
+        // that is the same physics on every host. Every sample after the
+        // launch and before it is about to land stays within 2 mm of the
+        // launch-speed parabola, the reference's own bound, the test's f64
+        // arithmetic and f32 cast included.
+        let cut = (2.0f32 * LAUNCH_SPEED / STANDARD_GRAVITY) as f64 - 0.05;
+        let mut checked = 0;
+        for (i, time) in replay.times.iter().enumerate() {
+            let t = *time - launch;
+            if t <= 0.0 || t >= cut {
+                continue;
+            }
+            let expected =
+                z0 + ((LAUNCH_SPEED as f64 * t - 0.5 * STANDARD_GRAVITY as f64 * t * t) as f32);
+            assert!(
+                (replay.positions[i][2] - expected).abs() < 0.002,
+                "{t:.3} s after launch: z {} the path gives {expected}",
+                replay.positions[i][2]
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "the arc has samples to check: {checked}");
+    }
+
+    /// Q147 (P3.14a): the unsupported jump attempt, the recording's own. The
+    /// oracle's `avatar-jump-air` scenario (AvatarOracle.cs) drops an avatar
+    /// 3 m above the seat and fires `AvatarJump(0f)` once in the air, at
+    /// k = 6; the step finds no walkable ground (4186) and the drain releases
+    /// the module's latch on the unsupported state (`JoltCharacter.cs`
+    /// 205-210). The latch bit rides every state line — the pin's
+    /// module-side mechanism, which the port's owner logic closes through the
+    /// laws and the held-key test below — and the state lines close the
+    /// port's half: the press does not lift, the fall continues under
+    /// gravity, the landing does not re-jump, and the rest sits at the
+    /// seat the recording's own geometry gives — the course row under the
+    /// avatar plus the descriptor's stand half — not above it.
+    const JUMP_AIR_BEAT: usize = 6;
+
+    fn jump_air_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-jump-air",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-jump-air.txt"),
+            // The scenario's spawn: the course plus 3 m plus the stand half
+            // (`AvatarOracle.NewJumpAirScenario`).
+            spawn: Some(3.0 + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: 170.0,
+            y: 60.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: Some(JUMP_AIR_BEAT),
+            ledge: false,
+            steady_path: false,
+        }
+    }
+
+    #[test]
+    fn avatar_jump_air_matches_the_recording() {
+        let spec = jump_air_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        // The course row under the avatar's y, taken before the spec moves
+        // into the replay.
+        let avatar_row = spec.y as usize;
+        let replay = run_avatar_channel(spec);
+        assert_eq!(replay.positions.len(), rec.states.len());
+        // The pin's latch lifecycle, from the recording's own bits: clear
+        // before the press, latched on the press's heartbeat, released by
+        // the unsupported drain and never re-set — the landing does not
+        // queue it.
+        for (i, state) in rec.states.iter().enumerate() {
+            let latched = state
+                .latched
+                .expect("the airborne recording carries the latch bit");
+            assert_eq!(latched, i == JUMP_AIR_BEAT, "state {i} latch");
+        }
+        // The port's half: the press did not lift. The step after the press
+        // is still in the air, and its reported vertical is still downward.
+        let after = &rec.states[JUMP_AIR_BEAT + 1];
+        assert!(!after.supported, "the air step leaves it unsupported");
+        assert_eq!(after.gstate, "InAir", "the air step is in the air");
+        let vz = f32::from_bits(after.velocity[2]);
+        // A launched press would carry it up — about +3.55 at the 4 m/s
+        // launch speed — so the bound that says "the press did not launch
+        // it" is zero, not the launch speed: a launched avatar's upward
+        // vertical satisfies any bound above it. The replay above already
+        // compares the state lines against the recording bit for bit; this
+        // assertion states the intent independently of those.
+        assert!(vz < 0.0, "the press did not launch it: vz {vz}");
+        // And the landing did not re-jump: the run ends supported and at
+        // rest, at the seat the fall gives, not above it.
+        let last = rec.states.len() - 1;
+        assert!(rec.states[last].supported, "it lands");
+        let rest = f32::from_bits(rec.states[last].velocity[2]);
+        assert!(rest.abs() < 0.5, "it rests: vz {rest}");
+        // The seat is the recording's own geometry, outside the state lines:
+        // the course height under the avatar — the recorded terrain row at
+        // its y — plus the standing capsule half the recorded descriptor
+        // carries, half-height plus cap. That is the pin's own stand half:
+        // `JoltCharacter.StandHalfFor` 149-153, which the harness's
+        // `AvatarStandHalf` (`Harness.cs` 472) seats the avatar over — the
+        // scenario spawns it at the course plus 3 plus that half
+        // (`AvatarOracle.cs` 243). The compared z is the replay's own rest
+        // height, the port's answer: a port that leaves the avatar perched
+        // above its seat answers a higher z and turns this red, where a
+        // bound between two state lines of one fixture could not fail for
+        // any port.
+        let course = f32::from_bits(rec.rows[avatar_row]);
+        let stand_half = hex_field(&rec, "desc_half_height") + hex_field(&rec, "desc_radius");
+        let seat = course + stand_half;
+        let rest_z = replay.positions[replay.positions.len() - 1][2];
+        // The slack is the two compares' own, not a guess. On the pinned
+        // host the replay answers the recording's bits and the rest sits
+        // 8.9e-6 m above the exact seat — the solver's standing offset — so
+        // 1 mm carries a hundredfold margin; elsewhere D150 lets the sample
+        // position answer within 0.01 m of the recording's, so the worst
+        // case is that 0.01 plus the solver's offset, which the 0.02 the
+        // peak check already takes elsewhere covers.
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        let slack = if pinned { 1e-3 } else { 0.02 };
+        assert!(
+            (rest_z - seat).abs() < slack,
+            "it rests at its seat, not above it: z {rest_z} against the course seat {seat}"
+        );
+    }
+
+    /// One character state line of the terrain-lift recording: the
+    /// controller's position, the reported and asked velocities, the support
+    /// flag, the ground state and `Placed` — the fields the lift writes and
+    /// this replay reads back.
+    struct LiftCharacter {
+        position: [u32; 3],
+        velocity: [u32; 3],
+        asked: [u32; 3],
+        supported: bool,
+        gstate: String,
+        placed: bool,
+    }
+
+    fn parse_lift_character(words: &[&str]) -> LiftCharacter {
+        assert_eq!(words.len(), 12, "the state line's fields");
+        let hex = |i: usize| u32::from_str_radix(words[i], 16).expect("state bits");
+        LiftCharacter {
+            position: [hex(0), hex(1), hex(2)],
+            velocity: [hex(3), hex(4), hex(5)],
+            asked: [hex(6), hex(7), hex(8)],
+            supported: words[9] == "1",
+            gstate: words[10].to_string(),
+            placed: words[11] == "1",
+        }
+    }
+
+    /// One standing-avatar sample line of the terrain-lift recording.
+    struct LiftSample {
+        beat: usize,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        touching: bool,
+        active: u32,
+    }
+
+    fn compare_lift_character(label: &str, got: &SceneCharacterState, want: &LiftCharacter) {
+        assert_eq!(got.supported, want.supported, "{label} supported");
+        assert_eq!(
+            ground_state_name(got.ground_state),
+            want.gstate,
+            "{label} gstate"
+        );
+        assert_eq!(got.placed, want.placed, "{label} placed");
+        near_floats(label, "position", got.position, want.position);
+        near_floats(label, "velocity", got.linear_velocity, want.velocity);
+        near_floats(label, "asked", got.asked_velocity, want.asked);
+    }
+
+    /// Q147 (P3.14a): the terrain-edit lift, the character case P3.2e left
+    /// here. The recording drives the real module — `JoltScene.SetTerrain`
+    /// swaps the field and runs `ReGroundAvatarsOnTerrainChange` inside the
+    /// call (`JoltScene.cs` 3605-3607, 3672-3689) — and the replay drives
+    /// the real worker seam: `set_scene_terrain` under a standing avatar and
+    /// a flying one, closing their states around each swap and the standing
+    /// one's samples across both windows. The raise buries both and lifts
+    /// them to their 28.05 m seats; the lowering pulls neither, and the
+    /// standing one falls the 2 m to its old seat.
+    #[test]
+    fn the_terrain_lift_matches_the_recording() {
+        let text = include_str!("../../../fixtures/jolt-record/terrain-lift.txt");
+        let mut fields = std::collections::BTreeMap::<String, String>::new();
+        let mut characters = std::collections::BTreeMap::<String, LiftCharacter>::new();
+        let mut lift_samples: Vec<LiftSample> = Vec::new();
+        let mut fall_samples: Vec<LiftSample> = Vec::new();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.first().copied() {
+                Some("lift_sample") | Some("fall_sample") => {
+                    // The oracle's labeled tail: `touching <bit> active <count>`.
+                    assert_eq!(words.len(), 12, "the sample line's fields");
+                    assert_eq!(words[8], "touching", "the sample line's support word");
+                    assert_eq!(words[10], "active", "the sample line's active word");
+                    let sample = LiftSample {
+                        beat: words[1].parse().expect("sample beat"),
+                        position: [
+                            u32::from_str_radix(words[2], 16).expect("px"),
+                            u32::from_str_radix(words[3], 16).expect("py"),
+                            u32::from_str_radix(words[4], 16).expect("pz"),
+                        ],
+                        velocity: [
+                            u32::from_str_radix(words[5], 16).expect("vx"),
+                            u32::from_str_radix(words[6], 16).expect("vy"),
+                            u32::from_str_radix(words[7], 16).expect("vz"),
+                        ],
+                        touching: words[9] == "1",
+                        active: words[11].parse().expect("active"),
+                    };
+                    if words[0] == "lift_sample" {
+                        lift_samples.push(sample);
+                    } else {
+                        fall_samples.push(sample);
+                    }
+                }
+                Some(key)
+                    if matches!(
+                        key,
+                        "stand_before"
+                            | "flyer_before"
+                            | "stand_raised"
+                            | "flyer_raised"
+                            | "stand_lowered"
+                            | "flyer_after_lower"
+                            | "flyer_lowered"
+                            | "stand_after_lower"
+                    ) =>
+                {
+                    characters.insert(key.to_string(), parse_lift_character(&words[1..]));
+                }
+                _ => {
+                    if let Some((key, rest)) = line.split_once(' ') {
+                        fields.insert(key.to_string(), rest.to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(fields.get("format").map(String::as_str), Some("1"));
+        assert_eq!(
+            fields.get("scenario").map(String::as_str),
+            Some("terrain-lift")
+        );
+        assert_eq!(fields.get("reads").map(String::as_str), Some("2"));
+        assert_eq!(
+            fields.get("baseline").map(String::as_str),
+            Some("det-886e0886-linux-x64")
+        );
+        assert_eq!(fields.get("heartbeat").map(String::as_str), Some("1/11"));
+        let swap_beat: usize = fields["swap_beat"].parse().expect("swap_beat");
+        let lower_beat: usize = fields["lower_beat"].parse().expect("lower_beat");
+        let frames: usize = fields["frames"].parse().expect("frames");
+        assert_eq!(characters.len(), 8, "the eight state reads");
+        let raise_to = hex_of(&fields, "raise_to");
+        let lower_to = hex_of(&fields, "lower_to");
+        let stand_x = hex_of(&fields, "stand_x");
+        let stand_y = hex_of(&fields, "stand_y");
+        let flyer_x = hex_of(&fields, "flyer_x");
+        let flyer_y = hex_of(&fields, "flyer_y");
+        // The two windows: the settle on the raised surface between the
+        // swaps, and the fall, landing and rest — the fall window starts on
+        // the lowering's own beat, so the swap step's fall is recorded.
+        assert_eq!(
+            lift_samples.len(),
+            lower_beat - swap_beat - 1,
+            "the settle window"
+        );
+        assert_eq!(fall_samples.len(), frames - lower_beat, "the fall window");
+        assert_eq!(
+            lift_samples.first().map(|s| s.beat),
+            Some(swap_beat + 1),
+            "the settle window starts after the raise"
+        );
+        assert_eq!(
+            lift_samples.last().map(|s| s.beat),
+            Some(lower_beat - 1),
+            "the settle window ends before the lowering"
+        );
+        assert_eq!(
+            fall_samples.first().map(|s| s.beat),
+            Some(lower_beat),
+            "the fall window starts on the lowering's own step"
+        );
+        assert_eq!(
+            fall_samples.last().map(|s| s.beat),
+            Some(frames - 1),
+            "the fall window runs to the end"
+        );
+
+        // The scene: the flat course, the warm-up, then the two avatars —
+        // the standing one as `run_avatar_channel` builds it, the flying one
+        // 2 m over the course with the flying flag on.
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(lower_to))
+            .expect("terrain");
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let stand = physics
+            .add_scene_character(crate::marker_descriptor(crate::MarkerRequest {
+                position: [stand_x, stand_y, lower_to + stand_half + 0.01],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: jolt.avatar_jump_speed,
+                subscribed_ms: 100,
+                user_data: 1000,
+            }))
+            .expect("stand character");
+        physics
+            .set_scene_character_movement(stand, [0.0; 3], false, false)
+            .expect("stand movement");
+        let flyer = physics
+            .add_scene_character(crate::marker_descriptor(crate::MarkerRequest {
+                position: [flyer_x, flyer_y, lower_to + 2.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: jolt.avatar_jump_speed,
+                subscribed_ms: 100,
+                user_data: 1001,
+            }))
+            .expect("flyer character");
+        physics
+            .set_scene_character_movement(flyer, [0.0; 3], false, true)
+            .expect("flyer movement");
+
+        for beat in 0..frames {
+            if beat == swap_beat || beat == lower_beat {
+                // The reads inside the swap beat's Input: the settle states
+                // before the swap, the real seam, and the states after it on
+                // both swaps — the lift is synchronous inside the call, and
+                // the lowering's after reads are the control that it pulled
+                // nobody: the pass only ever lifts up.
+                let raise = beat == swap_beat;
+                let states = physics.scene_character_states().expect("states");
+                assert_eq!(states.len(), 2, "two characters");
+                let (stand_key, flyer_key) = if raise {
+                    ("stand_before", "flyer_before")
+                } else {
+                    ("stand_lowered", "flyer_lowered")
+                };
+                compare_lift_character(stand_key, &states[0], &characters[stand_key]);
+                compare_lift_character(flyer_key, &states[1], &characters[flyer_key]);
+                physics
+                    .set_scene_terrain(&level_map(if raise { raise_to } else { lower_to }))
+                    .expect("swap");
+                let states = physics.scene_character_states().expect("states");
+                let (after_stand, after_flyer) = if raise {
+                    ("stand_raised", "flyer_raised")
+                } else {
+                    ("stand_after_lower", "flyer_after_lower")
+                };
+                compare_lift_character(after_stand, &states[0], &characters[after_stand]);
+                compare_lift_character(after_flyer, &states[1], &characters[after_flyer]);
+            }
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let states = physics.scene_character_states().expect("states");
+            let sample = lift_samples
+                .iter()
+                .chain(fall_samples.iter())
+                .find(|s| s.beat == beat);
+            if let Some(sample) = sample {
+                assert_eq!(
+                    states[0].active, sample.active,
+                    "sample {} active",
+                    sample.beat
+                );
+                assert_eq!(
+                    states[0].supported, sample.touching,
+                    "sample {} touching",
+                    sample.beat
+                );
+                near_floats(
+                    "lift",
+                    "sample position",
+                    states[0].position,
+                    sample.position,
+                );
+                near_floats(
+                    "lift",
+                    "sample velocity",
+                    states[0].linear_velocity,
+                    sample.velocity,
+                );
+            }
+        }
+    }
+
+    /// A hex field of the terrain-lift recording.
+    fn hex_of(fields: &std::collections::BTreeMap<String, String>, key: &str) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(fields[key].as_str(), 16)
+                .unwrap_or_else(|error| panic!("{key}: {error}")),
+        )
+    }
+
+    /// Q147 (P3.14a): the un-bury law's boundaries — `TryComputeUnbury`
+    /// (`JoltScene.cs` 3629-3633): the seat is the surface plus the stand
+    /// half plus the feet offset; only a centre below the seat by more than
+    /// the epsilon lifts; a NaN on either side leaves the avatar, as the
+    /// comparison is false in C#; and a lowered surface — the avatar above
+    /// its seat — never lifts, so an avatar is never pulled down.
+    #[test]
+    fn the_unbury_law_lifts_only_below_its_seat() {
+        let seat = 27.0f32 + 1.05;
+        // The epsilon the pin carries, pinned by bits: `TerrainUnburyEps` 0.05
+        // (`JoltScene.cs` 3619). The recording cannot separate an epsilon under
+        // the two-metre swap gap (docs/found/Q147.md), and the boundary cases
+        // below take their epsilon from this constant — so `seat - eps` and
+        // `seat - 2 * eps` hold for any eps in (0, 0.55) and nothing here would
+        // turn red on a changed constant. This pin is what makes a wrong value
+        // (0.5 would lift avatars the pin leaves) turn the test red.
+        assert_eq!(
+            crate::TERRAIN_UNBURY_EPS.to_bits(),
+            0.05f32.to_bits(),
+            "TerrainUnburyEps"
+        );
+        let eps = crate::TERRAIN_UNBURY_EPS;
+        assert_eq!(
+            crate::try_compute_unbury(seat, 27.0, 1.05, 0.0, eps),
+            None,
+            "at the seat"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(seat - eps, 27.0, 1.05, 0.0, eps),
+            None,
+            "the epsilon below"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(seat - 2.0 * eps, 27.0, 1.05, 0.0, eps),
+            Some(seat),
+            "beyond the epsilon"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(seat + 0.5, 27.0, 1.05, 0.0, eps),
+            None,
+            "above the seat"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(f32::NAN, 27.0, 1.05, 0.0, eps),
+            None,
+            "a NaN centre"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(26.0, 25.0, 1.05, 0.5, eps),
+            Some(26.55),
+            "the feet offset seats"
+        );
+    }
+
+    /// Q147 (P3.14a): the launch latch, held key included. The module's
+    /// latch (`JoltCharacter.cs` 51-56, 370-376) is what makes the jump
+    /// survive the movement writes ScenePresence sends every update: every
+    /// push forwards the latch (`movement_sends_latch`, 245), so a
+    /// TargetVelocity write between `AvatarJump` and the step cannot cancel
+    /// it, and the drain releases it once the avatar has actually left the
+    /// ground (`jump_latch_after_drain`, 205-210), so a landing does not
+    /// re-jump. The pinned harness fires `AvatarJump` once and pushes nothing
+    /// after it, and the airborne recording's latch bit closes the release
+    /// half; this closes the held-key half structurally: the laws are the
+    /// port's owner logic (P3.13a1, compared against the pin's own
+    /// `JoltCharacter` by the character oracle) and the scene is the real
+    /// one. There is no stateful module-side owner yet — Q145's open
+    /// question — so the test plays the owner's part between the pushes;
+    /// every assertion reads the real scene's own state after a real step,
+    /// so a native or law regression turns them red.
+    #[test]
+    fn a_held_key_launches_once_and_does_not_bunny_hop() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let jump_speed = 4.0;
+        let descriptor = crate::MarkerDesc {
+            position: [64.0, 64.0, 26.06],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let character = physics.add_scene_character(descriptor).expect("character");
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "it stands before the press");
+        let gz = crate::jolt_config::load(&config, dt).config.gravity;
+
+        // The press: `AvatarJump` latches (the law) and pushes the movement
+        // with the latch.
+        let latched = crate::jump_latch_on_press(0.0);
+        assert!(latched, "the press latches");
+        physics
+            .set_scene_character_movement(
+                character,
+                [0.0; 3],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("press movement");
+        // The held key: ScenePresence's next movement write pushes again —
+        // with the latch still held, and a walk intent across, as the
+        // animator's movement does. A one-shot that dropped the latch on
+        // this push would send jump=false and never launch.
+        physics
+            .set_scene_character_movement(
+                character,
+                [2.0, 0.0, 0.0],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("held-key movement");
+        physics.heartbeat(f64::from(dt)).expect("launch beat");
+        let states = physics.scene_character_states().expect("states");
+        // It launched: the asked vertical is the jump speed less half a step
+        // of gravity, the walk intent went across with it, and it left
+        // support.
+        let asked = jump_speed + gz * dt * 0.5;
+        assert!(
+            (states[0].asked_velocity[2] - asked).abs() < 1e-4,
+            "the jump asks its speed less half a step of gravity: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(
+            (states[0].asked_velocity[0] - 2.0).abs() < 1e-4,
+            "the held key's intent went with the jump: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(!states[0].supported, "the jump leaves support");
+        // The drain: the takeoff released the latch (the vertical above
+        // 0.5, or no support).
+        let latched = crate::jump_latch_after_drain(
+            latched,
+            states[0].linear_velocity[2],
+            states[0].supported,
+        );
+        assert!(!latched, "the takeoff released the latch");
+        // The held key keeps writing, now without the jump, and the arc
+        // lands: ten heartbeats carry it up, over and back onto the field.
+        physics
+            .set_scene_character_movement(
+                character,
+                [0.0; 3],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("held movement");
+        for _ in 0..10 {
+            physics.heartbeat(f64::from(dt)).expect("arc beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "the arc lands");
+        let grounded = states[0].position[2];
+        // The held key's next write still carries no jump, and the landing
+        // does not re-jump: the avatar stands, it does not launch again.
+        physics
+            .set_scene_character_movement(
+                character,
+                [0.0; 3],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("landing movement");
+        physics.heartbeat(f64::from(dt)).expect("rest beat");
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "it stands after the landing");
+        assert!(
+            states[0].asked_velocity[2].abs() < 0.1,
+            "the landing did not re-jump: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(
+            (states[0].position[2] - grounded).abs() < 0.05,
+            "it stays at its seat: {:?}",
+            states[0].position
+        );
+    }
+
+    /// Q147 (P3.14a): "jump is from walkable ground only" — the
+    /// `onWalkable` term is `GroundState.OnGround` (4169, 4186), and a
+    /// slope too steep to hold reports `OnSteepGround`, so a jump requested
+    /// there does not launch either. The harness's courses stay within the
+    /// slope limit, so this closes the steep face structurally against those
+    /// two lines; the airborne face closes on the `avatar-jump-air`
+    /// recording.
+    #[test]
+    fn a_jump_from_a_slope_too_steep_to_hold_does_not_launch() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        // A field rising 1.5 m per metre: 56.3 degrees, over the 50-degree
+        // maximum the descriptor carries.
+        let mut map = vec![0.0_f32; 256 * 256];
+        for y in 0..256 {
+            for x in 0..256 {
+                map[y * 256 + x] = (x as f32) * 1.5;
+            }
+        }
+        physics.set_scene_terrain(&map).expect("terrain");
+        let jump_speed = 4.0;
+        let surface = 64.0f32 * 1.5;
+        let descriptor = crate::MarkerDesc {
+            position: [64.0, 64.0, surface + 1.05 + 0.01],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let character = physics.add_scene_character(descriptor).expect("character");
+        // The first beat only settles the capsule onto the face (the contact
+        // search on the 56-degree grid misses the spawn's 1 cm); from the
+        // second beat the face reports OnSteepGround and the avatar slides
+        // down it, supported in Jolt's own sense (`CharacterBase.h` 104).
+        physics.heartbeat(f64::from(dt)).expect("settle beat");
+        physics.heartbeat(f64::from(dt)).expect("settle beat");
+        let states = physics.scene_character_states().expect("states");
+        // The state is pinned by name, in the recording's own vocabulary and
+        // the port's `ground_state_name` mapping of `JPH_GroundState`
+        // (`joltc.h` 300-308, the same order as `CharacterBase.h` 87-94:
+        // OnGround 0, OnSteepGround 1, NotSupported 2, InAir 3). A bare
+        // literal invites reading it in another enum's space, and the
+        // walkable state is exactly the one this test says it is not on.
+        assert_eq!(
+            ground_state_name(states[0].ground_state),
+            "OnSteepGround",
+            "the steep face reports OnSteepGround, not OnGround"
+        );
+        // The press on the steep face: no launch.
+        let gz = crate::jolt_config::load(&config, dt).config.gravity;
+        physics
+            .set_scene_character_movement(character, [0.0; 3], true, false)
+            .expect("jump movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        let launched = jump_speed + gz * dt * 0.5;
+        assert!(
+            (states[0].asked_velocity[2] - launched).abs() > 0.1,
+            "the steep face did not launch it: asked {:?}",
+            states[0].asked_velocity
+        );
+        assert_eq!(
+            ground_state_name(states[0].ground_state),
+            "OnSteepGround",
+            "it is still on the steep face: {:?}",
+            states[0]
+        );
+    }
+
     /// The harness's ledge scenario at one attachment buoyancy
     /// (`AvatarForceScenarios.cs` 47-71).
     fn ledge_spec(name: &'static str, fixture: &'static str, buoyancy: f32) -> AvatarSpec<'static> {
@@ -16485,6 +21301,7 @@ mod tests {
             flying: false,
             buoyancy,
             intent_beat: Some(LEDGE_INTENT_BEAT),
+            jump_beat: None,
             ledge: true,
             // The ledge scenarios set neither Steady nor SteadyFromPath, so
             // the pin's steady numbers are NaN and there is nothing to
@@ -16581,6 +21398,7 @@ mod tests {
             flying: true,
             buoyancy,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             steady_path: true,
         };
@@ -17478,15 +22296,16 @@ mod tests {
     /// The jump branch (4185-4187): a jump starts only from walkable ground
     /// and takes the descriptor's jump speed, and the pin's `JumpRequested`
     /// is a one-step latch (`SetCharacterMovement` 3962 writes it,
-    /// `StepCharacter` 4239 clears it). The pinned harness has no jump
-    /// scenario, so — as for the flying branch — this closes it
+    /// `StepCharacter` 4239 clears it). This closes the branch
     /// structurally: the asked velocity on the jump step is the jump speed
     /// less half a step of gravity (the jump replaces the walk velocity
     /// before the ground hold, and the hold stays off while the jump is
     /// asked, 4198-4206), the avatar leaves support, the next step
     /// decelerates instead of jumping again, and the arc lands back on the
-    /// field. Bit-for-bit closure against a pin-side jump recording belongs
-    /// to the row that records one.
+    /// field. Q147 (P3.14a) records the pin's own jump — `avatar-jump` —
+    /// and closes it bit for bit in `avatar_jump_matches_the_recording`;
+    /// the held-key latch lifecycle closes in
+    /// `a_held_key_launches_once_and_does_not_bunny_hop`.
     #[test]
     fn a_jump_lifts_the_avatar_and_clears_its_latch() {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
@@ -18951,6 +23770,244 @@ mod tests {
         assert_eq!(
             stored_friction, 0.8,
             "the stored friction did not follow the set"
+        );
+    }
+
+    /// A 50 % hollow box, the square hole 0.5 m across along Z: the same
+    /// profile `camera_ray.rs`'s test module builds, written out here so this
+    /// module's test needs no fixture parser.
+    fn hollow_box(size: [f32; 3]) -> ProfilePrim {
+        ProfilePrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: 1,
+            path_curve: 16,
+            profile_hollow: 25000,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size,
+        }
+    }
+
+    /// Q136: a part the frame re-cooks keeps the descriptor the toggle
+    /// re-cooks from. `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168)
+    /// leave the new `_size` and `_pbs` on the actor before `Rebuild`
+    /// (1141–1153, 1155–1163), and `RecreateBody` — the toggle to physical —
+    /// cooks from those live fields (1196–1221), so a resize that reached only
+    /// the body would leave the next toggle rebuilding the part at the size it
+    /// was placed with. The entry's `prim` is that actor's store.
+    ///
+    /// The expectation is the geometry and the documented density scale and not
+    /// this code: a cube of side `s` weighs `s³ × density × 0.01`, `PhysicalDensity`
+    /// scaling the stored density by 0.01 (`JoltPrim.cs` 1291–1311) and
+    /// `LoneMass` weighing the cooked shape's own volume for a part the cook
+    /// gave no mass volume (1320–1332). So the 1 m cube the resize replaces
+    /// weighs 10 kg and the 2 m cube it becomes weighs 80. The control is placed
+    /// at the resized size and never re-cooked, so the two must agree and no
+    /// answer here is read back from the path under test.
+    #[test]
+    fn a_resized_static_part_toggles_physical_at_its_new_size() {
+        let _hold = hold_jolt();
+        let (resized, control) = run_scene(|scene| {
+            let cube = |local: u32, side: f32, at: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [side * 0.5, side * 0.5, side * 0.5],
+                }),
+                position: at,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let dynamics = || crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            };
+            // Six metres apart, each a metre to a metre and a half from its own
+            // centre, so neither body reaches the other.
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        cube(7701, 1.0, [64.5, 64.5, 26.0]),
+                        cube(7702, 2.0, [70.5, 64.5, 26.0])
+                    ]
+                ),
+                2
+            );
+            // The resize the frame routes: `shape_only`'s batch, this part's
+            // shape and nothing else of its descriptor.
+            assert_eq!(
+                scene.recook_prims(&[cube(7701, 2.0, [64.5, 64.5, 26.0])]),
+                1
+            );
+            // The toggle, which `RecreateBody` runs on the actor's live fields.
+            assert!(
+                scene
+                    .set_prim_physical(7701, true, Some(dynamics()))
+                    .expect("the resized part's toggle")
+                    .applied,
+                "the toggle on the resized part did not apply"
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7702, true, Some(dynamics()))
+                    .expect("the control's toggle")
+                    .applied,
+                "the toggle on the control did not apply"
+            );
+            Ok((
+                scene.prim_mass(7701).expect("the resized part's mass"),
+                scene.prim_mass(7702).expect("the control's mass"),
+            ))
+        });
+        assert!(
+            (resized - 80.0).abs() < 0.01,
+            "the resized part weighs {resized} kg, not the 80 kg a 2 m cube gives"
+        );
+        assert!(
+            (control - 80.0).abs() < 0.01,
+            "the control weighs {control} kg, so the expectation itself is wrong"
+        );
+        assert!(
+            (resized - 10.0).abs() > 1.0,
+            "the resized part still weighs {} kg, what its 1 m placement gave",
+            resized
+        );
+        assert!(
+            (resized - control).abs() < 0.001,
+            "the resized part weighs {resized} kg and the part placed at the same size {control} kg"
+        );
+    }
+
+    /// Q136: the four cook facts a re-cook leaves on the actor follow it into
+    /// the entry the readout answers. `CookOwnShape` rewrites `_shapeKind`'s
+    /// side, `HullCount`, `_massVolume` and `_massFactor` on every cook
+    /// (`JoltPrim.cs` 405–427) and `Rebuild` runs it (972–974), so a re-cook
+    /// that kept the placement's facts answers the old shape's kind and weight
+    /// for the new one — through `prim_body_state` (409–424's readout), through
+    /// the `weld`'s carry onto a rebuilt child, and through the `delink` that
+    /// gives a welded part its entry back.
+    ///
+    /// The expected facts are the control part's. 7703 is placed with the very
+    /// profile 7701 is re-cooked to and never re-cooked, so a part that carries
+    /// its new cook answers exactly what that part answers, and one that keeps
+    /// the placement's answers the analytic box's instead. The first assertion
+    /// is what makes the comparison mean anything: the control is not an
+    /// analytic part, so the four cannot agree by both sides being the box.
+    #[test]
+    fn a_recooking_to_a_cut_shape_answers_the_new_cook_facts() {
+        let _hold = hold_jolt();
+        let (facts_agree, mass_gap, control_kind) = run_scene(|scene| {
+            let static_prim = |local: u32, shape: crate::ScenePrimShape, at: [f32; 3]| ScenePrim {
+                local,
+                shape,
+                position: at,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let dynamics = || crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            };
+            let cut = hollow_box([1.0, 1.0, 1.0]);
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        static_prim(
+                            7701,
+                            crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                                half: [0.5, 0.5, 0.5]
+                            }),
+                            [64.5, 64.5, 26.0]
+                        ),
+                        static_prim(
+                            7703,
+                            crate::ScenePrimShape::Profile(cut),
+                            [70.5, 64.5, 26.0]
+                        ),
+                    ]
+                ),
+                2
+            );
+            // What a part placed as this cut shape answers, before any re-cook.
+            let control = scene.prim_body_state(7703).expect("the control's readout");
+            assert_ne!(
+                control.kind,
+                PrimCookKind::Analytic,
+                "the control is not the shape under test, so its facts prove nothing"
+            );
+            // The resize the frame routes: the box becomes the control's profile
+            // at the control's size, and nothing else of the descriptor changes.
+            assert_eq!(
+                scene.recook_prims(&[static_prim(
+                    7701,
+                    crate::ScenePrimShape::Profile(cut),
+                    [64.5, 64.5, 26.0]
+                )]),
+                1
+            );
+            let recooked = scene
+                .prim_body_state(7701)
+                .expect("the recooked part's readout");
+            let facts_agree = recooked.kind == control.kind
+                && recooked.hulls == control.hulls
+                && recooked.mass_volume_bits == control.mass_volume_bits
+                && recooked.mass_factor_bits == control.mass_factor_bits;
+            // The toggle re-cooks from the descriptor, so the two parts must now
+            // weigh the same: the cut shape's cells volume times the density.
+            assert!(
+                scene
+                    .set_prim_physical(7701, true, Some(dynamics()))
+                    .expect("the recooked part's toggle")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7703, true, Some(dynamics()))
+                    .expect("the control's toggle")
+                    .applied
+            );
+            let recooked_mass = scene.prim_mass(7701).expect("the recooked part's mass");
+            let control_mass = scene.prim_mass(7703).expect("the control's mass");
+            Ok((facts_agree, recooked_mass - control_mass, control.kind))
+        });
+        assert!(
+            facts_agree,
+            "the re-cooked part's cook facts are not the cut shape's: the control cooked {:?}",
+            control_kind
+        );
+        assert!(
+            mass_gap.abs() < 0.001,
+            "the re-cooked part weighs {} kg off the part placed as the same cut shape",
+            mass_gap
         );
     }
 
@@ -21336,5 +26393,2796 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Q136 (P3.40b): the toggle that re-cooks a cut prim, replayed against
+    /// `fixtures/jolt-record/toggle-cells.txt`. Three one-metre hollow boxes
+    /// (ProfileHollow 25000) placed non-physical at z=40 over flat 25 m
+    /// terrain, tipped (0.5,0.5,0.5,0.5): each closes on a static triangle
+    /// mesh, opens on its convex cells at beat 1 (`RecreateBody`,
+    /// `JoltPrim.cs` 1196–1221), falls four beats, and closes back on a mesh
+    /// at beat 5 at the drained mid-fall pose. The second and third prims
+    /// carry Phantom, and Phantom plus volume detect, so the P3.40 layer
+    /// precedence must survive each re-cook. The recording reads the actor
+    /// cache, the backend body state and the cook facts twice; this replays
+    /// the body side, which is what the scene owns.
+    #[test]
+    fn the_recorded_recook_toggle_matches() {
+        use crate::live_flags::{POSITION_M, VELOCITY_MPS};
+
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/toggle-cells.txt");
+        assert_eq!(fixture_word(recording, "scenario"), "toggle-cells");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        let hex = |text: &str| u32::from_str_radix(text, 16).expect("bits");
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        let gravity_z = hex_f32(fixture_word(recording, "gravity_z"));
+        let damping = hex_f32(fixture_word(recording, "linear_damping"));
+        let heartbeat = hex_f32(fixture_word(recording, "heartbeat"));
+        let steps: u32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("steps");
+        let beats: Vec<i32> = fixture_word(recording, "beats")
+            .split_whitespace()
+            .map(|beat| beat.parse().expect("beats"))
+            .collect();
+        assert_eq!(beats.len(), 2, "the toggle lands on and off one beat each");
+        let (on_beat, off_beat) = (beats[0], beats[1]);
+        assert!(on_beat > 0 && off_beat > on_beat, "beats {beats:?}");
+        assert!(
+            gravity_z.is_finite() && gravity_z < 0.0,
+            "gravity {gravity_z}"
+        );
+        assert!(damping.is_finite() && damping >= 0.0, "damping {damping}");
+        assert!(
+            heartbeat.is_finite() && heartbeat > 0.0,
+            "heartbeat {heartbeat}"
+        );
+        assert!(steps >= 1, "collision steps {steps}");
+
+        struct Phase {
+            step: i32,
+            handle: u32,
+            physical: bool,
+            phantom: bool,
+            volume: bool,
+            layer: String,
+            motion: String,
+            active: bool,
+            /// The actor cache the recreate reads: `_position` and
+            /// `_velocity` as the drain left them (`JoltPrim.cs` 717–721).
+            cache: [f32; 3],
+            cache_velocity: [f32; 3],
+        }
+        struct Body {
+            handle: u32,
+            position: [f32; 3],
+            velocity: [f32; 3],
+            rotation: [f32; 4],
+            angular: [f32; 3],
+        }
+        struct Mass {
+            hulls: u32,
+            volume_bits: u64,
+            factor_bits: u32,
+            kind: String,
+        }
+        let mut prims: Vec<ScenePrim> = Vec::new();
+        let mut dynamics: Vec<PrimDynamics> = Vec::new();
+        let mut phase_map: std::collections::BTreeMap<String, Phase> =
+            std::collections::BTreeMap::new();
+        let mut body_map: std::collections::BTreeMap<String, Body> =
+            std::collections::BTreeMap::new();
+        let mut mass_map: std::collections::BTreeMap<(u32, String), Mass> =
+            std::collections::BTreeMap::new();
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let u8_at = |name: &str| tokens[at(name)].parse::<u8>().expect(name);
+                let u16_at = |name: &str| tokens[at(name)].parse::<u16>().expect(name);
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                let triple = |name: &str| {
+                    [
+                        f32::from_bits(hex(tokens[at(name)])),
+                        f32::from_bits(hex(tokens[at(name) + 1])),
+                        f32::from_bits(hex(tokens[at(name) + 2])),
+                    ]
+                };
+                let local: u32 = tokens[0].parse().expect("local");
+                assert_eq!(tokens[at("physical")], "0", "{local}: placed non-physical");
+                assert_eq!(tokens[at("buoyancy")], "0", "{local}: no buoyancy");
+                prims.push(ScenePrim {
+                    local,
+                    shape: ScenePrimShape::Profile(ProfilePrim {
+                        profile_begin: u16_at("begin"),
+                        profile_end: u16_at("end"),
+                        path_begin: 0,
+                        path_end: 0,
+                        profile_curve: u8_at("profile"),
+                        path_curve: u8_at("path"),
+                        profile_hollow: u16_at("hollow"),
+                        path_scale_x: u8_at("scale"),
+                        path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                        path_shear_x: 0,
+                        path_shear_y: 0,
+                        path_twist: 0,
+                        path_twist_begin: 0,
+                        path_taper_x: 0,
+                        path_taper_y: 0,
+                        path_skew: 0,
+                        path_radius_offset: 0,
+                        path_revolutions: 0,
+                        size: triple("size"),
+                    }),
+                    position: triple("pos"),
+                    rotation: [
+                        f32::from_bits(hex(tokens[at("rot")])),
+                        f32::from_bits(hex(tokens[at("rot") + 1])),
+                        f32::from_bits(hex(tokens[at("rot") + 2])),
+                        f32::from_bits(hex(tokens[at("rot") + 3])),
+                    ],
+                    // The Phantom and volume-detect flags the harness set on
+                    // the actor before the first read; the static phase line
+                    // below carries them.
+                    sensor: false,
+                    phantom: false,
+                    physical: false,
+                    convex: tokens[at("convex")] == "1",
+                    dynamics: None,
+                    link_root: local,
+                    friction: real("friction"),
+                    restitution: real("restitution"),
+                });
+                // The material each part's dynamic body reads, as the
+                // recording read it back from the actor (`JoltPrim.cs` 1292,
+                // 1436; the buoyancy above is 0).
+                dynamics.push(PrimDynamics {
+                    density: real("density"),
+                    gravity_modifier: real("gravity"),
+                    buoyancy: 0.0,
+                });
+            } else if let Some(rest) = line.strip_prefix("phase ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let onoff = |name: &str| tokens[at(name)] == "1";
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                phase_map.insert(
+                    tokens[0].to_owned(),
+                    Phase {
+                        step: tokens[at("step")].parse().expect("step"),
+                        handle: tokens[at("handle")].parse().expect("handle"),
+                        physical: onoff("is_physical"),
+                        phantom: onoff("is_phantom"),
+                        volume: onoff("is_volume"),
+                        layer: tokens[at("layer")].to_owned(),
+                        motion: tokens[at("motion")].to_owned(),
+                        active: onoff("active"),
+                        cache: [real("px"), real("py"), real("pz")],
+                        cache_velocity: [real("vx"), real("vy"), real("vz")],
+                    },
+                );
+            } else if let Some(rest) = line.strip_prefix("body ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                body_map.insert(
+                    tokens[0].to_owned(),
+                    Body {
+                        handle: tokens[at("handle")].parse().expect("handle"),
+                        position: [real("bx"), real("by"), real("bz")],
+                        velocity: [real("bvx"), real("bvy"), real("bvz")],
+                        rotation: [real("qx"), real("qy"), real("qz"), real("qw")],
+                        angular: [real("ax"), real("ay"), real("az")],
+                    },
+                );
+            } else if let Some(rest) = line.strip_prefix("mass ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let local: u32 = tokens[0].parse().expect("local");
+                mass_map.insert(
+                    (local, tokens[at("phase")].to_owned()),
+                    Mass {
+                        hulls: tokens[at("hulls")].parse().expect("hulls"),
+                        volume_bits: u64::from_str_radix(tokens[at("volume")], 16).expect("volume"),
+                        factor_bits: u32::from_str_radix(tokens[at("factor")], 16).expect("factor"),
+                        // The kind is the last field, and the cells label
+                        // carries a space ("hulls(prim x4)").
+                        kind: tokens[at("kind")..].join(" "),
+                    },
+                );
+            }
+        }
+        assert_eq!(prims.len(), 3, "the recording has three prims");
+        assert_eq!(dynamics.len(), 3);
+        assert_eq!(phase_map.len(), 9, "three prims, three phases each");
+        assert_eq!(body_map.len(), 9);
+        assert_eq!(mass_map.len(), 9);
+
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        // The Phantom and volume-detect flags come from the static phase
+        // lines, and the placements and tips from the shape lines, before the
+        // descriptors move into the scene.
+        let mut locals: Vec<u32> = Vec::new();
+        let mut placements: Vec<[f32; 3]> = Vec::new();
+        let mut rotations: Vec<[f32; 4]> = Vec::new();
+        for prim in &mut prims {
+            let local = prim.local;
+            let static_phase = phase_map
+                .get(&format!("static-{local}"))
+                .unwrap_or_else(|| panic!("static-{local}"));
+            prim.phantom = static_phase.phantom;
+            prim.sensor = static_phase.volume;
+            locals.push(local);
+            placements.push(prim.position);
+            rotations.push(prim.rotation);
+        }
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            3
+        );
+
+        let layer_value = |name: &str| match name {
+            "Static" => LAYER_STATIC,
+            "Dynamic" => LAYER_DYNAMIC,
+            "Phantom" => LAYER_PHANTOM,
+            "Sensor" => LAYER_SENSOR,
+            other => panic!("unknown layer {other}"),
+        };
+        let motion_value = |name: &str| match name {
+            "Static" => 0,
+            "Kinematic" => 1,
+            "Dynamic" => 2,
+            other => panic!("unknown motion {other}"),
+        };
+        let cook_kind = |kind: &str| {
+            if kind.starts_with("hulls(prim x") {
+                PrimCookKind::Cells
+            } else if kind.starts_with("hull(mesher)") {
+                PrimCookKind::Hull
+            } else if kind.starts_with("mesh(mesher)") {
+                PrimCookKind::Mesh
+            } else if kind.starts_with("bbox(") {
+                PrimCookKind::Analytic
+            } else {
+                panic!("unknown kind {kind}");
+            }
+        };
+        let near = |label: &str, got: [f32; 3], want: [f32; 3], limit: f32| {
+            for (index, (left, right)) in got.iter().zip(want).enumerate() {
+                assert!(
+                    left.is_finite() && right.is_finite() && (left - right).abs() <= limit,
+                    "{label}[{index}] {:08X} vs {:08X}",
+                    left.to_bits(),
+                    right.to_bits()
+                );
+            }
+        };
+        // One phase of one prim: the handle, the layer and motion the
+        // recreated body carries, the pose and spin the body state reads, and
+        // the cook facts. A phase that fell compares its position inside the
+        // free-fall envelope; every other value is bit-exact, as the
+        // non-fall state is.
+        let check = |state: &PrimBodyState, local: u32, phase: &str, fallen: bool| {
+            let line = phase_map
+                .get(&format!("{phase}-{local}"))
+                .unwrap_or_else(|| panic!("{phase}-{local}"));
+            let body = body_map
+                .get(&format!("{phase}-{local}"))
+                .unwrap_or_else(|| panic!("{phase}-{local} body"));
+            let mass = mass_map
+                .get(&(local, phase.to_owned()))
+                .unwrap_or_else(|| panic!("{phase} mass {local}"));
+            let want_step = match phase {
+                "static" => 0,
+                "dynamic" => on_beat,
+                "static2" => off_beat,
+                other => panic!("unknown phase {other}"),
+            };
+            assert_eq!(line.step, want_step, "{phase}-{local}: step");
+            assert_eq!(
+                line.physical,
+                phase == "dynamic",
+                "{phase}-{local}: physical"
+            );
+            // The P3.40 precedence the recording's own flags must win.
+            assert_eq!(
+                crate::live_flags::collision_layer(line.volume, line.phantom, line.physical),
+                line.layer.as_str(),
+                "{phase}-{local}: layer precedence"
+            );
+            assert_eq!(state.handle, line.handle, "{phase}-{local}: handle");
+            assert_eq!(state.handle, body.handle, "{phase}-{local}: body handle");
+            assert_eq!(
+                state.layer,
+                layer_value(&line.layer),
+                "{phase}-{local}: layer"
+            );
+            assert_eq!(
+                state.motion,
+                motion_value(&line.motion),
+                "{phase}-{local}: motion"
+            );
+            assert_eq!(state.sensor, line.volume, "{phase}-{local}: sensor");
+            assert!(!line.active, "{phase}-{local}: recorded active");
+            assert!(
+                !state.active,
+                "{phase}-{local}: the recreated body is asleep"
+            );
+            assert_eq!(
+                state.rotation.map(f32::to_bits),
+                body.rotation.map(f32::to_bits),
+                "{phase}-{local}: orientation"
+            );
+            assert_eq!(
+                state.angular.map(f32::to_bits),
+                body.angular.map(f32::to_bits),
+                "{phase}-{local}: spin"
+            );
+            // A static body holds no velocity (Jolt answers zero without
+            // motion properties), and the dynamic one has not been stepped.
+            assert_eq!(
+                state.velocity.map(f32::to_bits),
+                body.velocity.map(f32::to_bits),
+                "{phase}-{local}: body velocity"
+            );
+            if fallen {
+                near(
+                    &format!("{phase}-{local} position"),
+                    state.position,
+                    body.position,
+                    POSITION_M,
+                );
+            } else {
+                assert_eq!(
+                    state.position.map(f32::to_bits),
+                    body.position.map(f32::to_bits),
+                    "{phase}-{local}: position"
+                );
+            }
+            assert_eq!(
+                state.kind,
+                cook_kind(&mass.kind),
+                "{phase}-{local}: cook kind"
+            );
+            assert_eq!(state.hulls, mass.hulls, "{phase}-{local}: hull count");
+            assert_eq!(
+                state.mass_volume_bits, mass.volume_bits,
+                "{phase}-{local}: mass volume"
+            );
+            assert_eq!(
+                state.mass_factor_bits, mass.factor_bits,
+                "{phase}-{local}: mass factor"
+            );
+        };
+
+        // The static phase: the recording reads it right after the adds,
+        // before any step. The mesh cook, asleep, at the placement.
+        let mut static_handles: Vec<u32> = Vec::new();
+        for local in &locals {
+            let state = physics
+                .scene_prim_body_state(*local)
+                .expect("read")
+                .expect("placed");
+            static_handles.push(state.handle);
+            check(&state, *local, "static", false);
+        }
+        // The not-applied paths: the same flag, and an id that is not placed.
+        let again = physics
+            .set_scene_prim_physical(locals[0], false, None)
+            .expect("toggle");
+        assert!(!again.applied, "the same physical flag does not recreate");
+        let stranger = physics
+            .set_scene_prim_physical(u32::MAX, true, None)
+            .expect("toggle");
+        assert!(
+            !stranger.applied,
+            "an id that is not placed does not recreate"
+        );
+        assert!(
+            physics
+                .scene_prim_body_state(u32::MAX)
+                .expect("read")
+                .is_none(),
+            "an unplaced id reads nothing"
+        );
+
+        // Beat 0's step: the static bodies do not move.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+
+        // Beat 1: the toggle to physical, before that beat's step, which is
+        // where the recording snaps (`JoltPrim.cs` 1168–1221).
+        for (index, local) in locals.iter().enumerate() {
+            let toggle = physics
+                .set_scene_prim_physical(*local, true, Some(dynamics[index]))
+                .expect("toggle");
+            assert!(toggle.applied, "{local}: the toggle recreates");
+            let state = toggle.state.expect("the new body reports");
+            let carried = toggle.carried.expect("the recreate carries a pose");
+            check(&state, *local, "dynamic", false);
+            // The preserved state at the first toggle: the static body never
+            // moved, so the recreate carries the placement at rest, tipped as
+            // it was placed.
+            assert_eq!(
+                carried.position.map(f32::to_bits),
+                placements[index].map(f32::to_bits),
+                "{local}: carried position"
+            );
+            assert_eq!(carried.velocity, [0.0; 3], "{local}: carried velocity");
+            assert_eq!(carried.angular, [0.0; 3], "{local}: carried spin");
+            assert_eq!(
+                carried.rotation.map(f32::to_bits),
+                rotations[index].map(f32::to_bits),
+                "{local}: carried rotation"
+            );
+            // Each recreate takes the slot the removed body freed one
+            // generation on: +0x0100_0000 per toggle.
+            assert_eq!(
+                state.handle,
+                static_handles[index] + 0x0100_0000,
+                "{local}: handle chain"
+            );
+        }
+
+        // Beats 1 to 4: four steps of free fall.
+        for _ in 0..4 {
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        }
+
+        // Beat 5: the toggle back, at the drained mid-fall pose.
+        for (index, local) in locals.iter().enumerate() {
+            let toggle = physics
+                .set_scene_prim_physical(*local, false, None)
+                .expect("toggle");
+            assert!(toggle.applied, "{local}: the return toggle recreates");
+            let state = toggle.state.expect("the new body reports");
+            let carried = toggle.carried.expect("the recreate carries a pose");
+            check(&state, *local, "static2", true);
+            assert_eq!(
+                state.handle,
+                static_handles[index] + 0x0200_0000,
+                "{local}: handle chain"
+            );
+            // The preserved state at the return toggle: the body fell four
+            // beats, and the recreate carries where it is and how fast it is
+            // going. The recording's static2 phase line is the actor cache
+            // the recreate read (`JoltPrim.cs` 717–721).
+            let recorded = phase_map
+                .get(&format!("static2-{local}"))
+                .unwrap_or_else(|| panic!("static2-{local}"));
+            near(
+                &format!("{local} carried position"),
+                carried.position,
+                recorded.cache,
+                POSITION_M,
+            );
+            near(
+                &format!("{local} carried velocity"),
+                carried.velocity,
+                recorded.cache_velocity,
+                VELOCITY_MPS,
+            );
+            assert_eq!(
+                carried.rotation.map(f32::to_bits),
+                rotations[index].map(f32::to_bits),
+                "{local}: the fall did not turn the prim"
+            );
+            // It fell: below where it was placed, and straight down.
+            assert!(
+                carried.position[2] < placements[index][2] - POSITION_M,
+                "{local}: the prim fell"
+            );
+            assert!(
+                (carried.position[0] - placements[index][0]).abs() <= POSITION_M
+                    && (carried.position[1] - placements[index][1]).abs() <= POSITION_M,
+                "{local}: the fall moved sideways"
+            );
+            // And the fall is the free flight the recording's own gravity,
+            // damping and beat give.
+            assert!(
+                crate::live_flags::phantom_fall_matches(&crate::live_flags::PhantomFall {
+                    heartbeats: (off_beat - on_beat) as u32,
+                    start: placements[index],
+                    start_velocity: [0.0; 3],
+                    position: carried.position,
+                    velocity: carried.velocity,
+                    gravity_z,
+                    damping,
+                    heartbeat,
+                    collision_steps: steps,
+                }),
+                "{local}: the fall is free flight"
+            );
+        }
+    }
+
+    /// The mass bits [`analytic-envelope.txt`] records for its one-metre dynamic
+    /// box, read out of the recording rather than written as a literal here. The
+    /// pin carries the same number: `JoltPrim.Mass` (1228–1236) reads a lone
+    /// physical part's `_backend.GetBodyMass(_body)`, and that record is the mass
+    /// the backend set at creation as volume × density
+    /// (`JoltPhysicsBackend.cs` 2520–2523), which does not touch the simulation.
+    fn recorded_dynamic_box_mass_bits() -> u32 {
+        let text = std::fs::read_to_string(fixture("jolt-record/analytic-envelope.txt"))
+            .expect("analytic envelope");
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.first() != Some(&"shape") || words.get(1) != Some(&"box-dynamic") {
+                continue;
+            }
+            let bits = words
+                .iter()
+                .position(|word| *word == "mass")
+                .and_then(|at| words.get(at + 1))
+                .expect("the dynamic box line carries a mass")
+                .to_string();
+            return u32::from_str_radix(&bits, 16).expect("the recorded mass is hex");
+        }
+        panic!("analytic-envelope.txt carries no box-dynamic shape line");
+    }
+
+    /// The record mass [`materials.txt`]'s `init slab` leg records for a
+    /// static part — the zero the backend's record holds for a body it was
+    /// never given a mass to (`JoltPhysicsBackend.cs` `float mass = 0f`,
+    /// 2113–2123, `rec.Mass` at 2150–2158) — read out of the recording rather
+    /// than written as a literal here. The leg is `MaterialsOracle`'s
+    /// `AppendDensityLine`/init writer over `MaterialsMass(state.Record)`,
+    /// the pin's own record readout.
+    fn recorded_static_record_mass_bits() -> u32 {
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/materials.txt")).expect("materials");
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.first() != Some(&"init") || words.get(1) != Some(&"slab") {
+                continue;
+            }
+            let bits = words
+                .iter()
+                .position(|word| *word == "recmass")
+                .and_then(|at| words.get(at + 1))
+                .expect("the init slab line carries a recmass")
+                .to_string();
+            return u32::from_str_radix(&bits, 16).expect("the recorded recmass is hex");
+        }
+        panic!("materials.txt carries no init slab line");
+    }
+
+    /// The density [`materials.txt`]'s `slab density` leg records as stored on
+    /// a static part — 500, the pin's own setter call
+    /// (`JoltPrim.cs` 1292–1309) — read out of the recording rather than
+    /// written as a literal here. The writer is `AppendDensityLine`, whose
+    /// columns are the requested value, `actor.Density` after the set and
+    /// the record mass, so the stored density is the fourth word.
+    fn recorded_slab_density_bits() -> u32 {
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/materials.txt")).expect("materials");
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.first() != Some(&"slab") || words.get(1) != Some(&"density") {
+                continue;
+            }
+            let bits = words
+                .get(3)
+                .expect("the slab density line carries the stored density")
+                .to_string();
+            return u32::from_str_radix(&bits, 16).expect("the recorded density is hex");
+        }
+        panic!("materials.txt carries no slab density line");
+    }
+
+    /// Q136 (P3.40b): the two branches [`toggle-cells.txt`] does not carry, so
+    /// a wrong implementation there would still match the recording.
+    ///
+    /// A welded root is not toggled: its body is the compound, whose rebuild is
+    /// P3.12b, and once the drain has welded it a child has left `prims` for
+    /// its root's list (`RebuildCompoundNow`), so neither id recreates anything
+    /// and neither body moves; a `delink` then gives the part back with the
+    /// descriptor and the cook facts the weld kept, and it toggles from its own
+    /// box. An analytic part re-cooks through the fast path, and a
+    /// toggle that supplies no material reads the entry's stored one and then
+    /// the actor defaults `AddToPhysics` starts from (`SceneObjectPart.cs`
+    /// 5072–5076). The mass that default weighs is the one number here that
+    /// tells it from an injected material, and both legs are measured off the
+    /// body the recreate built — `scene_prim_mass` reads the backend's motion
+    /// properties back — against the bits [`analytic-envelope.txt`]'s
+    /// `box-dynamic` line recorded for the same box rather than a literal
+    /// here: a one-metre box at the default density weighs what the pin
+    /// recorded, and the stored material at 2000 sim units is twice that. A
+    /// static body reads no mass: it has no motion properties.
+    #[test]
+    fn the_toggle_refuses_a_welded_root_and_recooks_an_analytic_part() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("thread");
+
+        // A physical one-metre box root and its physical child 3 m east.
+        let box_prim = |local: u32, root: u32, x: f32, physical: bool| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [x, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical,
+            convex: false,
+            dynamics: physical.then_some(PrimDynamics {
+                density: BODY_DEFAULT_DENSITY,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        box_prim(8101, 8101, 128.0, true),
+                        box_prim(8102, 8101, 131.0, true)
+                    ],
+                )
+                .expect("sync"),
+            2
+        );
+        // The weld waits for the drain at the top of the next heartbeat, as
+        // `link` waits for `DrainDirtyLinksets`: until then the child keeps the
+        // body it was placed with and reads as a part of its own.
+        assert!(
+            physics
+                .scene_prim_body_state(8102)
+                .expect("state")
+                .is_some()
+        );
+        // In that window neither end of the queued weld is toggled: the root's
+        // body is about to become the compound and the child's is about to join
+        // it, and a toggle here would write the `weld` the rebuild reads.
+        let pending_root = physics
+            .scene_prim_body_state(8101)
+            .expect("state")
+            .expect("the root is placed");
+        for local in [8101, 8102] {
+            let refused = physics
+                .set_scene_prim_physical(local, false, None)
+                .expect("toggle");
+            assert!(
+                !refused.applied,
+                "{local}: a queued weld is not toggled before the drain"
+            );
+            assert!(refused.state.is_none(), "{local}: nothing reports");
+            assert!(refused.carried.is_none(), "{local}: nothing carries");
+        }
+        assert_eq!(
+            physics.scene_prim_body_state(8101).expect("state"),
+            Some(pending_root),
+            "the refusal leaves the root's body alone"
+        );
+        assert!(
+            physics
+                .scene_prim_body_state(8102)
+                .expect("state")
+                .is_some(),
+            "the refusal leaves the child placed"
+        );
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        // The drain has welded it: the child has left the table for the root's
+        // compound, so its id places nothing and recreates nothing.
+        assert!(
+            physics
+                .scene_prim_body_state(8102)
+                .expect("state")
+                .is_none()
+        );
+        let root = physics
+            .scene_prim_body_state(8101)
+            .expect("state")
+            .expect("the root is placed");
+        assert_eq!(root.motion, 2, "the welded root is a dynamic body");
+        let refused = physics
+            .set_scene_prim_physical(8101, false, None)
+            .expect("toggle");
+        assert!(!refused.applied, "a welded root is not toggled");
+        assert!(refused.state.is_none(), "nothing reports");
+        assert!(refused.carried.is_none(), "nothing carries");
+        let kept = physics
+            .scene_prim_body_state(8101)
+            .expect("state")
+            .expect("the root stays placed");
+        assert_eq!(kept.handle, root.handle, "the compound body stays");
+        assert_eq!(kept.motion, root.motion, "the motion stays");
+        assert_eq!(kept.layer, root.layer, "the layer stays");
+        assert_eq!(kept.position, root.position, "the pose stays");
+        assert_eq!(kept.rotation, root.rotation, "the orientation stays");
+        assert!(
+            !physics
+                .set_scene_prim_physical(8102, true, None)
+                .expect("toggle")
+                .applied
+        );
+        // A `delink` gives the part back as a placed part, with the descriptor
+        // and the cook facts the weld kept: its own body at the pose the root
+        // carried it to, weighing its own box and no cells, and a toggle that
+        // re-cooks from the part rather than from the compound.
+        assert!(physics.delink_scene_prim(8102).expect("delink"));
+        let freed = physics
+            .scene_prim_body_state(8102)
+            .expect("state")
+            .expect("the delinked part is placed");
+        assert_eq!(freed.motion, 2, "the delinked part is dynamic");
+        assert_eq!(freed.layer, LAYER_DYNAMIC, "on the dynamic layer");
+        assert_ne!(
+            freed.handle, kept.handle,
+            "its own body, not the compound's"
+        );
+        assert_eq!(
+            freed.kind,
+            PrimCookKind::Analytic,
+            "its own box, which the weld never recooked"
+        );
+        assert_eq!(freed.hulls, 1, "one shape, not the compound's cells");
+        assert_eq!(
+            freed.mass_volume_bits, 0,
+            "an analytic part weighs no cells"
+        );
+        assert_eq!(
+            freed.mass_factor_bits,
+            1.0f32.to_bits(),
+            "the factor of no cells"
+        );
+        let actor = physics
+            .scene_prim_state(8102)
+            .expect("read")
+            .expect("the part is held");
+        assert!(actor.body && !actor.welded, "the part is a part again");
+        let off = physics
+            .set_scene_prim_physical(8102, false, None)
+            .expect("toggle");
+        assert!(
+            off.applied,
+            "a delinked part toggles from its own descriptor"
+        );
+        let static_leg = off.state.expect("the new body reports");
+        assert_eq!(static_leg.motion, 0, "static");
+        assert_eq!(static_leg.layer, LAYER_STATIC, "on the static layer");
+        assert!(
+            physics.scene_prim_mass(8102).expect("mass").is_none(),
+            "a static body reads no mass"
+        );
+
+        // An analytic part placed non-physical with no material: a static body
+        // of one box shape.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![crate::ScenePrim {
+                        physical: false,
+                        dynamics: None,
+                        ..box_prim(8103, 8103, 136.0, false)
+                    }],
+                )
+                .expect("sync"),
+            1
+        );
+        let static_state = physics
+            .scene_prim_body_state(8103)
+            .expect("state")
+            .expect("the analytic part is placed");
+        assert_eq!(static_state.motion, 0, "static");
+        assert_eq!(static_state.layer, LAYER_STATIC);
+        assert_eq!(static_state.kind, PrimCookKind::Analytic);
+        assert_eq!(static_state.hulls, 1);
+
+        // The toggle supplies no material, so the entry's and then the defaults
+        // choose: the fast path re-cooks, and the body weighs what the pin
+        // recorded for a one-metre dynamic box.
+        let toggle = physics
+            .set_scene_prim_physical(8103, true, None)
+            .expect("toggle");
+        assert!(toggle.applied, "the analytic part recreates");
+        let state = toggle.state.expect("the new body reports");
+        let carried = toggle.carried.expect("the recreate carries a pose");
+        assert_eq!(state.handle, static_state.handle + 0x0100_0000, "the chain");
+        assert_eq!(state.motion, 2, "dynamic");
+        assert_eq!(state.layer, LAYER_DYNAMIC);
+        assert!(!state.sensor, "no volume detect");
+        assert!(!state.active, "asleep until the next heartbeat");
+        assert_eq!(state.position, [136.0, 128.0, 40.0], "where the object is");
+        assert_eq!(state.rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(state.velocity, [0.0; 3]);
+        assert_eq!(state.angular, [0.0; 3]);
+        assert_eq!(state.kind, PrimCookKind::Analytic, "the fast path");
+        assert_eq!(state.hulls, 1, "one shape");
+        assert_eq!(
+            state.mass_volume_bits, 0,
+            "an analytic shape weighs nothing extra"
+        );
+        assert_eq!(
+            state.mass_factor_bits,
+            1.0f32.to_bits(),
+            "no cells to divide by"
+        );
+        assert_eq!(carried.position, [136.0, 128.0, 40.0]);
+        assert_eq!(carried.rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(carried.velocity, [0.0; 3]);
+        assert_eq!(carried.angular, [0.0; 3]);
+        let mass = physics
+            .scene_prim_mass(8103)
+            .expect("mass")
+            .expect("the dynamic body reads a mass");
+        let recorded = recorded_dynamic_box_mass_bits();
+        assert_eq!(
+            mass.to_bits(),
+            recorded,
+            "the built body weighs what the pin recorded for a one-metre box at the default density"
+        );
+
+        // And back: an analytic part is analytic in both states, as the pin's
+        // constructor records it (P3.4), and a static body reads no mass.
+        let back = physics
+            .set_scene_prim_physical(8103, false, None)
+            .expect("toggle");
+        assert!(back.applied, "the toggle back recreates");
+        let static_again = back.state.expect("the new body reports");
+        assert_eq!(
+            static_again.handle,
+            state.handle + 0x0100_0000,
+            "the chain steps again"
+        );
+        assert_eq!(static_again.motion, 0, "static");
+        assert_eq!(static_again.layer, LAYER_STATIC);
+        assert_eq!(static_again.kind, PrimCookKind::Analytic);
+        assert_eq!(static_again.hulls, 1);
+        assert_eq!(static_again.position, state.position, "it never moved");
+        assert_eq!(
+            physics.scene_prim_mass(8103).expect("mass"),
+            None,
+            "a static body has no motion properties to read a mass from"
+        );
+
+        // The middle leg of the fallback: a part synced with a material and no
+        // physical flag keeps that material in its entry, and a toggle that
+        // supplies none reads it back rather than the default. `place_prim`
+        // makes such a part a dynamic body already (`ScenePrim.dynamics` is
+        // what it matches on), so this is the state the scene's own producer
+        // never makes and a caller that supplies a material for a non-physical
+        // part does.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![crate::ScenePrim {
+                        physical: false,
+                        dynamics: Some(PrimDynamics {
+                            density: 2000.0,
+                            gravity_modifier: 1.0,
+                            buoyancy: 0.0,
+                        }),
+                        ..box_prim(8104, 8104, 140.0, false)
+                    }],
+                )
+                .expect("sync"),
+            1
+        );
+        let stored = physics
+            .set_scene_prim_physical(8104, true, None)
+            .expect("toggle");
+        assert!(stored.applied, "the part with a stored material recreates");
+        assert_eq!(
+            physics
+                .scene_prim_mass(8104)
+                .expect("mass")
+                .expect("the dynamic body reads a mass")
+                .to_bits(),
+            (f32::from_bits(recorded) * 2.0).to_bits(),
+            "the entry's stored density, not the default: 2000 sim units are twice the default, and the pin weighs volume x density (`JoltPrim.cs` 1322)"
+        );
+
+        // The material survives the toggle in both directions, as the pin's
+        // actor keeps it: `IsPhysical` touches no material field, so an off
+        // toggle leaves the entry's material and an on toggle that supplies
+        // none rebuilds at the part's own density and not at the default.
+        let off = physics
+            .set_scene_prim_physical(8104, false, None)
+            .expect("toggle");
+        assert!(off.applied, "the part with a stored material toggles back");
+        assert_eq!(off.state.expect("the new body reports").motion, 0, "static");
+        assert!(
+            physics.scene_prim_mass(8104).expect("mass").is_none(),
+            "a static body reads no mass"
+        );
+        let again = physics
+            .set_scene_prim_physical(8104, true, None)
+            .expect("toggle");
+        assert!(again.applied, "and back on");
+        assert_eq!(
+            again.state.expect("the new body reports").motion,
+            2,
+            "dynamic"
+        );
+        assert_eq!(
+            physics
+                .scene_prim_mass(8104)
+                .expect("mass")
+                .expect("the dynamic body reads a mass")
+                .to_bits(),
+            (f32::from_bits(recorded) * 2.0).to_bits(),
+            "the part's own density after an off toggle, which an entry that dropped it would answer at the default"
+        );
+    }
+
+    /// A cells cook that won one cell answers the hull it fell back to, and
+    /// the entry says hull. `CookPrimCells` (`JoltScene.cs` 1907–1908) rejects
+    /// a one-cell set, `CookMeshShapeCore` (1691–1712) then falls through to
+    /// `hull(mesher)` at 1712 and leaves `massVolume` at the 0.0 it was given
+    /// at 1285, so the kind the part stores is what the cook made and not what
+    /// it asked for. `hull-cells.txt`'s `box` case is that part at the pin: an uncut
+    /// square-profile box, 2×3×4 m, whose build won one cell of eight points
+    /// (`build winner … pieces 1 spans 1 cells 1`, `hull 0 points 8`,
+    /// `failed 0`). The toggle runs it both ways round — a physical box is
+    /// asked for its cells and answers the hull, a non-physical one is its
+    /// triangle mesh, and the second on-toggle is the hull again.
+    #[test]
+    fn the_toggle_reports_the_hull_a_one_cell_cook_falls_back_to() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/hull-cells.txt");
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut inside = false;
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == "box";
+                continue;
+            }
+            if inside {
+                rows.push(line.split_whitespace().map(str::to_string).collect());
+            }
+        }
+        assert!(!rows.is_empty(), "the recording has no box case");
+        let row_of = |key: &str| -> Vec<String> {
+            rows.iter()
+                .find(|row| row.first().is_some_and(|word| word == key))
+                .cloned()
+                .unwrap_or_else(|| panic!("{key} is missing from the box case"))
+        };
+        let value = |key: &str| -> String {
+            row_of(key)
+                .get(1)
+                .cloned()
+                .unwrap_or_else(|| panic!("{key} has no value"))
+        };
+        // The facts this test rests on, read off the recording rather than
+        // assumed: the build succeeded and its winner is one cell, so the cells
+        // cook is refused and the hull is what the part becomes.
+        assert_eq!(value("failed"), "0", "the build succeeded");
+        assert_eq!(value("cells"), "1", "the box case won one cell");
+        let winner = rows
+            .iter()
+            .find(|row| {
+                row.first().is_some_and(|word| *word == "build")
+                    && row.get(1).is_some_and(|word| *word == "winner")
+            })
+            .unwrap_or_else(|| panic!("the box case records no winner"));
+        assert_eq!(
+            winner.last().map(String::as_str),
+            Some("1"),
+            "the winner's cell count is its last word: {winner:?}"
+        );
+        let words = row_of("size");
+        assert_eq!(words.len(), 4, "the recorded size is three words");
+        let size: [f32; 3] = words[1..]
+            .iter()
+            .map(|word| f32::from_bits(u32::from_str_radix(word, 16).expect("size bits")))
+            .collect::<Vec<f32>>()
+            .try_into()
+            .expect("three size words");
+        assert!(
+            size.iter().all(|side| *side > 0.0) && size.iter().all(|side| side.is_finite()),
+            "the recorded size {size:?} is a part the mesher can cook"
+        );
+        let number = |key: &str| -> u8 { value(key).parse().expect(key) };
+        let profile = ProfilePrim {
+            profile_begin: value("profile_begin").parse().expect("profile_begin"),
+            profile_end: value("profile_end").parse().expect("profile_end"),
+            path_begin: value("path_begin").parse().expect("path_begin"),
+            path_end: value("path_end").parse().expect("path_end"),
+            profile_curve: number("profile_curve"),
+            path_curve: number("path_curve"),
+            profile_hollow: value("hollow").parse().expect("hollow"),
+            path_scale_x: number("path_scale_x"),
+            path_scale_y: number("path_scale_y"),
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size,
+        };
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics =
+            crate::Physics::start_unbudgeted(&config, 1.0 / HEARTBEAT_HZ as f32).expect("thread");
+        let part = |physical: bool| crate::ScenePrim {
+            local: 8201,
+            shape: crate::ScenePrimShape::Profile(profile),
+            position: [128.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical,
+            convex: false,
+            dynamics: physical.then_some(PrimDynamics {
+                density: BODY_DEFAULT_DENSITY,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 8201,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![part(true)])
+                .expect("sync"),
+            1
+        );
+        let placed = physics
+            .scene_prim_body_state(8201)
+            .expect("state")
+            .expect("the box is placed");
+        assert_eq!(
+            placed.kind,
+            PrimCookKind::Hull,
+            "one cell is refused, so the part is the hull the cells cook fell back to"
+        );
+        assert_eq!(placed.hulls, 1, "the hull is one shape");
+        assert_eq!(
+            placed.mass_volume_bits, 0,
+            "a fallback weighs no mass volume, which `JoltScene.cs` 1707–1712 never sets"
+        );
+        assert_eq!(placed.motion, 2, "a physical part is dynamic");
+        assert_eq!(placed.layer, LAYER_DYNAMIC, "on the dynamic layer");
+        let off = physics
+            .set_scene_prim_physical(8201, false, None)
+            .expect("toggle");
+        assert!(off.applied, "the toggle is applied");
+        let off = off.state.expect("the new body reports");
+        assert_eq!(
+            off.kind,
+            PrimCookKind::Mesh,
+            "a non-physical part is its mesh"
+        );
+        assert_eq!(off.motion, 0, "static");
+        assert_eq!(off.layer, LAYER_STATIC, "on the static layer");
+        assert_eq!(
+            off.mass_volume_bits, 0,
+            "a mesh cook weighs no mass volume either"
+        );
+        let on = physics
+            .set_scene_prim_physical(8201, true, None)
+            .expect("toggle");
+        assert!(on.applied, "and back on");
+        let on = on.state.expect("the new body reports");
+        assert_eq!(
+            on.kind,
+            PrimCookKind::Hull,
+            "the second on-toggle re-cooks the same one-cell part to the same hull"
+        );
+        assert_eq!(on.hulls, 1, "still one shape");
+        assert_eq!(on.mass_volume_bits, 0, "still no mass volume");
+        assert_eq!(on.motion, 2, "dynamic");
+    }
+
+    /// A material edit reaches the descriptor the toggle re-cooks from. The
+    /// entry holds a part's material three times — the descriptor `place_prim`
+    /// stored, the actor fields a rebuild reads (`JoltPrim.cs` 2122–2124) and
+    /// the body itself — while the pin holds it once: its setters write
+    /// `_friction` and `_restitution` on the actor (1382–1432) and
+    /// `CreateBodyInternal` reads them off the part (579–580). The setter
+    /// wrote the actor fields and the body but not the descriptor, so a part
+    /// the frame edited between placements toggled at the material it was
+    /// placed with. The reading is the entry's own, white-box: the descriptor
+    /// after the edit, and the actor fields the two toggles rebuild at it. A
+    /// welded child's descriptor travels with its `delink`, so the same edit
+    /// reaches the part it gives back.
+    #[test]
+    fn a_material_edit_reaches_the_descriptor_a_toggle_recooks_from() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let part = |local: u32, root: u32| crate::ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [128.0 + (local % 8) as f32, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: root,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part(7511, 7511)]), 1);
+            assert_eq!(
+                scene.prims[&7511].prim.friction, BOX_FRICTION,
+                "the part is placed at the default material"
+            );
+            // The frame's material-only edit, which is what
+            // `Physics::set_scene_prim_materials` forwards.
+            assert!(scene.set_prim_material(7511, 0.9, 0.25));
+            assert_eq!(scene.prims[&7511].prim.friction, 0.9, "the descriptor");
+            assert_eq!(scene.prims[&7511].prim.restitution, 0.25, "the descriptor");
+            assert_eq!(
+                scene.prims[&7511]
+                    .weld
+                    .expect("the part's actor fields")
+                    .friction,
+                0.9,
+                "the actor fields"
+            );
+            // An off toggle then an on toggle rebuilds the actor fields from
+            // the descriptor, so the recreate lands on the edited pair and
+            // not on the placement's.
+            assert!(
+                scene
+                    .set_prim_physical(7511, false, None)
+                    .expect("toggle")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7511, true, None)
+                    .expect("toggle")
+                    .applied
+            );
+            let rebuilt = scene.prims[&7511].weld.expect("the part's actor fields");
+            assert_eq!(
+                rebuilt.friction, 0.9,
+                "the recreate reads the edit, not the placement"
+            );
+            assert_eq!(rebuilt.restitution, 0.25);
+            // The welded child, whose entry leaves `prims` for the root's list
+            // at the drain and whose descriptor the `delink` gives back.
+            assert_eq!(
+                scene.sync_prims(&[], &[part(7521, 7521), part(7522, 7521)]),
+                2
+            );
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&7522),
+                "the child welded into its root"
+            );
+            assert!(scene.set_prim_material(7522, 0.75, 0.35));
+            let child = scene.prims[&7521]
+                .children
+                .iter()
+                .find(|child| child.local == 7522)
+                .expect("the welded child");
+            assert_eq!(child.prim.friction, 0.75, "the child's descriptor");
+            assert_eq!(child.prim.restitution, 0.35, "the child's descriptor");
+            assert_eq!(child.part.friction, 0.75, "the child's actor fields");
+            assert_eq!(child.part.restitution, 0.35, "the child's actor fields");
+            Ok(())
+        });
+    }
+
+    /// The review's test for the toggle's actor read: a static part whose
+    /// density and gravity modifier a live set moved, toggled on with no
+    /// descriptor, builds at what the actor holds and not at the placement
+    /// (`JoltPrim.cs` 585, 592, 1292–1311, 1436–1447, 1813–1819). The
+    /// expectations are read out of the recordings rather than written from
+    /// the build's own formula: the density is what the `slab density` leg
+    /// records stored on a static part, the mass is what
+    /// [`analytic-envelope.txt`] records for a one-metre dynamic box at the
+    /// default density scaled by that density over 1000 — exact in f32, as
+    /// the recorded ratio and the recorded 10.0 are — and the static zero is
+    /// what the `init slab` leg records for the record a static body holds.
+    /// The materials recording's own `init load` (1.25 at density 1000)
+    /// against `weight density` (1.875 at 1500) legs carry the same
+    /// volume-times-density rule the pin's `ComputeMass` applies
+    /// (`JoltPrim.cs` 64 and 1311, `JoltPhysicsBackend.cs` 2192–2199).
+    #[test]
+    fn a_density_and_gravity_edit_reaches_the_body_a_toggle_builds() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            // The recordings' anchors for this scenario, read rather than
+            // written: the density the pin stored on a static part, the mass
+            // the pin recorded for a one-metre dynamic box at the default
+            // density, and the zero a static body's record holds. The ratio
+            // 500 over 1000 and the product with the recorded 10.0 are both
+            // exact in f32.
+            let density = f32::from_bits(recorded_slab_density_bits());
+            let toggled_mass =
+                f32::from_bits(recorded_dynamic_box_mass_bits()) * (density / BODY_DEFAULT_DENSITY);
+            let static_zero = f32::from_bits(recorded_static_record_mass_bits());
+            // A static one-metre box placed without a descriptor: the actor
+            // starts at the SOP defaults and the static body's record holds
+            // the zero a static body records (`JoltPhysicsBackend.cs`
+            // `float mass = 0f`, which the `init slab` leg's `recmass`
+            // records).
+            let part = crate::ScenePrim {
+                local: 7601,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: 7601,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1);
+            let before = scene.prim_read(7601).expect("the part reads");
+            assert_eq!(
+                before.mass,
+                Some(static_zero),
+                "a static body records no mass"
+            );
+            // The frame's material edits, which the live setters store on the
+            // actor only: the density the `slab density` leg records and
+            // gravity modifier 0.
+            assert_eq!(
+                scene.set_prim_density(7601, density),
+                PrimSet::Applied,
+                "a static part stores the density and takes no mass"
+            );
+            assert_eq!(
+                scene.set_prim_gravity_modifier(7601, 0.0),
+                PrimSet::Applied,
+                "a static part stores the modifier and writes nothing"
+            );
+            // The toggle with no descriptor rebuilds at the actor.
+            assert!(
+                scene
+                    .set_prim_physical(7601, true, None)
+                    .expect("toggle")
+                    .applied
+            );
+            let after = scene.prim_read(7601).expect("the part reads");
+            assert_eq!(
+                after.mass,
+                Some(toggled_mass),
+                "the body was built at density 500, not the placement's 1000"
+            );
+            // The mass is the one the body was created with, read back from
+            // the backend's motion properties as the sibling test measures.
+            assert_eq!(
+                scene.prim_mass(7601),
+                Some(toggled_mass),
+                "the built body holds the recorded mass"
+            );
+            assert_eq!(
+                after.gravity_factor.to_bits(),
+                0.0f32.to_bits(),
+                "the body was built at gravity factor 0, not the placement's 1"
+            );
+            assert_eq!(after.sim_density.to_bits(), recorded_slab_density_bits());
+            assert_eq!(after.gravity_modifier.to_bits(), 0.0f32.to_bits());
+            // The descriptor mirrors the actor the body was built from.
+            assert_eq!(
+                scene.prims[&7601].prim.dynamics,
+                Some(PrimDynamics {
+                    density,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                "the descriptor mirrors the actor"
+            );
+            let weld = scene.prims[&7601].weld.expect("the part's actor fields");
+            assert_eq!(weld.density.to_bits(), 5.0f32.to_bits(), "the weld");
+            assert_eq!(weld.gravity_factor.to_bits(), 0.0f32.to_bits(), "the weld");
+            // The factor the body was built with is the factor it feels: two
+            // beats of gravity move a floating box nowhere, where the stale
+            // modifier 1 would have dropped it about 0.16 m.
+            step_more(scene, 2);
+            let state = scene.prim_body_state(7601).expect("body");
+            let placed = [128.0, 128.0, 40.0];
+            for axis in 0..3 {
+                assert!(
+                    (state.position[axis] - placed[axis]).abs() < 1e-3,
+                    "the floating box moved: {state:?}"
+                );
+                assert!(state.velocity[axis].abs() < 1e-3, "it fell: {state:?}");
+            }
+            Ok(())
+        });
+    }
+
+    /// The review's second half: a toggle the frame supplies material to
+    /// stores it on the actor under the setters' own rules, so a later
+    /// setter's equality guard compares against the value the body holds and
+    /// not against a placement a live set has moved on from. Before the fix
+    /// the guard's "unchanged" early return in `set_prim_density`
+    /// (`JoltPrim.cs` 1300) skipped a real change: the body held 500's mass
+    /// while the actor still read the placement's 1000. The refusal leg at
+    /// the end carries the same rule through the build: a non-finite supply
+    /// is refused onto the actor and leaves it, and the body is still built
+    /// at what the actor holds — the recorded one-metre box mass and factor
+    /// 0 — where a build that read the supplied fields raw would answer the
+    /// unscaled default density's mass and the fallback modifier's factor.
+    #[test]
+    fn a_supplied_toggle_stores_its_material_on_the_actor() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            // The recordings' anchors, read rather than written: the mass
+            // the pin recorded for a one-metre dynamic box at the default
+            // density, the density the `slab density` leg stored on a static
+            // part, and the zero a static body's record holds. The ratio 500
+            // over 1000 and the product with the recorded 10.0 are exact in
+            // f32.
+            let density = f32::from_bits(recorded_slab_density_bits());
+            let box_mass = f32::from_bits(recorded_dynamic_box_mass_bits());
+            let static_zero = f32::from_bits(recorded_static_record_mass_bits());
+            let stored_mass = box_mass * (density / BODY_DEFAULT_DENSITY);
+            // A physical one-metre box placed at the SOP defaults: the body
+            // is dynamic at `PhysicalDensity` 10.0, and its record holds the
+            // mass the envelope recording measured for that same box.
+            let part = crate::ScenePrim {
+                local: 7602,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 7602,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1);
+            assert_eq!(
+                scene.prim_read(7602).expect("the part reads").mass,
+                Some(box_mass),
+                "the placed body's record"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(box_mass),
+                "and the body the placement built holds it"
+            );
+            // An off toggle leaves the static body's zero in the cache, not
+            // the removed dynamic body's mass.
+            assert!(
+                scene
+                    .set_prim_physical(7602, false, None)
+                    .expect("toggle")
+                    .applied
+            );
+            assert_eq!(
+                scene.prim_read(7602).expect("the part reads").mass,
+                Some(static_zero),
+                "a static body's record holds the zero"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                None,
+                "a static body reads no mass: it has no motion properties"
+            );
+            // An on toggle the frame supplies: the density the `slab density`
+            // leg records and modifier 0.
+            assert!(
+                scene
+                    .set_prim_physical(
+                        7602,
+                        true,
+                        Some(PrimDynamics {
+                            density,
+                            gravity_modifier: 0.0,
+                            buoyancy: 0.0,
+                        })
+                    )
+                    .expect("toggle")
+                    .applied
+            );
+            let after = scene.prim_read(7602).expect("the part reads");
+            assert_eq!(after.mass, Some(stored_mass), "the body was built at 500");
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(stored_mass),
+                "and the body the toggle built holds it"
+            );
+            assert_eq!(
+                after.sim_density.to_bits(),
+                recorded_slab_density_bits(),
+                "the actor"
+            );
+            assert_eq!(
+                after.gravity_modifier.to_bits(),
+                0.0f32.to_bits(),
+                "the actor"
+            );
+            assert_eq!(
+                scene.prims[&7602].prim.dynamics,
+                Some(PrimDynamics {
+                    density,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                "the descriptor mirrors the actor"
+            );
+            // The setters' guards now compare against what the body holds:
+            // an equal set is the pin's early return, and the placement's
+            // old value is a real change again.
+            assert_eq!(
+                scene.set_prim_density(7602, density),
+                PrimSet::Unchanged,
+                "the body already holds 500"
+            );
+            assert_eq!(
+                scene.set_prim_gravity_modifier(7602, 0.0),
+                PrimSet::Unchanged,
+                "the body already holds modifier 0"
+            );
+            assert_eq!(
+                scene.set_prim_density(7602, 1000.0),
+                PrimSet::Applied,
+                "the placement's value is a real change the guard must not skip"
+            );
+            assert_eq!(
+                scene.prim_read(7602).expect("the part reads").mass,
+                Some(box_mass),
+                "the applied mass followed the set"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(box_mass),
+                "and the body the set re-weighed holds it"
+            );
+            // The refusal leg: a non-finite supply is refused onto the actor
+            // and leaves it (`JoltPrim.cs` 1297, 1441), and the body is built
+            // at what the actor holds — density 1000 and modifier 0 from the
+            // legs above — so the one-metre box weighs the recorded 10.0 at
+            // factor 0. A build that read the supplied fields raw would build
+            // at `PrimDynamics`' fallbacks instead: the unscaled default
+            // density 1000.0, which weighs 1000.0 through the same one-metre
+            // box, and the fallback modifier 1, which gives factor 1.
+            let refused = PrimDynamics {
+                density: f32::NAN,
+                gravity_modifier: f32::NAN,
+                buoyancy: f32::NAN,
+            };
+            assert!(
+                scene
+                    .set_prim_physical(7602, false, None)
+                    .expect("toggle")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7602, true, Some(refused))
+                    .expect("toggle")
+                    .applied
+            );
+            let after_refusal = scene.prim_read(7602).expect("the part reads");
+            assert_eq!(
+                after_refusal.mass,
+                Some(box_mass),
+                "the refused supply built the body at the actor's density, not the fallback's"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(box_mass),
+                "and the body the refusal rebuilt holds the recorded mass"
+            );
+            assert_eq!(
+                after_refusal.gravity_factor.to_bits(),
+                0.0f32.to_bits(),
+                "and at the actor's modifier 0, not the fallback modifier 1"
+            );
+            assert_eq!(
+                after_refusal.sim_density.to_bits(),
+                BODY_DEFAULT_DENSITY.to_bits(),
+                "the refusal left the actor's stored density"
+            );
+            assert_eq!(
+                after_refusal.gravity_modifier.to_bits(),
+                0.0f32.to_bits(),
+                "the refusal left the actor's stored modifier"
+            );
+            assert_eq!(
+                scene.prims[&7602].prim.dynamics,
+                Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                "the mirror follows the actor the refusal left"
+            );
+            Ok(())
+        });
+    }
+
+    /// The wake box follows the part through the toggle: a physical-to-static
+    /// recreate leaves the part where the carried pose put it, and a material
+    /// set on the now-static part wakes around there and not around the
+    /// placement (`JoltPrim.cs` 1129–1137, 1429). The shape is the materials
+    /// recording's wake leg — a load asleep on a static surface wakes when the
+    /// surface's friction changes — with the surface toggled and moved first.
+    #[test]
+    fn a_toggle_moves_the_part_and_the_wake_box_follows_it() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0)).expect("terrain");
+            scene.update((1.0 / HEARTBEAT_HZ) as f32, 6).expect("step");
+            // The part: a static one-metre box high over the terrain. No
+            // bounce on the way down, so it lands flat and sleeps.
+            let box_part =
+                |local: u32, half: [f32; 3], position: [f32; 3], physical: bool| crate::ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+                    position,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical,
+                    convex: false,
+                    dynamics: physical.then_some(PrimDynamics {
+                        density: BODY_DEFAULT_DENSITY,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: local,
+                    friction: BOX_FRICTION,
+                    restitution: 0.0,
+                };
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[box_part(7603, [0.5; 3], [128.0, 128.0, 40.0], false)]
+                ),
+                1
+            );
+            // The toggle to physical, then the fall to the terrain and the
+            // sleep on it.
+            assert!(
+                scene
+                    .set_prim_physical(7603, true, None)
+                    .expect("toggle")
+                    .applied
+            );
+            let mut rested = false;
+            for _ in 0..200 {
+                step_more(scene, 1);
+                let state = scene.prim_body_state(7603).expect("body");
+                if !scene.prims[&7603].pending && !state.active {
+                    rested = true;
+                    break;
+                }
+            }
+            assert!(rested, "the box did not come to rest on the terrain");
+            let pose = scene.prim_body_state(7603).expect("body").position;
+            assert!(
+                (25.0..26.0).contains(&pose[2]),
+                "the box did not land on the terrain: {pose:?}"
+            );
+            // The toggle back to static, at the pose the fall left.
+            assert!(
+                scene
+                    .set_prim_physical(7603, false, None)
+                    .expect("toggle")
+                    .applied
+            );
+            // The load: a 0.2 m box resting on the part's new top, which the
+            // first beats put to sleep as it is.
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[box_part(
+                        7604,
+                        [0.1; 3],
+                        [pose[0], pose[1], pose[2] + 0.6],
+                        true
+                    )]
+                ),
+                1
+            );
+            let mut slept = false;
+            for _ in 0..100 {
+                step_more(scene, 1);
+                let state = scene.prim_body_state(7604).expect("body");
+                if !scene.prims[&7604].pending && !state.active {
+                    slept = true;
+                    break;
+                }
+            }
+            assert!(slept, "the load did not sleep on the part");
+            assert!(
+                !scene.prim_read(7604).expect("the load reads").active,
+                "the load sleeps before the set"
+            );
+            // A material set on the now-static part wakes what rests on it —
+            // around where the toggle left the part, 14 m below its
+            // placement, and not around the placement.
+            assert!(scene.set_prim_material(7603, 0.9, 0.25), "the set ran");
+            assert!(
+                scene.prim_read(7604).expect("the load reads").active,
+                "the load woke around the toggle's pose, not the placement's"
+            );
+            Ok(())
+        });
+    }
+
+    /// Q136: the toggle's rotation round trip on the one placed shape whose
+    /// axis correction is not the identity. Every other shape `cook_inputs`
+    /// answers cooks with `IDENTITY_ROTATION`, where the conjugate and the
+    /// re-multiply are unobservable and dropping either half keeps the suite
+    /// green; a cylinder answers the quarter turn about X that Pin9's
+    /// `CookPrimShape` stores for one (`CreateFromAxisAngle(UnitX, PI/2)`,
+    /// because Jolt's cylinder axis is Y and an SL cylinder's is Z), so both
+    /// halves move numbers. The placement is read out of `linkset-cyl.txt` —
+    /// the recording's tipped child, the one `shape` line whose rotation is
+    /// not the identity — and the expected body frame is stated as recorded
+    /// bits rather than recomputed with the helper under test: the child is
+    /// tipped by exactly the correction, so the body sits at the correction
+    /// composed with itself, and two quarter turns about one axis make a half
+    /// turn about it. Placed non-physical at that rotation and toggled
+    /// physical and back: the recreate carries the body's rotation, takes the
+    /// correction off it and puts it back, so the new body answers what the
+    /// old one held while the entry's wake box holds the prim-frame rotation —
+    /// the two a quarter turn apart, orders of magnitude past the round trip's
+    /// float dust.
+    #[test]
+    fn a_cylinder_toggle_round_trips_the_rotation_past_the_axis_correction() {
+        let _hold = hold_jolt();
+        // `linkset-cyl.txt`'s own tipped child: the one `shape` line whose
+        // rotation is not the identity — the recording's root stands upright.
+        // Read here so the placement below and the classifier's correction
+        // beside it are both the recording's bits, and neither is derived
+        // from the code under test.
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let tipped: Vec<[f32; 4]> = include_str!("../../../fixtures/jolt-record/linkset-cyl.txt")
+            .lines()
+            .filter(|line| line.starts_with("shape "))
+            .map(|line| {
+                let words: Vec<&str> = line.split(' ').collect();
+                let start = words.iter().position(|word| *word == "rot").expect("rot") + 1;
+                std::array::from_fn(|index| f32::from_bits(hex(words[start + index])))
+            })
+            .filter(|rot| *rot != [0.0, 0.0, 0.0, 1.0])
+            .collect();
+        assert_eq!(tipped.len(), 1, "the recording tips exactly one child");
+        let prim_rotation = tipped[0];
+        run_scene(move |scene| {
+            let no_cuts = crate::PrimCuts {
+                profile_begin: 0,
+                profile_end: 0,
+                profile_hollow: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_begin: 0,
+                path_end: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_scale_x: 100,
+                path_scale_y: 100,
+                path_shear_x: 0,
+                path_shear_y: 0,
+            };
+            let shape = crate::analytic_shape(0, 16, no_cuts, [1.0, 1.0, 2.0])
+                .expect("the production classifier answers the cylinder");
+            let axis = match shape {
+                crate::AnalyticShape::Cylinder { axis, .. } => axis,
+                other => panic!("the classifier answered a {other:?}"),
+            };
+            // The production classifier's correction is the quarter turn the
+            // recording tips the child with: the same bits, one read out of
+            // `analytic.rs`'s constant and one out of the fixture.
+            assert_eq!(
+                axis, prim_rotation,
+                "the classifier's correction is the recording's own tipped rotation"
+            );
+            let part = crate::ScenePrim {
+                local: 8201,
+                shape: crate::ScenePrimShape::Analytic(shape),
+                position: [136.0, 128.0, 40.0],
+                rotation: prim_rotation,
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: 8201,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1, "the cylinder places");
+            let close = |a: [f32; 4], b: [f32; 4], what: &str| {
+                for i in 0..4 {
+                    assert!(
+                        (a[i] - b[i]).abs() < 1e-5,
+                        "{what}: {a:?} against {b:?} at component {i}"
+                    );
+                }
+            };
+            let apart = |a: [f32; 4], b: [f32; 4], what: &str| {
+                assert!(
+                    (0..4).any(|i| (a[i] - b[i]).abs() > 0.5),
+                    "{what}: {a:?} and {b:?} are less than a quarter turn apart"
+                );
+            };
+            // The body the placement made sits at the correction composed with
+            // the prim rotation — and the child is tipped by exactly the
+            // correction, so that composition is a half turn about X, whose
+            // exact values are [1, 0, 0, 0] and whose float answer is a dust
+            // off them (0.70710677² × 2 = 0.99999994). Stated here as
+            // recorded bits: an expectation recomputed with
+            // `numerics_multiply`, the helper under test, cannot fail when
+            // that helper is wrong. The wake box holds the prim rotation.
+            let body_rotation = [1.0_f32, 0.0, 0.0, 0.0];
+            let placed = scene.prim_body_state(8201).expect("the placed body");
+            close(
+                placed.rotation,
+                body_rotation,
+                "the placement's body rotation",
+            );
+            close(
+                scene.prims[&8201].place.rotation,
+                prim_rotation,
+                "the placement's wake box",
+            );
+
+            // On: the carried rotation is the old body's, the recreated body
+            // answers it, and the wake box comes back to the prim frame.
+            let on = scene.set_prim_physical(8201, true, None)?;
+            assert!(on.applied, "a placed non-physical part toggles");
+            let carried = on.carried.expect("the recreate carried a pose");
+            close(carried.rotation, body_rotation, "the carried rotation");
+            let recreated = on.state.expect("the recreated body's state");
+            close(
+                recreated.rotation,
+                carried.rotation,
+                "the recreated body keeps the rotation it carried",
+            );
+            close(
+                scene.prims[&8201].place.rotation,
+                prim_rotation,
+                "the wake box follows the recreate back to the prim frame",
+            );
+            apart(
+                scene.prims[&8201].place.rotation,
+                recreated.rotation,
+                "the correction is observable",
+            );
+
+            // Off again: the same round trip, landing where it started.
+            let off = scene.set_prim_physical(8201, false, None)?;
+            assert!(off.applied, "the part toggles back");
+            let static_again = off.state.expect("the static body's state");
+            close(
+                static_again.rotation,
+                recreated.rotation,
+                "the round trip runs again without drifting",
+            );
+            close(
+                scene.prims[&8201].place.rotation,
+                prim_rotation,
+                "the wake box holds the prim frame",
+            );
+            Ok(())
+        })
+    }
+
+    /// Q136: the motion the toggle carries across the static phase. The pin's
+    /// `CreateBodyInternal` hands the actor's `_velocity`/`_rotationalVelocity`
+    /// cache to the next body it makes (`JoltPrim.cs` 573–574), and the cache
+    /// outlives the body: a drain never writes a static one, so the toggle to
+    /// non-physical leaves the removed body's motion in it — `toggle-cells`'s
+    /// static2 phase lines record exactly that, the drained velocity
+    /// `C0635D6E` while the new static body's own velocity reads zero. Every
+    /// part the recording toggles is placed at rest, so a suite of rest-placed
+    /// toggles cannot tell the retained motion from none; this one spins and
+    /// falls a dynamic body first, then runs it off and on again and holds the
+    /// recreated body to exactly what the removed one held, bit for bit — and
+    /// the actor readout to the same values while the part is static. A second
+    /// part covers the setters' own write, both halves of the actor's cache: a
+    /// spin and a speed set while the part is static are each not pushed (the
+    /// `_isPhysical` gate), each retained, and each reaches the body the toggle
+    /// to physical makes, because the pin's field is the actor's alone and takes
+    /// the value whatever the part's kind (`JoltPrim.cs` 1571–1592 and
+    /// 1594–1605).
+    #[test]
+    fn a_toggle_carries_the_motion_the_static_phase_retained() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let part = crate::ScenePrim {
+                local: 8202,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [136.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 8202,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
+            // A script's spin on the dynamic body: pushed through, as the
+            // setter's `_isPhysical` gate allows.
+            assert!(
+                scene.set_prim_angular(8202, [0.0, 0.0, 2.0]),
+                "the spin lands"
+            );
+            let spun = scene.prim_body_state(8202).expect("the placed body");
+            assert_eq!(spun.angular, [0.0, 0.0, 2.0], "the spin reaches the body");
+            // Four beats of free flight, so the body also carries a linear
+            // velocity when the toggle to non-physical removes it.
+            step_more(scene, 4);
+            let fell = scene.prim_body_state(8202).expect("the falling body");
+            assert!(
+                fell.velocity[2] < -1.0,
+                "four beats of fall give the body speed: {:?}",
+                fell.velocity
+            );
+            assert_ne!(fell.angular, [0.0; 3], "the spin survives the fall");
+            // Off: the static body holds none of the motion, and the actor's
+            // readout answers the retained values while it does.
+            let off = scene
+                .set_prim_physical(8202, false, None)
+                .expect("the toggle");
+            assert!(off.applied, "the falling part toggles");
+            let off_carried = off.carried.expect("the off toggle carried a pose");
+            assert_eq!(
+                off_carried.velocity, fell.velocity,
+                "the off toggle carries the body's velocity"
+            );
+            assert_eq!(
+                off_carried.angular, fell.angular,
+                "the off toggle carries the body's spin"
+            );
+            let static_body = scene.prim_body_state(8202).expect("the static body");
+            assert_eq!(
+                static_body.velocity, [0.0; 3],
+                "a static body holds no velocity"
+            );
+            assert_eq!(static_body.angular, [0.0; 3], "a static body holds no spin");
+            let actor = scene.prim_state(8202).expect("the placed part");
+            assert_eq!(
+                actor.velocity, fell.velocity,
+                "the readout answers the retained velocity"
+            );
+            assert_eq!(
+                actor.angular, fell.angular,
+                "the readout answers the retained spin"
+            );
+            // On: the retained motion goes onto the new dynamic body, exactly.
+            let on = scene
+                .set_prim_physical(8202, true, None)
+                .expect("the toggle");
+            assert!(on.applied, "the static part toggles back");
+            let on_carried = on.carried.expect("the recreate carried a pose");
+            assert_eq!(
+                on_carried.velocity, fell.velocity,
+                "the recreate carries the retained velocity"
+            );
+            assert_eq!(
+                on_carried.angular, fell.angular,
+                "the recreate carries the retained spin"
+            );
+            let recreated = on.state.expect("the recreated body's state");
+            assert_eq!(
+                recreated.velocity, fell.velocity,
+                "the new dynamic body answers the retained velocity"
+            );
+            assert_eq!(
+                recreated.angular, fell.angular,
+                "the new dynamic body answers the retained spin"
+            );
+            // The setters' own cache: a spin and a speed set while the part is
+            // static are each not pushed, each retained, and each reaches the
+            // body the toggle makes.
+            let still = crate::ScenePrim {
+                local: 8203,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [140.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: 8203,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[still]), 1, "the static box places");
+            assert!(
+                scene.set_prim_angular(8203, [0.0, 0.0, 1.5]),
+                "the spin lands"
+            );
+            assert!(
+                scene.set_prim_linear(8203, [2.5, 0.0, 0.0]),
+                "the speed lands"
+            );
+            let static_spun = scene.prim_body_state(8203).expect("the static body");
+            assert_eq!(
+                static_spun.angular, [0.0; 3],
+                "the static body is not pushed"
+            );
+            assert_eq!(
+                static_spun.velocity, [0.0; 3],
+                "the static body's speed is not pushed either"
+            );
+            let actor_spun = scene.prim_state(8203).expect("the placed part");
+            assert_eq!(
+                actor_spun.angular,
+                [0.0, 0.0, 1.5],
+                "the readout answers the spin the setter retained"
+            );
+            assert_eq!(
+                actor_spun.velocity,
+                [2.5, 0.0, 0.0],
+                "the readout answers the speed the setter retained"
+            );
+            let on_still = scene
+                .set_prim_physical(8203, true, None)
+                .expect("the toggle");
+            assert!(on_still.applied, "the static part toggles");
+            let recreated_still = on_still.state.expect("the recreated body's state");
+            assert_eq!(
+                recreated_still.angular,
+                [0.0, 0.0, 1.5],
+                "the new dynamic body answers the setter's retained spin"
+            );
+            assert_eq!(
+                recreated_still.velocity,
+                [2.5, 0.0, 0.0],
+                "the new dynamic body answers the setter's retained speed"
+            );
+            Ok(())
+        })
+    }
+
+    /// Q136: the readouts of a part the scene's producer never makes. Synced
+    /// with `physical: false` and a material, the part is a dynamic body
+    /// already — `place_prim` matches on the descriptor's `dynamics` — and it
+    /// steps and falls behind the flag. Both readouts answer the body, not
+    /// the retained motion: the actor readout's dynamic answer is the body's
+    /// own reads, which the pin's drain leaves in the actor's cache
+    /// (`JoltPrim.cs` 678–727), and the toggle to physical carries them onto
+    /// the new body, which is what `CreateBodyInternal` hands it (573–574).
+    /// Keying either on the flag answered the retained rest the body had left
+    /// behind, and disagreed with `prim_body_state`, which reads the body
+    /// whatever the flag says.
+    #[test]
+    fn a_non_physical_part_synced_with_dynamics_answers_its_own_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let part = crate::ScenePrim {
+                local: 8204,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [144.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 8204,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
+            // The flag is not the body: the placed body is dynamic and steps.
+            let placed = scene.prim_body_state(8204).expect("the placed body");
+            assert_eq!(placed.motion, 2, "a part with dynamics is a dynamic body");
+            step_more(scene, 4);
+            let fell = scene.prim_body_state(8204).expect("the falling body");
+            assert!(
+                fell.velocity[2] < -1.0,
+                "four beats of fall give the body speed: {:?}",
+                fell.velocity
+            );
+            // The actor readout answers the body for a dynamic part whatever
+            // the flag says: the drain leaves the body's state in the cache.
+            let actor = scene.prim_state(8204).expect("the placed part");
+            assert_eq!(
+                actor.velocity, fell.velocity,
+                "the readout answers the falling body, not the retained rest"
+            );
+            // The toggle to physical carries the body's own reads onto the new
+            // body, exactly — the pin's cache is the drain-written body state.
+            let on = scene
+                .set_prim_physical(8204, true, None)
+                .expect("the toggle");
+            assert!(on.applied, "the falling part toggles");
+            let on_carried = on.carried.expect("the toggle carried a pose");
+            assert_eq!(
+                on_carried.velocity, fell.velocity,
+                "the toggle carries the falling body's velocity"
+            );
+            let recreated = on.state.expect("the recreated body's state");
+            assert_eq!(
+                recreated.velocity, fell.velocity,
+                "the new dynamic body answers the carried velocity"
+            );
+            Ok(())
+        })
+    }
+    /// Q138 (P3.51): PRIM_PHYSICS_SHAPE_TYPE through the scene setter in a
+    /// real group (`ShapeTypeOracle.cs`, `fixtures/jolt-record/shape-type.txt`).
+    /// A CONVEX cut-box root and a prim box child, weightless on the rate-0
+    /// harness (buoyancy 1), walk the row's three closes at the pin's 11 Hz:
+    /// NONE on the lone root - the scene restores the default (prim for a
+    /// non-mesh part) and the actor re-cooks the shape on its own body
+    /// (`JoltPrim.Rebuild`, 962-985); NONE on the child - its actor leaves
+    /// (`RemovePrim`, `JoltScene.cs` 1134-1142) and the weld rebuilds the
+    /// root without it at the next drain; and the switch back - a new actor,
+    /// a new body, re-welded to the group's exact mass. Beats 8-11 repeat the
+    /// root delivery while the root is a compound root, through
+    /// `RecookLinkedShape` (497-511), whose drain replaces the root's body:
+    /// the CONVEX re-cook fills the wedge the cells leave open, so the group
+    /// weighs the hull's 24.000015 m^3 root plus the box, and the NONE
+    /// restore returns the group to beat 7's mass bits.
+    ///
+    /// The replay maps each beat's delivery onto the worker's boundaries. The
+    /// recording is module-level: a re-cook keeps the body, and the removal
+    /// takes one part. The worker does re-cook in place (Q137's
+    /// `recook_scene_prims`) for a root whose parts changed only their
+    /// size or shape - a shape-type edit changes the part's convex flag,
+    /// not its shape - so the frame path that delivers one replaces the
+    /// changed part's bodies (`sync_prim_bodies`' remove-and-place), and
+    /// the replay's `recok` removes and re-places the part (a lone
+    /// re-cook the root alone; a welded one the group, then re-links, as
+    /// `AddToPhysics` does), and the cook is read
+    /// back through the test-only `prim_cook`: the joltc subtype against the
+    /// recorded `kind` - the cells kind is the shared unit cook's scaled
+    /// wrapper, which reports `Scaled` and carries no hull count back
+    /// through, so the recording's `hulls` (the C# part's `HullCount`) is
+    /// noted, not compared, and the cells identity is proved by the state's
+    /// mass bits. The `same_body` verdict, the handle-change assertions and
+    /// the cook's internal `_massVolume` and factor are C#-side facts the
+    /// worker never surfaces. The state, cook, delivery-pose and reply
+    /// numbers are compared bit for bit, the counts included: the recording's
+    /// tally is the C# shape table's whole count, which holds the shared unit
+    /// cells compound beside the scaled wrapper (`CookPrimCellsShared`,
+    /// `JoltScene.cs` 1395-1451), and the worker's mirror counts it too,
+    /// through the part's `scaled_base` flag, so the two are equal at every
+    /// beat and nothing is subtracted.
+    /// The delivery beats 4, 8 and 10 record no state or counts: the scene's
+    /// lazy drain and the worker's sync only agree at the settled beats.
+    #[test]
+    fn a_shape_type_recording_replays_its_none_recoks_removal_and_reweld() {
+        let _hold = hold_jolt();
+        let text = include_str!("../../../fixtures/jolt-record/shape-type.txt");
+
+        /// One part's placement, as its `shape` line gives it.
+        struct Placement {
+            local: u32,
+            prim: crate::ScenePrim,
+        }
+        /// One part's actor readout at one beat.
+        struct State {
+            beat: usize,
+            name: String,
+            local: u32,
+            body: bool,
+            welded: bool,
+            position: [f32; 3],
+            rotation: [f32; 4],
+            velocity: [f32; 3],
+            angular: [f32; 3],
+            mass: f32,
+            body_mass: f32,
+            center: [f32; 3],
+        }
+        /// One beat's `counts` line.
+        struct Count {
+            bodies: usize,
+            shapes: usize,
+        }
+        /// What a beat asked the scene to do, in the order it asked.
+        enum Beat {
+            State(State),
+            Count(Count),
+            Link {
+                child: u32,
+                root: u32,
+            },
+            Recok {
+                local: u32,
+                linked: bool,
+                hulls: u32,
+                kind: String,
+                convex: bool,
+            },
+            /// NONE on a child: the pose the delivery hands the re-created
+            /// part, read before the actor left.
+            None {
+                local: u32,
+                position: [f32; 3],
+                rotation: [f32; 4],
+            },
+            Gone {
+                local: u32,
+            },
+            /// The child switched back: its cook facts and its own mass, as
+            /// the new actor reads them before the drain welds it.
+            Readded {
+                local: u32,
+                root: u32,
+                hulls: u32,
+                kind: String,
+                mass: f32,
+            },
+        }
+        /// One ray round: the rays queued at a beat and the replies their
+        /// simulate gave, in callback order.
+        struct Round {
+            rays: Vec<(String, crate::camera_ray::CameraRay)>,
+            replies: Vec<(String, crate::camera_ray::CameraReply)>,
+        }
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let bits = |value: f32| value.to_bits();
+        let words: Vec<Vec<&str>> = text.lines().map(|line| line.split(' ').collect()).collect();
+        let field = |line: &[&str], name: &str| -> usize {
+            line.iter()
+                .position(|word| *word == name)
+                .map(|index| index + 1)
+                .unwrap_or_else(|| panic!("the line has no {name}: {line:?}"))
+        };
+        let triple = |line: &[&str], name: &str| -> [f32; 3] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        let quad = |line: &[&str], name: &str| -> [f32; 4] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        // The kind is the last field and a cells kind carries a space
+        // ("hulls(prim x2)"), so the tail after `kind` joins back.
+        let kind_of = |line: &[&str]| -> String {
+            let start = field(line, "kind");
+            line[start..].join(" ")
+        };
+
+        assert_eq!(fixture_word(text, "format"), "1");
+        assert_eq!(fixture_word(text, "scenario"), "shape-type");
+        assert_eq!(fixture_word(text, "baseline"), "det-886e0886-linux-x64");
+        assert_eq!(fixture_word(text, "rate_hz"), "11");
+        assert_eq!(fixture_word(text, "physics_rate_hz"), "0");
+        let heartbeats: usize = fixture_word(text, "heartbeats")
+            .parse()
+            .expect("heartbeats");
+        assert_eq!(heartbeats, 12);
+        assert_eq!(
+            fixture_word(text, "heartbeat"),
+            format!("{:08X}", ((1.0f64 / 11.0f64) as f32).to_bits()),
+            "the pin's heartbeat, 1/11 s"
+        );
+        let terrain = hex_f32(fixture_word(text, "terrain"));
+
+        // The recorded kind is the C# part's own cook; the worker answers
+        // with the joltc subtype of what it actually built
+        // (`RegionScene::prim_cook`'s mirror of `JoltPrim.ShapeKind`). A
+        // cells kind is the shared unit cook's scaled wrapper
+        // (`CookPrimCellsShared`, JoltScene.cs 1395-1451; `physical`,
+        // ellipsoid.rs): its subtype reads back as `Scaled`, and no joltc
+        // accessor reaches the cells compound through the wrapper, so the
+        // hull count reads one where the recording's `HullCount` (the C#
+        // part's own, JoltPrim.cs 264-267) says the cells. The cells
+        // identity is proved bit-exact by the state masses and the reweld
+        // comparison below, not by this read-out.
+        let want_cook = |kind: &str| match kind {
+            "hull(mesher)" => (oxijolt_sys::JPH_ShapeSubType_ConvexHull, 1),
+            "box" => (oxijolt_sys::JPH_ShapeSubType_Box, 1),
+            other if other.starts_with("hulls(") => (oxijolt_sys::JPH_ShapeSubType_Scaled, 1),
+            other => panic!("the recording names no such kind: {other}"),
+        };
+
+        let mut placements: Vec<Placement> = Vec::new();
+        let mut beats: Vec<Vec<Beat>> = (0..heartbeats).map(|_| Vec::new()).collect();
+        let mut rounds: Vec<Round> = Vec::new();
+        for line in &words {
+            match line.first().copied() {
+                Some("shape") => {
+                    let size = triple(line, "size");
+                    let local: u32 = line[1].parse().expect("local");
+                    let convex = line[field(line, "convex")] == "1";
+                    assert_eq!(line[field(line, "physical")], "1", "{local} is physical");
+                    assert_eq!(
+                        line[field(line, "buoyancy")],
+                        "1",
+                        "{local} holds its place"
+                    );
+                    let begin: u16 = line[field(line, "begin")].parse().expect("begin");
+                    let shape = match line[field(line, "kind")] {
+                        "cut-box" => {
+                            // The cut keeps the part off the analytic fast
+                            // path, so the scene cooks it the way
+                            // `CookPrimShape` sends a mesher shape
+                            // (JoltScene.cs 1217-1290).
+                            let cuts = crate::PrimCuts {
+                                profile_begin: begin,
+                                profile_end: line[field(line, "end")].parse().expect("end"),
+                                profile_hollow: line[field(line, "hollow")]
+                                    .parse()
+                                    .expect("hollow"),
+                                path_twist: 0,
+                                path_twist_begin: 0,
+                                path_begin: 0,
+                                path_end: 0,
+                                path_taper_x: 0,
+                                path_taper_y: 0,
+                                path_scale_x: line[field(line, "scale")].parse().expect("scale"),
+                                path_scale_y: line[field(line, "scale") + 1]
+                                    .parse()
+                                    .expect("scale y"),
+                                path_shear_x: 0,
+                                path_shear_y: 0,
+                            };
+                            assert!(
+                                crate::analytic_shape(
+                                    line[field(line, "profile")].parse::<u8>().expect("profile")
+                                        & 0x0F,
+                                    line[field(line, "path")].parse().expect("path"),
+                                    cuts,
+                                    size,
+                                )
+                                .is_none(),
+                                "the cut part is not analytic"
+                            );
+                            crate::ScenePrimShape::Profile(crate::ProfilePrim {
+                                profile_begin: begin,
+                                profile_end: line[field(line, "end")].parse().expect("end"),
+                                path_begin: 0,
+                                path_end: 0,
+                                profile_curve: line[field(line, "profile")]
+                                    .parse()
+                                    .expect("profile"),
+                                path_curve: line[field(line, "path")].parse().expect("path"),
+                                profile_hollow: line[field(line, "hollow")]
+                                    .parse()
+                                    .expect("hollow"),
+                                path_scale_x: line[field(line, "scale")].parse().expect("scale"),
+                                path_scale_y: line[field(line, "scale") + 1]
+                                    .parse()
+                                    .expect("scale y"),
+                                path_shear_x: 0,
+                                path_shear_y: 0,
+                                path_twist: 0,
+                                path_twist_begin: 0,
+                                path_taper_x: 0,
+                                path_taper_y: 0,
+                                path_skew: 0,
+                                path_radius_offset: 0,
+                                path_revolutions: 0,
+                                size,
+                            })
+                        }
+                        // The uncut box the pin's fast path cooks straight
+                        // to a Jolt primitive (JoltScene.cs 1226-1234), as
+                        // the linkset replay's boxes.
+                        "box" => crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],
+                        }),
+                        other => panic!("the recording names no such kind: {other}"),
+                    };
+                    placements.push(Placement {
+                        local,
+                        prim: crate::ScenePrim {
+                            local,
+                            shape,
+                            position: triple(line, "pos"),
+                            rotation: quad(line, "rot"),
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex,
+                            // The material the recording read back from the
+                            // harness's actor after its add; buoyancy 1 is
+                            // asserted above, as the gravity factor's zero.
+                            dynamics: Some(crate::PrimDynamics {
+                                density: f32::from_bits(hex(line[field(line, "density")])),
+                                gravity_modifier: f32::from_bits(hex(line[field(line, "gravity")])),
+                                buoyancy: 1.0,
+                            }),
+                            link_root: line[field(line, "link")].parse().expect("link"),
+                            friction: f32::from_bits(hex(line[field(line, "friction")])),
+                            restitution: f32::from_bits(hex(line[field(line, "restitution")])),
+                        },
+                    });
+                }
+                Some("state") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::State(State {
+                        beat,
+                        name: line[2].to_owned(),
+                        local: line[3].parse().expect("local"),
+                        body: line[5] == "1",
+                        welded: line[7] == "1",
+                        position: triple(line, "pos"),
+                        rotation: quad(line, "rot"),
+                        velocity: triple(line, "vel"),
+                        angular: triple(line, "ang"),
+                        mass: f32::from_bits(hex(line[field(line, "mass")])),
+                        body_mass: f32::from_bits(hex(line[field(line, "bodymass")])),
+                        center: triple(line, "com"),
+                    }));
+                }
+                Some("counts") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Count(Count {
+                        bodies: line[field(line, "bodies")].parse().expect("bodies"),
+                        shapes: line[field(line, "shapes")].parse().expect("shapes"),
+                    }));
+                }
+                Some("link") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Link {
+                        child: line[2].parse().expect("child"),
+                        root: line[3].parse().expect("root"),
+                    });
+                }
+                Some("recok") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Recok {
+                        local: line[2].parse().expect("local"),
+                        linked: line[field(line, "linked")] == "1",
+                        hulls: line[field(line, "hulls")].parse().expect("hulls"),
+                        kind: kind_of(line),
+                        convex: line[field(line, "to")] == "2",
+                    });
+                }
+                Some("none") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::None {
+                        local: line[2].parse().expect("local"),
+                        position: triple(line, "pos"),
+                        rotation: quad(line, "rot"),
+                    });
+                }
+                Some("gone") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Gone {
+                        local: line[2].parse().expect("local"),
+                    });
+                }
+                Some("readded") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Readded {
+                        local: line[2].parse().expect("local"),
+                        root: line[3].parse().expect("root"),
+                        hulls: line[field(line, "hulls")].parse().expect("hulls"),
+                        // Not `kind_of`: this line's kind is one word
+                        // followed by `mass`, never the last field.
+                        kind: line[field(line, "kind")].to_owned(),
+                        mass: f32::from_bits(hex(line[field(line, "mass")])),
+                    });
+                }
+                Some("round") => rounds.push(Round {
+                    rays: Vec::new(),
+                    replies: Vec::new(),
+                }),
+                Some("ray") => {
+                    let round = rounds.last_mut().expect("a round");
+                    round.rays.push((
+                        line[1].to_owned(),
+                        crate::camera_ray::CameraRay {
+                            origin: [
+                                f32::from_bits(hex(line[3])),
+                                f32::from_bits(hex(line[4])),
+                                f32::from_bits(hex(line[5])),
+                            ],
+                            direction: [
+                                f32::from_bits(hex(line[7])),
+                                f32::from_bits(hex(line[8])),
+                                f32::from_bits(hex(line[9])),
+                            ],
+                            length: f32::from_bits(hex(line[11])),
+                        },
+                    ));
+                }
+                Some("reply") => {
+                    let round = rounds.last_mut().expect("a round");
+                    round.replies.push((
+                        line[1].to_owned(),
+                        crate::camera_ray::CameraReply {
+                            hit: line[3] == "1",
+                            position_bits: [hex(line[5]), hex(line[6]), hex(line[7])],
+                            id: line[9].parse().expect("id"),
+                            depth_bits: hex(line[11]),
+                            normal_bits: [hex(line[13]), hex(line[14]), hex(line[15])],
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(placements.len(), 2, "the recording has two parts");
+        assert_eq!(rounds.len(), 3, "the recording has three rounds");
+        assert!(
+            rounds
+                .iter()
+                .all(|round| round.rays.len() == round.replies.len())
+        );
+        let root = placements[0].local;
+        let child = placements[1].local;
+        assert_ne!(root, child);
+
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+        // Setup places each part as its own root, as `AddPrimShape` leaves
+        // it before the group links it; the `link` line is what joins them.
+        let placed: Vec<crate::ScenePrim> = placements.iter().map(|part| part.prim).collect();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            placements.len()
+        );
+
+        // Which placements carry a profile shape — the re-cooked root alone;
+        // the child's uncut box is analytic and never cells. A physical
+        // profile part with `convex` false cooks cells.
+        let profiled: Vec<usize> = placements
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| matches!(part.prim.shape, crate::ScenePrimShape::Profile(_)))
+            .map(|(index, _)| index)
+            .collect();
+        assert!(
+            !profiled.is_empty(),
+            "the recording profiles its re-cooked root"
+        );
+
+        // Every mismatch is collected and reported once, so one run says all
+        // of them. Each component is compared on its bits: `!=` on an `f32`
+        // reports +0.0 and -0.0 equal, and this replay's contract - its doc
+        // comment and docs/TESTING.md - is that every state, count, cook and
+        // reply number is compared bit for bit.
+        let mut wrong: Vec<String> = Vec::new();
+        macro_rules! note {
+            ($($arg:tt)*) => { wrong.push(format!($($arg)*)) };
+        }
+        macro_rules! same {
+            ($label:expr, $got:expr, $want:expr) => {{
+                let got: &[f32] = &$got;
+                let want: &[f32] = &$want;
+                if got.len() != want.len()
+                    || got
+                        .iter()
+                        .zip(want)
+                        .any(|(one, other)| bits(*one) != bits(*other))
+                {
+                    let show = |values: &[f32]| -> String {
+                        values
+                            .iter()
+                            .map(|value| format!("{:08X}", bits(*value)))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    note!("{}: got {} want {}", $label, show(got), show(want));
+                }
+            }};
+        }
+
+        // One ray round per beat, in the order the recording cast them.
+        let mut round_of: Vec<Option<usize>> = vec![None; heartbeats];
+        let mut round_beat = 0usize;
+        for line in &words {
+            if line.first().copied() == Some("round") {
+                round_of[line[1].parse::<usize>().expect("beat")] = Some(round_beat);
+                round_beat += 1;
+            }
+        }
+        let mut waiting: Vec<(
+            String,
+            std::sync::mpsc::Receiver<crate::camera_ray::CameraReply>,
+        )> = Vec::new();
+
+        for beat in 0..heartbeats {
+            for event in &beats[beat] {
+                match event {
+                    Beat::State(recorded) => {
+                        let Some(state) = physics.scene_prim_state(recorded.local).expect("read")
+                        else {
+                            note!(
+                                "beat {} {}: local {} is not in the scene",
+                                recorded.beat,
+                                recorded.name,
+                                recorded.local
+                            );
+                            continue;
+                        };
+                        let label = format!("beat {} {}", recorded.beat, recorded.name);
+                        if state.body != recorded.body {
+                            note!("{label} body: got {} want {}", state.body, recorded.body);
+                        }
+                        if state.welded != recorded.welded {
+                            note!(
+                                "{label} welded: got {} want {}",
+                                state.welded,
+                                recorded.welded
+                            );
+                        }
+                        same!(format!("{label} pos"), state.position, recorded.position);
+                        same!(format!("{label} rot"), state.rotation, recorded.rotation);
+                        same!(format!("{label} vel"), state.velocity, recorded.velocity);
+                        same!(format!("{label} ang"), state.angular, recorded.angular);
+                        if bits(state.mass) != bits(recorded.mass) {
+                            note!(
+                                "{label} mass: got {:08X} ({}) want {:08X} ({})",
+                                bits(state.mass),
+                                state.mass,
+                                bits(recorded.mass),
+                                recorded.mass
+                            );
+                        }
+                        if bits(state.body_mass) != bits(recorded.body_mass) {
+                            note!(
+                                "{label} bodymass: got {:08X} ({}) want {:08X} ({})",
+                                bits(state.body_mass),
+                                state.body_mass,
+                                bits(recorded.body_mass),
+                                recorded.body_mass
+                            );
+                        }
+                        same!(
+                            format!("{label} com"),
+                            state.center_of_mass,
+                            recorded.center
+                        );
+                    }
+                    Beat::Count(recorded) => {
+                        let counts = physics.scene_counts().expect("counts");
+                        // The recording's LiveShapeCount is the backend's
+                        // whole shape table (`_shapes.Count`,
+                        // `JoltPhysicsBackend.cs` 4996), and for a cells part
+                        // that table holds the shared unit compound beside the
+                        // scaled wrapper (`CookPrimCellsShared`,
+                        // `JoltScene.cs` 1395-1451: the base stays registered
+                        // until the last size drops it; `ScaledFromBase`,
+                        // 1512-1531, is what registers the wrapper over it).
+                        // The worker's mirror counts both — the wrapper, and
+                        // the unit compound through the part's `scaled_base`
+                        // flag, set from the cook's
+                        // `JPH_ShapeType_Decorated` — so the two tallies are
+                        // equal at every beat and the comparison is exact.
+                        if counts.bodies != recorded.bodies || counts.shapes != recorded.shapes {
+                            note!(
+                                "beat {beat} counts: got bodies {} shapes {}, want bodies {} shapes {}",
+                                counts.bodies,
+                                counts.shapes,
+                                recorded.bodies,
+                                recorded.shapes
+                            );
+                        }
+                    }
+                    Beat::Link { child, root } => {
+                        if !physics.link_scene_prim(*child, *root).expect("link") {
+                            note!("beat {beat}: the link was refused");
+                        }
+                    }
+                    Beat::Recok {
+                        local,
+                        linked,
+                        hulls,
+                        kind,
+                        convex,
+                    } => {
+                        // The module's re-cook keeps the body; the worker has
+                        // none in place, and the frame path that delivers this
+                        // edit replaces the changed part's bodies, so the
+                        // replay removes and re-places: the root alone for a
+                        // lone re-cook, the group and its link for a welded
+                        // one, as the frame's remove-and-place sync does.
+                        let mut removed: Vec<u32> = Vec::new();
+                        let mut placed: Vec<crate::ScenePrim> = Vec::new();
+                        for part in &placements {
+                            if part.local == *local {
+                                let mut prim = part.prim;
+                                prim.convex = *convex;
+                                removed.push(part.local);
+                                placed.push(prim);
+                            } else if *linked {
+                                removed.push(part.local);
+                                placed.push(part.prim);
+                            }
+                        }
+                        let count = placed.len();
+                        assert_eq!(
+                            physics.sync_scene_prims(removed, placed).expect("sync"),
+                            count
+                        );
+                        if *linked && !physics.link_scene_prim(child, *local).expect("link") {
+                            note!("beat {beat}: the re-link was refused");
+                        }
+                        let cook = physics
+                            .scene_prim_cook(&[*local])
+                            .expect("cook")
+                            .into_iter()
+                            .next()
+                            .flatten()
+                            .expect("the re-cooked part is in the scene");
+                        let (want_type, want_hulls) = want_cook(kind);
+                        if cook.sub_type != want_type {
+                            note!(
+                                "beat {beat} recok {local}: the cook is subtype {:?}, not the kind's {kind}",
+                                cook.sub_type
+                            );
+                        }
+                        if cook.hulls != want_hulls {
+                            note!(
+                                "beat {beat} recok {local}: the cook has {} hulls, not the {kind}'s {want_hulls}, though the recording's HullCount is {hulls}",
+                                cook.hulls
+                            );
+                        }
+                    }
+                    Beat::None {
+                        local,
+                        position,
+                        rotation,
+                    } => {
+                        // The delivery data the scene reads off the part
+                        // before its actor leaves: the pose a re-created
+                        // part is handed.
+                        match physics.scene_prim_state(*local).expect("read") {
+                            Some(state) => {
+                                let label = format!("beat {beat} none {local}");
+                                same!(format!("{label} pos"), state.position, *position);
+                                same!(format!("{label} rot"), state.rotation, *rotation);
+                            }
+                            None => note!("beat {beat} none: local {local} is not in the scene"),
+                        }
+                        assert_eq!(
+                            physics
+                                .sync_scene_prims(vec![*local], Vec::new())
+                                .expect("sync"),
+                            0,
+                            "the removal places nothing"
+                        );
+                    }
+                    Beat::Gone { local } => {
+                        if physics.scene_prim_state(*local).expect("read").is_some() {
+                            note!("beat {beat} gone: local {local} is still in the scene");
+                        }
+                    }
+                    Beat::Readded {
+                        local,
+                        root,
+                        hulls,
+                        kind,
+                        mass,
+                    } => {
+                        // ApplyPhysics re-creates the actor as its own part
+                        // and AddToPhysics links it to the root, both in this
+                        // beat, before the drain welds it.
+                        let prim = placements
+                            .iter()
+                            .find(|part| part.local == *local)
+                            .expect("the re-added part")
+                            .prim;
+                        assert_eq!(
+                            physics
+                                .sync_scene_prims(Vec::new(), vec![prim])
+                                .expect("sync"),
+                            1
+                        );
+                        if !physics.link_scene_prim(*local, *root).expect("link") {
+                            note!("beat {beat}: the re-added link was refused");
+                        }
+                        let cook = physics
+                            .scene_prim_cook(&[*local])
+                            .expect("cook")
+                            .into_iter()
+                            .next()
+                            .flatten()
+                            .expect("the re-added part is in the scene");
+                        let (want_type, want_hulls) = want_cook(kind);
+                        if cook.sub_type != want_type {
+                            note!(
+                                "beat {beat} readded {local}: the cook is subtype {:?}, not the kind's {kind}",
+                                cook.sub_type
+                            );
+                        }
+                        if cook.hulls != want_hulls {
+                            note!(
+                                "beat {beat} readded {local}: the cook has {} hulls, not the {kind}'s {want_hulls}, though the recording's HullCount is {hulls}",
+                                cook.hulls
+                            );
+                        }
+                        match physics.scene_prim_state(*local).expect("read") {
+                            Some(state) if bits(state.mass) != bits(*mass) => {
+                                note!(
+                                    "beat {beat} readded: the part's mass is {:08X} ({})",
+                                    bits(state.mass),
+                                    state.mass
+                                );
+                            }
+                            Some(_) => {}
+                            None => note!("beat {beat} readded: local {local} is not in the scene"),
+                        }
+                    }
+                }
+            }
+            // The rays this beat queued, answered by the heartbeat below, as
+            // DrainCameraRays answers them at the top of the simulate.
+            if let Some(index) = round_of[beat] {
+                for (name, ray) in &rounds[index].rays {
+                    let rx = physics.camera_ray(*ray);
+                    assert!(
+                        rx.try_recv().is_err(),
+                        "{name} answered before the heartbeat"
+                    );
+                    waiting.push((name.clone(), rx));
+                }
+            }
+            physics.heartbeat(f64::from(dt)).expect("heartbeat");
+            if let Some(index) = round_of[beat] {
+                let round = &rounds[index];
+                assert_eq!(waiting.len(), round.replies.len());
+                for ((name, rx), (want_name, want)) in waiting.drain(..).zip(&round.replies) {
+                    assert_eq!(&name, want_name, "callback order");
+                    let got = rx.try_recv().expect("answered on the next heartbeat");
+                    if got != *want {
+                        note!("beat {beat} {name}: got {got:?} want {want:?}");
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

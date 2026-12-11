@@ -117,12 +117,14 @@ mod executor;
 mod functions;
 mod json;
 mod lane;
+mod link_message;
 mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
 mod permissions;
 mod routing;
+mod scene;
 mod sensors;
 mod slots;
 mod snapshot;
@@ -199,6 +201,17 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
+pub use scene::{
+    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue,
+};
+/// The scene-call function ids (Q432c), generated from the binding markers
+/// by build.rs from the one scan the pure ids and the shim's enums come
+/// from. The region frame's scene-call handler matches on these, and the
+/// generated dispatch in the executor module reads them through the same
+/// module, so the frame and the shim cannot drift from the markers.
+pub mod scene_ids {
+    include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
+}
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
@@ -207,8 +220,9 @@ pub use stats::{
     VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_UPDATES,
     VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_FPS,
     VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
-    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM, VIEWER_STAT_IDS,
-    script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM,
+    VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks,
+    script_stats, sim_stats_message,
 };
 pub use thread::{
     DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,

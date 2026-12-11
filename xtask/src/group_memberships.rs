@@ -155,7 +155,7 @@ pub(crate) fn run() -> Result<String, String> {
         fs::write(run.join(format!("{name}.xml")), xml).map_err(|e| e.to_string())?;
     }
     Ok(format!(
-        "groups: member, nonmember and owner match Pin8; replies in {}",
+        "groups: member, nonmember and owner match the pin; replies in {}",
         run.display()
     ))
 }

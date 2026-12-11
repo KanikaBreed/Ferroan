@@ -158,6 +158,79 @@ pub fn grid_mysql_cross() -> ExitCode {
     }
 }
 
+/// Record or verify the `POST /grid` replies of the pinned `GridService` and
+/// `GridServerPostHandler` on the Null and MySQL providers, then replay the
+/// recorded replies through the Rust handler.
+///
+/// The MySQL connection string defaults to the containers
+/// `cargo xtask schema servers` uses; a value already in the environment wins.
+/// The C# constructor runs the `GridStore` migration and the fixture's
+/// `grid_service` table follows the `regions` table once, so the oracle runs
+/// before the Rust replay reads the same table.
+pub fn grid_service(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("grid: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let action = if writing { "generate" } else { "verify" };
+    let fixtures = root.join("fixtures").join("grid");
+    let ado = env::var("FERROAN_REGIONS_ADO_MYSQL").unwrap_or_else(|_| {
+        "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
+            .to_string()
+    });
+
+    for (mode, file) in [
+        ("service", "service.json"),
+        ("service-mysql", "service-mysql.json"),
+    ] {
+        let status = crate::dotnet_ci::command("dotnet")
+            .arg(&dll)
+            .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+            .args([mode, action, &pin, &port.to_string()])
+            .arg(fixtures.join(file))
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("grid: {mode} service oracle failed: {status:?}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+        .args([
+            "test",
+            "--no-fail-fast",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "grid_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test --no-fail-fast -p ferroan-services --test grid_service");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("grid: service replay exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The same cross-read against the pinned PostgreSQL plugin: Rust writes
 /// `regions` rows and the plugin reads them, then the reverse, in the default
 /// `regions` realm and in a configured one. The C# constructor runs the
@@ -509,6 +582,55 @@ pub fn groups_cross_sqlite() -> ExitCode {
     )
 }
 
+/// Records or checks the pinned C#'s active-membership answers for the three
+/// seed agents (Q745): the `GroupsService` answers each one Local and over the
+/// real `GETMEMBERSHIP` wire, with a recording handler capturing the request
+/// bytes, the reply bytes and the parsed answer. The store starts from the
+/// committed schema-only SQLite database, seeded on a scratch copy from
+/// `fixtures/group-memberships/seed.sql`. No live grid, no MySQL, no
+/// PostgreSQL. The Rust readers in `ferroan-region` compare against the
+/// recording instead of hand-written expectations.
+pub fn groups_membership(writing: bool) -> ExitCode {
+    let (dll, pin) = match build_plugin_oracle(&GROUPS_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let root = crate::repo_root();
+    let action = if writing { "generate" } else { "verify" };
+    let store = root.join(".scratch/groups-membership/os_groups_Store.db");
+    let source = root.join("fixtures/db/sqlite/os_groups_Store.db");
+    let seed = root.join("fixtures/group-memberships/seed.sql");
+    let fixture = root.join("fixtures/group-memberships/active-membership.json");
+    if let Some(parent) = store.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!("groups: could not create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = fs::copy(&source, &store) {
+        eprintln!(
+            "groups: could not copy {} to {}: {error}",
+            source.display(),
+            store.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let ado = format!("Data Source={};Version=3", store.display());
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .env("FERROAN_GROUPS_ADO", &ado)
+        .env("FERROAN_GROUPS_MEMBERSHIP_SEED", &seed)
+        .args(["membership", action, &pin])
+        .arg(&fixture)
+        .status();
+    if matches!(status, Ok(status) if status.success()) {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("groups: membership oracle failed: {status:?}");
+        ExitCode::FAILURE
+    }
+}
+
 /// Rust writes `os_groups_*` rows and the pinned PostgreSQL plugin reads
 /// them, then the reverse, over the eight tables of `os_groups_Store` v6 on
 /// PostgreSQL. The plugin migrates `os_groups_Store` on its first call, so an
@@ -539,6 +661,29 @@ pub fn groups_cross_postgres() -> ExitCode {
         "postgres_groups_plugins_cross_read",
         "FERROAN_GROUPS_PG_CROSS",
         false,
+    )
+}
+
+/// Record or check the Pin10 `POST /groups` replies the pinned
+/// `GroupsServiceRobustConnector` answers over SQLite (Q33d), and the three
+/// `GETMEMBERSHIP` bodies `fixtures/group-memberships` holds, which the same
+/// handler answers over that directory's `seed.sql` after the pin's own
+/// `os_groups_Store` migration has run. The oracle makes its own temporary copy
+/// of the two committed database fixtures and seeds the first through
+/// `IGroupsData` and `IGridUserData`, as the estate and Experience oracle does.
+pub fn groups_service(writing: bool) -> ExitCode {
+    let fixtures = crate::repo_root().join("fixtures");
+    service_paths(
+        &GROUPS_CROSS,
+        writing,
+        &[
+            (
+                "service",
+                fixtures.join("groups").join("service.json"),
+                None,
+            ),
+            ("memberships", fixtures.join("group-memberships"), None),
+        ],
     )
 }
 
@@ -681,10 +826,28 @@ pub fn inventory_cross_mysql() -> ExitCode {
     )
 }
 
+/// Run each mode against `fixtures/<target.label>/<file>`.
 fn service_http(
     target: &PluginCross,
     writing: bool,
     modes: &[(&str, &str, Option<&str>)],
+) -> ExitCode {
+    let fixtures = crate::repo_root().join("fixtures").join(target.label);
+    let absolute: Vec<(&str, std::path::PathBuf, Option<&str>)> = modes
+        .iter()
+        .map(|(mode, file, variable)| (*mode, fixtures.join(file), *variable))
+        .collect();
+    service_paths(target, writing, &absolute)
+}
+
+/// Run each mode over one loopback port. The fixture path is absolute because
+/// one oracle may cover directories that are not its own label's: the Groups
+/// memberships bodies live in `fixtures/group-memberships`, not
+/// `fixtures/groups`.
+fn service_paths(
+    target: &PluginCross,
+    writing: bool,
+    modes: &[(&str, std::path::PathBuf, Option<&str>)],
 ) -> ExitCode {
     let (dll, pin) = match build_plugin_oracle(target) {
         Ok(result) => result,
@@ -698,10 +861,9 @@ fn service_http(
         }
     };
     let action = if writing { "generate" } else { "verify" };
-    let fixtures = crate::repo_root().join("fixtures").join(target.label);
-    for &(mode, file, variable) in modes {
+    for (mode, path, variable) in modes {
         if let Some(variable) = variable
-            && std::env::var_os(variable).is_none()
+            && std::env::var_os(*variable).is_none()
         {
             println!(
                 "{}: {mode} HTTP oracle skipped ({variable} unset)",
@@ -711,8 +873,8 @@ fn service_http(
         }
         let status = crate::dotnet_ci::command("dotnet")
             .arg(&dll)
-            .args([mode, action, &pin, &port.to_string()])
-            .arg(fixtures.join(file))
+            .args([*mode, action, &pin, &port.to_string()])
+            .arg(path)
             .status();
         if !matches!(status, Ok(status) if status.success()) {
             eprintln!("{}: {mode} HTTP oracle failed: {status:?}", target.label);
