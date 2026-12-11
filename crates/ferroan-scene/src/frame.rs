@@ -21633,6 +21633,353 @@ mod tests {
         ]
     }
 
+    /// The object sale fixture: the digest, the case count, then one replay
+    /// per case. [`tools/object-sale-oracle`] recorded it at the pin through
+    /// the pin's own handler; the world rebuilds the way the link fixture's
+    /// does, and the operation runs through the same inbound the packet
+    /// raises.
+    #[test]
+    fn the_sale_info_fixture_matches_pin10() {
+        let text = include_str!("../../../fixtures/object-sale/cases.json");
+        let recorded = include_str!("../../../fixtures/object-sale/digest.txt").trim();
+        assert_eq!(
+            link_fixture_sha256(text.as_bytes()),
+            recorded,
+            "the object-sale fixture digest changed: regenerate with cargo xtask object-sale generate"
+        );
+        let cases: serde_json::Value = serde_json::from_str(text).expect("the sale fixture parses");
+        let cases = cases.as_array().expect("the sale fixture is an array");
+        assert_eq!(cases.len(), 21, "the sale fixture case count");
+        for case in cases {
+            replay_sale_case(case);
+        }
+    }
+
+    /// One case: the world rebuild, the case's group powers, the blocks, then
+    /// the scene and the wire against the recording. The god and attachment
+    /// cases deviate by design (docs/found/Q710.md): the frame grants no god
+    /// on a sale and a restored group is never an attachment, so those assert
+    /// Ferroan's documented behaviour instead of the pin's.
+    fn replay_sale_case(case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("?").to_owned();
+        assert!(case["threw"].is_null(), "{name}: the pin threw");
+        let world = &case["world"];
+        let mut agents: HashMap<String, Uuid> = HashMap::new();
+        for key in ["owner", "stranger", "deed", "third", "group_g", "region"] {
+            agents.insert(
+                key.to_owned(),
+                Uuid::parse_str(
+                    world["agents"][key]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name}: agent {key}")),
+                )
+                .expect("a fixture uuid"),
+            );
+        }
+        let owner = agents["owner"];
+        let stranger = agents["stranger"];
+
+        // The parcel: the fixture owner's, the default flags. A sale never
+        // rez, so the land answers nothing the operation reads.
+        let parcels = crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29));
+
+        let mut groups = Vec::new();
+        let mut part_names: Vec<(String, Uuid)> = Vec::new();
+        for spec in world["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: world groups"))
+        {
+            let parts = spec["parts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: group parts"));
+            let root_position = link_fixture_vec(&parts[0]["position"]);
+            let mut built = Vec::new();
+            for (index, part) in parts.iter().enumerate() {
+                let part =
+                    link_fixture_part(part, root_position, &agents, world, index, parts.len());
+                part_names.push((part.name.clone(), part.uuid));
+                built.push(part);
+            }
+            groups.push(crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: built,
+            });
+        }
+        let frame = link_test_frame(parcels, groups);
+
+        // The two viewers; the logins settle over their initial-data frames,
+        // then the queues clear so a feed holds the operation only.
+        let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+        login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = stranger_feed.drain_properties(10_000);
+        let _ = agent_alert_texts(&owner_feed);
+        let _ = agent_alert_texts(&stranger_feed);
+
+        // The fixture uuid to the ferroan local id, and the part name to it.
+        let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                build_local_of.insert(part.uuid, part.local_id);
+            }
+        }
+        let name_local: HashMap<&str, u32> = part_names
+            .iter()
+            .map(|(part_name, uuid)| {
+                (
+                    part_name.as_str(),
+                    *build_local_of
+                        .get(uuid)
+                        .unwrap_or_else(|| panic!("{name}: {part_name} was not admitted")),
+                )
+            })
+            .collect();
+
+        let input = &case["input"];
+        let agent = *agents
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
+            .unwrap_or_else(|| panic!("{name}: an unknown agent"));
+        let feed = if agent == owner { &owner_feed } else { &stranger_feed };
+
+        // The group powers the case grants the acting viewer: Ferroan's
+        // membership map is the login rights, the way the unit tests set it.
+        if let Some(member) = input["member"].as_str() {
+            let power = match input["power"].as_str().unwrap_or("none") {
+                "object_set_for_sale" => crate::client_flags::OBJECT_SET_FOR_SALE,
+                "object_manipulate" => crate::client_flags::OBJECT_MANIPULATE,
+                other => panic!("{name}: power {other}"),
+            };
+            let mut rights = DeleteRights::default();
+            rights.groups.insert(agents[member], power);
+            frame.set_delete_rights(agent, rights).unwrap();
+        }
+
+        // The operation's blocks, resolved through the fixture's names.
+        let blocks: Vec<(u32, u8, i32)> = input["blocks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: blocks"))
+            .iter()
+            .map(|block| {
+                let local = match block["local"].as_str() {
+                    Some(part_name) => *name_local
+                        .get(part_name)
+                        .unwrap_or_else(|| panic!("{name}: part {part_name}")),
+                    None => block["local"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: a part name or a local id"))
+                        as u32,
+                };
+                (
+                    local,
+                    block["type"].as_u64().unwrap_or_else(|| panic!("{name}: type")) as u8,
+                    block["price"].as_i64().unwrap_or_else(|| panic!("{name}: price")) as i32,
+                )
+            })
+            .collect();
+
+        // The stamp baseline: the recording's changed flag is the operation's
+        // own stamp — the oracle cleared the admission stamp at setup.
+        let mut ticks_before: HashMap<u32, i64> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                ticks_before
+                    .insert(part.local_id, frame.objects.changed_ticks_for_test(part.local_id));
+            }
+        }
+
+        let god = input["god"].as_bool().unwrap_or(false);
+        frame.object_sale_info(agent, blocks).unwrap();
+        wait_frames(&frame, 3);
+
+        if !input["attach"].is_null() {
+            // The pin refused the attachment before god; Ferroan has neither
+            // an attachment nor a granted god on this path, so the owner
+            // selling their own transferable object is admitted (docs/found/
+            // Q710.md records the divergence).
+            let root_local = *name_local
+                .get("a-root")
+                .unwrap_or_else(|| panic!("{name}: a-root"));
+            let part = frame.objects.parts_of(root_local).unwrap().0;
+            assert_eq!(
+                (part.sale_type, part.sale_price),
+                (1, 100),
+                "{name}: ferroan admits the owner's sale"
+            );
+            assert!(
+                frame.objects.changed_ticks_for_test(root_local) > ticks_before[&root_local],
+                "{name}: the stamp"
+            );
+            assert_eq!(
+                feed.drain_properties(10_000).objects.len(),
+                1,
+                "{name}: the reply"
+            );
+            assert!(agent_alert_texts(feed).is_empty(), "{name}: no alert");
+            assert!(
+                stranger_feed.drain_properties(10_000).objects.is_empty(),
+                "{name}: the stranger hears nothing"
+            );
+            assert!(agent_alert_texts(&stranger_feed).is_empty(), "{name}: no alert");
+            return;
+        }
+        if god {
+            // The pin's god sold the untransferable object (god before the
+            // masks); Ferroan grants no god on this path, so the mask refusal
+            // reproduces instead (docs/found/Q710.md).
+            let root_local = *name_local
+                .get("a-root")
+                .unwrap_or_else(|| panic!("{name}: a-root"));
+            assert_eq!(
+                agent_alert_texts(feed),
+                ["You don't have permission to set object on sale"],
+                "{name}: the refusal without a granted god"
+            );
+            let part = frame.objects.parts_of(root_local).unwrap().0;
+            assert_eq!((part.sale_type, part.sale_price), (0, 0), "{name}: unchanged");
+            assert_eq!(
+                frame.objects.changed_ticks_for_test(root_local),
+                ticks_before[&root_local],
+                "{name}: no stamp"
+            );
+            assert!(
+                feed.drain_properties(10_000).objects.is_empty(),
+                "{name}: no reply"
+            );
+            assert!(
+                stranger_feed.drain_properties(10_000).objects.is_empty(),
+                "{name}: the stranger hears nothing"
+            );
+            assert!(agent_alert_texts(&stranger_feed).is_empty(), "{name}: no alert");
+            return;
+        }
+
+        // The pin's local ids to the fixture uuids, from the recording's own
+        // scene section.
+        let scene_groups = case["scene"]["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: scene groups"));
+        let mut pin_local_of: HashMap<u32, Uuid> = HashMap::new();
+        for group in scene_groups {
+            for member in group["members"].as_array().expect("members") {
+                pin_local_of.insert(
+                    member["local"].as_u64().expect("a local") as u32,
+                    Uuid::parse_str(member["uuid"].as_str().expect("a uuid"))
+                        .expect("a fixture uuid"),
+                );
+            }
+        }
+
+        // The scene: every recorded part's sale fields and every group's
+        // changed flag. The crc, the update word and the flags are the pin's
+        // internal scheduling state; the sale path touches none of them, and
+        // Ferroan schedules offers rather than words (docs/found/Q710.md).
+        for group in scene_groups {
+            let root_uuid =
+                Uuid::parse_str(group["uuid"].as_str().expect("a uuid")).expect("a fixture uuid");
+            let root_local = *build_local_of
+                .get(&root_uuid)
+                .unwrap_or_else(|| panic!("{name}: the group root was not admitted"));
+            let stamped =
+                frame.objects.changed_ticks_for_test(root_local) > ticks_before[&root_local];
+            assert_eq!(
+                stamped,
+                group["changed"].as_bool().expect("a changed flag"),
+                "{name}: group {}",
+                group["name"].as_str().unwrap_or("?")
+            );
+            for member in group["members"].as_array().expect("members") {
+                let member_uuid = Uuid::parse_str(member["uuid"].as_str().expect("a uuid"))
+                    .expect("a fixture uuid");
+                let local = *build_local_of
+                    .get(&member_uuid)
+                    .unwrap_or_else(|| panic!("{name}: a part was not admitted"));
+                let part = frame.objects.parts_of(local).unwrap().0;
+                assert_eq!(
+                    part.sale_type,
+                    member["sale_type"].as_u64().expect("a sale type") as u8,
+                    "{name}: {}",
+                    member["name"].as_str().unwrap_or("?")
+                );
+                assert_eq!(
+                    part.sale_price,
+                    member["sale_price"].as_i64().expect("a sale price") as i32,
+                    "{name}: {}",
+                    member["name"].as_str().unwrap_or("?")
+                );
+            }
+        }
+
+        // The wire: the properties replies in the order the blocks ran, the
+        // updates queue empty on both sides (a sale schedules no full update),
+        // and the alerts. The pin's alert text carries the slash
+        // SendAgentAlertMessage adds; Ferroan's scene passes the bare text and
+        // the circuit adds the slash, so the replay strips it here.
+        for client in case["wire"]["clients"].as_array().expect("wire clients") {
+            let who = client["who"].as_str().expect("who");
+            let target = if who == "owner" { &owner_feed } else { &stranger_feed };
+            let drained = target.drain_properties(10_000);
+            let ferroan_replies: Vec<Uuid> = drained
+                .objects
+                .iter()
+                .map(|block| sale_block(block).object_id)
+                .collect();
+            let expected: Vec<Uuid> = client["props"]
+                .as_array()
+                .expect("props")
+                .iter()
+                .map(|row| {
+                    let local = row["local"].as_u64().expect("a local") as u32;
+                    *pin_local_of
+                        .get(&local)
+                        .unwrap_or_else(|| panic!("{name}: a prop local id the scene never holds"))
+                })
+                .collect();
+            assert_eq!(ferroan_replies, expected, "{name}: the properties replies");
+            assert!(
+                client["updates"].as_array().expect("updates").is_empty(),
+                "{name}: the pin scheduled an update"
+            );
+            let (fulls, kills) = wire_fulls_and_kills(target);
+            assert!(fulls.is_empty(), "{name}: ferroan scheduled {fulls:?}");
+            assert!(kills.is_empty(), "{name}: a kill");
+            let fixture_alerts: Vec<String> = client["packets"]
+                .as_array()
+                .expect("packets")
+                .iter()
+                .map(|packet| {
+                    assert_eq!(
+                        packet["kind"].as_str().expect("a kind"),
+                        "agent_alert",
+                        "{name}: the pin sent another packet"
+                    );
+                    assert!(
+                        !packet["modal"].as_bool().expect("a modal flag"),
+                        "{name}: the alert is modal"
+                    );
+                    assert_eq!(
+                        Uuid::parse_str(packet["agent"].as_str().expect("an agent"))
+                            .expect("an agent uuid"),
+                        agent,
+                        "{name}: the alert went to the caller"
+                    );
+                    let message = packet["message"].as_str().expect("a message");
+                    message.strip_prefix('/').unwrap_or(message).to_owned()
+                })
+                .collect();
+            assert_eq!(agent_alert_texts(target), fixture_alerts, "{name}: the alerts");
+        }
+    }
+
     fn avatar_kills(feed: &ViewerFeed) -> Vec<u32> {
         feed.take_avatar_packets(64)
             .into_iter()
