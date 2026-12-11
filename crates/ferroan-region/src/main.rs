@@ -183,6 +183,29 @@ fn parcel_region(
     )
 }
 
+/// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
+/// from `serve` for the reason `parcel_region` above is extracted:
+/// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
+/// parameters, so a call site that swaps them compiles, and every viewer would
+/// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
+/// agent bound with nothing red. `RegionType` is the region section's own key,
+/// which the handshake already carries as its product name (`config.rs` 489),
+/// and `RegionName` is the section name.
+fn region_info_model_for(
+    config: &RegionConfig,
+    settings: Option<&ferroan_scene::RegionSettings>,
+    estate: Option<&ferroan_scene::StoredEstate>,
+) -> ferroan_scene::RegionInfoModel {
+    ferroan_scene::RegionInfoModel::new(
+        &config.name,
+        &config.handshake.product_name,
+        config.agent_capacity,
+        config.object_capacity,
+        settings,
+        estate,
+    )
+}
+
 /// The region values the frame's parcel elements and `SimStats` report
 /// read: the estate flags, `RegionInfo.ObjectCapacity`, and `RegionLocX` and
 /// `RegionLocY` (`SimStatsReporter.cs` 185 and 405–409).
@@ -551,6 +574,45 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
         (None, _) => {}
     }
+    // The full estate row, which is the estate half of the region's live
+    // model (Q616a). The access columns above are the narrower read the parcel
+    // ban list and the staff gate use, and stay as they were; this one loads
+    // the settings row and the lists the `RegionInfo` packet reads. A store
+    // that cannot be read leaves the model on the C# fresh `EstateSettings`
+    // defaults, so the region starts rather than refusing, and every arm below
+    // says which of the three cases it is and that the defaults are what a
+    // viewer is told. The log line is the only place that is visible: the
+    // counter carries the bound, not the consequence.
+    let mut stored_full_estate = None;
+    if let (Some(connection), Some(kind)) = (config.estate_store.as_deref(), config.estate_kind) {
+        match ferroan_scene::open_stored_estate_on(connection, kind, config.id).await {
+            Ok(Some(row)) => stored_full_estate = Some(row),
+            // No row for this region. A fresh grid has no estate and the pin
+            // reads the same `EstateSettings` initialisers, so this is the
+            // expected case and not a warning.
+            Ok(None) => {}
+            // A row a bound refused. `load_estate` already reported it through
+            // ferroan-diag under its own limit id at the check that refused it
+            // (`estate.list-rows` or `estate.text-bytes`, both in LIMITS.md),
+            // so this line does not report the same bound twice; it names the
+            // bound and the fallback, which is the half the counter does not
+            // carry. The behaviour is unchanged: the region starts.
+            Err(ferroan_scene::EstateError::Limit(id)) => {
+                tracing::warn!(
+                    "ferroan-region: the estate row was refused by the {id} bound; the region \
+                     keeps the C# fresh EstateSettings defaults, EstateID 0 and AllowVoice, \
+                     AllowLandmark and AllowSetHome on"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate row was not read: {error}; the region keeps the \
+                     C# fresh EstateSettings defaults, EstateID 0 and AllowVoice, AllowLandmark \
+                     and AllowSetHome on"
+                );
+            }
+        }
+    }
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -566,6 +628,26 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             stored_estate.as_ref(),
         )
         .await;
+        // The live estate and region-settings model the `RegionInfo` packet
+        // reads (Q616a). The mapping itself lives in `region_info_model_for`,
+        // which a test drives with two capacities that differ.
+        let model = region_info_model_for(
+            &config,
+            region_settings.as_deref(),
+            stored_full_estate.as_ref(),
+        );
+        match frame.set_region_info_model(model) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the region info model was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the region info model was not installed: {error}");
+            }
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -2484,6 +2566,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
+                }
+                // The frame already built the packet from the region's live
+                // estate and region-settings state; only the circuit's own
+                // session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::RegionInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
                 }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
@@ -7784,5 +7872,47 @@ mod tests {
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    }
+
+    /// The one production mapping into `RegionInfoModel::new` (Q616a). Its two
+    /// capacity arguments are adjacent `i32` parameters, so a call site that
+    /// swaps them compiles, and every viewer would then be told
+    /// `HardMaxAgents` is the object bound and `HardMaxObjects` the agent
+    /// bound with nothing red. This region names both bounds and they differ,
+    /// so neither assertion below can pass by symmetry.
+    #[test]
+    fn the_region_info_model_takes_the_config_s_own_capacities() {
+        let server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\nRegionType=Ferroan Basic\n\
+             MaxPrims=15000\nMaxAgents=44\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_ne!(
+            config.agent_capacity, config.object_capacity,
+            "the two bounds have to differ or a swap is invisible"
+        );
+        let model = region_info_model_for(&config, None, None);
+        assert_eq!(model.agent_capacity, 44, "MaxAgents reaches the agent slot");
+        assert_eq!(
+            model.object_capacity, 15_000,
+            "MaxPrims reaches the object slot"
+        );
+        assert_eq!(model.sim_name, "Ferroan Test");
+        assert_eq!(model.region_type, "Ferroan Basic");
+        // The packet is what a viewer reads, so the slots are checked there too.
+        let packet = model.packet(Uuid::nil(), Uuid::nil());
+        assert_eq!(packet.region_info2.hard_max_agents, 44);
+        assert_eq!(packet.region_info2.hard_max_objects, 15_000);
     }
 }
