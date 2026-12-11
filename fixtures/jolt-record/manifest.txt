@@ -55,3 +55,4 @@ avatar-fly-buoyancy
 avatar-fly-buoyancy-0
 sit-ray
 inertia
+fast-body

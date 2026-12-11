@@ -55,13 +55,14 @@ use std::time::Duration;
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
-    FlagUpdate, LandLayer, ObjectEdit, PermissionUpdate, SceneAnswer, SceneCall, SceneRefused,
-    SceneReply, ShapeUpdate,
+    FlagUpdate, LandLayer, NameSource, ObjectEdit, PermissionUpdate, SceneAgentData, SceneAnswer,
+    SceneCall, SceneRefused, SceneReply, ShapeUpdate, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
@@ -1361,6 +1362,42 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     )
 }
 
+/// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
+/// With the module off — the shipped config — no group is answered and no 387
+/// goes out. The membership and the account name are looked up per request, as
+/// C# does; a name miss reads as `Unknown`/`Unknown`, C#'s own account-null
+/// branch.
+fn agent_data_update(groups: GroupsClient, names: Arc<dyn NameSource>, agent: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let membership = match groups.active_membership(agent).await {
+            Ok(membership) => membership,
+            Err(error) => {
+                tracing::error!("ferroan-region: active group membership lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        let name = names
+            .account(agent)
+            .await
+            .unwrap_or_else(|| UserName::new("Unknown", "Unknown"));
+        let (active_group_id, group_name, group_title, group_powers) = membership
+            .map_or((Uuid::nil(), String::new(), String::new(), 0), |m| {
+                (m.group_id, m.group_name, m.group_title, m.group_powers)
+            });
+        Ok(SceneReply::AgentDataUpdate(SceneAgentData {
+            first_name: name.first,
+            last_name: name.last,
+            group_title,
+            group_name,
+            active_group_id,
+            group_powers,
+        }))
+    })
+}
+
 /// One circuit call onto the frame. Nothing here waits for the frame thread.
 fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer {
     match call {
@@ -1543,6 +1580,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        SceneCall::AgentDataUpdateRequest => {
+            // The login-scene closure routes this call to the groups bridge
+            // before it reaches the frame; the arm keeps the match exhaustive
+            // and answers with no group if it is reached directly.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
     }
 }
 
@@ -1662,17 +1705,27 @@ async fn dispatch_circuits(
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
     // Creator names are inserted into this same cache.
-    let names = ferroan_client::RegionNames::start(ferroan_region::names::GridNames::new(
+    let grid_names: Arc<dyn NameSource> = ferroan_region::names::GridNames::new(
         &config.user_account_server_uri,
         config.scope_id,
         &config.grid_user_server_uri,
         config.grid_home.clone(),
-    ));
+    );
+    let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
+    // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
+    // connector and the account service, not the frame. With the module off —
+    // the shipped config — the bridge answers no group and no 387 goes out.
+    let groups = config.groups.clone();
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
-        circuit.set_login_scene(Arc::new(move |agent, call| scene_call(&frame, agent, call)));
+        circuit.set_login_scene(Arc::new(move |agent, call| {
+            if let SceneCall::AgentDataUpdateRequest = call {
+                return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            scene_call(&frame, agent, call)
+        }));
     }
     let ctx = DispatchCtx {
         circuit,
@@ -7372,5 +7425,177 @@ mod tests {
             "a disabled module answered with {money:?}"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Counts the bridge's account lookups and answers each one with a fixed
+    /// `Option`, so a test can tell the `Unknown`/`Unknown` answer from a
+    /// lookup that never happened. The test keeps the counter's `Arc` and
+    /// hands the fake to the bridge as its own.
+    struct CountingNames {
+        lookups: Arc<AtomicUsize>,
+        answer: Option<UserName>,
+    }
+
+    impl CountingNames {
+        fn named(answer: Option<UserName>) -> Self {
+            Self {
+                lookups: Arc::new(AtomicUsize::new(0)),
+                answer,
+            }
+        }
+    }
+
+    impl NameSource for CountingNames {
+        fn account(&self, _id: Uuid) -> ferroan_client::NameFuture {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(self.answer.clone()))
+        }
+
+        fn grid_user(&self, _id: Uuid) -> ferroan_client::NameFuture {
+            Box::pin(std::future::ready(None))
+        }
+    }
+
+    /// A local groups client over the Q745 fixture store, seeded the way the
+    /// `groups.rs` tests seed theirs: agent one is an East member, agent two
+    /// holds East's owners role but has no principal row, and agent three is
+    /// in no group. The scratch directory outlives the returned client, whose
+    /// store opens per lookup.
+    async fn seeded_groups(scratch: &ferroan_testkit::TempDir) -> GroupsClient {
+        let path = scratch.path().join("os_groups_Store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/db/sqlite/os_groups_Store.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/group-memberships/seed.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "DatabaseService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set(
+            "Groups",
+            "ConnectionString",
+            &format!("Data Source={};Version=3", path.display()),
+        );
+        config.set("Groups", "Realm", "os_groups");
+        GroupsClient::from_config(&config).unwrap()
+    }
+
+    /// The shipped config leaves the module off: the bridge answers no group
+    /// and no name lookup happens, as the handler table answers the 386 with
+    /// no entry (`LLClientView.cs` 8568).
+    #[tokio::test]
+    async fn the_bridge_answers_no_group_without_the_module() {
+        let names = CountingNames::named(Some(UserName::new("Known", "Resident")));
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(GroupsClient::default(), source, Uuid::from_u128(1))
+            .reply()
+            .await;
+        assert!(matches!(result, Ok(SceneReply::Missing)));
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    }
+
+    /// An agent in no group still gets the 387 with every field at its
+    /// default, and the account-null branch — a miss reads as
+    /// `Unknown`/`Unknown` — after the one lookup (`SendDataUpdate`,
+    /// `GroupsModule.cs` 1608–1650).
+    #[tokio::test]
+    async fn the_bridge_answers_a_default_group_for_an_agent_in_no_group() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let names = CountingNames::named(None);
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(groups, source, Uuid::from_u128(3))
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::AgentDataUpdate(data) = result else {
+            panic!("the agent in no group was not answered");
+        };
+        assert_eq!(data.first_name, "Unknown");
+        assert_eq!(data.last_name, "Unknown");
+        assert_eq!(data.active_group_id, Uuid::nil());
+        assert!(data.group_name.is_empty());
+        assert!(data.group_title.is_empty());
+        assert_eq!(data.group_powers, 0);
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A member reads the seeded group with the account name attached: the
+    /// East membership the store answers and the name the `NameSource`
+    /// gives, as `SendDataUpdate` reads both per request.
+    #[tokio::test]
+    async fn the_bridge_answers_the_seeded_group_with_the_account_name() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let names = CountingNames::named(Some(UserName::new("First", "Last")));
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::AgentDataUpdate(data) = result else {
+            panic!("the East member was not answered");
+        };
+        assert_eq!(data.active_group_id, Uuid::from_u128(10));
+        assert_eq!(data.group_name, "East");
+        assert_eq!(data.group_title, "Member");
+        assert_eq!(data.group_powers, 33554440);
+        assert_eq!(data.first_name, "First");
+        assert_eq!(data.last_name, "Last");
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A groups store that cannot be opened refuses the bridge before any
+    /// name lookup: the circuit logs the failure and sends no 387, as C#'s
+    /// thrown read leaves the handler. `from_config` validates the connection
+    /// string only; the store opens per lookup.
+    #[tokio::test]
+    async fn the_bridge_refuses_when_the_groups_store_cannot_be_opened() {
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Local Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "DatabaseService",
+            "StorageProvider",
+            "OpenSim.Data.SQLite.dll",
+        );
+        config.set(
+            "Groups",
+            "ConnectionString",
+            "Data Source=/nonexistent-q745-directory/groups.db;Version=3",
+        );
+        config.set("Groups", "Realm", "os_groups");
+        let groups = GroupsClient::from_config(&config).unwrap();
+        assert!(groups.registered());
+        let names = CountingNames::named(None);
+        let lookups = Arc::clone(&names.lookups);
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let result = agent_data_update(groups, source, Uuid::from_u128(1))
+            .reply()
+            .await;
+        assert!(matches!(result, Err(SceneRefused)));
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
     }
 }
