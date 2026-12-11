@@ -960,11 +960,20 @@ async fn groups_answers_the_failure_document_past_the_field_limit() {
 /// read and never fire here, so the rows are written straight into
 /// `os_groups_bans` in one transaction until the group's list is exactly the
 /// cap plus one, which is the fixture's two bans plus 4,095. Raising or
-/// removing the cap turns this red on the reply, dropping the `refuse` call
-/// turns it red on the readout, and a read wired to a handler that never
-/// checks it turns it red on both. The acceptance test below sends the cap
-/// itself, so the two together pin the cap at 4,096 rather than at whatever
-/// the constant says.
+/// removing the cap turns this red on the reply, and so does a read wired to a
+/// handler that never checks it: the reply is this test's own evidence for both.
+/// The readout is not. `ferroan_diag`'s counters are process wide, these tests
+/// share a process, and the seven-read test below raises the same id, so
+/// `refused(GROUPS_REPLY_ROWS)` asks whether the process reported a refusal of
+/// the id and not whether this request did. Dropping this read's `refuse` call
+/// alone turns this red only while no sibling has raised the id first; the
+/// seven-read test below does, so once it has run this test stays green on a
+/// handler that never reports, its reply being the failure document either way.
+/// Dropping the call everywhere is the mutation that turns this red on the
+/// readout without depending on order. The acceptance tests below give the same
+/// reason for asserting no `!refused(..)`, and this test sends the cap's own
+/// one row past it, so with the acceptance test the two together pin the cap at
+/// 4,096 rather than at whatever the constant says.
 #[tokio::test]
 async fn groups_refuses_a_reply_past_the_row_bound() {
     let sealed = sealed("ferroan-groups-rows");
