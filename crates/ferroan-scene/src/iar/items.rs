@@ -577,6 +577,44 @@ mod tests {
         assert_eq!(notices[10].1, ABORT_ERRORS);
     }
 
+    /// The traversal descends only into a structurally failed element, and
+    /// every descent is one failure, so the pin's tenth-failure abort bounds
+    /// its recursion depth however deep the member nests. 200 levels of nested
+    /// `<Name>` is 2,604 bytes of member and ten frames of recursion.
+    #[test]
+    fn nested_element_failures_stop_at_the_tenth_failure() {
+        let inner = "<Name>".repeat(200) + "deep" + &"</Name>".repeat(200);
+        let xml = format!("<InventoryItem>{inner}</InventoryItem>");
+        let error = item_of(&xml).expect_err("the traversal ran past the tenth failure");
+        assert_eq!(
+            error.message,
+            "The reader was left on a node type where ReadEndElement does not run."
+        );
+        let notices = notices_of(&xml);
+        assert_eq!(notices.len(), 11);
+        assert_eq!(notices[10].1, ABORT_ERRORS);
+    }
+
+    /// `llsd.xml-depth` (256, hard, `ferroan-llsd`'s own test) is what stops a
+    /// member of tens of thousands of levels, so the traversal above never sees
+    /// one and no member can drive deep recursion here. 256 levels of `<Name>`
+    /// is 3,328 bytes, not the few hundred kilobytes a depth count would be
+    /// needed for; past the bound the parse refuses before any element runs.
+    #[test]
+    fn a_member_nesting_past_the_parse_bound_refuses_before_the_traversal() {
+        let inner = "<Name>".repeat(600) + "deep" + &"</Name>".repeat(600);
+        let xml = format!("<InventoryItem>{inner}</InventoryItem>");
+        let error = item_of(&xml).expect_err("a 600-level member parsed");
+        assert!(
+            error.message.starts_with("elements nested too deeply"),
+            "{}",
+            error.message
+        );
+        // The traversal's own bound is untouched by it: no element line was
+        // logged, because the parse refused first.
+        assert!(notices_of(&xml).is_empty());
+    }
+
     #[test]
     fn a_uuid_element_reads_its_guid_uuid_or_text_form() {
         let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
