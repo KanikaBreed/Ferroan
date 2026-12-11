@@ -486,8 +486,16 @@ mod tests {
             "the refusal crossed the bound and was not reported"
         );
 
-        // The refusal came from the floor and not from the backstop: the same
-        // facts measure past the cap before a single `Llsd` exists.
+        // This measures the input and not the branch. The floor is a lower
+        // bound on the body, so facts that measure past the cap measure past it
+        // once serialised too, and both checks report this one id with a count
+        // of one. `ferroan-diag` exports counters and keeps the observed value
+        // in a ring that no crate outside it can read, so no test can say which
+        // arm refused, and deleting the floor's `if` leaves every test in this
+        // change green. What the measurement catches is the floor ceasing to
+        // measure past the cap, or this part ceasing to carry enough entries;
+        // either turns the test red for the reason it is here.
+        // [docs/found/Q608.md](../../../docs/found/Q608.md) records that.
         let facts = frame
             .object_media(uuid)
             .unwrap()
@@ -497,7 +505,7 @@ mod tests {
             .expect("the frame holds the part");
         assert!(
             face_list_floor(&facts) > MAX_LLSD,
-            "the floor did not reach the cap, so the document was built first"
+            "the stored list does not measure past the cap, so this request proves nothing about the bound"
         );
     }
 
