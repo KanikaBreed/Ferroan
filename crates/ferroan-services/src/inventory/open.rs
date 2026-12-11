@@ -161,9 +161,36 @@ impl InventoryHttp {
         // migrated `XInventoryStore` is not read at the open; it surfaces as a
         // `StoreError` on the first read, which the handler answers as Failure.
         let reject_shard_header = !config_bool_either(config, "AllowllHTTPRequestIn", false)?;
+        let allow_delete = config_allow_delete(config)?;
         let pool = Pool::open(Backend::Sqlite, connection, &[STORE]).await?;
         let store = InventoryStore::open(pool)?;
-        Ok(Self::new(InventoryService::new(store), reject_shard_header))
+        Ok(Self::new(
+            InventoryService::new(store, allow_delete),
+            reject_shard_header,
+        ))
+    }
+}
+
+/// `m_AllowDelete` (`XInventoryService.cs` 45, read at 77): the
+/// `[InventoryService]` section's `AllowDelete`, and only that section — the
+/// pin reads it from `config.Configs[m_ConfigName]`, not through the
+/// two-section walk `AllowllHTTPRequestIn` takes. Nini's `GetBoolean` is
+/// strict, probed on the package the pin resolves: case-insensitive `true`
+/// and `false` and nothing else, a missing key the default of true, and any
+/// other value — `"1"`, `"yes"`, the empty string, a space about `true` —
+/// an `ArgumentException` that stops the service from constructing, so the
+/// connector never starts. Ferroan refuses the open instead, the same end
+/// for the same configuration.
+fn config_allow_delete(config: &Config) -> Result<bool, InventoryError> {
+    let Some(text) = config.get(SECTION, "AllowDelete") else {
+        return Ok(true);
+    };
+    match text.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(InventoryError::Message(format!(
+            "{SECTION} AllowDelete is not a boolean"
+        ))),
     }
 }
 
