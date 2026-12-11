@@ -108,8 +108,13 @@ rather than the text.
 Q601's six methods are driven, and a step whose call threw records the
 exception's type name and message instead of an answer, because which of the two
 a negative `start` raises is one of the row's claims and the recording holds
-whichever the pin does. `Count` and `MergeLinksetData` are not driven: they are
-P5.50 (Q667).
+whichever the pin does. `MergeLinksetData` is not driven: it is P5.50 (Q667).
+`Count` 52–58 is not driven either, and no one row owns it: three of its four
+callers at the pin are the `llLinksetData*` functions on P4.G4.1 to P4.G4.3
+(`LSL_Api.cs` 21354 and `LSLSystemAPI.cs` 17123 and 17248), and the fourth is
+the link-merge path at `SceneObjectGroup.cs` 4335 on P5.50 (Q667), in the block
+that calls `MergeLinksetData`; [docs/found/Q601.md](../../docs/found/Q601.md)
+carries the measurement.
 
 The pin's `LinksetData.cs` 208, 257 and 280 build `new Regex(pattern,
 RegexOptions.CultureInvariant)` with no match timeout, and the recording keeps
