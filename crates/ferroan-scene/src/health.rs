@@ -589,7 +589,10 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `OnAvatarDamageApplied` and `OnAvatarKilled`; `PhloxEngine.cs` 455–457
 /// subscribes to all three. Each trigger walks its invocation list and logs a
 /// handler that threw, then carries on (2517–2524, 2531–2538, 2545–2554), so a
-/// delivery that fails leaves the damage landing.
+/// delivery that fails leaves the damage landing. The port keeps that promise:
+/// [`apply_damage`] catches a listener that panics at each of its three raises,
+/// logs it and carries on, because an uncaught panic would unwind the frame
+/// thread out of `answer()` and stop the region.
 pub trait DamageListener: Send + Sync {
     /// `TriggerAvatarDamage` (2513) → `PhloxEngine.OnAvatarDamage` (1871–1897).
     ///
@@ -635,6 +638,38 @@ pub struct DamageOutcome {
     pub dead: bool,
 }
 
+/// One trigger's delivery, caught the way `EventManager` catches a delegate
+/// that threw: the trigger logs the failure and carries on, so a delivery that
+/// fails neither stops the door nor fails the subscriber that installed it
+/// (`EventManager.cs` 2517–2524, 2531–2538, 2545–2554; the pin's one subscriber
+/// wraps its own posting loop in one more, `PhloxEngine.cs` 1874–1890). Rust
+/// hands the seam no exception, so the listener's panic is the handler that
+/// threw. `None` answers a delivery that threw, and the door carries on with
+/// the batch as it stands — what the pin's bound lands too (1888–1890).
+///
+/// Asserting unwind safety is sound at the door's three sites: the listener
+/// never holds [`AvatarHealth`] — the door keeps it out of the delivery's
+/// hands — and [`DamageBatch`]'s entries adjust one at a time under its mutex,
+/// whose poison [`lock`] recovers, so a panic leaves the batch adjusted exactly
+/// as far as it got and no other state the landing reads.
+fn caught<T>(trigger: &str, agent: Uuid, deliver: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(deliver)) {
+        Ok(value) => Some(value),
+        Err(thrown) => {
+            let detail = thrown
+                .downcast_ref::<&'static str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| thrown.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a payload with no string message".to_owned());
+            tracing::error!(
+                "ferroan-scene: the {trigger} delivery for {agent} threw ({detail}); \
+                 continuing, as the pin's trigger logs a delegate that failed"
+            );
+            None
+        }
+    }
+}
+
 /// `ScenePresence.ApplyDamage(List<DamageEntry>, bool)` (5818–5855): the one
 /// door.
 ///
@@ -672,9 +707,15 @@ pub fn apply_damage(
 
     // 5826: on_damage sees the batch and may adjust it. The wait is the bound the
     // pin runs at 1888, held here so the door that asked for it owns the timeout;
-    // a delivery that posted nothing skips it, as `posted > 0` does.
+    // a delivery that posted nothing skips it, as `posted > 0` does. A delivery
+    // that threw is logged and answers nothing, so its wait is skipped too: the
+    // pin's catch (2519–2523, and the subscriber's own 1874–1890) leaves the
+    // landing to run as the batch stands.
     let posted = match door.listener {
-        Some(listener) => listener.avatar_damage(door.agent, batch),
+        Some(listener) => caught("on_damage", door.agent, || {
+            listener.avatar_damage(door.agent, batch)
+        })
+        .unwrap_or_else(DamagePosted::none),
         None => DamagePosted::none(),
     };
     if posted.posted() > 0
@@ -717,18 +758,25 @@ pub fn apply_damage(
     }
 
     // 5845: final_damage sees what landed. Not waited on (1903–1911), and its
-    // detect records carry no adjust hook (1932).
+    // detect records carry no adjust hook (1932). A delivery that threw is
+    // logged, and the death test below still runs (2531–2538).
     if let Some(listener) = door.listener {
-        listener.avatar_damage_applied(door.agent, batch);
+        let _ = caught("final_damage", door.agent, || {
+            listener.avatar_damage_applied(door.agent, batch)
+        });
     }
 
     if dead {
         // 5847–5851: tell the client, fire the kill and return. The kill fires
         // here and nowhere else, so one death fires it once; a second batch that
         // leaves the presence at or below zero fires it again, because the pin
-        // fires it from the door and not from a one-shot.
+        // fires it from the door and not from a one-shot. A delivery that threw
+        // is logged, and the answer below and the `SendHealth` the frame queues
+        // after the door return still happen (2545–2554).
         if let Some(listener) = door.listener {
-            listener.avatar_kill(killer_local_id, door.agent);
+            let _ = caught("on_death", door.agent, || {
+                listener.avatar_kill(killer_local_id, door.agent)
+            });
         }
         return Some(DamageOutcome {
             send: Some(health.health()),

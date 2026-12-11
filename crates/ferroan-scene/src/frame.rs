@@ -2121,8 +2121,12 @@ impl TerrainFrame {
     /// thread beside the state it writes: the guard, `on_damage` with its bounded
     /// wait and its script-thread skip, the adjusted amounts, the clamps,
     /// `final_damage`, the death with `TriggerAvatarKill` once, the announce rule
-    /// and the `HealthMessage` send. The answer is what the viewer was told, or
-    /// `None` when the guard, an empty batch or the bound took it.
+    /// and the `HealthMessage` send. A delivery that throws is caught, logged and
+    /// carried on at each of the three raises, as the pin's triggers catch a
+    /// delegate that failed (`EventManager.cs` 2519–2523, 2534–2538,
+    /// 2552–2557), so the landing completes whatever the listener does. The
+    /// answer is what the viewer was told, or `None` when the guard, an empty
+    /// batch or the bound took it.
     ///
     /// The script bodies that call the door are P4.G8.11 (Q474) and P4.G18.3
     /// (Q532); the collision batch is fed by the Phase 3 collision rows.

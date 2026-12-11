@@ -9,9 +9,11 @@
 //! `the_scene_reads_the_caller_it_was_handed_on_its_own_request_path`, which
 //! drives `Scene::apply_damage` itself: the public API takes no thread, so the
 //! caller id the frame captures is its own and can never match an installed
-//! script thread's from outside. The pin's numbers are in
-//! [Q572's found entry](../../../../../docs/found/Q572.md) and the C# recording
-//! beside them.
+//! script thread's from outside. The throwing-delivery tests read their feed
+//! like the rest and count the two triggers their delivery does *not* throw
+//! from, to tell "the door carried on" from "the door stopped". The pin's
+//! numbers are in [Q572's found entry](../../../../../docs/found/Q572.md) and
+//! the C# recording beside them.
 
 use super::*;
 use crate::health::{
@@ -539,4 +541,207 @@ fn the_scene_reads_the_caller_it_was_handed_on_its_own_request_path() {
         "the wait ended after {waited:?}, short of the {ON_DAMAGE_WAIT_MS} ms bound"
     );
     assert_eq!(outcome.send, Some(60.0), "the second batch lands on 80");
+}
+
+/// The trigger a delivery throws from, named by the SL event each raise posts.
+#[derive(Clone, Copy, PartialEq)]
+enum Throws {
+    OnDamage,
+    FinalDamage,
+    OnDeath,
+}
+
+/// A delivery that throws from the one trigger it is built for, as a handler
+/// whose post or detect build failed would, and counts the other two raises so
+/// a test can tell "the door carried on" from "the door stopped". The pin's
+/// three triggers each catch a delegate that threw per handler, log it and
+/// carry on (`EventManager.cs` 2519–2523, 2534–2538, 2552–2557), and
+/// `PhloxEngine`'s one subscriber wraps its whole posting loop as well
+/// (`PhloxEngine.cs` 1874–1890), so a handler that throws neither stops the
+/// door nor fails the recording that subscribes: the damage lands anyway.
+struct Thrower {
+    at: Throws,
+    applied: AtomicUsize,
+    kills: AtomicUsize,
+}
+
+impl DamageListener for Thrower {
+    fn avatar_damage(&self, _agent: Uuid, _batch: &DamageBatch) -> DamagePosted {
+        if self.at == Throws::OnDamage {
+            panic!("q572: the on_damage delivery threw");
+        }
+        DamagePosted::none()
+    }
+
+    fn avatar_damage_applied(&self, _agent: Uuid, _batch: &DamageBatch) {
+        if self.at == Throws::FinalDamage {
+            panic!("q572: the final_damage delivery threw");
+        }
+        self.applied.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn avatar_kill(&self, _killer_local_id: u32, _agent: Uuid) {
+        if self.at == Throws::OnDeath {
+            panic!("q572: the on_death delivery threw");
+        }
+        self.kills.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn thrower(frame: &TerrainFrame, at: Throws) -> Arc<Thrower> {
+    let thrower = Arc::new(Thrower {
+        at,
+        applied: AtomicUsize::new(0),
+        kills: AtomicUsize::new(0),
+    });
+    frame
+        .set_damage_listener(Some(Arc::clone(&thrower) as Arc<dyn DamageListener>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    thrower
+}
+
+#[test]
+fn a_delivery_that_throws_in_on_damage_still_lands_the_batch() {
+    // EventManager.cs 2519–2523 and PhloxEngine.cs 1874–1890: the trigger logs
+    // the delegate that threw and the walk carries on, so ApplyDamage's landing
+    // (5829–5837) runs and the amounts land unadjusted: 100 - 10 = 90, and the
+    // announce rule sends it. The door then raises the other two triggers, whose
+    // own catches (2534–2538, 2552–2557) let final_damage run.
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let thrower = thrower(&frame, Throws::OnDamage);
+
+    let outcome = land(&frame, AGENT, damage(10.0, 77), true);
+    assert_eq!(outcome.send, Some(90.0), "the batch landed unadjusted");
+    assert!(!outcome.dead);
+    assert_eq!(
+        thrower.applied.load(Ordering::Relaxed),
+        1,
+        "the door carried on to final_damage"
+    );
+    assert_eq!(thrower.kills.load(Ordering::Relaxed), 0);
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.first(), Some(&90.0), "the viewer was told: {sent:?}");
+    // The frame thread survived the panic: a later request is still answered.
+    assert!(
+        frame.allow_damage(None).unwrap().blocking_wait().is_ok(),
+        "the frame thread survived the panic: a later request is still answered"
+    );
+}
+
+#[test]
+fn a_delivery_that_throws_in_final_damage_still_completes_the_death() {
+    // 2534–2538: the applied trigger's catch lets ApplyDamage carry on to the
+    // death branch (5847–5851): health 0, the client told, TriggerAvatarKill
+    // once with the killing entry's local id.
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let thrower = thrower(&frame, Throws::FinalDamage);
+
+    let outcome = land(&frame, AGENT, damage(100.0, 77), true);
+    assert!(outcome.dead);
+    assert_eq!(outcome.kill, Some(77));
+    assert_eq!(outcome.send, Some(0.0));
+    assert_eq!(
+        thrower.kills.load(Ordering::Relaxed),
+        1,
+        "the door carried on to the kill"
+    );
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.first(), Some(&0.0), "the death send: {sent:?}");
+    assert!(
+        frame.allow_damage(None).unwrap().blocking_wait().is_ok(),
+        "the frame thread survived the panic: a later request is still answered"
+    );
+}
+
+#[test]
+fn a_delivery_that_throws_in_the_kill_still_returns_the_death() {
+    // 2552–2557: the kill trigger is the last of ApplyDamage's raises, and its
+    // catch is inside it, so the death answer and the HealthMessage the frame
+    // sends after the door return still happen; only the delivery failed.
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let thrower = thrower(&frame, Throws::OnDeath);
+
+    let outcome = land(&frame, AGENT, damage(100.0, 77), true);
+    assert!(outcome.dead);
+    assert_eq!(outcome.kill, Some(77));
+    assert_eq!(outcome.send, Some(0.0));
+    assert_eq!(
+        thrower.applied.load(Ordering::Relaxed),
+        1,
+        "final_damage ran before the kill threw"
+    );
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.first(), Some(&0.0), "the death send: {sent:?}");
+    assert!(
+        frame.allow_damage(None).unwrap().blocking_wait().is_ok(),
+        "the frame thread survived the panic: a later request is still answered"
+    );
+}
+
+/// A delivery that rewrites the entry's amount and then throws, the shape of an
+/// `llAdjustDamage` handler that fails after writing. The pin's catch does not
+/// roll the list back (`EventManager.cs` 2519–2523 logs and carries on with
+/// what stands in the batch), so the adjustment written before the throw lands.
+struct AdjustThenThrow;
+
+impl DamageListener for AdjustThenThrow {
+    fn avatar_damage(&self, _agent: Uuid, batch: &DamageBatch) -> DamagePosted {
+        batch.adjust(0, 5.0);
+        panic!("q572: the on_damage delivery threw after adjusting");
+    }
+
+    fn avatar_damage_applied(&self, _agent: Uuid, _batch: &DamageBatch) {}
+
+    fn avatar_kill(&self, _killer_local_id: u32, _agent: Uuid) {}
+}
+
+#[test]
+fn a_delivery_that_adjusts_before_it_throws_lands_the_adjustment() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT, false);
+    frame
+        .set_invulnerable(AGENT, false)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+        .set_damage_listener(Some(Arc::new(AdjustThenThrow) as Arc<dyn DamageListener>))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    // The catch leaves the batch as it stands (2519–2523), so the 5.0 written
+    // before the throw lands: 100 - 5 = 95, and the announce rule sends it.
+    let outcome = land(&frame, AGENT, damage(10.0, 77), true);
+    assert_eq!(outcome.send, Some(95.0), "the adjustment landed");
+    wait_frames(&frame, 2);
+    let sent = health_packets(&feed);
+    assert_eq!(sent.first(), Some(&95.0), "the viewer was told: {sent:?}");
+    assert!(
+        frame.allow_damage(None).unwrap().blocking_wait().is_ok(),
+        "the frame thread survived the panic: a later request is still answered"
+    );
 }
