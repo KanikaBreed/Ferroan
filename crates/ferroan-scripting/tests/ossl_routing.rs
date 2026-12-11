@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use ferroan_config::Config;
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HostSay, OsslGate, RegionNote, RegionSink,
-    ScheduleError, ScriptThread, StartRouting,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HostSay, OsslGate, RanEvent, RegionNote,
+    RegionSink, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -661,9 +661,31 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
     let (result, notes) = start(&worker, 0x4180_0011, Uuid::nil(), source.as_bytes());
     result.unwrap();
     assert_eq!(says(&notes), section.says, "the says are not the pin's");
+    // The start hands the pin's says and the events it ran, and nothing else.
+    // The ran note is the timer row's: a region start that completed events
+    // hands them as `RegionNote::Ran` (`hand_ran`,
+    // `crates/ferroan-scripting/src/thread.rs` 1113-1118), so the exclusion
+    // below is that no `Fault` and no `Killed` accompanies them, which is what
+    // the doc above means by the script going on and the start finishing. The
+    // ran events are the state entry alone: the unimplemented call sits inside
+    // it, the start does not fault, and the fixture's script carries no other
+    // handler for the start to run.
+    assert_eq!(
+        notes
+            .iter()
+            .filter_map(|note| match note {
+                RegionNote::Ran(events) => Some(events.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![vec![RanEvent::StateEntry]],
+        "the start's ran events are not the state entry alone: {notes:?}"
+    );
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "the start left a note other than says: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the start left a note other than the pin's says and its ran events: {notes:?}"
     );
     worker.stop().unwrap();
 }

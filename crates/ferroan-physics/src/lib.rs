@@ -131,6 +131,7 @@ mod ray_casts;
 mod rez_ray;
 mod sculpt;
 mod sensor_query;
+mod sit_ray;
 mod substep;
 mod target_body;
 mod targets;
@@ -244,6 +245,10 @@ pub use sensor_query::{
     AVATAR_QUERY_FILTER, AvatarOverlap, FAR_OFFSET, MAX_QUERY_HITS, QUERY_RADIUS, ScenePresence,
     SensorAvatar, SensorWindow, far_center, first_root_avatar, near_center, sensor_test,
 };
+pub use sit_ray::{
+    RAY_SIT_FLAGS, STATUS_IGNORE, STATUS_NO_SURFACE, STATUS_SEATED, STATUS_WIDE_TOP, SitCast,
+    SitPart, SitResponse, sit,
+};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{
     TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,
@@ -259,8 +264,8 @@ pub use terrain_probe::{
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
-    Step, StockBox,
+    BodyEdit, BodyReply, HeldWork, InertiaData, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal,
+    SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,
