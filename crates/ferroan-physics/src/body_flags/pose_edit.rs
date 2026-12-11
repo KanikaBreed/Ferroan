@@ -332,9 +332,33 @@ impl StepOwner {
         actor_rotation: [f32; 4],
     ) -> bool {
         let Some(rotation) = crate::native::unit_body_rotation(actor_rotation) else {
+            // `unit_body_rotation` refuses a quaternion that is not a number
+            // and one too short to carry a rotation, the two clauses of
+            // `NonFiniteGuard.Ok(Quaternion)` (`NonFiniteGuard.cs` 48-50,
+            // applied at `JoltPrim.cs` 1071). Only the first clause is a
+            // non-finite input, so only it is this id's: a finite quaternion
+            // under `MinQuaternionLengthSq` is a degenerate rotation, and
+            // `physics.prim-finite` does not claim it.
+            let failed = crate::native::unusable_floats(&actor_rotation, false);
+            if failed > 0 {
+                crate::native::report_prim_finite(
+                    actor_rotation.len() as u64,
+                    failed as u64,
+                    crate::native::ROUTE_BODY_EDIT,
+                );
+            }
             return false;
         };
-        if !position.iter().all(|n| n.is_finite()) {
+        // `JoltPrim.Position`'s guard (`JoltPrim.cs` 1051): a pose that is not
+        // a number leaves the body where it was, and the `false` the caller
+        // turns into an unchanged reply says nothing about why.
+        let failed = crate::native::unusable_floats(&position, false);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                position.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return false;
         }
         let old = body.view();
