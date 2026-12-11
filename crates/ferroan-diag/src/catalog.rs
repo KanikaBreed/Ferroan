@@ -45,6 +45,7 @@ pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
+pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
