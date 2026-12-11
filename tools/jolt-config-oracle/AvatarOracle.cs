@@ -218,8 +218,9 @@ static partial class RecordOracle
     /// law in `character.rs` and the file oracle is its only exercise — and the
     /// Rust replay parts from the recording on that same sample 46, at x
     /// 257.6760559082031 against the pin's 255.99000549316406, 1.686 m past the
-    /// edge. docs/found/Q574.md records the measurement and the row that owns
-    /// the clamp. Every other point of both scenarios stays on the course.</summary>
+    /// edge. docs/found/Q574.md records the measurement and names P3.14c (Q149)
+    /// as the row that owns the clamp. Every other point of both scenarios stays
+    /// on the course.</summary>
     internal static readonly (string File, string Scenario, float Modifier)[] SpeedModifierChannels =
     {
         ("avatar-walk-mod-2", "avatar-walk", 2f),

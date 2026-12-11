@@ -19353,8 +19353,8 @@ mod tests {
     /// actor object, so that drain has no caller here and the replay parts from
     /// the recording on that same sample 46, at x 257.6760559082031 against the
     /// pin's 255.99000549316406. docs/found/Q574.md carries the numbers and
-    /// names the row that owns the clamp; `AvatarOracle.cs`'s list says the same
-    /// beside it.
+    /// names P3.14c (Q149) as the row that owns the clamp; `AvatarOracle.cs`'s
+    /// list says the same beside it.
     #[test]
     fn avatar_run_at_the_other_speed_modifiers_stays_in_the_band() {
         for (fixture, modifier, expected) in [
