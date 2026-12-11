@@ -6878,8 +6878,18 @@ impl Scene {
 
     /// `SendKillTo`: attachment root local ids, then the avatar. No worn
     /// attachment is on the avatar, so the list is the avatar's local id.
+    /// The subject may be an NPC, which has no viewer entry, so its local id
+    /// is resolved from the seat the way `full_of` does — the pin kills an
+    /// NPC subject for a viewer it hides from all the same
+    /// (`ScenePresence.cs` 4490–4498, 4513–4515, 7632–7640).
     fn kill_hidden(&self, subject: Uuid, viewer: Uuid) {
-        let Some(local_id) = self.viewers.get(&subject).map(|viewer| viewer.local_id) else {
+        let local_id = self
+            .presences
+            .get(&subject)
+            .and_then(|avatar| avatar.npc.as_ref())
+            .map(|seat| seat.local_id)
+            .or_else(|| self.viewers.get(&subject).map(|viewer| viewer.local_id));
+        let Some(local_id) = local_id else {
             return;
         };
         self.send(&viewer, AvatarPacket::Kill(vec![local_id]));
@@ -17021,6 +17031,78 @@ mod tests {
                 ('F', also.as_u128()),
                 ('A', also.as_u128()),
                 ('M', also.as_u128())
+            ]
+        );
+    }
+
+    /// Q628 first-pass finding: the hidden branch kills an NPC subject too,
+    /// and the kill carries the seat's local id. `SendInitialAvatarDataToAllAgents`
+    /// sends the full update and then `SendKillTo(p)` when the subject hides
+    /// from `p` (`ScenePresence.cs` 4490–4498); `SendInitialAvatarDataToAgent`
+    /// sends the same pair per recipient of a later login (4513–4515); and
+    /// `SendKillTo` is the attachment root local ids, then the subject's
+    /// `LocalId` (7632–7640) — an NPC wears no attachments, so the list is
+    /// its seat's local id, allocated as every presence's is (1204). The NPC
+    /// is not in the viewer map, so `kill_hidden` resolves the seat's local id
+    /// the way `full_of` does. The expectations are the pin's packet pairs:
+    /// full-then-kill to a viewer the subject hides from, and for the visible
+    /// root of the login walk the full, the appearance and the animation pack
+    /// (4437–4444), in local-id order.
+    #[tokio::test]
+    async fn a_hidden_npc_is_killed_for_a_viewer_outside_it() {
+        let parcels = region_parcel_map().await;
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        let parcels = Arc::new(parcels);
+        let mut scene = scene_with(&parcels);
+        let outside = Uuid::from_u128(62870);
+        let (outside_feed, _open) = open_viewer(&mut scene, outside, true);
+        arrive_in(&mut scene, outside, [128.0, 128.0, 25.0]);
+        // The viewer's own arrival, announced to no other circuit.
+        let _ = outside_feed.take_avatar_packets(usize::MAX);
+        // The NPC on the `SeeAVs`-off parcel: its arrival's full update
+        // reaches the viewer outside it, and the kill the pin sends right
+        // after the full update (4490–4498) names the seat's local id. The
+        // create runs through the real door and answers on this task, as the
+        // frame thread's callers get their answer.
+        let npc = Uuid::from_u128(62871);
+        let (reply, done) = pending();
+        assert!(answer(
+            Request::CreateNpc {
+                input: npc_input(Some(npc), "Hidden", "Npc", [10.0, 2.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(done.wait().await.unwrap(), Some(npc));
+        let seat_local = scene.presences[&npc]
+            .npc
+            .as_ref()
+            .expect("the NPC seat")
+            .local_id;
+        assert_eq!(
+            packet_kinds(&outside_feed),
+            [('F', npc.as_u128()), ('K', u128::from(seat_local))]
+        );
+        // A viewer that logs in later gets the same pair from the
+        // `SendOtherAgentsAvatarFullToMe` walk (4430): the visible viewer
+        // first in local-id order with its appearance and animation pack,
+        // then the hidden NPC as full-then-kill. The late viewer has no
+        // parcel yet, which differs, as `UUID.Zero` does at the pin.
+        let late = Uuid::from_u128(62872);
+        let (late_feed, _late_open) = open_viewer(&mut scene, late, true);
+        scene.send_initial_data(late);
+        assert_eq!(
+            packet_kinds(&late_feed),
+            [
+                ('F', outside.as_u128()),
+                ('A', outside.as_u128()),
+                ('M', outside.as_u128()),
+                ('F', npc.as_u128()),
+                ('K', u128::from(seat_local))
             ]
         );
     }
