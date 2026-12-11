@@ -2450,7 +2450,7 @@ impl TerrainFrame {
     /// The presence has no `viewers` entry, so it has no UDP session and no
     /// caps, and the grid presence and grid-user reports never see it; the two
     /// detectors that would report a root presence both return on `sp.IsNPC`
-    /// first (`PresenceDetector.cs` 64–67, `ActivityDetector.cs` 67–70).
+    /// first (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
     /// P5.41's `CreateNPC` drives this and adds the owner, the group title, the
     /// appearance, the attachments, the in-memory circuit and the cap refusal
     /// (`NPCModule.cs` 162–166, [`crate::npc::NpcModule::cap_allows`]).
@@ -2460,11 +2460,7 @@ impl TerrainFrame {
         pose: Presence,
     ) -> Result<Pending<Option<Presence>>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::AddNpc {
-            agent,
-            pose,
-            reply,
-        })?;
+        self.request(Request::AddNpc { agent, pose, reply })?;
         Ok(answer)
     }
 
@@ -3757,7 +3753,7 @@ fn answer(
                 // There is no `viewers` entry, so the presence has no UDP
                 // session and no caps, and neither grid detector reports it —
                 // both return on `sp.IsNPC` before they report
-                // (`PresenceDetector.cs` 64–67, `ActivityDetector.cs` 67–70).
+                // (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
                 // The cap is the module's gate on the create that drives this
                 // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
                 // no owner, group, appearance or attachments until then.
@@ -11316,7 +11312,10 @@ mod tests {
             0,
             no_physics(),
         ));
-        assert_eq!(login.blocking_wait().unwrap(), pose_at([128.0, 128.0, 25.0]));
+        assert_eq!(
+            login.blocking_wait().unwrap(),
+            pose_at([128.0, 128.0, 25.0])
+        );
         // Whatever the attach and the login queued is not this test's subject.
         let _ = feed.take_avatar_packets(usize::MAX);
 

@@ -1067,37 +1067,29 @@ fn economy_float(
 /// out of `Initialise` does. The oracle records both throw types; Ferroan
 /// names one reason for either and neither changes the outcome.
 fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, RegionConfigError> {
-    if !server
-        .section_names()
-        .any(|name| name == "NPC")
-    {
+    if !server.section_names().any(|name| name == "NPC") {
         return Ok(ferroan_scene::npc::NpcModuleConfig::disabled());
     }
     let mut config = ferroan_scene::npc::NpcModuleConfig::disabled();
     config.enabled = boolean_or(server, "NPC", "Enabled", true)?;
     if config.enabled {
-        config.allow_not_owned =
-            boolean_or(server, "NPC", "AllowNotOwned", true)?;
-        config.allow_sense_as_avatar =
-            boolean_or(server, "NPC", "AllowSenseAsAvatar", true)?;
-        config.allow_clone_other_avatars = boolean_or(
-            server,
-            "NPC",
-            "AllowCloneOtherAvatars",
-            true,
-        )?;
-        config.no_npc_group =
-            boolean_or(server, "NPC", "NoNPCGroup", true)?;
+        config.allow_not_owned = boolean_or(server, "NPC", "AllowNotOwned", true)?;
+        config.allow_sense_as_avatar = boolean_or(server, "NPC", "AllowSenseAsAvatar", true)?;
+        config.allow_clone_other_avatars =
+            boolean_or(server, "NPC", "AllowCloneOtherAvatars", true)?;
+        config.no_npc_group = boolean_or(server, "NPC", "NoNPCGroup", true)?;
         config.max_npcs_per_scene = npc_int(server)?;
     }
     Ok(config)
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
-/// initial 40 (`NPCModule.cs` 48, 74). The pin's `Convert.ToInt32` accepts a
-/// sign and leading zeroes (`+12`, `007`) and throws `FormatException` on
-/// `0x7`, `7.0`, an empty value and a non-ASCII digit; [`csharp_int`] refuses
-/// every one of those the same way.
+/// initial 40 (`NPCModule.cs` 48, 74). [`csharp_int`] is the `trim` and `i32`
+/// parse the region already applies to a region's `MaxPrims`, and the oracle
+/// records both ends of its rule from the pin: `+12` answers 12 and `007`
+/// answers 7, while `seven` throws `FormatException` and `2147483648` throws
+/// `OverflowException` out of `Initialise`. Ferroan stops startup for all four
+/// the same way, and `npc_verdicts_match_the_npc_oracle` compares them.
 fn npc_int(config: &Config) -> Result<i32, RegionConfigError> {
     match config.get("NPC", "MaxNumberNPCsPerScene") {
         None => Ok(ferroan_scene::npc::DEFAULT_MAX_NPCS_PER_SCENE),
@@ -2304,6 +2296,19 @@ mod tests {
             ] {
                 assert_eq!(row[key].parse::<bool>().unwrap(), value, "{name}: {key}");
             }
+            // The flag int as well as the four booleans, because the booleans
+            // do not cover every bit: `NPCOptionsFlags` (`INPCModule.cs`
+            // 35–43) is `None` 0x00, `AllowNotOwned` 0x01, `AllowSenseAsAvatar`
+            // 0x02, `AllowCloneOtherAvatars` 0x04, `NoNPCGroup` 0x08 and
+            // `objectGroup` 0x10, and `Initialise` sets none of the last. The
+            // recorded 15 is therefore the proof that the four booleans are the
+            // whole of what the module read, and a resolver that answered a
+            // fifth bit would not pass on the booleans alone.
+            let flags = u32::from(npc.allow_not_owned)
+                | u32::from(npc.allow_sense_as_avatar) << 1
+                | u32::from(npc.allow_clone_other_avatars) << 2
+                | u32::from(npc.no_npc_group) << 3;
+            assert_eq!(row["flags"].parse::<u32>().unwrap(), flags, "{name}: flags");
             assert_eq!(
                 row["max"].parse::<i32>().unwrap(),
                 npc.max_npcs_per_scene,
@@ -2311,8 +2316,16 @@ mod tests {
             );
             compared += 1;
         }
-        assert_eq!(compared + skipped.len(), rows.len(), "every variant accounted for");
-        assert_eq!(skipped, ["shipped-master"], "only the whole-file run is skipped");
+        assert_eq!(
+            compared + skipped.len(),
+            rows.len(),
+            "every variant accounted for"
+        );
+        assert_eq!(
+            skipped,
+            ["shipped-master"],
+            "only the whole-file run is skipped"
+        );
 
         // The stock region, and the two claims the row states outright.
         let shipped = resolve(&sections["shipped-section"]).unwrap();

@@ -62,7 +62,7 @@
 //! and a negative value are both unlimited, as the shipped ini comment says
 //! (2833–2835). The count the gate compares is the pin's
 //! `Scene.GetRootNPCCount`, which at this pin delegates to the root-*agent*
-//! count (`Scene.cs` 5708–5711, TB295); [`NpcModule::cap_allows`] takes that
+//! count (`Scene.cs` 5708–5711, TB308); [`NpcModule::cap_allows`] takes that
 //! count from its caller, and the create that supplies it is P5.41.
 
 use ferroan_diag::{Kind, NPC_CAP};
@@ -191,7 +191,7 @@ impl NpcModule {
     /// are both unlimited, and past the gate a scene that already holds
     /// `current` root presences refuses one more at or above the cap. The pin
     /// compares `scene.GetRootNPCCount()`, which at this pin is the root-agent
-    /// count (`Scene.cs` 5708–5711, TB295); the count is the caller's, and the
+    /// count (`Scene.cs` 5708–5711, TB308); the count is the caller's, and the
     /// create that reads it is P5.41. A refusal reports `region.npc-cap`.
     pub fn cap_allows(&self, current: usize) -> bool {
         let max = self.config.max_npcs_per_scene;
@@ -249,10 +249,7 @@ mod tests {
                 ..NpcModuleConfig::default()
             });
             assert!(module.cap_allows(0), "cap {max} admits none");
-            assert!(
-                module.cap_allows(usize::MAX),
-                "cap {max} must be unlimited"
-            );
+            assert!(module.cap_allows(usize::MAX), "cap {max} must be unlimited");
         }
     }
 
