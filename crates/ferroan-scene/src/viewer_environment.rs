@@ -2272,9 +2272,11 @@ mod tests {
         let inside = environment.find_skies(&track, 0.625).expect("both resolve");
         assert_eq!(inside.skyfrac.to_bits(), 0x3f00_0000, "0.5");
 
-        // A day fraction of -0.0 reaches the clamp as -2.0 and comes back as the
-        // minimum's +0.0. This is the sign of a zero the row names, and the only
-        // place in the geometry half where one can appear.
+        // A day fraction of -0.0 falls below the first keyframe and takes the
+        // wrap arm at `index == 0` — the last keyframe against the first plus a
+        // day — so the quotient is (-0.0 - 0.75) / 0.75 = -1.0, and the clamp
+        // answers the minimum's +0.0. This is the sign of a zero the row names,
+        // and the only place in the geometry half where one can appear.
         let negative_zero = environment
             .find_skies(&track, -0.0)
             .expect("both frames resolve");
@@ -3268,7 +3270,7 @@ mod tests {
     ///
     /// The recorded case has a water track whose first entry names a frame the
     /// dictionary holds, so it exercises the first arm only. `ViewerDaycycle.cs`
-    /// 129-137 has three outcomes and `ViewerEnvironment.cs` 124 builds the
+    /// 129-137 has three outcomes and `ViewerEnvironment.cs` 125 builds the
     /// array as `new() { null, null, null, null }`, so the other two are an
     /// empty track, which writes the empty map 136 assigns, and a non-empty
     /// track naming a frame the dictionary lacks, which leaves a C# `null` in

@@ -129,8 +129,13 @@ pub enum FrameError {
     /// A count the cell refuses to grow past its maximum, reported through
     /// `ferroan_diag` under `region.environment-track-entries` for a track list
     /// and `region.environment-frame-entries` for a frame dictionary. The pin
-    /// has no cap on either; the bound is above every byte-capped input the cell
-    /// can receive, so it refuses nothing an archive the pin accepts carries.
+    /// has no cap on either. The count is the document's, taken before any
+    /// element is examined, so the bound of 1,048,576 is below five of the six
+    /// worst-case counts the byte caps reach, and a document dense in empty
+    /// elements is refused here where `ViewerDaycycle.cs` 227-269 parses it,
+    /// skips every element and accepts it. The divergence is deliberate, and
+    /// `MAX_CELL_ENTRIES`'s comment and both `docs/LIMITS.md` rows record what
+    /// raising the bound and counting only the stored entries would each cost.
     #[error("the day cycle holds {observed} {what}, past the bound of {maximum}")]
     TooManyEntries {
         what: &'static str,
@@ -141,7 +146,7 @@ pub enum FrameError {
     /// hold. `ViewerDaycycle.cs` 129-137 assigns slot 3 of the legacy WindLight
     /// array on only two branches — an empty water track writes an empty map,
     /// and a non-empty one whose first entry the dictionary holds writes that
-    /// frame — and `ViewerEnvironment.cs` 124 builds the array as
+    /// frame — and `ViewerEnvironment.cs` 125 builds the array as
     /// `new() { null, null, null, null }`, so the third case leaves a C# `null`
     /// in the slot.
     ///
