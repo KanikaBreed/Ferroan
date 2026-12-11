@@ -2591,8 +2591,13 @@ impl StoredScene {
 
     fn store_edit(&self, back: EditBack) {
         let window = self.persist_sample();
-        let mut runtime = self.runtime();
         let root = back.root_local();
+        // Read the attachment fact before the guard below: `is_attachment` takes
+        // the same mutex and `std::sync::Mutex` is not reentrant, so calling it
+        // under the guard deadlocks the frame thread. All three branches ask
+        // about this same root, so one read serves them (Q571a).
+        let attachment = self.is_attachment(root);
+        let mut runtime = self.runtime();
         match back {
             EditBack::Runtime { part, update } => {
                 let local_id = part.local_id;
@@ -2602,9 +2607,7 @@ impl StoredScene {
                 prim.part = *part;
                 let linkset = LinksetUpdateFlags::from_parts(&prim.part, &[]);
                 let revised = match update.as_ref() {
-                    Ok(block) => {
-                        block.revise(&prim.part, &linkset, local_id, self.is_attachment(local_id))
-                    }
+                    Ok(block) => block.revise(&prim.part, &linkset, local_id, attachment),
                     Err(err) => Err(copy_update_error(err)),
                 };
                 prim.update = Arc::new(revised);
@@ -2617,9 +2620,7 @@ impl StoredScene {
                 let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
                 for (part, update) in parts.into_iter().zip(updates) {
                     let revised = match update.as_ref() {
-                        Ok(block) => {
-                            block.revise(&part, &linkset, root_id, self.is_attachment(root_id))
-                        }
+                        Ok(block) => block.revise(&part, &linkset, root_id, attachment),
                         Err(err) => Err(copy_update_error(err)),
                     };
                     runtime.posed.insert(
@@ -2639,9 +2640,7 @@ impl StoredScene {
                 let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
                 for (part, update) in parts.into_iter().zip(updates) {
                     let revised = match update.as_ref() {
-                        Ok(block) => {
-                            block.revise(&part, &linkset, root_id, self.is_attachment(root_id))
-                        }
+                        Ok(block) => block.revise(&part, &linkset, root_id, attachment),
                         Err(err) => Err(copy_update_error(err)),
                     };
                     // A runtime linkset member keeps its live state in the

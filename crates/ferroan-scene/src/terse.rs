@@ -1647,6 +1647,65 @@ mod tests {
         assert_ne!(kept, worn);
     }
 
+    /// `cull_dequeued`'s attachment term, driven through the real dequeue. A
+    /// group outside the viewer's range, not in view and not owing a full
+    /// update is dropped from the pass, so deleting
+    /// `objects.is_attachment(span.root_local_id)` drops a seated group's queued
+    /// update and this test goes red. The rule is the one `CheckGroupsInView`
+    /// applies at `LLClientView.cs` 5887 (Q571a).
+    #[test]
+    fn a_worn_group_outside_the_range_keeps_its_queued_update() {
+        use crate::entity_queue::FULL_UPDATE;
+        use uuid::Uuid;
+
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(1);
+        // 272 m from the viewer, against a 64 m range.
+        part.group_position = [400.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let mut next = 10u32;
+        let objects = Arc::new(crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        ));
+        let root_id = objects.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&objects));
+        feed.configure_culling(crate::culling::settings(true, false, 5000.0, 32.0));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([128.0, 128.0, 25.0], 16.0);
+
+        feed.begin_update_pass();
+        assert!(feed.queue().enqueue(4, root_id, FULL_UPDATE));
+        assert!(
+            feed.take_update().is_none(),
+            "outside the range, not in view: dropped"
+        );
+
+        // The same group, seated. Nothing else about the scene changes, and the
+        // span's own shape term is still false: `blank_part` carries no
+        // primitive state, so only the registry can answer.
+        objects.set_attachment(root_id, 4);
+        feed.begin_update_pass();
+        assert!(feed.queue().enqueue(4, root_id, FULL_UPDATE));
+        let Some(update) = feed.take_update() else {
+            panic!("a worn group's queued update survives the distance test");
+        };
+        assert!(matches!(update, ViewerUpdate::Full { .. }));
+    }
+
     #[tokio::test]
     async fn animation_dequeue_requires_the_flag_viewer_support_and_a_collection() {
         use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
