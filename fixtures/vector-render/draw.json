@@ -83,6 +83,12 @@
       "decoded": null
     },
     {
+      "name": "wbmp",
+      "bytes": 5,
+      "sha256": "254b9ed8d178fb222b0c8f21e25d000a7f278d2914d257521ddea7d18b7f296b",
+      "decoded": null
+    },
+    {
       "name": "webp",
       "bytes": 158,
       "sha256": "fed1ef2be01741f2fec20daf92be0a6363d461e44651fe5414a7040163e73b59",

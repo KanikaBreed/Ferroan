@@ -154,6 +154,13 @@ impl Decoded {
 /// decode, which the pin also answers `null` for. The URL itself is bounded by
 /// [`URL_BYTES`] before any of it is parsed, so a caller cannot make this
 /// function allocate over a string it was handed.
+///
+/// The redirects are the fetch's and not this function's, and that is the one
+/// thing a caller has to carry: 1011–1012 build the pin's handler over the
+/// same filter so that a redirect is checked at every hop rather than only at
+/// the first, and a client that follows them has to ask
+/// [`ferroan_outbound::allowed_absolute`] at each one. This function sees one
+/// URL, hands it to `fetch` once and never learns what `fetch` connected to.
 pub fn from_url<R>(
     url: &str,
     filter: &mut Filter,
@@ -343,13 +350,16 @@ mod tests {
         ),
     ];
 
-    /// The three inputs the pin's decoder answers no for. A PNG cut in half and
+    /// The four inputs the pin's decoder answers no for. A PNG cut in half and
     /// a hand-built baseline TIFF are D182's measurement's own controls; the text
     /// file is the one that shows the probe answers null rather than yes to
-    /// everything. `image` has no TIFF feature enabled, so all three reach
+    /// everything; and `wbmp.bin` is the format whose codec the native asset
+    /// carries and whose body the pin's call still refuses, which is what makes
+    /// D182's six the whole of the pin's set rather than a subset of it. `image`
+    /// has no TIFF and no WBMP support, so all four reach
     /// `ImageError::NotAnImage` by a different route, which is the pin's answer
     /// for each of them however it gets there.
-    const NEGATIVES: [(&str, &[u8]); 3] = [
+    const NEGATIVES: [(&str, &[u8]); 4] = [
         (
             "corrupt-png",
             include_bytes!("../../../../fixtures/vector-render/formats/corrupt-png.bin"),
@@ -361,6 +371,10 @@ mod tests {
         (
             "tiff",
             include_bytes!("../../../../fixtures/vector-render/formats/tiff.bin"),
+        ),
+        (
+            "wbmp",
+            include_bytes!("../../../../fixtures/vector-render/formats/wbmp.bin"),
         ),
     ];
 

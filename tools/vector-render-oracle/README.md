@@ -12,7 +12,7 @@ Five things come from the pin's own code and nothing is reproduced for them:
 - the background colour, through the private static `ParseColor` (190–203) by reflection, which is what `Draw`'s `bgcolor` branch (388–395) resolves to as well;
 - the raw integer read, through the private `parseIntParam` (491–506) by reflection, over the spellings the parameter strings reach;
 - the colour-name table, by reading the private static `s_namedColors` (213–216) the module builds at run time from `SKColors`;
-- the decode of each of the nine files under `fixtures/vector-render/formats`, through `SKImage.FromEncodedData` (1020), which is the call `ImageHttpRequest` (994–1028) makes of the response body.
+- the decode of each of the ten files under `fixtures/vector-render/formats`, through `SKImage.FromEncodedData` (1020), which is the call `ImageHttpRequest` (994–1028) makes of the response body.
 
 ## What is reproduced, and why
 
@@ -32,12 +32,12 @@ The family the module holds afterwards is recorded as `font.module_family` besid
 
 ## The format inputs
 
-`fixtures/vector-render/formats` holds nine small files and the oracle decodes
+`fixtures/vector-render/formats` holds ten small files and the oracle decodes
 every one of them through the pin's own `SKImage.FromEncodedData`, recording the
 size, `SKColorType`, `SKAlphaType`, the row length and the rows as base64, or
 `null`. Six are a 2x2 opaque pixel in the six formats [D182](../../docs/DECISIONS.md)
-enables, written by `image` 0.25.10's own encoders; three are controls, a PNG cut
-in half, a text file and a hand-built baseline TIFF.
+enables, written by `image` 0.25.10's own encoders; four are controls, a PNG cut
+in half, a text file, a hand-built baseline TIFF and a hand-built WBMP body.
 
 This section is what keeps the Rust side's format test from being a round trip.
 The six inputs are the crate under test's own encoder's output, so a test over

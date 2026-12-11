@@ -253,20 +253,20 @@ static class Program
     }
 
     /// <summary>
-    /// The nine files under <c>fixtures/vector-render/formats</c>, decoded by the
+    /// The ten files under <c>fixtures/vector-render/formats</c>, decoded by the
     /// pin's own <c>SKImage.FromEncodedData</c> (1020).
     ///
     /// <para>
     /// Six are the inputs <c>crates/ferroan-modules/src/draw/image.rs</c> decodes
-    /// and three are the negative controls D182's measurement used: a PNG cut in
-    /// half, a text file and a hand-built baseline TIFF. The six were written by
-    /// <c>image</c> 0.25.10's own encoders, so a Ferroan-only test over them
-    /// round trips the crate under test; this is the observation that test is
-    /// compared against, and the three negatives are what prove it can answer
-    /// no. <c>color_type</c> and <c>alpha_type</c> are recorded because Skia holds
-    /// <c>Bgra8888</c> and reports <c>Opaque</c> for the two formats whose decoder
-    /// carries no alpha channel, so the Rust side states the order it converts
-    /// from rather than assuming one.
+    /// and four are the negative controls D182's measurement used: a PNG cut in
+    /// half, a text file, a hand-built baseline TIFF and a hand-built WBMP body.
+    /// The six were written by <c>image</c> 0.25.10's own encoders, so a
+    /// Ferroan-only test over them round trips the crate under test; this is the
+    /// observation that test is compared against, and the four negatives are what
+    /// prove it can answer no. <c>color_type</c> and <c>alpha_type</c> are
+    /// recorded because Skia holds <c>Bgra8888</c> and reports <c>Opaque</c> for
+    /// the two formats whose decoder carries no alpha channel, so the Rust side
+    /// states the order it converts from rather than assuming one.
     /// </para>
     /// </summary>
     static List<object> FormatRecords(string directory)

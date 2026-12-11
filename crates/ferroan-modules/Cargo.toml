@@ -13,9 +13,11 @@ ferroan-outbound = { path = "../ferroan-outbound" }
 # Default features off, and only the six formats the pin's Skia decodes for
 # `SKImage.FromEncodedData` (`VectorRenderModule.cs` 1020): measured against
 # SkiaSharp 4.157.0's own linux-x64 native asset, which decodes PNG, JPEG,
-# WebP, GIF, BMP and ICO and refuses a TIFF, a corrupt PNG and a text file.
-# `SkWbmpCodec` is in that asset too, and `image` 0.25 has no WBMP decoder.
-# [D182](../../../docs/DECISIONS.md) records the decision.
+# WebP, GIF, BMP and ICO and refuses a TIFF, a corrupt PNG, a text file and a
+# hand-built WBMP. `SkWbmpCodec` is compiled into that asset and the pin's call
+# answers null for every WBMP body measured anyway, and `image` 0.25 has no
+# WBMP decoder, so the two sides agree on all ten committed inputs.
+# [D182](../../../docs/DECISIONS.md) records the decision and the measurement.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 thiserror = "2.0.21"
 tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
