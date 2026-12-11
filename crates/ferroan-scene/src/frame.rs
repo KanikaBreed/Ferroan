@@ -13727,8 +13727,9 @@ mod tests {
     }
 
     /// Q628: the two input bounds refuse and report — the appearance total
-    /// past 1 MiB and any name past 255 bytes — and the create is admitted at
-    /// the appearance bound exactly.
+    /// past 1 MiB, and each of the three name strings past its 255 bytes —
+    /// and the create is admitted at both bounds exactly: the appearance
+    /// total at 1 MiB and each name field at its own 255 bytes.
     #[test]
     fn the_input_bounds_refuse_and_report() {
         let _lock = crate::parcels::limits_lock();
@@ -13763,6 +13764,37 @@ mod tests {
         assert_eq!(
             crate::parcels::limit_hits("region.npc-name-bytes", "refuse"),
             name_before + 1
+        );
+        // The bound charges each of the three strings on its own: a
+        // `last_name` or a `group_title` past 255 bytes refuses and reports
+        // exactly as the first name does, seat and all.
+        let mut long_last = npc_input(
+            Some(Uuid::from_u128(62824)),
+            "Long",
+            "Npc",
+            [130.0, 164.0, 25.0],
+        );
+        long_last.last_name = "x".repeat(256);
+        let long_last_id = Uuid::from_u128(62824);
+        assert_eq!(create_npc(&mut scene, long_last), None);
+        assert!(!scene.presences.contains_key(&long_last_id));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-name-bytes", "refuse"),
+            name_before + 2
+        );
+        let mut long_title = npc_input(
+            Some(Uuid::from_u128(62825)),
+            "Long",
+            "Npc",
+            [130.0, 166.0, 25.0],
+        );
+        long_title.group_title = "x".repeat(256);
+        let long_title_id = Uuid::from_u128(62825);
+        assert_eq!(create_npc(&mut scene, long_title), None);
+        assert!(!scene.presences.contains_key(&long_title_id));
+        assert_eq!(
+            crate::parcels::limit_hits("region.npc-name-bytes", "refuse"),
+            name_before + 3
         );
         // The change door charges the appearance bound too.
         let npc = Uuid::from_u128(62822);
@@ -13799,6 +13831,36 @@ mod tests {
         at.appearance.texture = Vec::new();
         let at_id = Uuid::from_u128(62823);
         assert_eq!(create_npc(&mut scene, at), Some(at_id));
+        // Each name field is admitted at exactly its 255 bytes, the other
+        // two strings short: the bound refuses past a string's own length,
+        // not at it and not on the three together.
+        let mut at_first = npc_input(
+            Some(Uuid::from_u128(62826)),
+            "At",
+            "Npc",
+            [130.0, 168.0, 25.0],
+        );
+        at_first.first_name = "x".repeat(255);
+        let at_first_id = Uuid::from_u128(62826);
+        assert_eq!(create_npc(&mut scene, at_first), Some(at_first_id));
+        let mut at_last = npc_input(
+            Some(Uuid::from_u128(62827)),
+            "At",
+            "Npc",
+            [130.0, 170.0, 25.0],
+        );
+        at_last.last_name = "x".repeat(255);
+        let at_last_id = Uuid::from_u128(62827);
+        assert_eq!(create_npc(&mut scene, at_last), Some(at_last_id));
+        let mut at_title = npc_input(
+            Some(Uuid::from_u128(62828)),
+            "At",
+            "Npc",
+            [130.0, 172.0, 25.0],
+        );
+        at_title.group_title = "x".repeat(255);
+        let at_title_id = Uuid::from_u128(62828);
+        assert_eq!(create_npc(&mut scene, at_title), Some(at_title_id));
     }
 
     /// Q628: a viewer that logs in after the create sees the NPC —
