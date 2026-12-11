@@ -256,6 +256,63 @@ impl InventoryClient {
         })
     }
 
+    /// `GetFolderContent` (`XInventoryServicesConnector.cs` 201–236): the
+    /// principal's folder content. The connector reads the `FOLDERS` and
+    /// `ITEMS` map values — the `folder_i` and `item_i` keys are ignored — and
+    /// answers the reply's `FID` and `VERSION` nothing, so this carries the
+    /// same two lists and no more. A refusal is `Ok(None)`, as the connector's
+    /// null is; a transport failure is the `Err` the caller reads the pin's
+    /// null-dereference from.
+    pub async fn folder_content(
+        &self,
+        principal: Uuid,
+        folder: Uuid,
+    ) -> Result<Option<(Vec<InvFolder>, Vec<InvItem>)>, InventoryError> {
+        let body = format!("METHOD=GETFOLDERCONTENT&PRINCIPAL={principal}&FOLDER={folder}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        let mut folders = Vec::new();
+        if let Some(Field::Map(children)) = reply.get("FOLDERS") {
+            for value in children.values() {
+                if let Field::Map(child) = value {
+                    folders.push(build_folder(child));
+                }
+            }
+        }
+        let mut items = Vec::new();
+        if let Some(Field::Map(children)) = reply.get("ITEMS") {
+            for value in children.values() {
+                if let Field::Map(child) = value {
+                    items.push(build_item(child));
+                }
+            }
+        }
+        Ok(Some((folders, items)))
+    }
+
+    /// `AddFolder` (344–358): the dictionary form `ServerUtils.BuildQueryString`
+    /// encodes, so every value rides URL-encoded and an empty one takes no
+    /// `=`. The answer is the service's `RESULT`. The buy's move ignores it,
+    /// as the pin's `MoveTaskInventoryItems` does (2261).
+    pub async fn add_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        let mut put = |key: &str, value: String| {
+            fields.insert(key.to_owned(), Field::Str(value));
+        };
+        put("METHOD", "ADDFOLDER".to_owned());
+        put("ParentID", folder.parent_id.to_string());
+        put("Type", folder.type_code.to_string());
+        put("Version", folder.version.to_string());
+        put("Name", folder.name.clone());
+        put("Owner", folder.owner.to_string());
+        put("ID", folder.id.to_string());
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
     pub async fn add_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
