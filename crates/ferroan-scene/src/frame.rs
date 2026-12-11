@@ -7085,8 +7085,19 @@ impl Scene {
         }
         // `SendInitialAvatarDataToAllAgents` counts every presence it sends
         // the full update to, a hidden one and this avatar's own included
-        // (`ScenePresence.cs` 4465–4491). The circuit sends the own one.
-        self.count_agent_updates(others.len().saturating_add(1));
+        // (`ScenePresence.cs` 4465–4491). The circuit sends the own one. An
+        // NPC subject is not among them: the loop's `p.IsNPC` skip (4486)
+        // passes the subject itself over, so the pin counts the others alone.
+        let own = if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.npc.is_some())
+        {
+            0
+        } else {
+            1
+        };
+        self.count_agent_updates(others.len().saturating_add(own));
         for other in &others {
             if self.hides_from(agent, *other) {
                 continue;
@@ -13464,6 +13475,11 @@ mod tests {
             )
             .is_some()
         );
+        // The arrival counts the pin's recipients and no more: an NPC subject
+        // is not among them, because `SendInitialAvatarDataToAllAgents`'
+        // `p.IsNPC` skip (4486) passes the subject itself over, so the one
+        // other open viewer is the whole count. A viewer subject would read 2.
+        assert_eq!(agent_updates(&scene), 1, "the other viewer alone");
         let packets = feed.take_avatar_packets(usize::MAX);
         let full = match &packets[0] {
             AvatarPacket::Full(full) => full,
