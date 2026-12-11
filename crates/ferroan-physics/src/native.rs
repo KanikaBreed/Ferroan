@@ -20622,7 +20622,10 @@ mod tests {
     /// half; this closes the held-key half structurally: the laws are the
     /// port's owner logic (P3.13a1, compared against the pin's own
     /// `JoltCharacter` by the character oracle) and the scene is the real
-    /// one.
+    /// one. There is no stateful module-side owner yet — Q145's open
+    /// question — so the test plays the owner's part between the pushes;
+    /// every assertion reads the real scene's own state after a real step,
+    /// so a native or law regression turns them red.
     #[test]
     fn a_held_key_launches_once_and_does_not_bunny_hop() {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
