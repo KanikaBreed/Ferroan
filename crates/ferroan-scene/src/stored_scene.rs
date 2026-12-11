@@ -4838,32 +4838,90 @@ mod flag_tests {
     /// At the pin `GetObjectPermissions` returns 0 for a worn group that is
     /// not the viewer's, before any friend, group or everyone path
     /// (`PermissionsModule.cs` 961 and 1014), while an unseated friend gets
-    /// the owner's word (969–970). `owned_linkset`'s owner grants everything,
-    /// so the friend's word discriminates: unseated it carries the owner's
-    /// grant bits, seated it carries none of them — the everyone TRANSFER bit
-    /// is not an owner grant and stays — and the lift restores the word
-    /// exactly. A seat that revises nothing leaves the friend's word in both
-    /// cached blocks and the seated legs go red.
+    /// the owner's word (969–970). The expected words are the pin's, not this
+    /// crate's: the committed permissions oracle records the friend's word for
+    /// this group unseated (`friend-with-modify-rights`) and seated
+    /// (`attachment-friend`), and the scene below carries the same inputs that
+    /// case carries — the same masks, the case's flags, the owner-and-friend
+    /// relationship — so the cached block's word must equal the recorded word
+    /// at every step. The word bits `client_flags.rs` holds privately are the
+    /// code under test and are not copied here. A seat that revises nothing
+    /// leaves the friend's word in both cached blocks and the seated legs go
+    /// red.
     #[test]
     fn seating_rebuilds_the_permission_word_the_full_update_sends() {
         use crate::client_flags::{PermissionMode, ViewerPermissions};
 
-        // The word bits `client_flags.rs` 62–70 holds privately: the owner
-        // grants the friend path returns unseated and the pin zeroes for a
-        // worn group. `TRANSFER` is deliberately absent — the everyone mask
-        // carries it seated and unseated alike.
-        const MODIFY: u32 = 0x4;
-        const COPY: u32 = 0x8;
-        const YOU_OWNER: u32 = 0x20;
-        const MOVE: u32 = 0x100;
-        const OWNER_GRANTS: u32 = MODIFY | COPY | YOU_OWNER | MOVE | 0x1000_0000;
+        // The two recorded words for the friend case, seated and unseated.
+        #[derive(serde::Deserialize)]
+        struct Permissions {
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: CaseInput,
+            expected: CaseExpected,
+        }
+        #[derive(serde::Deserialize)]
+        struct CaseInput {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CaseExpected {
+            generate_client_flags: u32,
+        }
+        let fixture: Permissions =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .unwrap();
+        let recorded = |name: &str| {
+            fixture
+                .cases
+                .iter()
+                .find(|case| case.input.name == name)
+                .map(|case| case.expected.generate_client_flags)
+                .unwrap_or_else(|| panic!("the fixture carries {name}"))
+        };
+        let unseated_word = recorded("friend-with-modify-rights");
+        let seated_word = recorded("attachment-friend");
 
-        let (scene, root_id, child_id) = owned_linkset();
+        // The oracle case's inputs: the owner's word with the friend grant,
+        // the case's flags, and a member to rebuild with.
+        let owner = uuid::Uuid::from_u128(0x210);
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = owner;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.flags = 1024;
+        root.group_id = uuid::Uuid::from_u128(3);
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
         let friend = ViewerPermissions {
             agent: uuid::Uuid::from_u128(0x999),
             is_god: false,
             mode: PermissionMode::Enforce,
-            friend_grant_from: Some(uuid::Uuid::from_u128(0x210)),
+            friend_grant_from: Some(owner),
             membership: None,
         };
         let word = |id: u32| {
@@ -4875,34 +4933,29 @@ mod flag_tests {
                 .viewer_update_flags(friend)
         };
 
-        // Control: the unseated friend gets the owner's word, root and child.
-        let unseated = word(root_id);
+        // Control: the unseated friend gets the owner's word, root and member.
         assert_eq!(
-            unseated & OWNER_GRANTS,
-            OWNER_GRANTS,
+            word(root_id),
+            unseated_word,
             "the friend path returns the owner's word while unseated"
         );
-        assert_eq!(word(child_id) & OWNER_GRANTS, OWNER_GRANTS);
+        assert_eq!(word(child_id), unseated_word);
 
         scene.set_attachment(root_id, 4);
         assert_eq!(
-            word(root_id) & OWNER_GRANTS,
-            0,
+            word(root_id),
+            seated_word,
             "a worn group is not the viewer's to edit (PermissionsModule.cs 961)"
         );
         assert_eq!(
-            word(child_id) & OWNER_GRANTS,
-            0,
+            word(child_id),
+            seated_word,
             "the member's block is rebuilt with the group's fact"
         );
 
         scene.clear_attachment(root_id);
-        assert_eq!(word(root_id), unseated, "the lift restores the word");
-        assert_eq!(
-            word(child_id) & OWNER_GRANTS,
-            OWNER_GRANTS,
-            "the member's word is back"
-        );
+        assert_eq!(word(root_id), unseated_word, "the lift restores the word");
+        assert_eq!(word(child_id), unseated_word, "the member's word is back");
     }
 
     /// A group that leaves the region leaves no mark behind. `remove_group` is
