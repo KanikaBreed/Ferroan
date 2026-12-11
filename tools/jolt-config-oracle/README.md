@@ -61,6 +61,11 @@ physics back on through the estate request and through the console key, and
 the next `Update` drains the held ray.
 It calls `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover` and writes
 `fixtures/jolt-file/targets`. It does not start native and it does not sample terrain.
+It calls the pinned `AvatarStatus` through `HandleJoltConsole` over real
+`JoltCharacter`s the pin's own constructor built and a scripted terrain
+cast, and writes `fixtures/jolt-file/avatar-status`: the console text and
+the per-avatar `RayCast` log, including the one cast the `!nan` gate at
+826 skips.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 

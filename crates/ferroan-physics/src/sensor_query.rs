@@ -324,7 +324,8 @@ pub fn sensor_test(
     lines.join("\n")
 }
 
-fn yes_no(value: bool) -> &'static str {
+/// `Y` or `N`, the flag spelling the console diagnostics share.
+pub(crate) fn yes_no(value: bool) -> &'static str {
     if value { "Y" } else { "N" }
 }
 
