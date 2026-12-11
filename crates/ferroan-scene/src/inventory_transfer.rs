@@ -231,9 +231,6 @@ pub struct GiveCopy {
     /// `InventoryItemBase.SaleType` is a `byte` (`InventoryItemBase.cs` 345).
     pub sale_type: u8,
     pub creation_date: i32,
-    /// `InventoryItemFlags.ObjectSlamPerm`, set at 1372 in the propagated
-    /// branch and left alone in the other.
-    pub slam_perm: bool,
 }
 
 /// `Permissions.PropagatePermissions() && recipient != senderId` (1270).
@@ -298,7 +295,6 @@ pub fn copy_item(item: &GiveSource, input: &CopyInput) -> Result<GiveCopy, Strin
         sale_price: 0,
         sale_type: 0,
         creation_date: input.creation_date,
-        slam_perm: false,
     };
 
     if input.propagate && input.recipient != input.sender {
@@ -342,10 +338,10 @@ pub fn copy_item(item: &GiveSource, input: &CopyInput) -> Result<GiveCopy, Strin
         copy.current_permissions = owner_perms;
         // 1372-1376: the slam bit is set and the five overwrite options are
         // cleared, so a recipient who changes them before rezzing is not
-        // overridden.
+        // overridden. `ObjectSlamPerm` is the bit the element carries; nothing
+        // mirrors it beside that.
         copy.flags |= crate::take::ITEM_FLAG_SLAM_PERM;
         copy.flags &= !OVERWRITE_FLAGS;
-        copy.slam_perm = true;
         // 1378-1387.
         copy.next_permissions = item.next_permissions;
         copy.everyone_permissions = item.everyone_permissions & next_perms;
@@ -589,6 +585,12 @@ const ELEMENT_TEXT_MAX: usize = 255;
 #[derive(Clone, Debug)]
 pub struct GiveJob {
     pub offer: InventoryOffer,
+    /// `(AssetType)im.binaryBucket[0]` — the byte the packet carried, which
+    /// 251 writes back into the rewritten bucket. The frame reads it where
+    /// [`plan_offer`] has admitted the bucket, so it is always at least
+    /// [`BUCKET_REWRITTEN`] bytes long there, and [`instant_message`] takes the
+    /// byte from here rather than indexing the offer's bucket itself.
+    pub asset_type: u8,
     /// The id the bucket names, which the worker reads from the service.
     pub item_id: Uuid,
     /// `GridInstantMessage`'s `addTimestamp` stamp, the unix second the frame
@@ -678,7 +680,10 @@ pub const DEFAULT_PARENT_ESTATE_ID: u32 = 1;
 
 /// `im.imSessionID == UUID.Zero` is not reachable here — the module has just
 /// assigned the copy id — so the written session id is always the copy's.
-#[allow(clippy::too_many_arguments)]
+///
+/// The rewritten bucket's first byte is [`GiveJob::asset_type`], read at the
+/// gate, so no caller can hand this function a bucket too short to index on
+/// the frame thread.
 pub fn instant_message(
     job: &GiveJob,
     copy: &GiveCopy,
@@ -688,7 +693,7 @@ pub fn instant_message(
     let offer = &job.offer;
     let mut bucket = vec![0u8; BUCKET_REWRITTEN];
     // 251: `(byte)assetType`, the byte the packet carried back.
-    bucket[0] = offer.bucket[0];
+    bucket[0] = job.asset_type;
     // 252: `copyID.ToBytes(im.binaryBucket, 1)`.
     bucket[1..].copy_from_slice(copy.id.as_bytes());
 
@@ -912,7 +917,9 @@ mod tests {
         item.flags = 0x0020_0000 | 0x0001_0000 | 0x0010_0000;
         let copy = copy_item(&item, &input()).expect("a copyable item is given");
         assert_eq!(copy.flags, 0x0020_0100);
-        assert!(copy.slam_perm);
+        // 1372: the bit is named beside the literal, so a change to
+        // `ITEM_FLAG_SLAM_PERM` fails here and not only in the element.
+        assert_ne!(copy.flags & crate::take::ITEM_FLAG_SLAM_PERM, 0);
     }
 }
 /// The replay of `fixtures/give/cases.json`, written by `tools/give-oracle`
@@ -930,6 +937,7 @@ mod tests {
 mod replay {
     use super::*;
     use serde::Deserialize;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const ID: &str = "«id»";
     const ID_HEX: &str = "«id-hex»";
@@ -970,8 +978,20 @@ mod replay {
 
     #[derive(Deserialize)]
     struct Fixture {
+        enums: Enums,
         crc: FixtureCrc,
         cases: Vec<Case>,
+    }
+
+    /// The enums the pin's own assembly declares, recorded beside the cases.
+    /// `folderType` and `inventoryItemFlags` arrive as strings because the
+    /// oracle wrote them through `Convert.ToString`; `dialog` is a number.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Enums {
+        dialog: BTreeMap<String, u8>,
+        folder_type: BTreeMap<String, String>,
+        inventory_item_flags: BTreeMap<String, String>,
     }
 
     #[derive(Deserialize)]
@@ -1167,6 +1187,73 @@ mod replay {
         assert_eq!(
             STANDARD.encode(fixture.crc.value.to_be_bytes()),
             fixture.crc.base64
+        );
+    }
+
+    /// The row's hand-typed constants against the enums the pin's own assembly
+    /// declares. `FOLDER_TYPES` decides whether the scene asks for a folder of
+    /// the item's type at all, so a missing or an extra entry would silently
+    /// change which given items resolve a type folder; nothing else in the
+    /// recording compares the two.
+    #[test]
+    fn the_recorded_enums_pin_the_rows_constants() {
+        let enums = fixture().enums;
+        // 4: the dialog the circuit dispatches on (`LLClientView.cs` 9126-9149).
+        assert_eq!(
+            enums.dialog.get("inventoryOffered"),
+            Some(&DIALOG_INVENTORY_OFFERED),
+            "the dialog the pin names InventoryOffered"
+        );
+        // `FolderType` is declared over `sbyte`, so every recorded value fits
+        // an `i8`, and `-1` (`None`) is one of the defined values.
+        let recorded: BTreeSet<i8> = enums
+            .folder_type
+            .values()
+            .map(|value| value.parse::<i8>().expect("a recorded folder type"))
+            .collect();
+        assert_eq!(
+            recorded.len(),
+            enums.folder_type.len(),
+            "the recording's folder types are distinct values"
+        );
+        assert_eq!(
+            recorded,
+            FOLDER_TYPES.iter().copied().collect(),
+            "FOLDER_TYPES is the pin's FolderType, entry for entry"
+        );
+        let flag = |name: &str| {
+            let value = enums
+                .inventory_item_flags
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording names {name}"));
+            value
+                .parse::<u32>()
+                .unwrap_or_else(|error| panic!("{name} is not an integer: {error}"))
+        };
+        // The five options 1376 clears, named by the pin's own enum and summed
+        // here rather than written as a literal, so a swapped bit fails.
+        let cleared = [
+            "ObjectOverwriteBase",
+            "ObjectOverwriteEveryone",
+            "ObjectOverwriteGroup",
+            "ObjectOverwriteNextOwner",
+            "ObjectOverwriteOwner",
+        ];
+        assert_eq!(
+            OVERWRITE_FLAGS,
+            cleared.iter().map(|name| flag(name)).sum::<u32>(),
+            "the five cleared options are the pin's five"
+        );
+        assert_eq!(
+            OVERWRITE_FLAGS & flag("ObjectHasMultipleItems"),
+            0,
+            "bit 21 is ObjectHasMultipleItems and survives the mask"
+        );
+        // 1372: the slam bit the propagated branch sets.
+        assert_eq!(
+            flag("ObjectSlamPerm"),
+            crate::take::ITEM_FLAG_SLAM_PERM,
+            "the bit `copy_item` sets is the one the pin names"
         );
     }
 
@@ -1538,6 +1625,14 @@ mod replay {
         input: &Input,
         recipient: Uuid,
     ) {
+        let built = bucket(input);
+        // 251: the byte the frame reads where `plan_offer` admitted the bucket.
+        // This case reached here as `Offer::Item`, so the bucket is long enough.
+        assert!(
+            built.len() >= BUCKET_REWRITTEN,
+            "{name}: the bucket carries the byte the rewritten one reads"
+        );
+        let asset_type = built[0];
         let offer = InventoryOffer {
             sender: sender(),
             recipient,
@@ -1545,9 +1640,10 @@ mod replay {
             message: "here you go".to_owned(),
             position: [120.0, 130.0, 25.0],
             from_group: false,
-            bucket: bucket(input),
+            bucket: built,
         };
         let job = GiveJob {
+            asset_type,
             offer,
             item_id: source_item(),
             timestamp: 1_700_000_456,

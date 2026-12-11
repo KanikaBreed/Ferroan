@@ -2359,7 +2359,14 @@ impl TerrainFrame {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as u32;
+                // 251: `(byte)assetType`, read here and not in
+                // `inventory_transfer::instant_message`, because `plan_offer`
+                // admits `Offer::Item` only for a bucket of at least
+                // `BUCKET_REWRITTEN` bytes and this is the one place that
+                // guarantee holds.
+                let asset_type = offer.bucket[0];
                 let job = inventory_transfer::GiveJob {
+                    asset_type,
                     offer,
                     item_id,
                     timestamp,
