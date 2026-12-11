@@ -566,6 +566,17 @@ fn uint_field(map: &FieldMap, key: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// The refusal counter is process-global, so the row-cap test takes this
+    /// lock the way the buy bound's test does.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
 
     #[test]
     fn check_return_matches_the_connector() {
@@ -617,10 +628,19 @@ mod tests {
     /// folders and the items count together, a reply at the cap collects
     /// whole, and a reply past it — from one list or across the two — is
     /// refused before the rows grow, the same shape as the byte ceiling's
-    /// refusal. The readout carries the count that broke the rule.
+    /// refusal. The readout carries the count that broke the rule: LIMITS.md
+    /// promises "the row count the reply carried", so the test reads the
+    /// refusal counter and the rendered line, and the mixed reply's observed
+    /// — a total neither list carries alone — tells the sum apart from
+    /// either count.
     #[test]
     fn the_folder_content_read_refuses_past_its_row_cap() {
+        static CONTENT_ROWS_METRICS: Mutex<()> = Mutex::new(());
+        let _guard = CONTENT_ROWS_METRICS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let cell = || Field::Map(FieldMap::new());
+        let count = || refuse_count(&ferroan_diag::metrics(), INVENTORY_CONTENT_ROWS);
 
         let mut at = FieldMap::new();
         let mut folders = FieldMap::new();
@@ -633,9 +653,44 @@ mod tests {
         }
         at.insert("FOLDERS".into(), Field::Map(folders));
         at.insert("ITEMS".into(), Field::Map(items));
+        let before = count();
         let (built, collected) = content_rows(&at).expect("the cap collects whole");
         assert_eq!(built.len(), MAX_CONTENT_ROWS / 2, "the folders collect");
         assert_eq!(collected.len(), MAX_CONTENT_ROWS / 2, "the items collect");
+        assert_eq!(
+            count(),
+            before,
+            "a reply at the cap collects without a report"
+        );
+
+        // The mixed reply leads the refusals: the ring holds the first hit
+        // for an id in the minute, so the rendered line is this reply's — and
+        // its observed, 5,000 folders and 5,002 items counting 10,002
+        // together, is a value neither list carries alone, so a readout that
+        // took one list's count instead of the sum reddens here.
+        let mut mixed = FieldMap::new();
+        let mut folders = FieldMap::new();
+        for index in 0..MAX_CONTENT_ROWS / 2 {
+            folders.insert(format!("folder_{index}"), cell());
+        }
+        mixed.insert("FOLDERS".into(), Field::Map(folders));
+        let mut items = FieldMap::new();
+        for index in 0..MAX_CONTENT_ROWS / 2 + 2 {
+            items.insert(format!("item_{index}"), cell());
+        }
+        mixed.insert("ITEMS".into(), Field::Map(items));
+        assert!(
+            matches!(content_rows(&mixed), Err(InventoryError::Reply)),
+            "the mixed reply past the cap is refused"
+        );
+        assert_eq!(count(), before + 1, "the refusal reports");
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(
+                "limit inventory.content-rows hard refuse configured=10000 observed=10002 route=inventory"
+            ),
+            "{report}"
+        );
 
         let mut over = FieldMap::new();
         let mut folders = FieldMap::new();
@@ -647,6 +702,7 @@ mod tests {
             matches!(content_rows(&over), Err(InventoryError::Reply)),
             "one list past the cap is refused"
         );
+        assert_eq!(count(), before + 2, "the single list reports");
 
         let mut split = FieldMap::new();
         let mut folders = FieldMap::new();
@@ -662,5 +718,6 @@ mod tests {
             matches!(content_rows(&split), Err(InventoryError::Reply)),
             "the two lists count together"
         );
+        assert_eq!(count(), before + 3, "each refusal reports");
     }
 }

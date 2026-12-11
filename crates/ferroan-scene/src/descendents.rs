@@ -495,6 +495,24 @@ fn text_field(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// The truncate counter and the recent-events ring are process-global, so
+    /// the cut test — whose long text fires the bound — and the report test
+    /// take this lock in turn, as the crossing bound's two tests do. A test
+    /// that panics under the lock must not poison its sibling, so the takes
+    /// read through the poison, as the worker tests' service locks do.
+    static TEXT_METRICS: Mutex<()> = Mutex::new(());
+
+    /// The `object.descendents-text` truncate counter, parsed the way the buy
+    /// bound's test reads the refuse counter.
+    fn truncate_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"truncate\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
 
     /// The formula's one probe from the object-buy fixture's pin: the
     /// all-zero arguments sum to zero, and each term set moves the sum the
@@ -698,9 +716,13 @@ mod tests {
 
     /// The text conversion: the 254-byte cut on a character boundary, the
     /// embedded NUL ending the text, the one appended terminator and the
-    /// empty field writing nothing.
+    /// empty field writing nothing. The long text fires the bound, so the
+    /// report test's counts take this lock in turn.
     #[test]
     fn the_text_field_cuts_and_terminates() {
+        let _guard = TEXT_METRICS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         assert!(text_field("").is_empty());
         assert_eq!(text_field("card-a"), b"card-a\0");
         assert_eq!(text_field("a\0b"), b"a\0");
@@ -708,6 +730,47 @@ mod tests {
         let bytes = text_field(&long);
         assert_eq!(bytes.len(), 255);
         assert_eq!(bytes[254], 0);
+    }
+
+    /// The bound's report: a text past the 254-byte room fires
+    /// `object.descendents-text` — the packet's own id, which LIMITS.md says
+    /// reports the cut — with the bound 255, the original text's byte length
+    /// and the route, while the cut bytes ride as the conversion's own test
+    /// pins. The region's unfetched-side test asserts the metric's silence
+    /// where the collection never runs; this is the firing half, and deleting
+    /// the report call leaves no test red without it.
+    #[test]
+    fn the_text_bound_reports_the_cut_text() {
+        let _guard = TEXT_METRICS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // 300 bytes past the room: the cut leaves 254 and the terminator, and
+        // the report's observed is the text's own byte length.
+        let text = "x".repeat(300);
+        let before = truncate_count(&ferroan_diag::metrics(), OBJECT_DESCENDENTS_TEXT);
+        let bytes = text_field(&text);
+        assert_eq!(bytes.len(), 255, "the cut's 254 bytes and the terminator");
+        assert_eq!(bytes[254], 0, "the one appended NUL");
+        assert_eq!(
+            truncate_count(&ferroan_diag::metrics(), OBJECT_DESCENDENTS_TEXT),
+            before + 1,
+            "the cut fired the bound once"
+        );
+        let report = ferroan_diag::render();
+        // The ring holds the first hit for an id in the minute, and in the
+        // full suite the cut test's 400-byte character-boundary text may open
+        // the slot first: the line's observed is this text's 300 or that
+        // text's 400. Either way the bound, the action, the route and a
+        // pushed text's own length are pinned, and a dropped report call or
+        // a mutated observed leaves neither.
+        assert!(
+            report.contains(
+                "limit object.descendents-text hard truncate configured=255 observed=300 route=descendents"
+            ) || report.contains(
+                "limit object.descendents-text hard truncate configured=255 observed=400 route=descendents"
+            ),
+            "{report}"
+        );
     }
 
     /// The object-buy fixture's nine probe entries: the pinned library's own
