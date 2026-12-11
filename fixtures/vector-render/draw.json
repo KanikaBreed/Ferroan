@@ -810,6 +810,26 @@
       "value": "red\u200B",
       "default": "0xFF000000",
       "color": "0xFF000000"
+    },
+    {
+      "value": "\u0131ndigo",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFFFFFF"
+    },
+    {
+      "value": "\u0131ndigo",
+      "default": "0xFF000000",
+      "color": "0xFF000000"
+    },
+    {
+      "value": "\u017Fnow",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFFFFFF"
+    },
+    {
+      "value": "\u017Fnow",
+      "default": "0xFF000000",
+      "color": "0xFF000000"
     }
   ],
   "cases": [

@@ -399,7 +399,7 @@ fn the_colour_reads_match_the_pins_parse_color() {
         );
         checked += 1;
     }
-    assert!(checked >= 76, "only {checked} colour reads recorded");
+    assert!(checked >= 80, "only {checked} colour reads recorded");
 }
 
 #[test]

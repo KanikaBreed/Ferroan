@@ -218,7 +218,12 @@ mod tests {
         // into any position of any of the 141 recorded names resolves in a
         // `Dictionary<string, uint>` over `StringComparer.OrdinalIgnoreCase`,
         // 79,580,160 of them, with two controls that do resolve. Both are
-        // `None` here and both are `None` on the pin.
+        // `None` here, and the recording now holds the pin's `None` for both:
+        // `colour_cases` carries these two names and
+        // `the_colour_reads_match_the_pins_parse_color` compares
+        // `params::parse_color` against it, so the comparison is the
+        // observation and the two assertions below are the wrong
+        // implementation's failure rather than the only evidence.
         //
         // What these two assert is that the port keeps answering `None`. A fold
         // through `char::to_uppercase` is the obvious fix for a reader who takes

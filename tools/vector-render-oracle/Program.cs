@@ -521,6 +521,13 @@ static class Program
             "\u0085" + "red", "red" + "\u0085",
             "\uFEFF" + "red", "red" + "\uFEFF",
             "\u200B" + "red", "red" + "\u200B",
+            // The two non-ASCII names `crates/ferroan-modules/src/draw/named_colours.rs`
+            // asserts. Recording them is what turns those two assertions from
+            // expectations into a comparison: `StringComparer.OrdinalIgnoreCase`
+            // over `s_namedColors` answers neither, while a fold through
+            // `char::to_uppercase` sends U+0131 to U+0049 and U+017F to U+0053
+            // and would match both Indigo and Snow, which the dictionary holds.
+            "\u0131" + "ndigo", "\u017F" + "now",
         ];
         SKColor[] defaults = [SKColors.White, SKColors.Black];
         var list = new List<object>();
