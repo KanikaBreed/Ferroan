@@ -349,6 +349,45 @@ static class Program
             Update: new Update(Category: 200,
                 ParcelFlags: (uint)ParcelFlags.ShowDirectory | (uint)ParcelFlags.AllowPublish
                     | (uint)ParcelFlags.MaturePublish | (1u << 23))),
+        // The powers table's six bits no earlier case grants (self-review round
+        // 3): a group member holds each one individually on a group-owned
+        // parcel — the member edit path needs the parcel group-owned — and the
+        // update makes that one branch's write observable, so a transposed
+        // constant stores what the pin did not. The two manage cases each send
+        // the other's flag bits, so swapping 2^29 and 2^30 fails in both
+        // directions.
+        new("group-owned-member-findplaces", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.FindPlaces,
+            Update: new Update(Category: (byte)ParcelCategory.Adult,
+                ParcelFlags: (uint)ParcelFlags.ShowDirectory | (uint)ParcelFlags.AllowPublish
+                    | (uint)ParcelFlags.MaturePublish | (uint)ParcelFlags.LindenHome)),
+        new("group-owned-member-changes-identity", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandChangeIdentity,
+            Update: new Update(Name: "Member's parcel", Desc: "renamed by role",
+                ParcelFlags: BaseFlags)),
+        new("group-owned-member-sets-landing", Flags: BaseFlags, Cells: "all",
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.SetLandingPoint,
+            StartLocation: [8f, 8f, 22f], StartLookAt: [10f, 10f, 22f],
+            Update: new Update(UserLocation: [32f, 40f, 22f], UserLookAt: [36f, 44f, 22f],
+                LandingType: (byte)LandingType.LandingPoint, ParcelFlags: BaseFlags)),
+        new("group-owned-member-lands-options", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandOptions,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.AllowDamage
+                | (uint)ParcelFlags.RestrictPushObject)),
+        new("group-owned-member-manages-access", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageAllowed,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
+                | (uint)ParcelFlags.UseAccessList | (uint)ParcelFlags.UseBanList)),
+        new("group-owned-member-manages-ban", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageBanned,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
+                | (uint)ParcelFlags.UseBanList)),
     ];
 
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)

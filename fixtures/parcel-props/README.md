@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandObject.UpdateLandProperties`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
-for 44 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+for 50 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
 over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
 through `Initialise` and `AddRegion` — the path that wires
 `CanEditParcelProperties` into the scene's permission event
@@ -64,6 +64,16 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
 - The `FindPlaces` branch (601-609) admits `1 << 23`, `ParcelFlags.LindenHome`,
   which 540-542 records as never settable; `findplaces-admits-linden-home`
   stores exactly `0x00861000`.
+- The powers table's six bits no other case grants — `FindPlaces`,
+  `LandChangeIdentity`, `SetLandingPoint`, `LandOptions`, `LandManageAllowed`
+  and `LandManageBanned` — each have a group-member case on a group-owned
+  parcel (the member edit path needs the parcel group-owned), and the update
+  makes that branch's write observable: the category and the publish flags,
+  the name and description, the landing point and look-at, the sent damage
+  and push bits (whose case also records the `landOptions` gate true), and
+  the two access bits or the ban bit. Each manage case sends the other's
+  flag bits, so a transposed 2^29/2^30 constant stores the wrong set in both
+  directions.
 - The category cast (`LLClientView.cs` 10913) lands in an `sbyte`-backed enum
   (OpenMetaverse 1.2.9) under the pin's unchecked build, so a wire byte of 128
   or more stores negative: `findplaces-category-byte-stores-negative` sends
