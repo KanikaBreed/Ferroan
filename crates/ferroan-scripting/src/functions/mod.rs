@@ -95,6 +95,9 @@ mod lists;
 mod local_time;
 mod net;
 mod omv;
+// The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
+// read the engine's bytes through.
+mod ossl_aes;
 // The two RSA bodies of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`.
 mod rsa;
 // The merge of origin/main into this branch met the two `functions` modules:
@@ -108,6 +111,10 @@ mod rsa;
 // body here and re-exports it, and nothing else.
 mod strings;
 
+pub(crate) use ossl_aes::{
+    ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
+    ossl_aes_encrypt_to_entry,
+};
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
