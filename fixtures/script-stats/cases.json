@@ -101,5 +101,102 @@
     "per_frame_bits": "3f000000",
     "events": 2,
     "update_bits": "3f800000"
+  },
+  {
+    "name": "unacked-kb",
+    "active": 1,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "unacked_bytes": 1024
+  },
+  {
+    "name": "unacked-partial-kb",
+    "active": 1,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "unacked_bytes": 1500
+  },
+  {
+    "name": "unacked-clamped",
+    "active": 1,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "unacked_bytes": -4096
+  },
+  {
+    "name": "unacked-neighbour",
+    "active": 1,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "unacked_bytes": 204800,
+    "agent_ms": 2048
+  },
+  {
+    "name": "unacked-region-live",
+    "region_x": 1000,
+    "region_y": 1001,
+    "object_capacity": 22,
+    "root_agents": 1,
+    "child_agents": 2,
+    "agent_updates": 3,
+    "physical_prims": 4,
+    "active": 2,
+    "frames": [
+      { "ticks": 2000000, "frequency": 1000000000 },
+      { "ticks": 1000000, "frequency": 1000000000 }
+    ],
+    "per_frame_bits": "3f000000",
+    "events": 2,
+    "update_bits": "3f800000",
+    "unacked_bytes": 204800
+  },
+  {
+    "name": "estate-fresh",
+    "active": 0,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "region_settings": {},
+    "estate_settings": {}
+  },
+  {
+    "name": "estate-stored",
+    "active": 0,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "region_settings": {
+      "allow_damage": true,
+      "block_terraform": true,
+      "allow_land_resell": false,
+      "disable_collisions": true,
+      "disable_scripts": true,
+      "disable_physics": true,
+      "block_fly": true,
+      "restrict_pushing": true,
+      "allow_land_join_divide": false,
+      "block_show_in_search": true,
+      "god_block_search": true,
+      "casino": true,
+      "sandbox": true
+    },
+    "estate_settings": {
+      "allow_landmark": false,
+      "allow_set_home": false,
+      "allow_voice": false,
+      "block_dwell": true,
+      "reset_home_on_teleport": true,
+      "allow_environment_override": true
+    }
   }
 ]

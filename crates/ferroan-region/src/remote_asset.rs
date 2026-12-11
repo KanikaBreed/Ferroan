@@ -89,6 +89,30 @@ impl AssetClient {
         Ok(Some(decoded.asset))
     }
 
+    /// `AssetService.Get` for the inventory rez (Q73), which tells the
+    /// service's null from an asset with no data
+    /// (`InventoryAccessModule.cs` 953–975 at Pin10): `Ok(None)` is the null
+    /// answer, `Ok(Some(data))` an asset whose `Data` may be null or empty,
+    /// and `Err` a transport or decode failure the caller maps to the null
+    /// answer, as `SynchronousRestObjectRequester.MakeGetRequest` collapses
+    /// an outage or an invalid document into one. [`Self::get`] keeps
+    /// collapsing the empty case for the texture and bake reads.
+    pub async fn get_asset(&self, id: Uuid) -> Result<Option<Vec<u8>>, AssetFailure> {
+        let response = self
+            .http
+            .get(format!("{}/assets/{id}", self.base))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| AssetFailure)?;
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        let bytes = read_limited(response).await?;
+        let decoded = decode_asset(&bytes).map_err(|_| AssetFailure)?;
+        Ok(Some(decoded.asset.data))
+    }
+
     /// POST an `AssetBase` document. Success requires the service to echo the id.
     pub async fn store(&self, asset: &Asset) -> Result<bool, AssetFailure> {
         let response = self

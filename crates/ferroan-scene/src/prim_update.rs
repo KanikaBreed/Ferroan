@@ -102,14 +102,32 @@ impl StoredPrimUpdate {
     /// full block for those three fields is still returned when `compress` is set.
     /// Callers that pass `compress` for a part they will send compressed also
     /// skip the full-block refusal: the part is delivered.
+    ///
+    /// `is_attachment` is `SceneObjectGroup.IsAttachment` (`m_isAttachment`,
+    /// `SceneObjectGroup.cs` 319–331) for the group this part belongs to. It
+    /// reaches the permission word: `GetObjectPermissions` returns 0 for a
+    /// group that is not the viewer's when `group.IsAttachment`
+    /// (`PermissionsModule.cs` 961 and 1014, inside `GetPermissionClass` 903),
+    /// so a worn group's flags are not the ones a stored world prim gets. The
+    /// caller reads it from the scene; this function has no scene access
+    /// (Q571a).
     pub fn from_store(
         part: &ObjectPart,
         linkset: &LinksetUpdateFlags,
         local_id: u32,
         root_local_id: u32,
         compress: bool,
+        is_attachment: bool,
     ) -> Result<Self, PrimUpdateError> {
-        Self::from_stored_part(part, linkset, local_id, root_local_id, compress, compress)
+        Self::from_stored_part(
+            part,
+            linkset,
+            local_id,
+            root_local_id,
+            compress,
+            compress,
+            is_attachment,
+        )
     }
 
     /// `deliver_compressed` is set when this part leaves as
@@ -123,6 +141,7 @@ impl StoredPrimUpdate {
         root_local_id: u32,
         compress: bool,
         deliver_compressed: bool,
+        is_attachment: bool,
     ) -> Result<Self, PrimUpdateError> {
         let shape = &part.shape;
         let is_root = part.uuid == linkset.root;
@@ -196,7 +215,9 @@ impl StoredPrimUpdate {
         }
         Ok(Self {
             block,
-            permissions: PartPermissions::new(part, *linkset, false), // stored world prim
+            // `IsAttachment` for the group this part belongs to (Q571a): the
+            // permission word a worn group gets is not a stored world prim's.
+            permissions: PartPermissions::new(part, *linkset, is_attachment),
             compressed,
             full_error,
             create_selected: AtomicBool::new(false),
@@ -205,13 +226,19 @@ impl StoredPrimUpdate {
 
     /// A prim this region just rezzed. The wire CRC is the raw tick count.
     /// `from_store` adds one for a restored root whose effective owner mask changed.
+    ///
+    /// `IsAttachment` is false: nothing wears a part between its rez and the
+    /// attach path that seats it, and the attach path (P2.13c) seats it through
+    /// [`StoredScene::set_attachment`](crate::stored_scene::StoredScene::set_attachment),
+    /// which revises the block through [`Self::revise_steps`] with the live fact
+    /// (Q571a).
     pub fn from_rez(
         part: &ObjectPart,
         linkset: &LinksetUpdateFlags,
         local_id: u32,
         create_selected: bool,
     ) -> Result<Self, PrimUpdateError> {
-        let mut update = Self::from_store(part, linkset, local_id, local_id, false)?;
+        let mut update = Self::from_store(part, linkset, local_id, local_id, false, false)?;
         update.block.crc = raw_ticks();
         update
             .create_selected
@@ -255,15 +282,25 @@ impl StoredPrimUpdate {
         self.block.crc
     }
 
+    /// The wire block's parent id: 0 for a root, the root's local id for a
+    /// child. The duplicate's committed blocks are read through it (Q71).
+    #[cfg(test)]
+    pub(crate) fn wire_parent_id(&self) -> u32 {
+        self.block.parent_id
+    }
+
     /// Rebuild the block after a move, rotation or scale. The owner still
     /// consumes `CreateSelected` once. Each schedule increments the CRC.
+    /// `is_attachment` is re-read from the scene, as [`Self::revise_steps`]
+    /// takes it (Q571a).
     pub fn revise(
         &self,
         part: &ObjectPart,
         linkset: &LinksetUpdateFlags,
         root_local_id: u32,
+        is_attachment: bool,
     ) -> Result<Self, PrimUpdateError> {
-        self.revise_steps(part, linkset, root_local_id, 1)
+        self.revise_steps(part, linkset, root_local_id, 1, is_attachment)
     }
 
     /// Rebuild the block and add `steps` to the wire CRC. Zero keeps the
@@ -276,17 +313,30 @@ impl StoredPrimUpdate {
     /// 199–209), and once it ends the part leaves as `ObjectUpdateCompressed`
     /// again (`LLClientView.cs` 5206–5207, 5295–5307). A full block the wire
     /// cannot carry then stays unsent rather than failing the part.
+    ///
+    /// `is_attachment` is re-read from the scene at the point of the action, not
+    /// carried from the block being revised: a group can be seated between two
+    /// revisions, and the permission word must be the one the group earns now
+    /// (Q571a).
     pub fn revise_steps(
         &self,
         part: &ObjectPart,
         linkset: &LinksetUpdateFlags,
         root_local_id: u32,
         steps: u32,
+        is_attachment: bool,
     ) -> Result<Self, PrimUpdateError> {
         let selected = self.create_selected.load(Ordering::Acquire);
         let crc = self.block.crc.wrapping_add(steps);
         let compress = self.compressed.is_some();
-        let mut next = Self::from_store(part, linkset, part.local_id, root_local_id, compress)?;
+        let mut next = Self::from_store(
+            part,
+            linkset,
+            part.local_id,
+            root_local_id,
+            compress,
+            is_attachment,
+        )?;
         next.block.crc = crc;
         if compress {
             next.compressed = Some(crate::compressed_update::payload(
@@ -497,6 +547,7 @@ mod tests {
             1,
             1,
             false,
+            false,
         )
     }
 
@@ -512,10 +563,10 @@ mod tests {
         let update = StoredPrimUpdate::from_rez(&part, &linkset, 4, false).unwrap();
         let crc = update.block.crc;
         part.group_position = [1.0, 0.0, 0.0];
-        let rotated = update.revise(&part, &linkset, 4).unwrap();
+        let rotated = update.revise(&part, &linkset, 4, false).unwrap();
         assert_eq!(rotated.block.crc, crc.wrapping_add(1));
         part.shape.scale = [1.5, 0.5, 2.0];
-        let scaled = rotated.revise(&part, &linkset, 4).unwrap();
+        let scaled = rotated.revise(&part, &linkset, 4, false).unwrap();
         assert_eq!(scaled.block.crc, crc.wrapping_add(2));
     }
 
@@ -534,12 +585,12 @@ mod tests {
         // Past the full block's u8 prefix, inside the compressed u16 one.
         child.texture_animation = vec![3; 300];
         let linkset = LinksetUpdateFlags::from_parts(&root, std::slice::from_ref(&child));
-        let stored = StoredPrimUpdate::from_store(&child, &linkset, 8, 7, true).unwrap();
+        let stored = StoredPrimUpdate::from_store(&child, &linkset, 8, 7, true, false).unwrap();
         assert!(!stored.sends_full());
         let before = stored.compressed_for(Uuid::nil()).unwrap().1.to_vec();
 
         child.offset = [1.0, 0.0, 0.0];
-        let moved = stored.revise(&child, &linkset, 7).unwrap();
+        let moved = stored.revise(&child, &linkset, 7, false).unwrap();
         let crc = stored.block.crc.wrapping_add(1);
         assert_eq!(moved.block.crc, crc);
         assert!(!moved.sends_full());
@@ -550,8 +601,8 @@ mod tests {
         // A region with the cache off still revises without a payload. The
         // oversized child is not rebuilt here: its refusal would count on the
         // shared limit metric that other tests read.
-        let plain = StoredPrimUpdate::from_store(&root, &linkset, 7, 7, false).unwrap();
-        let revised = plain.revise(&root, &linkset, 7).unwrap();
+        let plain = StoredPrimUpdate::from_store(&root, &linkset, 7, 7, false, false).unwrap();
+        let revised = plain.revise(&root, &linkset, 7, false).unwrap();
         assert!(revised.compressed_for(Uuid::nil()).is_none());
     }
 
@@ -663,7 +714,7 @@ mod tests {
                 let (alias, entry) = aliases[&part.uuid];
                 let local = alias.as_u128() as u32;
                 let mut block =
-                    StoredPrimUpdate::from_store(part, &flags, local, root_local, false)
+                    StoredPrimUpdate::from_store(part, &flags, local, root_local, false, false)
                         .unwrap()
                         .block_for(viewer);
                 assert_eq!(block.full_id, part.uuid);
@@ -724,7 +775,7 @@ mod tests {
             .collect();
         let mut cachable = BTreeSet::new();
         for group in &groups {
-            if crate::compressed_update::viewer_cachable(group) {
+            if crate::compressed_update::viewer_cachable(group, false) {
                 cachable.extend(group.parts.iter().map(|part| part.uuid));
             }
         }
@@ -739,7 +790,7 @@ mod tests {
         }
         assert_eq!(published, cachable);
         for group in &groups {
-            if !crate::compressed_update::viewer_cachable(group) {
+            if !crate::compressed_update::viewer_cachable(group, false) {
                 continue;
             }
             let (root, children) = group.parts.split_first().unwrap();
@@ -753,7 +804,8 @@ mod tests {
                     root_local
                 };
                 let update =
-                    StoredPrimUpdate::from_store(part, &flags, local, root_local, true).unwrap();
+                    StoredPrimUpdate::from_store(part, &flags, local, root_local, true, false)
+                        .unwrap();
                 let (update_flags, raw) = update.compressed_for(store_owner).unwrap();
                 if matches!(part.shape.pcode, GRASS | NEW_TREE | TREE) {
                     assert_eq!(raw.len(), 113, "{}", part.name);
@@ -914,7 +966,7 @@ mod tests {
         root.base_mask = 0;
         root.owner_mask = 0;
         let encode = |part: &ObjectPart, flags: &LinksetUpdateFlags| {
-            StoredPrimUpdate::from_store(part, flags, 1, 1, false)
+            StoredPrimUpdate::from_store(part, flags, 1, 1, false, false)
                 .unwrap()
                 .block_for(part.owner_id)
         };
@@ -953,7 +1005,7 @@ mod tests {
         for (inv_type, can_copy) in [(6, false), (3, true)] {
             children[0].items[0].inv_type = inv_type;
             let flags = LinksetUpdateFlags::from_parts(root, children);
-            let prim = StoredPrimUpdate::from_store(root, &flags, 1, 1, false).unwrap();
+            let prim = StoredPrimUpdate::from_store(root, &flags, 1, 1, false, false).unwrap();
             let bits = prim.block_for(root.owner_id).update_flags;
             assert_eq!(bits & OBJECT_COPY != 0, can_copy);
             assert_eq!(
@@ -1050,6 +1102,7 @@ mod tests {
                 1,
                 1,
                 true,
+                false,
             )
         };
 
@@ -1141,7 +1194,8 @@ mod tests {
         assert_eq!(box_group.parts[2].angular_velocity[2], 0.25);
         let (root, children) = box_group.parts.split_first().unwrap();
         let flags = LinksetUpdateFlags::from_parts(root, children);
-        let child = StoredPrimUpdate::from_store(&box_group.parts[2], &flags, 3, 1, true).unwrap();
+        let child =
+            StoredPrimUpdate::from_store(&box_group.parts[2], &flags, 3, 1, true, false).unwrap();
         let (_, data) = child.compressed_for(root.owner_id).unwrap();
         let bits = u32::from_le_bytes(data[64..68].try_into().unwrap());
         assert_eq!(bits & 0x80, 0x80);
@@ -1162,6 +1216,7 @@ mod tests {
             1,
             1,
             true,
+            false,
         )
         .unwrap();
         let (_, data) = legacy_update.compressed_for(legacy.owner_id).unwrap();
@@ -1182,6 +1237,7 @@ mod tests {
             1,
             1,
             true,
+            false,
         )
         .unwrap();
         let (_, data) = fresh_update.compressed_for(fresh.owner_id).unwrap();

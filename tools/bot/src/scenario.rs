@@ -26,6 +26,7 @@ mod rez_prim;
 mod rez_ray;
 #[path = "seated_cross.rs"]
 mod seated_cross;
+mod set_appearance;
 use observer::{ObservedAvatar, ObserverSession};
 pub use parcel_properties::parcel_properties;
 
@@ -277,6 +278,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::Bakes) => {
             let line = bakes::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::SetAppearance) => {
+            let line = set_appearance::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(
