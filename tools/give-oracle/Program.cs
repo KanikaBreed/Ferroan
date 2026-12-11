@@ -520,7 +520,12 @@ static class Program
             // item to the event queue with the viewer's own agent id and no
             // transaction id, which the queue then replaces with a random one.
             rig.Events.SendBulkUpdateInventoryItem(item, agent, null);
-            while (rig.Queue.Count > 0) rig.Elements.Add(Placehold(rig, rig.Queue.Dequeue()));
+            while (rig.Queue.Count > 0)
+            {
+                var raw = rig.Queue.Dequeue();
+                rig.Elements.Add(Placehold(rig, raw));
+                ObserveElementCrc(raw, item);
+            }
         }
         else if (node is InventoryFolderBase)
         {
@@ -746,10 +751,25 @@ static class Program
     /// create-update one and <c>bulk</c> the one the give element must carry.
     /// The bytes are the encoder's own, big-endian as the masks above are.
     /// </summary>
+    /// <summary>
+    /// <c>FULL_MASK_PERMISSIONS</c> as <c>SendBulkUpdateInventoryItem</c> declares
+    /// it (<c>EventQueueGetHandlers.cs</c> 468), seven hex F. Class-level because
+    /// <c>ObserveElementCrc</c> below checks an element the pin wrote against it,
+    /// and not only <c>Crc</c>'s own call.
+    /// </summary>
+    const uint BulkFullMask = 0x07ffffff;
+
+    /// <summary>The three counters <c>ObserveElementCrc</c> accumulates while the
+    /// cases run, and the block <c>Crc</c> writes them into. <c>Main</c> observes
+    /// every case before it serialises, so they are complete by then.</summary>
+    static int ElementCrcElements;
+    static int ElementCrcMatched;
+    static readonly List<string> ElementCrcMismatched = [];
+
     static object Crc()
     {
         const uint Full = 0x7fffffff;
-        const uint BulkFull = 0x07ffffff;
+        const uint BulkFull = BulkFullMask;
         static uint Sum(uint mask) => Helpers.InventoryCRC(
             1000, 0, (sbyte)InventoryType.Object, (sbyte)AssetType.Object, SourceAsset,
             UUID.Zero, 100, Recipient, Creator, FixedId, ObjectFolder,
@@ -767,7 +787,63 @@ static class Program
                 bytes = Convert.ToHexString(CrcBytes.ToBigEndianBytes(bulk)),
                 base64 = Convert.ToBase64String(CrcBytes.ToBigEndianBytes(bulk)),
             },
+            element = new
+            {
+                mask = $"0x{BulkFullMask:x8}",
+                elements = ElementCrcElements,
+                matched = ElementCrcMatched,
+                mismatched = ElementCrcMismatched,
+            },
         };
+    }
+
+    /// <summary>
+    /// The <c>CRC</c> the pin's own <c>EventQueueGetModule.SendBulkUpdateInventoryItem</c>
+    /// wrote into the element, observed before <c>Placehold</c> strips it. The
+    /// element in <c>rig.Elements</c> is that method's own output — the rig hands
+    /// it a real <c>EventQueueGetModule</c> and a real <c>Queue&lt;byte[]&gt;</c> in
+    /// its private <c>queues</c> field — and its <c>CRC</c> is the one field no
+    /// recorded case carries, because it is computed over the copy id the run drew.
+    /// Checking it here against <c>Helpers.InventoryCRC</c> over the item's own six
+    /// ids at <c>BulkFullMask</c> is what ties <c>EventQueueGetHandlers.cs</c> 468's
+    /// value to an element the pin actually wrote, and not only to a call this file
+    /// makes: a call site passing the item's own masks, or a mask of eight hex F,
+    /// would leave <c>matched</c> below <c>elements</c> and name the case.
+    /// </summary>
+    static void ObserveElementCrc(byte[] raw, InventoryItemBase item)
+    {
+        ElementCrcElements++;
+        string text = Encoding.UTF8.GetString(raw);
+        var match = Regex.Match(text, "<key>CRC</key><(binary|integer)>([^<]*)</\\1>");
+        if (!match.Success)
+        {
+            ElementCrcMismatched.Add("the element carries no CRC");
+            return;
+        }
+        uint written = match.Groups[1].Value == "binary"
+            ? BigEndian(Convert.FromBase64String(match.Groups[2].Value))
+            : uint.Parse(match.Groups[2].Value);
+        uint expected = Helpers.InventoryCRC(
+            1000, 0, (sbyte)item.InvType, (sbyte)item.AssetType, item.AssetID,
+            item.GroupID, 100, item.Owner, item.CreatorIdAsUuid, item.ID, item.Folder,
+            BulkFullMask, 1, BulkFullMask, BulkFullMask, BulkFullMask);
+        if (written == expected)
+        {
+            ElementCrcMatched++;
+        }
+        else
+        {
+            ElementCrcMismatched.Add(
+                $"{item.ID}: the pin wrote {written}, the bulk mask gives {expected}");
+        }
+    }
+
+    /// <summary>The four big-endian bytes the encoder writes a <c>uint</c> as.</summary>
+    static uint BigEndian(byte[] bytes)
+    {
+        uint value = 0;
+        foreach (byte b in bytes) value = (value << 8) | b;
+        return value;
     }
 
     /// <summary>

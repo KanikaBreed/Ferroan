@@ -177,6 +177,12 @@
       "value": 771753685,
       "bytes": "2E0006D5",
       "base64": "LgAG1Q=="
+    },
+    "element": {
+      "mask": "0x07ffffff",
+      "elements": 23,
+      "matched": 23,
+      "mismatched": []
     }
   },
   "text": {

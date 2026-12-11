@@ -1148,6 +1148,23 @@ mod replay {
         /// (`LLClientView.cs` 2869) is eight, so the two values differ and
         /// neither can stand in for the other.
         bulk: FixtureCrcBulk,
+        /// What the pin's own `EventQueueGetModule.SendBulkUpdateInventoryItem`
+        /// wrote into each element's `CRC`, counted while the cases ran. The
+        /// element's CRC is the one field no recorded case carries, because it is
+        /// computed over the copy id the run drew, so this block is the only
+        /// observation of it: `elements` is how many the pin wrote, `matched` how
+        /// many equalled `Helpers.InventoryCRC` over that item's own six ids at
+        /// `mask`, and `mismatched` names the rest.
+        element: FixtureCrcElement,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureCrcElement {
+        mask: String,
+        elements: u32,
+        matched: u32,
+        mismatched: Vec<String>,
     }
 
     #[derive(Deserialize)]
@@ -1382,6 +1399,44 @@ mod replay {
             STANDARD.encode(fixture.crc.bulk.value.to_be_bytes()),
             fixture.crc.bulk.base64,
             "the base64 the element's CRC field carries"
+        );
+        // The element's own CRC, observed. The rig runs the pin's real
+        // `EventQueueGetModule.SendBulkUpdateInventoryItem` and records what its
+        // `Enqueue` stored, so every element below is that method's output and not
+        // the oracle's transcription of it; its `CRC` field is stripped from the
+        // recorded element because it follows the copy id the run drew, and this
+        // block is what is left of it. `matched == elements` says the pin's call
+        // site passes one uniform mask at all four positions and that the mask is
+        // the one `EventQueueGetHandlers.cs` 468 declares — a site passing the
+        // item's own masks, or eight hex F, would leave `matched` short and name
+        // the case in `mismatched`.
+        assert!(
+            fixture.crc.element.elements > 0,
+            "the recording observed no element at all, so nothing is pinned"
+        );
+        assert_eq!(
+            fixture.crc.element.matched,
+            fixture.crc.element.elements,
+            "every element the pin wrote carries the bulk mask's sum: {}",
+            fixture.crc.element.mismatched.join("; ")
+        );
+        assert!(
+            fixture.crc.element.mismatched.is_empty(),
+            "the pin's own elements disagree: {}",
+            fixture.crc.element.mismatched.join("; ")
+        );
+        // `from_str_radix` and not `parse`: the recording spells the mask the way
+        // the pin's own source does, with the `0x`, and Rust's decimal parser
+        // refuses the prefix rather than reading it.
+        let mask = &fixture.crc.element.mask;
+        assert!(
+            mask.starts_with("0x"),
+            "the recording spells the mask in hex: {mask}"
+        );
+        assert_eq!(
+            u32::from_str_radix(&mask[2..], 16).expect("the recorded mask is hexadecimal"),
+            crate::create_update::BULK_FULL_MASK_PERMISSIONS,
+            "the mask the pin's elements matched is the constant this module passes"
         );
     }
 

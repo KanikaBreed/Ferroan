@@ -1387,12 +1387,19 @@ struct Scene {
     /// points it at the recipient's own event queue, as it does
     /// [`Self::parcel_out`]. A missing sink logs and drops the element.
     give_out: Option<GiveSender>,
-    /// `RegionInfo.RegionSettings.RegionUUID` and
-    /// `RegionInfo.EstateSettings.ParentEstateID`, which the pin's
+    /// `RegionInfo.RegionSettings.RegionUUID`, which the pin's
     /// `GridInstantMessage` constructor reads off the scene
-    /// (`GridInstantMessage.cs` 96-99). Both stay at the zero value until the
-    /// region installs them, as [`Self::parcel_region`] keeps its capture
-    /// defaults until the region installs those.
+    /// (`GridInstantMessage.cs` 96-99). It starts at the nil value and the
+    /// region installs it once, through `Request::ImRegion`, from the resolved
+    /// settings, and nothing takes it back.
+    ///
+    /// Its neighbour is not the same shape and this comment does not cover it:
+    /// the constructor's other read, `RegionInfo.EstateSettings.ParentEstateID`,
+    /// is [`Self::im_parent_estate_id`], which starts at
+    /// [`inventory_transfer::DEFAULT_PARENT_ESTATE_ID`] and nothing on the
+    /// region side changes. Of the three fields named here only
+    /// [`Self::parcel_region`] keeps a capture default until the region
+    /// installs it, and `im_region_id` is the one the region installs.
     im_region_id: Uuid,
     /// [`inventory_transfer::DEFAULT_PARENT_ESTATE_ID`], which nothing on the
     /// region side changes.
