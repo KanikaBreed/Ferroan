@@ -24,7 +24,9 @@
 // record's name - so the two sections read the same way:
 //
 //   item, asset, requested, held, document, state, running   the run's own ends and the document's hash
-//   state-entry                                              "none": a restored script is not started
+//   state-entry                                              "none": the harness's verdict that a fresh
+//                                                            state_entry said nothing - the run fails if
+//                                                            one did, so the line cannot read another value
 //   dequeued                                                 m_InstEHEvent, the count the run loop keeps
 //                                                            of the events it took off the queue (XMRInstRun.cs 394)
 //   queue                                                    the length of the instance's own m_EventQueue
@@ -523,6 +525,8 @@ internal static partial class Program
         Line(sb, "section stopped");
         SectionHead(sb, StoppedItem, StoppedAsset, document, engine,
             QueueStateName(instance), running);
+        // The verdict, not an observation: the RequireQueue above failed the
+        // run if the stopped script said anything, so this can only read none.
         Line(sb, "state-entry\tnone");
         Line(sb, "dequeued\t" + instance.m_InstEHEvent.ToString(CultureInfo.InvariantCulture));
         Line(sb, "queue\t" + queue.Count.ToString(CultureInfo.InvariantCulture));
@@ -577,6 +581,8 @@ internal static partial class Program
         Line(sb, "section running");
         SectionHead(sb, RunningItem, RunningAsset, document, engine,
             QueueStateName(instance), running);
+        // The verdict, not an observation: the RequireQueue above failed the
+        // run if a fresh state_entry said anything, so this can only read none.
         Line(sb, "state-entry\tnone");
         Line(sb, "dequeued\t" + instance.m_InstEHEvent.ToString(CultureInfo.InvariantCulture));
         Line(sb, "queue\t" + left.Count.ToString(CultureInfo.InvariantCulture));

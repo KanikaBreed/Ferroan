@@ -45,7 +45,11 @@
 //!   fixture's — and `timer`, which the document queues and the script has no handler for, is
 //!   among the events `dequeued` counts and is not among them;
 //! - no fresh `state_entry` ran in either section, and the running section leaves an empty queue
-//!   behind it.
+//!   behind it. The `state-entry` line is the one expected value here that is not read off the
+//!   fixtures: it carries the harness's own verdict — the runners' `RequireQueue` fails the
+//!   generation if a fresh `state_entry` said anything, so the recorded line can only read
+//!   `none` — and the test's assertion on it guards the fixture's shape, the capture the verdict
+//!   is drawn from being the section's own `said` lines and `said-count`.
 //!
 //! The reader is the pin's `processXstate`
 //! (`Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstCtor.cs` 800-1147), reached through
