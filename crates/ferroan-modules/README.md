@@ -1,14 +1,43 @@
 # ferroan-modules
 
-The region modules [PHASE5-REGION-FEATURES.md](../../docs/plans/PHASE5-REGION-FEATURES.md) section 5 item 9 puts in one crate. It holds the legacy map tile generator: the two terrain renderers `TextureOnMapTile` chooses between, the five colour keys that give them their colours, and the JPEG 2000 decode of a terrain texture. The crate takes the choice and the colours as arguments; reading them from the ini is not here, as the Overview says.
+Map tiles and dynamic textures. This is the crate [section 5 item 9](../../docs/plans/PHASE5-REGION-FEATURES.md) of the Phase 5 region plan puts the map and the dynamic textures in; the other Phase 5 modules stay in the region and scene crates that already hold presence, archives and status.
+
+The map tiles are this row's half and are described under their own headings below; Q602 landed the draw list, and the two meet in this one crate because [section 5 item 9](../../docs/plans/PHASE5-REGION-FEATURES.md) names it for both.
 
 ## Overview
+
+
+The vector draw list a script hands to `osSetDynamicTextureData`, the bitmap it draws onto, and the encoders that store the result. The port follows Tranquillity's `Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs` at the pin in [docs/REFERENCES.md](../../docs/REFERENCES.md).
+
+C# draws with SkiaSharp, which [D8](../../docs/DECISIONS.md) does not allow here, so the drawing is rebuilt on the crates [section 5 item 1](../../docs/plans/PHASE5-REGION-FEATURES.md) accepted: `tiny-skia` for the rasterizer, `ab_glyph` for the glyphs, the J2K crate for the codestream, and `image` for the body a URL image fetch returns ([D187](../../docs/DECISIONS.md)). The accepted tolerances are that plan's: the comparison is the pre-encode bitmap from a compiled C# call, flat fills match channel for channel, other non-text pixels pass within 2 per channel and fail above 2, and text pixels use the font tolerance decided on 27 November 2026. Both sides name one font file: the pin's side through `[VectorRender] font_name`, and this side's when Q603 (P5.61a) adds `ab_glyph`, since this crate has no font dependency yet and `Cargo.lock` holds no font crate. The fixture records the family, the committed font file both sides name and its SHA-256, which the replay opens and hashes.
+
+
+## The draw module
+
+
+`draw::parse` is the extra-parameters walk of `Draw` (294–429): the width and the height, clamped to 1..2048 from a 256 default, the alpha, clamped to 0..255 or set to the no-component sentinel 256 by `alpha:false`, the background colour by hex or by name, and the draw-list delimiter. Four shapes in it are not what a reader expects and the recording holds the pin's answer for each. `parseIntParam` answers `-1` both for text .NET refuses and for text that parses to `-1`, and every caller tests `temp != -1`, so `width:-1` leaves the width alone. A pair with more than one colon has no value, so `width:16:8` parses an empty string. The `default` arm parses the *name*, so a bare integer sets both edges and is clamped to 128..1024 rather than to 1..2048. And `alpha:false` yields to a non-opaque background at 439–440.
+
+`draw::Bitmap` is the `SKBitmap` `Draw` allocates at 442 and the clear at 445–453: RGBA, premultiplied, and `clear` replaces every pixel. The drawing itself — the transform stack, the shapes, the text and the image blit `GDIDraw` (558–933) reaches for — is not here yet.
+
+`draw::dotnet` holds the four .NET text rules the walk reaches: `string.Trim`'s whitespace set, which is Unicode's White_Space property and not the wider reading this crate first gave it; `Convert.ToInt32`'s edges, which the integer parsers allow and which are the ones `crates/ferroan-services/src/dotnet.rs` probed on the runtime the pin ships; `Int32.TryParse` with `NumberStyles.HexNumber`; and `string.ToLower`, which the recording's invariant culture answers as `TextInfo.ToLower` — the per-code-unit simple mapping with no context, reproduced one `char` at a time so a final-position `Σ` stays `σ` and U+0130, the only code point in the range whose lowercase is not one code point, is left alone; the recording carries both as delimiters. **The first two are different sets and the difference is load-bearing.** `Convert.ToInt32` allows U+0009–U+000D and U+0020 as whitespace and refuses every other White_Space character — U+0085, U+00A0, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F and U+3000, all of which `string.Trim` does remove — so a value the walk's trim leaves stripped can still be one the integer parser refuses, and the two predicates are separate functions rather than one. U+FEFF and U+200B are in **neither** set: `Char.IsWhiteSpace` does not count them, which the pin's own `ConvertData` and `ParseColor` answers settle, so a pair spelled with a U+FEFF on either edge answers the 256 default rather than the width it appears to carry. The integer rules are restated here rather than shared, because this crate does not depend on `ferroan-services`; both copies are compared with the pin's own `parseIntParam` through the recording, and a leaf crate for the two is worth opening when a third caller appears.
+
+`draw::named_colours` is the `s_namedColors` dictionary (213–216), the 141 names `SKColors` carries, read out of the compiled assembly by the oracle rather than written down twice.
+
+`draw::image` is the `Image` command: `ImageHttpRequest` (994–1028) with its HTTP client injected, because this crate is a drawing library and the region binary owns the client. Its gate is [`ferroan-outbound`](../ferroan-outbound/README.md)'s `allowed_absolute`, the same `CheckAllowed` the request module asks through, and **a refused URL never reaches the fetch** — which is the one thing P5.61's criterion names. Three bounds are Ferroan's and the pin has none of them: `modules.image-url-bytes`, 8,192 bytes, checked before the filter parses the URL because parsing copies it, and the same 8,192 `script-http.url-bytes` and `lsl-http.url-bytes` give the two other script-supplied URLs in this repository; `modules.image-fetched-bytes`, 16 MiB, applied while the body is read so the buffer cannot grow past it; and `modules.image-dimension`, 4096 pixels per edge, applied to the dimensions the decoder reports before it allocates. [docs/LIMITS.md](../../docs/LIMITS.md) carries all three. The decode itself is compared with the pin's own `SKImage.FromEncodedData` rather than with this crate's encoders: `fixtures/vector-render/draw.json`'s `formats` section records what the compiled module answered for each of the ten committed inputs, six of them formats and four controls it must refuse.
+
+One more bound is Ferroan's: `modules.draw-params-bytes`, 64 KiB, checked before the string is trimmed, lowercased or split. The pin caps nothing here either. [docs/LIMITS.md](../../docs/LIMITS.md) carries it.
+
+
+## The map tile generator
+
 
 `create_map_tile` is `MapImageModule.CreateMapTile`'s terrain half. It sizes a bitmap to the heightmap, builds a new renderer per tile, and draws. The renderer is chosen by the `texture_on_map_tile` argument and the colours arrive in a `MapColours`; both stand in for keys the pin reads from the ini, and **nothing in the workspace reads them yet**. The pin reads `TextureOnMapTile` at `MapImageModule.cs` 120–121 from `["Map", "Startup"]` with the code default false, `MapColorWater` at `ShadedMapTileRenderer.cs` 54 and `MapColorWater` to `MapColor4` at `TexturedMapTileRenderer.cs` 159–163, all over the same two sections. `RegionConfig` reads this feature's own `GenerateMaptiles` and `MaptileStaticUUID` from those sections; resolving the six above into a `MapColours` and a flag belongs to the row that wires a generated tile into the region, P5.58 (Q674), and `docs/found/Q672.md` records the gap. False selects the shaded renderer, which paints land green by height and water with the `MapColorWater` key; true selects the textured one, which interpolates land in HSV between the average colours of the four terrain textures and paints water with the same key.
 
 A tile is a pre-encode RGBA bitmap. Drawing prims is P5.57a (Q673), and encoding the tile as a JPEG asset, deleting the previous asset and writing the new ids onto the region row are P5.58 (Q674). Neither is here.
 
-## Details
+
+## The map tile details
+
 
 `Bitmap` is a width, a height and `width * height * 4` bytes, RGBA, row major from the top left. `new` refuses a side that is not positive or is past `MAX_EDGE`, 4096, which is `Constants.MaximumRegionSize`; a heightmap cannot exceed it, so the refusal is a bound on the type and not on a caller. `set_pixel` ignores an index outside the map and `get_pixel` answers `None` for one.
 
@@ -30,7 +59,17 @@ The JPEG 2000 decode is `pnj2k` ([D159](../../docs/DECISIONS.md)) where the pin 
 
 `colour::Hsv` is the pin's `HSV` struct, including `toColor`'s six hue arms and its `(int)` casts. From .NET 9 on x64 those casts **saturate in both directions** — `i32::MAX` above the range, `i32::MIN` below it, 0 for a NaN and `±i32::MAX` for the infinities — which is Rust's own `as i32`, so `f32_to_i32` is that cast and nothing else. `toColor` never reaches the saturation, its four components being clamped to 0..255 before they are scaled; the shaded renderer's shadow term does, and there only the negative half is the pin's `OverflowException`, because `Math.Abs(int.MaxValue) + 1` wraps and `Math.Abs(int.MinValue)` throws.
 
-## Fixtures and checks
+
+## Fixtures
+
+
+[fixtures/vector-render](../../fixtures/vector-render/README.md) holds the recording `cargo xtask vector-render generate` makes from the compiled `VectorRenderModule`, and [tools/vector-render-oracle](../../tools/vector-render-oracle/README.md) the program that makes it. `src/draw/recordings.rs` replays it: every recorded parameter string, every pre-encode bitmap, every integer read, every colour read and the whole colour-name table. The recording's header is checked against `docs/REFERENCES.md` before any of it is believed, because the oracle task is not part of `cargo xtask check`.
+
+The font is DejaVu Sans on both sides. The pin resolves a font by family name and defaults to `Arial`, which is not installed on the build host, so the oracle names the family the manager chose on 10 December 2026 through `[VectorRender] font_name` at 227 and records the family the module holds afterwards, beside the committed `fixtures/vector-render/fonts/DejaVuSans.ttf` with its SHA-256 and size. That is the maintainer's decision of 27 November 2026 applied: both sides name one font file, and the replay opens that file and hashes it rather than trusting a path the host's fontconfig resolved. The pin's side is settled here and this side's rasterising is Q603 (P5.61a), the row the plan names for it, which comes to load the same committed file.
+
+
+## The map tile fixtures and checks
+
 
 [fixtures/maptile](../../fixtures/maptile/README.md) holds the recorded bitmaps. `tools/maptile-oracle` builds a real Pin10 `Scene`, sets the heightmap and the region settings, stores the case's terrain textures through the scene's asset service and calls `MapImageModule.CreateMapTile`, then records the SHA-256 of the pre-encode bitmap in logical RGBA order and of the heightmap it was drawn from. `cargo xtask maptile generate` writes them and `cargo xtask maptile verify` diffs them; the Linux live workflow runs `verify`. `cargo test -p ferroan-modules` parses the cases, rebuilds every input from the fixture rather than from a list of its own, and compares both digests. A second test renders each case through the *other* renderer as well: over land the two must differ, so a digest that ignored the `TextureOnMapTile` choice cannot pass, and where every cell is under water both must be uniform `MapColorWater`, which is what the pin writes beside its two dead depth computations.
 
@@ -38,6 +77,11 @@ The JPEG 2000 decode is `pnj2k` ([D159](../../docs/DECISIONS.md)) where the pin 
 
 The files `src/noise.rs`, `src/colour.rs`, `src/shaded.rs`, `src/textured.rs` and `src/map_tile.rs` are ported from Tranquillity at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` and keep their BSD-3-Clause notice. `src/bitmap.rs` is Ferroan's. [NOTICE.md](../../NOTICE.md) records the origin.
 
-## Still missing
 
-The prim pass (P5.57a, Q673), the encode and the asset store (P5.58, Q674), and the rest of the crate's purpose: land, estates, groups, inventory transfer and dynamic textures.
+## Status
+
+
+Q602 (P5.61) lands the draw-command parameters, the bitmap they size and clear, the `Image` command's gate and bounded decode, and the oracle that records the first two. The codestream parameters and the font setting are P5.61a (Q603), the asset on the face is P5.60 (Q604), the blend is P5.60b (Q606), reuse and expiry are P5.62 (Q607), and the map tiles are P5.57 to P5.59 (Q672 to Q675).
+
+
+The prim pass (P5.57a, Q673) and the encode and the asset store (P5.58, Q674) are not here, and of the rest of the crate's purpose land, estates, groups and inventory transfer have not landed. The dynamic textures are the `draw` module above, which Q602 (P5.61) landed.

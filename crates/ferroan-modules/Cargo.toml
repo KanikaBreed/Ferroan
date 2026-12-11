@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-modules"
-description = "The region modules the Phase 5 plans name for one crate: map tiles and dynamic textures"
+description = "Map tiles and dynamic textures: the vector draw list, its pre-encode bitmap and the encoders that store them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,10 +9,24 @@ publish.workspace = true
 
 [dependencies]
 ferroan-diag = { path = "../ferroan-diag" }
+ferroan-outbound = { path = "../ferroan-outbound" }
+# Default features off, and only the six formats the pin's Skia decodes for
+# `SKImage.FromEncodedData` (`VectorRenderModule.cs` 1020): measured against
+# SkiaSharp 4.157.0's own linux-x64 native asset, which decodes PNG, JPEG,
+# WebP, GIF, BMP and ICO and refuses a TIFF, a corrupt PNG, a text file and a
+# hand-built WBMP. `SkWbmpCodec` is compiled into that asset and the pin's call
+# answers null for every WBMP body measured anyway, and `image` 0.25 has no
+# WBMP decoder, so the two sides agree on all ten committed inputs.
+# [D187](../../../docs/DECISIONS.md) records the decision and the measurement.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+thiserror = "2.0.21"
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 pnj2k = "0.3"
 uuid = { version = "1.27.0", features = ["v4"] }
 
 [dev-dependencies]
+base64 = "0.22"
+serde_json = "1.0.154"
 sha2 = "0.10.9"
 
 [lints]
