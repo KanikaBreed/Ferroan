@@ -54,6 +54,7 @@
     <Compile Remove="FloatOnWaterOracle.cs" />
     <Compile Remove="RayBudgetsOracle.cs" />
     <Compile Remove="SitRayOracle.cs" />
+    <Compile Remove="InertiaOracle.cs" />
     <Compile Remove="ShapeTypeOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
