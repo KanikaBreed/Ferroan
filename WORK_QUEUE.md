@@ -889,7 +889,10 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q698 | P5.77b: Remote-admin access list, estate reload and map refresh | READY after Q617, Q618, Q619, Q620, Q675 and Q688 |
 | Q699 | P5.78: Sim stats packet | READY after Q116, Q254 and Q627 |
 | Q700 | P5.79: Monitor and managed-stat values | READY after Q12 and Q699 |
-| Q701 | P5.11: Remote parcel request and parcel info | READY after Q60 |
+| Q701 | P5.11: Remote parcel request and parcel info | SPLIT into Q701a to Q701c |
+| Q701a | P5.11a: the cap `parcel_id` resolution | IN PROGRESS (feat/q701a-parcel-id-cap) |
+| Q701b | P5.11b: the `ParcelInfoReply` packet and the 30 s cache (open question 4: keep the maturity byte's three sources distinct) | READY after Q701a |
+| Q701c | P5.11c: the remote parcel branches | READY after Q701b, the land-service connector and Q29c |
 | Q702 | P5.4d: Parcel store, other parcels | READY after Q224, Q649 and Q651 |
 | Q703 | P5.12a: Land console | READY after Q649 |
 | Q704 | P5.12d: Ban-line config | READY after Q653 |
