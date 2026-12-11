@@ -62,5 +62,11 @@
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false;DirectoryBuildTargetsPath=$(MSBuildThisFileDirectory)Oracle.Build.targets</AdditionalProperties>
     </ProjectReference>
+    <!-- The estate module whose `GetRegionFlags` fills the report's
+         RegionFlags (`SimStatsReporter.cs` 260-266, 408). -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
   </ItemGroup>
 </Project>

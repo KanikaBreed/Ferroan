@@ -13,6 +13,7 @@ using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenUDP;
+using OpenSim.Region.CoreModules.World.Estate;
 using OpenSim.Region.Framework.Scenes;
 using RegionInfo = OpenSim.Framework.RegionInfo;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
@@ -102,6 +103,13 @@ var scene = new Scene(new RegionInfo());
 SetField(scene, "m_active", true);
 var reporter = new SimStatsReporter(scene);
 reporter.Close();
+// The report's own `SimStats`, which carries the regionFlags the heartbeat
+// read from the estate module (`SimStatsReporter.cs` 260-266 and 405-412).
+// The datagram is captured from it, so the recorded packet carries the word
+// the pinned module computed. A case that names no settings object leaves the
+// module null, and the heartbeat answers 0 as the short scene always did.
+SimStats reported = null;
+reporter.OnSendStatsResult += stats => reported = stats;
 // The region words and agent counts a case may set. Without them a case keeps
 // the short scene's own values: `new RegionInfo()` and an empty scene graph.
 uint defaultRegionX = scene.RegionInfo.RegionLocX;
@@ -188,6 +196,37 @@ foreach (var item in document.RootElement.EnumerateArray())
     float updateSeconds = 1.0f / update;
     byte[] first = null;
     float[] values = null;
+    // The estate module's settings pair. A case that names either settings
+    // object runs the pinned `EstateManagementModule.GetRegionFlags`
+    // (`EstateManagementModule.cs` 134-191) through the reporter's own
+    // `estateModule` field, which `statsHeartBeat` calls at 262-266; one that
+    // names neither keeps the short scene's null module, which the heartbeat
+    // answers with 0. An absent flag keeps the C# fresh default, which is what
+    // `RegionInfo`'s getters create when no row loaded.
+    reported = null;
+    SetField(reporter, "estateModule", null);
+    scene.RegionInfo.RegionSettings = null;
+    scene.RegionInfo.EstateSettings = null;
+    bool hasRegionSettings = item.TryGetProperty("region_settings", out var regionSettings);
+    bool hasEstateSettings = item.TryGetProperty("estate_settings", out var estateSettings);
+    if (hasRegionSettings || hasEstateSettings)
+    {
+        var region = new RegionSettings();
+        if (regionSettings.ValueKind == JsonValueKind.Object)
+            ApplyBoolFlags(regionSettings, region);
+        var estate = new EstateSettings();
+        if (estateSettings.ValueKind == JsonValueKind.Object)
+            ApplyBoolFlags(estateSettings, estate);
+        scene.RegionInfo.RegionSettings = region;
+        scene.RegionInfo.EstateSettings = estate;
+        var module = new EstateManagementModule();
+        // `Scene` has a private setter; `AddRegion` would also build the
+        // telehub manager, the command set and the timer, which this report
+        // never reads.
+        typeof(EstateManagementModule).GetProperty("Scene").GetSetMethod(true)
+            .Invoke(module, new object[] { scene });
+        SetField(reporter, "estateModule", module);
+    }
     // The reporter reads the live stopwatch. Land updateElapsed on the exact
     // float bin the case names (1s or 2s) so tie-to-even event counts and the
     // rest of the datagram stay fixed. A few dozen nanoseconds of call overhead
@@ -238,20 +277,15 @@ foreach (var item in document.RootElement.EnumerateArray())
         if (!FloatBitsEqual(actualUpdate, updateSeconds))
             continue;
         values = (float[])GetField(reporter, "lastReportedSimStats");
-        var stats = new SimStats(
-            scene.RegionInfo.RegionLocX,
-            scene.RegionInfo.RegionLocY,
-            scene.RegionInfo.RegionSizeX,
-            scene.RegionInfo.RegionSizeY,
-            0,
-            (uint)(int)GetField(reporter, "m_objectCapacity"),
-            values,
-            scene.RegionInfo.originRegionID,
-            scene.RegionInfo.RegionName ?? "");
-        first = sender.Capture(stats);
+        // The report's own `SimStats` (`SimStatsReporter.cs` 405-412), which
+        // carries the regionFlags the heartbeat read from the estate module at
+        // 260-266. The datagram is captured from it, so the recording carries
+        // the word the pinned method computed rather than a zero the sender
+        // was handed.
+        first = sender.Capture(reported);
         break;
     }
-    if (first == null || values == null)
+    if (first == null || values == null || reported == null)
     {
         Console.Error.WriteLine(name + " heartbeat");
         return 1;
@@ -298,6 +332,16 @@ foreach (var item in document.RootElement.EnumerateArray())
         Console.Error.WriteLine(name + " agent ms packet " + Hex(agentMsSlot));
         return 1;
     }
+    // The report's region flags are the estate module's word
+    // (`SimStatsReporter.cs` 260-266, 408), and `SendSimStats` writes it at
+    // offset 18 (`LLClientView.cs` 6134-6137). A case with no estate module
+    // records 0, as every case before the estate rows did.
+    uint regionFlags = reported.RegionFlags;
+    if (BinaryPrimitives.ReadUInt32LittleEndian(first.AsSpan(18, 4)) != regionFlags)
+    {
+        Console.Error.WriteLine(name + " region flags packet " + regionFlags.ToString("x8", CultureInfo.InvariantCulture));
+        return 1;
+    }
     if (!FloatBitsEqual(activeScripts, active) || !FloatBitsEqual(scriptMs, ExpectedMs(frameInputs, perFrame)) || !FloatBitsEqual(scriptEps, (float)Math.Round(events * update)))
     {
         Console.Error.WriteLine(name + " reporter " + Hex(scriptMs) + " " + Hex(scriptEps) + " " + Hex(activeScripts));
@@ -329,6 +373,7 @@ foreach (var item in document.RootElement.EnumerateArray())
         unacked_bytes = (int)unackedRaw,
         unacked_kb = Hex(unackedKb),
         agent_ms_slot = Hex(agentMsSlot),
+        region_flags = regionFlags.ToString("x8", CultureInfo.InvariantCulture),
         block = blockHex,
         packet = packetHex,
     });
@@ -458,6 +503,25 @@ static bool TryBits(JsonElement item, string name, out float value)
 }
 
 static string Hex(float value) => BitConverter.SingleToUInt32Bits(value).ToString("x8", CultureInfo.InvariantCulture);
+
+/// Applies each named boolean to the matching property of the pinned
+/// `RegionSettings` or `EstateSettings`, snake_case to PascalCase. An absent
+/// key keeps the C# fresh default, and a key with no property or a non-boolean
+/// value is an error, not a silent skip.
+static void ApplyBoolFlags(JsonElement element, object target)
+{
+    foreach (var property in element.EnumerateObject())
+    {
+        var name = string.Concat(property.Name
+            .Split('_', StringSplitOptions.RemoveEmptyEntries)
+            .Select(part => char.ToUpperInvariant(part[0]) + part[1..]));
+        var flag = target.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new InvalidOperationException(name + " was not found on " + target.GetType().Name);
+        if (flag.PropertyType != typeof(bool))
+            throw new InvalidOperationException(name + " is not a bool");
+        flag.SetValue(target, property.Value.GetBoolean());
+    }
+}
 
 static void WritePair(byte[] block, int at, uint id, float value)
 {

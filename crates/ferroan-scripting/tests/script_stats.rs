@@ -107,8 +107,8 @@ fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f3
 /// `StatsIndex.AgentMS`, the slot immediately after `VIEWER_SLOT_UNACKED_BYTES`.
 const SLOT_AGENT_MS: usize = 16;
 
-/// Two reporter slots the region does not fill today, placed from the recorded
-/// row so the encoder sees what the pinned reporter's array held.
+/// The values the case does not carry and the recorded row does, placed so the
+/// encoder sees what the pinned reporter and sender produced.
 ///
 /// Slot 15, `StatsIndex.UnAckedBytes`, holds `m_unAckedBytes` in bytes
 /// (`SimStatsReporter.cs` 383 at Pin10 `7dbaf74dd6`), and `SendSimStats` writes
@@ -118,12 +118,20 @@ const SLOT_AGENT_MS: usize = 16;
 /// after it and goes out raw, so a division applied to a window of slots cannot
 /// match the recording.
 ///
-/// The authority for both is the recorded packet, not these values.
+/// `region_flags` is the word the pinned report sent at offset 18: the
+/// `EstateManagementModule.GetRegionFlags` value for the case's settings pair,
+/// 0 for the cases whose short scene has no estate module. Ferroan's own
+/// computation of that word is compared against the same recording in
+/// ferroan-scene's estate tests; what this test proves is that the encoder
+/// carries the word it is given into the datagram.
+///
+/// The authority for all three is the recorded packet, not these values.
 fn with_reporter_slots(region: RegionReport, row: &serde_json::Value) -> RegionReport {
     let mut region = region;
     let bytes = i32::try_from(row["unacked_bytes"].as_i64().unwrap()).unwrap();
     region.viewer_stats[VIEWER_SLOT_UNACKED_BYTES] = bytes as f32;
     region.viewer_stats[SLOT_AGENT_MS] = bits(row["agent_ms_slot"].as_str().unwrap());
+    region.region_flags = u32::from_str_radix(row["region_flags"].as_str().unwrap(), 16).unwrap();
     region
 }
 
@@ -208,7 +216,14 @@ fn script_stats_match_dotnet_digest_and_literals() {
         assert_eq!(message.region.object_capacity, region.object_capacity);
         assert_eq!(message.region.region_x, region.region_x);
         assert_eq!(message.region.region_y, region.region_y);
-        assert_eq!(message.region.region_flags, 0);
+        // The estate module's word the pinned report sent, decoded back out of
+        // the datagram Ferroan encoded.
+        assert_eq!(
+            message.region.region_flags,
+            u32::from_str_radix(row["region_flags"].as_str().unwrap(), 16).unwrap(),
+            "{} region flags",
+            case["name"].as_str().unwrap()
+        );
         assert_eq!(stat_value(&message, 13), region.viewer_stats[4]);
         assert_eq!(stat_value(&message, 14), region.viewer_stats[5]);
         assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());

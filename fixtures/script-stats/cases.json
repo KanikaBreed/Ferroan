@@ -157,5 +157,46 @@
     "events": 2,
     "update_bits": "3f800000",
     "unacked_bytes": 204800
+  },
+  {
+    "name": "estate-fresh",
+    "active": 0,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "region_settings": {},
+    "estate_settings": {}
+  },
+  {
+    "name": "estate-stored",
+    "active": 0,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000",
+    "region_settings": {
+      "allow_damage": true,
+      "block_terraform": true,
+      "allow_land_resell": false,
+      "disable_collisions": true,
+      "disable_scripts": true,
+      "disable_physics": true,
+      "block_fly": true,
+      "restrict_pushing": true,
+      "allow_land_join_divide": false,
+      "block_show_in_search": true,
+      "god_block_search": true,
+      "casino": true,
+      "sandbox": true
+    },
+    "estate_settings": {
+      "allow_landmark": false,
+      "allow_set_home": false,
+      "allow_voice": false,
+      "block_dwell": true,
+      "reset_home_on_teleport": true,
+      "allow_environment_override": true
+    }
   }
 ]
