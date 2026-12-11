@@ -1,0 +1,6 @@
+floater_cast	llSay(0, "v " + (string)llOpenFloater("f", "", []));
+floater_declaration	integer i = llOpenFloater("f", "", []);
+floater_statement	llOpenFloater("f", "http://example.invalid/", []); llSay(0, "after openfloater");
+closefloater_cast	llSay(0, "v " + (string)llCloseFloater("f"));
+pointat_cast	llSay(0, "v " + (string)llPointAt(<1.0, 2.0, 3.0>));
+getmode_cast	llSay(0, "v " + (string)llGetGameControlMode("not a key"));
