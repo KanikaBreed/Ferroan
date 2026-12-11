@@ -2460,6 +2460,315 @@ mod tests {
         assert_ne!(fields.get("CreationDate").map(String::as_str), Some("0"));
     }
 
+    /// The copy branch's outbound reply (232, `SendInventoryItemCreateUpdate(item, 0)`):
+    /// the recording's one stranger packet and the only pin on the packet
+    /// builder's fields — the plan test reads the stored row, the add test reads
+    /// the request, and the replay discards worker packets. The buyer's feed
+    /// pins the recipient — the frame resolves the reply to the item's owner,
+    /// the buyer for a copy — and every wire field is compared against the
+    /// recorded packet: the five masks, the sale pair, the texts, and the wire
+    /// flags, where the stored row's slam bit 256 (the request carries it) is
+    /// masked to 0 by `& 0x2000ff` (2901), bit 8 outside the mask.
+    #[tokio::test]
+    async fn the_copy_reply_is_the_recorded_create_update_packet() {
+        let case = case_named("copy-buy-copies");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let handle = world["region_handle"].as_u64().expect("a region handle");
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+        let stored_row = &case["scene"]["services"]["items"][0];
+        // The recording's one stranger packet: the reply, with every field
+        // the builder writes.
+        let recorded_packets = case["wire"]["clients"]
+            .as_array()
+            .expect("the clients")
+            .iter()
+            .find(|client| client["who"].as_str() == Some("stranger"))
+            .expect("the stranger's client")["packets"]
+            .as_array()
+            .cloned()
+            .expect("the packets");
+        assert_eq!(recorded_packets.len(), 1, "the stranger's one packet");
+        let recorded = &recorded_packets[0];
+        assert_eq!(recorded["kind"].as_str().expect("a kind"), "create_update");
+        let recorded_item = &recorded["item"];
+
+        // The world and job the add test runs: the recorded root with its
+        // masks and task item, the sale reset the branch writes before it
+        // serializes.
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = fx_uuid(&recorded_root["uuid"]);
+        part.name = recorded_root["name"].as_str().expect("a name").to_owned();
+        part.description = String::new();
+        part.owner_id = fx_uuid(&recorded_root["owner"]);
+        part.group_id = fx_uuid(&recorded_root["group_id"]);
+        part.last_owner_id = fx_uuid(&recorded_root["last_owner"]);
+        part.creator_id = world["creator"].as_str().expect("a creator").to_owned();
+        part.base_mask = recorded_root["base_mask"].as_u64().expect("a base mask") as u32;
+        part.owner_mask = recorded_root["owner_mask"].as_u64().expect("an owner mask") as u32;
+        part.next_owner_mask = recorded_root["next_owner_mask"]
+            .as_u64()
+            .expect("a next mask") as u32;
+        part.everyone_mask = recorded_root["everyone_mask"]
+            .as_u64()
+            .expect("an everyone mask") as u32;
+        part.group_mask = recorded_root["group_mask"].as_u64().expect("a group mask") as u32;
+        part.sale_type = 0;
+        part.sale_price = 10;
+        part.click_action = 0;
+        part.items = recorded_root["items"]
+            .as_array()
+            .expect("the task items")
+            .iter()
+            .map(task_item)
+            .collect();
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_COPY,
+            category,
+            group: Some(group),
+            contents: None,
+        };
+
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        let feed = attach_buyer(&frame, buyer).await;
+        copy_job(&job, &inventory, &assets, &frame, handle).await;
+
+        // The delivery: the one reply on the buyer's feed. No alert and no
+        // folder packet rides a copy, as the recording's stranger wire holds
+        // only this packet.
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::CreateUpdate(_)))
+        });
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_))),
+            "no alert rides the success"
+        );
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::Descendents(_))),
+            "no folder packet rides the copy"
+        );
+        let updates: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::CreateUpdate(update) => Some(update),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 1, "the copy's one reply");
+        let update = updates[0];
+
+        // The agent data (2876–2878): the recipient the frame resolved — the
+        // item's owner, the buyer for a copy — sim-approved, and the call
+        // site's zero transaction.
+        assert_eq!(update.agent_data.agent_id, buyer, "the recipient");
+        assert_eq!(
+            update.agent_data.agent_id,
+            fx_uuid(&recorded["agent"]),
+            "the recorded agent"
+        );
+        assert_eq!(
+            update.agent_data.sim_approved,
+            recorded["sim_approved"].as_bool().expect("sim approved"),
+            "sim approved"
+        );
+        assert_eq!(
+            update.agent_data.transaction_id,
+            fx_uuid(&recorded["transaction_id"]),
+            "the zero transaction"
+        );
+
+        assert_eq!(update.inventory_data.len(), 1, "the one block");
+        let block = &update.inventory_data[0];
+        let add = fields_of(&services.of_method("ADDITEM").remove(0));
+
+        // The ids: the add's own item and stored asset — the recording's
+        // tokens resolve through this request — and the category folder the
+        // branch passes as it arrives.
+        assert_eq!(
+            block.item_id,
+            Uuid::parse_str(add.get("ID").expect("an item id")).expect("the add's item id"),
+            "the reply carries the added item"
+        );
+        assert_ne!(block.item_id, Uuid::nil(), "a fresh item id");
+        assert_eq!(
+            block.asset_id,
+            Uuid::parse_str(add.get("AssetID").expect("an asset id")).expect("the add's asset id"),
+            "the reply carries the stored asset"
+        );
+        assert_eq!(block.folder_id, category, "the category as it arrives");
+        assert_eq!(
+            block.folder_id,
+            fx_uuid(&recorded_item["folder"]),
+            "the recorded folder"
+        );
+        assert_eq!(
+            block.callback_id,
+            recorded_item["callback_id"].as_u64().expect("a callback") as u32,
+            "the call site's zero callback"
+        );
+
+        // The people and the group: the creator text parsed, the buyer as the
+        // owner, and the pin's nil group and false (200–227 name no group
+        // field).
+        assert_eq!(
+            block.creator_id,
+            fx_uuid(&recorded_item["creator"]),
+            "the creator"
+        );
+        assert_eq!(
+            block.owner_id,
+            fx_uuid(&recorded_item["owner"]),
+            "the owner"
+        );
+        assert_eq!(block.owner_id, buyer, "the buyer owns the copy");
+        assert_eq!(
+            block.group_id,
+            fx_uuid(&recorded_item["group_id"]),
+            "the group id"
+        );
+        assert_eq!(
+            block.group_owned,
+            recorded_item["group_owned"].as_bool().expect("group owned"),
+            "the group owned"
+        );
+
+        // The five masks: the fold's result the stored row carries, on the
+        // wire as 2886–2900 write it.
+        assert_eq!(
+            block.base_mask,
+            recorded_item["base_mask"].as_u64().expect("a base mask") as u32,
+            "the base mask"
+        );
+        assert_eq!(
+            block.owner_mask,
+            recorded_item["owner_mask"].as_u64().expect("an owner mask") as u32,
+            "the owner mask"
+        );
+        assert_eq!(
+            block.group_mask,
+            recorded_item["group_mask"].as_u64().expect("a group mask") as u32,
+            "the group mask"
+        );
+        assert_eq!(
+            block.everyone_mask,
+            recorded_item["everyone_mask"]
+                .as_u64()
+                .expect("an everyone mask") as u32,
+            "the everyone mask"
+        );
+        assert_eq!(
+            block.next_owner_mask,
+            recorded_item["next_owner_mask"]
+                .as_u64()
+                .expect("a next mask") as u32,
+            "the next mask"
+        );
+
+        // The flags: the request carries the stored row's slam bit 256 and
+        // the packet's wire flags are the recording's 0 — `& 0x2000ff` (2901)
+        // cuts bit 8, so dropping or widening the mask reddens this pair.
+        assert_eq!(
+            add.get("Flags").map(String::as_str),
+            Some(
+                stored_row["flags"]
+                    .as_i64()
+                    .expect("flags")
+                    .to_string()
+                    .as_str()
+            ),
+            "the request carries the stored flags"
+        );
+        assert_eq!(
+            block.flags,
+            recorded_item["flags"].as_u64().expect("flags") as u32,
+            "the packet's wire flags"
+        );
+
+        // The types, the sale pair, the texts and the date.
+        assert_eq!(
+            block.type_,
+            recorded_item["type"].as_i64().expect("a type") as i8,
+            "the type"
+        );
+        assert_eq!(
+            block.inv_type,
+            recorded_item["inv_type"].as_i64().expect("an inv type") as i8,
+            "the inv type"
+        );
+        assert_eq!(
+            block.sale_type,
+            recorded_item["sale_type"].as_u64().expect("a sale type") as u8,
+            "the sale type"
+        );
+        assert_eq!(
+            block.sale_price,
+            recorded_item["sale_price"].as_i64().expect("a sale price") as i32,
+            "the sale price"
+        );
+        assert_eq!(
+            block.name,
+            wire_text(recorded_item["name"].as_str().expect("a name")),
+            "the name"
+        );
+        assert_eq!(
+            block.description,
+            wire_text(
+                recorded_item["description"]
+                    .as_str()
+                    .expect("a description")
+            ),
+            "the description"
+        );
+        assert_ne!(
+            block.creation_date, 0,
+            "the worker's stamp against the recording's wall-clock marker"
+        );
+
+        // The CRC: the call site's eight constants (2909–2915 — the date 1000,
+        // the sale type 0, the price 100, the flags 1 and the full mask four
+        // times) over the six ids and the two type bytes. The recording's own
+        // CRC is the not-storable random-ids marker; the formula itself is
+        // pinned by the fixture's probes and the read-back test's sums, so
+        // what this pins is the constants and the argument slots.
+        assert_eq!(
+            block.crc,
+            inventory_crc_real(
+                1000,
+                0,
+                recorded_item["inv_type"].as_i64().expect("an inv type") as i8,
+                recorded_item["type"].as_i64().expect("a type") as i8,
+                block.asset_id,
+                block.group_id,
+                100,
+                block.owner_id,
+                block.creator_id,
+                block.item_id,
+                block.folder_id,
+                0x7fff_ffff,
+                1,
+                0x7fff_ffff,
+                0x7fff_ffff,
+                0x7fff_ffff,
+            ),
+            "the reply's crc"
+        );
+    }
+
     /// The root-plus-child copy recording: the serializer carries both parts
     /// in the one stored asset (184) and the branch creates the one item
     /// (200–227) — the child's task item rides inside the xml and never
