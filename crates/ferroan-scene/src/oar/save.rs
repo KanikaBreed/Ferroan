@@ -1112,6 +1112,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_plan_over_the_member_cap_is_refused() {
+        // One scene whose parcels alone carry the plan past the cap: the control
+        // file, the settings member, the terrain member and 262,142 `landdata/`
+        // members, so the plan holds one member more than `oar.save-members`
+        // admits.
+        let mut scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
+        scene.parcels = (1..=MAX_SAVE_MEMBERS as u128 - 2)
+            .map(Uuid::from_u128)
+            .collect();
+        {
+            let mut group = ScenesGroup::new();
+            group.add_scene(&scene);
+            group.calc_scene_locations();
+            let plan = member_plan(&group, false).unwrap();
+            assert_eq!(plan.len() as u64, MAX_SAVE_MEMBERS + 1);
+            let before = limit_hits(OAR_SAVE_MEMBERS);
+            let error = check_plan(&plan).unwrap_err();
+            let reports = limit_hits(OAR_SAVE_MEMBERS) - before;
+            assert!(
+                matches!(error, SaveError::Members { observed }
+                    if observed == MAX_SAVE_MEMBERS + 1),
+                "{error}"
+            );
+            assert!(error.to_string().contains(OAR_SAVE_MEMBERS), "{error}");
+            // Reported once for the plan, not once per member it holds: a
+            // dropped refusal reports nothing and a per-member one reports
+            // 262,145 times. The ceiling is a range rather than exactly 1 for
+            // the reason `one_row_of_placeholders_is_refused_one_element_past_the_cap`
+            // gives: libtest runs tests together in parallel threads.
+            assert!(
+                (1..1000).contains(&reports),
+                "{reports} reports for one refusal"
+            );
+        }
+
+        // The production entry point refuses the same plan through the same
+        // check, and writes nothing: `save_oar` checks the whole plan before it
+        // builds the gzip container, so the stream stays empty past the cap.
+        let options = SaveOarOptions {
+            path: "region.oar".to_owned(),
+            home: None,
+            no_assets: false,
+            wipe_owners: false,
+            check_permissions: None,
+            all: false,
+            notices: Vec::new(),
+        };
+        let mut out = Vec::new();
+        let error = save_oar(&mut out, &options, std::slice::from_ref(&scene), 0, |_| {
+            None
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, SaveError::Members { observed }
+                if observed == MAX_SAVE_MEMBERS + 1),
+            "{error}"
+        );
+        assert!(out.is_empty(), "a refused save wrote {} bytes", out.len());
+
+        // Exactly at the cap passes: the bound is `>` and not `>=`, so one
+        // parcel fewer than the plan above is a save, not a refusal.
+        scene.parcels.pop();
+        let mut group = ScenesGroup::new();
+        group.add_scene(&scene);
+        group.calc_scene_locations();
+        let plan = member_plan(&group, false).unwrap();
+        assert_eq!(plan.len() as u64, MAX_SAVE_MEMBERS);
+        assert!(check_plan(&plan).is_ok());
+    }
+
     /// The refusals this process has reported for one limit id, read the way
     /// `oar/assets.rs` and `oar/tar.rs` read theirs: a counter per
     /// `limit` and `action`, which `ferroan_diag` increments on every hit and
