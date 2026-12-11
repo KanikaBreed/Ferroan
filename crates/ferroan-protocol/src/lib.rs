@@ -594,8 +594,10 @@ pub fn field_str(b: &[u8]) -> String {
 }
 
 /// Helper: read a variable-length field the way `Util.FieldToString` reads it
-/// (`OpenSim.Framework/Util.cs` 1680-1740, through the one-argument overload
-/// at 1659-1661 that passes an empty field name, so no line carries a prefix).
+/// (`OpenSim.Framework/Util.cs` 1680-1740 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, through the one-argument
+/// overload at 1659-1661 that passes an empty field name, so no line
+/// carries a prefix).
 ///
 /// A field whose every byte is printable ASCII, tab, CR, LF or NUL decodes as
 /// UTF-8 minus its last byte — the terminator the viewer wrote — and then
