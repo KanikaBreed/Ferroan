@@ -806,7 +806,20 @@ pub(crate) struct PartFacts {
 /// the version choice and the LLSD; this is the scene's half of the read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaFacts {
-    /// `part.GetNumberOfSides()` (`MoapModule.cs` 295).
+    /// `part.GetNumberOfSides()` (`MoapModule.cs` 295). Not a count read from
+    /// stored data: `prim_appearance::number_of_sides` computes it from the
+    /// prim type and the cut, hollow and path fields, and the only wide inputs
+    /// those are — the two `u16` profile cuts — are divided by 12 500 or
+    /// compared with two fixed thresholds, so the result cannot leave −4..=9
+    /// whatever a stored row or an archive holds. Nine is a box or an opened
+    /// tube with both profile cuts plus the hollow face; eight is the pin's
+    /// fixed mesh-sculpt answer; −4 is a closed tube whose two cuts each divide
+    /// to five, which this read answers as no faces and the pin answers with an
+    /// exception from `new MediaEntry[nsides]` (323) that its handler turns into
+    /// the bad request. The test `the_side_count_is_bounded` in
+    /// `prim_appearance` enumerates every equivalence class of those inputs
+    /// and reaches both ends, so the bound is measured rather than argued and
+    /// `region.object-media-llsd` needs no separate id for it.
     pub sides: i32,
     /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null list.
     pub entries: Option<Vec<crate::payloads::MediaFace>>,
@@ -1930,6 +1943,14 @@ impl StoredScene {
         let part = self.live_part(local_id)?;
         let sides = crate::prim_appearance::number_of_sides(&part.shape);
         let textures = crate::prim_appearance::parsed_entry(&part.shape.texture);
+        // The side count is computed from the shape rather than read as one, so
+        // it cannot leave −2..=9 whatever a stored row or an archive holds and
+        // neither this loop nor the `Vec<bool>` needs a bound of its own: the
+        // widest is a box or tube with both profile cuts plus the hollow face.
+        // `MediaFacts::sides` says where that is proved, and a negative count —
+        // a box or a closed tube whose two cuts each reach 62 500 — answers no
+        // faces here, where the pin throws on `new MediaEntry[nsides]` and its
+        // handler answers the bad request.
         let limit = if sides < 0 { 0 } else { sides as usize };
         let flags = (0..limit)
             .map(|face| crate::prim_appearance::face_media_flags(&textures, face))

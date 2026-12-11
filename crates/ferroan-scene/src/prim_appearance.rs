@@ -681,6 +681,92 @@ mod tests {
         assert_eq!(number_of_sides(&shape), 6);
     }
 
+    /// The side count `StoredScene::media_facts` loops and allocates with is
+    /// computed from the shape rather than read as a count, and this enumerates
+    /// every equivalence class of the inputs `number_of_sides` reads: the
+    /// profile and path nibbles that pick the seven prim types and the two the
+    /// pin does not name, which fall back to a box; the hollow face; the path
+    /// opened or not; the cut values the two cut arithmetic paths can tell
+    /// apart; and the three sculpt classes. A stored row or an archive therefore
+    /// cannot push the count past the bound, which is why
+    /// `region.object-media-llsd` carries no separate id for it.
+    #[test]
+    fn the_side_count_is_bounded() {
+        // Zero, the six quotients a `u16` cut divides to by 12 500, the two
+        // prism thresholds and the widest `u16`: every value the cut arithmetic
+        // can tell apart.
+        const CUTS: [u16; 9] = [0, 1, 12_500, 16_667, 25_000, 33_333, 50_000, 62_500, 65_535];
+        let mut payload = [0u8; 17];
+        payload[16] = 1;
+        let sculpt = apply_extra(&[0], 0x30, true, &payload).expect("sculpt extras");
+        payload[16] = SCULPT_MESH;
+        let mesh = apply_extra(&[0], 0x30, true, &payload).expect("mesh extras");
+        let classes = [("none", vec![0u8]), ("sculpt", sculpt), ("mesh", mesh)];
+        let mut widest = i32::MIN;
+        let mut narrowest = i32::MAX;
+        let mut counted = 0usize;
+        for (class, extras) in &classes {
+            for profile in [
+                PROFILE_SQUARE,
+                PROFILE_CIRCLE,
+                PROFILE_EQUILATERAL,
+                PROFILE_HALF,
+                2,
+                7,
+            ] {
+                for path in [PATH_STRAIGHT, PATH_FLEXIBLE, PATH_CURVE1, PATH_CURVE2, 0] {
+                    for hollow in [0u16, 1, 27_500] {
+                        for opened in [false, true] {
+                            // The high nibble decides whether a mesh falls
+                            // through to the geometric arithmetic (8) or takes
+                            // its fixed eight.
+                            for nibble in [0u8, HOLLOW_TRIANGLE] {
+                                for begin in CUTS {
+                                    for end in CUTS {
+                                        let mut shape = box_shape();
+                                        shape.profile_curve = profile | nibble;
+                                        shape.path_curve = path;
+                                        shape.profile_hollow = hollow;
+                                        shape.path_begin = u16::from(opened);
+                                        shape.path_end = u16::from(opened);
+                                        shape.path_skew = i8::from(opened);
+                                        shape.path_taper_x = i8::from(opened);
+                                        shape.path_taper_y = i8::from(opened);
+                                        shape.path_revolutions = u8::from(opened);
+                                        shape.path_radius_offset = i8::from(opened);
+                                        shape.path_twist_begin = i8::from(opened);
+                                        shape.profile_begin = begin;
+                                        shape.profile_end = end;
+                                        shape.extra_params = extras.clone();
+                                        let sides = number_of_sides(&shape);
+                                        assert!(
+                                            (-4..=9).contains(&sides),
+                                            "{class}: profile {profile:#04x} path {path:#04x} \
+                                             hollow {hollow} opened {opened} nibble {nibble:#04x} \
+                                             cuts {begin}/{end}: {sides}"
+                                        );
+                                        widest = widest.max(sides);
+                                        narrowest = narrowest.min(sides);
+                                        counted += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Neither end is vacuous: the enumeration reaches both, so a count that
+        // grew past nine is caught and the negative guard in `media_facts` is
+        // not dead code. Nine is a box or an opened tube with both cuts and the
+        // hollow face; −4 is a closed tube whose two cuts each divide to five,
+        // which the pin answers the same way (`SceneObjectPart.GetNumberOfSides`
+        // 4117–4139, then `new MediaEntry[nsides]` at `MoapModule.cs` 323).
+        assert_eq!(widest, 9);
+        assert_eq!(narrowest, -4);
+        assert_eq!(counted, 3 * 6 * 5 * 3 * 2 * 2 * CUTS.len() * CUTS.len());
+    }
+
     #[test]
     fn wood_to_stone_rewrites_friction_and_an_unknown_material_does_not() {
         let stone = apply_material(3, 0.6, 0.5, 0).expect("stone");

@@ -314,7 +314,18 @@ public static class Program
         }
 
         var (module, server, caps) = EnabledModule(scene);
-        string path = (string)caps.CapsHandlers.GetCapsLocalPaths()["ObjectMedia"];
+        // `GetCapsLocalPaths` holds no entry for a name nothing registered, so
+        // indexing it with a cast fails with a key or null error that names
+        // neither the row nor the path it wanted. The registration rows guard
+        // the same lookup with `paths.Contains`, and the listener lookup below
+        // names its own failure: a registration that stopped producing the
+        // `ObjectMedia` path is a change in the pin this oracle has to report
+        // by name, in `generate` and in `verify` alike, rather than as a cast.
+        IDictionary paths = caps.CapsHandlers.GetCapsLocalPaths();
+        object granted = paths.TryGetValue("ObjectMedia", out object value) ? value : null;
+        string path = granted as string
+            ?? throw new InvalidOperationException(label
+                + ": the pin registered no ObjectMedia path, so the get has none to post to");
         ISimpleStreamHandler handler = server.Find(path)
             ?? throw new InvalidOperationException(label + ": the ObjectMedia path is not on the listener");
         // The scene draws the group's own UUID, so the request names the part
