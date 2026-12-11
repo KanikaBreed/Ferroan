@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The pinned UserProfiles wire forms: one JSON-RPC sequence against a real
 // BaseHttpServer, one IProfilesData call against a database Tranquillity

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Two probes the Rust store is compared against, both read by running .NET at
 // the pin rather than by reading a source that is not in the pin.

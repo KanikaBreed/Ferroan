@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One UserProfilesConnector and POST / JSON-RPC sequence on a real
 // BaseHttpServer, over a new SQLite file or the local MySQL and PostgreSQL

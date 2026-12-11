@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The wire names and OSD types OSD.SerializeMembers and OSD.DeserializeMembers
 // give the six UserProfiles model classes. OpenMetaverse is a NuGet package

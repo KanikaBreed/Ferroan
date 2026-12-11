@@ -28,7 +28,7 @@
 //   Source/OpenSim.Data.SQLite/SQLiteUserProfilesData.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `IProfilesData` on the SQLite plugin.
 //!
@@ -37,12 +37,12 @@
 //! line the comment names. The five defects the row names are reproduced rather
 //! than corrected, and each has a row in
 //! [TRANQUILLITY_BUGS.md](../../../../docs/TRANQUILLITY_BUGS.md): the pick flags
-//! written as 0 (415-418, TB266), the classified delete that never binds (223
-//! against 230, TB267), the preference read that always throws (774-776 against
-//! 785, TB268), and the two insert fallbacks that never assign `CommandText`
-//! (797-806 and 847-861, TB269 and TB270). A sixth was found in the same file
+//! written as 0 (415-418, TB311), the classified delete that never binds (223
+//! against 230, TB312), the preference read that always throws (774-776 against
+//! 785, TB313), and the two insert fallbacks that never assign `CommandText`
+//! (797-806 and 847-861, TB314 and TB315). A sixth was found in the same file
 //! and gets its own row: `SetUserAppData` 894 binds `DataVal` from `DataKey`
-//! (TB271), which nothing on this backend can reach today.
+//! (TB316), which nothing on this backend can reach today.
 //!
 //! The store has **no realm**. `UserProfilesServiceBase.cs` 77 reads `Realm`
 //! from the section and 80 passes only the connection string to
@@ -527,7 +527,7 @@ impl ProfilesStore {
     /// at 811-817 copies the message into `result`, and the insert fallback at
     /// 797-806 never runs. No `usersettings` row is ever created by a read, and
     /// `UpdateUserPreferences` is an UPDATE, so on SQLite the table stays empty
-    /// and its three columns are never stored (TB268 and TB269).
+    /// and its three columns are never stored (TB313 and TB314).
     pub async fn get_user_preferences(
         &self,
         _pref: &mut UserPreferences,
@@ -609,14 +609,14 @@ impl ProfilesStore {
     /// 235-240 logs, and the method answers false with `result` untouched and
     /// the row still there. Ferroan answers the same false and runs no
     /// statement, because the statement the pin builds is not one it can
-    /// execute; the cross-read compares the row that survives (TB267).
+    /// execute; the cross-read compares the row that survives (TB312).
     pub async fn delete_classified_record(&self, _record_id: Uuid) -> Result<bool, StoreError> {
         Ok(false)
     }
 
     /// `UpdatePicksRecord` (378-445). `toppick` and `enabled` are written 0
     /// whatever the caller asked for: 415-418 parse `bool.ToString()`, which is
-    /// `"True"` or `"False"`, with `int.TryParse`, and that always fails (TB266).
+    /// `"True"` or `"False"`, with `int.TryParse`, and that always fails (TB311).
     /// The `user` column carries `ParcelName`, as 428 maps it. There is no
     /// description fallback here, and `gatekeeper` has no column on SQLite.
     pub async fn update_picks_record(&self, pick: &UserProfilePick) -> Result<bool, StoreError> {
@@ -771,7 +771,7 @@ impl ProfilesStore {
 
     /// `SetUserAppData` (875-906): an UPDATE that can only ever match a row
     /// nothing on this backend writes, and 894 binds `DataVal` from `DataKey`
-    /// (TB271). `UserProfilesService.cs` 251-254 stubs the method, so the defect
+    /// (TB316). `UserProfilesService.cs` 251-254 stubs the method, so the defect
     /// is dead today; the store reproduces it anyway, because the cross-read
     /// covers all eighteen operations and P1.11b and P1.11c carry the same line.
     pub async fn set_user_app_data(&self, props: &UserAppData) -> Result<bool, StoreError> {
@@ -1034,7 +1034,7 @@ fn pick_strings(row: &SqliteRow) -> Result<(String, String), StoreError> {
 /// `GetPickInfo` 348-365, in the pin's order. Every read is a hard `(string)` or
 /// `(int)` cast except the two flags, which the pin takes through `.ToString()`
 /// and `bool.TryParse`, so 358-359 read an integer column fine and the parse
-/// decides; both are written 0 whatever the caller set (415-418, TB266), so both
+/// decides; both are written 0 whatever the caller set (415-418, TB311), so both
 /// read false. 361 assigns the description after the name, so a row whose name
 /// is not text leaves `Desc` at its default rather than at the description.
 fn fill_pick(row: &SqliteRow, pick: &mut UserProfilePick) -> Result<(), StoreError> {

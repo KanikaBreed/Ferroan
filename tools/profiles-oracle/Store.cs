@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One IProfilesData call against a database Tranquillity already migrated, so
 // the Rust store can be compared with the pinned plugin row by row. The

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Cross-read of the SQLite profiles store with the pinned plugin.
 //!
@@ -324,7 +324,7 @@ static APP_DATA_READ: std::sync::LazyLock<Value> =
     std::sync::LazyLock::new(|| json!({ "user": CREATOR, "tag": "tag-one" }));
 
 /// Put one `userdata` row in by hand. Nothing in the pin's SQLite store can:
-/// `GetUserAppData`'s insert fallback never assigns a `CommandText` (TB270) and
+/// `GetUserAppData`'s insert fallback never assigns a `CommandText` (TB315) and
 /// `SetUserAppData` is an UPDATE, so the table stays empty and `DataVal` is
 /// never written by anything the plugin does.
 async fn seed_app_data(path: &Path) {
@@ -1294,8 +1294,8 @@ fn strip_clock(dump: &Value) -> Value {
 
 /// The answer each of the twelve writes gave. The plugin's `store` operation
 /// records one bool per write and this store's methods return the same twelve,
-/// so a write that answers true over a row that never landed — the shape TB267
-/// and TB270 have — cannot pass by matching the rows alone.
+/// so a write that answers true over a row that never landed — the shape TB312
+/// and TB315 have — cannot pass by matching the rows alone.
 fn assert_same_answers(plugin: &Value, rust: &Value, what: &str) {
     let keys = rust
         .as_object()
