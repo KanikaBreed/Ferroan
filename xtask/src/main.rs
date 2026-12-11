@@ -359,6 +359,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask pin3 generate|verify
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
+       cargo xtask npc-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
@@ -443,6 +444,8 @@ fn main() -> ExitCode {
         ["ossl-gate-oracle", "verify"] => {
             access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", false)
         }
+        ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
+        ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
