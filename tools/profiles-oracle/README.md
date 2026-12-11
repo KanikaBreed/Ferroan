@@ -163,7 +163,10 @@ The cross-read writes the six tables through the pinned plugin and through
 `crates/ferroan-services/src/profiles`, dumps both databases with `dump`, and
 compares every cell; then it reads each database with the other side and
 compares every field. The test says so and passes when the two environment
-variables are unset, as the other stores' cross-reads do.
+variables are unset, as the other stores' cross-reads do. With the gate set it does
+not skip: the task builds the oracle before it runs cargo and reads a zero exit as
+the cross-read having run, so an oracle path that is unset, empty or not a file
+fails the test rather than reporting a read that never happened.
 
 `cargo xtask profiles cross mysql` and `cross postgres` are refused by name:
 those two stores are P1.11b and P1.11c.
