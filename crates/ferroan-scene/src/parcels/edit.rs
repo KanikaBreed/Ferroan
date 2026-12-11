@@ -929,7 +929,7 @@ mod tests {
     fn every_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 43,
+            fixture.cases.len() >= 44,
             "the fixture carries {} cases",
             fixture.cases.len()
         );

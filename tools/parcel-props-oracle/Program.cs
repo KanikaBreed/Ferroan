@@ -154,6 +154,15 @@ static class Program
             StartLocation: [64f, 64f, 22f], StartLookAt: [66f, 66f, 22f],
             Update: new Update(UserLocation: [200f, 128f, 22f], UserLookAt: [204f, 132f, 22f],
                 LandingType: (byte)LandingType.LandingPoint, ParcelFlags: BaseFlags)),
+        // 626's cast is C#'s unchecked float-to-int: past int's range x64 .NET
+        // answers int.MinValue, which ContainsPoint's `x >= 0` refuses; the
+        // Rust port's saturating `as i32` answers int.MaxValue, which the same
+        // bound refuses. The stored point stays either way; the pin answers
+        // this input class itself.
+        new("landing-huge-coordinate", Flags: BaseFlags, Cells: "west",
+            StartLocation: [64f, 64f, 22f], StartLookAt: [66f, 66f, 22f],
+            Update: new Update(UserLocation: [3e9f, 128f, 22f], UserLookAt: [204f, 132f, 22f],
+                LandingType: (byte)LandingType.LandingPoint, ParcelFlags: BaseFlags)),
         // The zero vector is "unset" and the pin stores it: a cleared landing
         // field resets the point, it does not keep the stored one (621-632).
         new("landing-zero-resets-stored", Flags: BaseFlags, Cells: "west",

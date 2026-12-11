@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandObject.UpdateLandProperties`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
-for 43 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+for 44 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
 over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
 through `Initialise` and `AddRegion` — the path that wires
 `CanEditParcelProperties` into the scene's permission event
@@ -32,8 +32,9 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   flags show the delta arithmetic: preserved bits plus the sent bits inside
   the actor's delta.
 - The row's named cases are all here: the name change, the `ForSale` change,
-  a landing point inside, one outside (the stored point stays) and the zero
-  vector (the pin stores it — a cleared field resets the point), the session
+  a landing point inside, one outside (the stored point stays), one past int's
+  range (the pin's unchecked cast refuses it and the stored point stays) and
+  the zero vector (the pin stores it — a cleared field resets the point), the session
   drop is the circuit's and is not this oracle's, `UseBanList` forced on when
   a ban entry exists (705-711), the estate `DenyMinors`/`DenyAnonymous`
   forcing (687-699, including over an actor whose delta holds no ban bits),
@@ -68,6 +69,11 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   or more stores negative: `findplaces-category-byte-stores-negative` sends
   category 200 and the pin stores -56 — sign-extended as the LLSD path (6784)
   sends it, and the record's `(sbyte)` cast is that stored value.
+- 626's landing cast is C#'s unchecked float-to-int: past int's range x64 .NET
+  answers `int.MinValue`, which `ContainsPoint`'s `x >= 0` refuses, and the
+  port's saturating `as i32` answers `int.MaxValue`, which the `x < size` bound
+  refuses. `landing-huge-coordinate` (wire X = 3e9, exact as a float) records
+  the pin's answer for that class: the stored point stays at (64, 64, 22).
 
 Membership semantics: `IsMemberOf` (745-746) is
 `GetMembershipData(group, user) is not null`, and the pinned groups connector
