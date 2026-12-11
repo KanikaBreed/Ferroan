@@ -154,6 +154,13 @@ pub enum AvatarPacket {
     /// defaults the reliable flag on and the template leaves it unencoded,
     /// so the circuit writes it reliable and not zero-coded.
     PayPriceReply(ferroan_protocol::msgs::PayPriceReply),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for one client, built by
+    /// [`crate::region_info::RegionInfoModel::packet`]. C# writes it with
+    /// `OutPacket` on the `Task` category (`LLClientView.cs` 6676), so the
+    /// circuit carries it reliable and zero-coded like the other task
+    /// packets.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
