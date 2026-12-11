@@ -133,8 +133,13 @@ fn the_recording_is_this_modules_at_the_pinned_revision() {
     let cases = value["cases"]
         .as_array()
         .expect("the recording holds no cases");
+    // The floor is the count the recording holds today, not a round number
+    // below it: a floor that low lets a regression delete a dozen cases and
+    // still pass, which is the one failure a floor exists to catch. Adding a
+    // case keeps this green; losing one turns it red, and raising it is part
+    // of the commit that adds the case.
     assert!(
-        cases.len() >= 70,
+        cases.len() >= 81,
         "the recording holds {} cases, and the port's clamps are only interesting \
          because there are this many of them",
         cases.len()
@@ -263,8 +268,11 @@ fn every_recorded_parameter_string_walks_what_the_pin_walked() {
         );
         walked += 1;
     }
+    // Eighty of the eighty-one cases walk: `altdatadelim_empty` throws inside
+    // the pin's own delimiter read and records no bitmap, which the assertion
+    // below counts as the one refusal.
     assert!(
-        walked > 70,
+        walked >= 80,
         "only {walked} cases walked, the recording is short"
     );
     assert_eq!(
@@ -331,8 +339,10 @@ fn every_recorded_bitmap_is_the_one_the_pin_drew() {
             compared += 1;
         }
     }
+    // Eleven of the eighty recorded bitmaps fall under the oracle's
+    // 4096-pixel limit and carry their rows; the rest are compared by digest.
     assert!(
-        compared >= 10,
+        compared >= 11,
         "only {compared} recorded bitmaps carried their pixels, so the comparison is \
          over digests alone"
     );
@@ -358,7 +368,7 @@ fn the_integer_reads_match_the_pins_parse_int_param() {
         );
         checked += 1;
     }
-    assert!(checked >= 45, "only {checked} integer reads recorded");
+    assert!(checked >= 48, "only {checked} integer reads recorded");
 }
 
 #[test]
@@ -377,7 +387,7 @@ fn the_colour_reads_match_the_pins_parse_color() {
         );
         checked += 1;
     }
-    assert!(checked >= 60, "only {checked} colour reads recorded");
+    assert!(checked >= 76, "only {checked} colour reads recorded");
 }
 
 #[test]
