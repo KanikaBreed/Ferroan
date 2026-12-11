@@ -1102,20 +1102,33 @@ mod tests {
         // the whole text and appends one NUL without stopping at an embedded
         // one, so this is a departure from it and a bound has to leave a
         // readout. The name is short, so the length cut cannot be what raised
-        // the counter, and this is the only test in the crate that raises
-        // `region.info-text`: the frame tests build their model from "Q616a
-        // Test" and "Basic", both under the cap and free of U+0000. The delta
-        // is therefore exactly this one stop, and deleting `stopped_at_nul`
-        // from the report turns it red.
+        // the counter.
+        //
+        // `ferroan_limit_hits_total` is process-global and cargo runs one
+        // binary's tests in parallel, so the count below is only this test's
+        // while the lock held at the top of the test is. The assertion is an
+        // equality and not a `>` for the same reason: `region.info-text` has
+        // one raiser in the crate, `text_field`, reached only from `packet`,
+        // and no other test here builds a field past the cap or carrying a
+        // NUL, so exactly one stop is due. A second raiser added anywhere else
+        // in the binary then fails this loudly instead of letting someone
+        // else's count satisfy a `>`. Deleting `stopped_at_nul` from the report
+        // turns it red, and so does reporting the stop twice.
         let before = crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate");
         model.sim_name = "ab\0cd".to_owned();
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info.sim_name, vec![b'a', b'b', 0]);
-        assert!(
-            crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate") > before,
-            "the NUL stop reports region.info-text"
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate"),
+            before + 1,
+            "the NUL stop reports region.info-text exactly once"
         );
 
+        // The length cut reports the same id, once, and nothing here asserts
+        // that today: only the cut field's own length is checked. The name is
+        // 300 ASCII bytes and `region_type` is still empty, so the one raise
+        // is due to this cut and not to the stop above or to a second field.
+        let cut = crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate");
         model.sim_name = "x".repeat(300);
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(
@@ -1124,6 +1137,11 @@ mod tests {
             "254 text bytes and the NUL"
         );
         assert_eq!(packet.region_info.sim_name[254], 0);
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate"),
+            cut + 1,
+            "the length cut reports region.info-text exactly once"
+        );
 
         // A multi-byte character straddling the boundary is cut whole, not
         // split. The room is 254 bytes: 127 two-byte characters fill it
