@@ -1019,10 +1019,11 @@ enum Request {
         reply: oneshot::Sender<Option<DamageOutcome>>,
     },
     /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
-    /// A missing row leaves the pin's initializer, true.
+    /// A missing row leaves the pin's initializer, true. `Some` installs the
+    /// value and `None` reads the stored one back, as `AllowDamage` does.
     AllowLandResell {
-        allow: bool,
-        reply: oneshot::Sender<()>,
+        allow: Option<bool>,
+        reply: oneshot::Sender<bool>,
     },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
@@ -2565,9 +2566,22 @@ impl TerrainFrame {
     /// `RegionInfo.RegionSettings.AllowLandResell` on every sale edit. The
     /// region calls this when a settings row was loaded; a missing row keeps
     /// the pin's initializer, true.
-    pub fn set_allow_land_resell(&self, allow: bool) -> Result<Pending<()>, TerrainError> {
+    pub fn set_allow_land_resell(&self, allow: bool) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::AllowLandResell { allow, reply })?;
+        self.request(Request::AllowLandResell {
+            allow: Some(allow),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The `AllowLandResell` the scene holds, read back through the door
+    /// [`set_allow_land_resell`](Self::set_allow_land_resell) installs with,
+    /// as [`allow_damage`](Self::allow_damage) reads its own. The region's
+    /// stored-row install test reads the flag back through this.
+    pub fn allow_land_resell(&self) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandResell { allow: None, reply })?;
         Ok(answer)
     }
 
@@ -4650,8 +4664,10 @@ fn answer(
             let _ = reply.send(outcome);
         }
         Request::AllowLandResell { allow, reply } => {
-            scene.allow_land_resell = allow;
-            let _ = reply.send(());
+            if let Some(allow) = allow {
+                scene.allow_land_resell = allow;
+            }
+            let _ = reply.send(scene.allow_land_resell);
         }
         Request::ParcelProperties {
             agent,
@@ -17811,7 +17827,7 @@ mod tests {
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
             Request::AllowLandResell {
-                allow: false,
+                allow: Some(false),
                 reply,
             },
             &mut scene,
@@ -18059,7 +18075,7 @@ mod tests {
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
             Request::AllowLandResell {
-                allow: false,
+                allow: Some(false),
                 reply,
             },
             &mut scene,
