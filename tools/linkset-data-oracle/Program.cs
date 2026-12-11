@@ -10,6 +10,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenSim.Region.Framework.Scenes;
@@ -17,9 +19,10 @@ using OpenSim.Region.Framework.Scenes;
 /// <summary>
 /// The pinned <c>LinksetData</c> store: <c>AddOrUpdateLinksetDataKey</c> 127–157,
 /// <c>LinksetDataOverLimit</c> 307–312, <c>ReadLinksetData</c> 364–377,
-/// <c>LinksetDataAccountingDelta</c> 385–391, <c>CheckPassword</c> 417–421 and
-/// <c>GetCost</c> 440–457 at Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9
-/// <c>41f18f983b</c>, git blob <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c>.
+/// <c>LinksetDataAccountingDelta</c> 385–391, <c>CheckPassword</c> 417–421,
+/// <c>GetCost</c> 440–457 and, from Q667, <c>MergeLinksetData</c> 321–355 at
+/// Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9 <c>41f18f983b</c>, git blob
+/// <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -42,10 +45,30 @@ using OpenSim.Region.Framework.Scenes;
 /// 131 KiB, so its <c>json-length</c> step records the length instead of the
 /// text; the length does not depend on the key order.
 /// </para>
+/// <para>
+/// The Q667 cases run a second store beside the first and merge it in, so
+/// every <c>merge</c> step records both roots: the surviving keys, the byte
+/// account and the entry count of each, the column each would write with its
+/// length and its SHA-256, and what <c>DeserializeLinksetData</c> makes of
+/// each column — the state of both sides after a restart. The column is
+/// recorded in the ordinal key order Ferroan holds, as the <c>json</c> step's
+/// <c>ordinal</c> field is, so the comparison is byte for byte; a store too
+/// big to record whole is carried by its length and its digest instead, which
+/// is what keeps a near-cap case out of the fixture at 131 KiB.
+/// </para>
 /// </remarks>
 static class Program
 {
     const string Fixture = "cases.json";
+
+    /// <summary>
+    /// The longest column text the fixture carries whole. A store at the cap
+    /// serialises to about 131 KiB, and Q600's two full-store cases already
+    /// record their document as a length and a reload verdict for the same
+    /// reason; a near-cap merge case would add three more of them. Its length
+    /// and its SHA-256 are recorded whatever this is.
+    /// </summary>
+    const int ColumnRecordLimit = 4096;
 
     /// <summary>One recorded step. Null fields are left out of the fixture.</summary>
     sealed class Step
@@ -386,6 +409,185 @@ static class Program
             S("json"),
             S("over-limit"),
         ]);
+
+        // ------------------------------------------------------- the merge (Q667)
+        //
+        // Each of these runs a second store beside the first. The first is the
+        // destination root, the second the incoming store `LinkPartsToGroup`
+        // hands to `MergeLinksetData`, and the steps below build it through
+        // `write-child`, `load-child` and `merge`.
+        //
+        // Every source below is built from keys whose cultural order and
+        // ordinal order coincide, because the pin walks a `SortedList` and
+        // Ferroan a `BTreeMap`, and where the two orders differ and the cap
+        // bites inside the source the two sides copy different keys. The
+        // `source_order` field of each `merge` step records the order the pin
+        // actually walked, and `the_merge_source_order_is_the_pins_and_not_the_
+        // ordinals` in the Rust tests holds the two together rather than
+        // letting the comparison's sort hide a case that had drifted.
+
+        // A whole merge: the root's own key wins, the incoming entries arrive
+        // with their passwords, and the incoming store is then cleared and its
+        // account reset from 60 bytes to a fresh 0.
+        yield return ("merge-basic",
+        [
+            W("alpha", "one", ""),
+            W("shared", "root", "pw"),
+            X("beta", "two", ""),
+            X("shared", "child", ""),
+            X("gamma", "three", "secret"),
+            M(),
+            X("delta", "four", ""),
+            R("beta", ""),
+            R("gamma", "secret"),
+            R("gamma", ""),
+            R("shared", "pw"),
+            R("shared", ""),
+            S("json"),
+        ]);
+
+        // The destination one byte from the cap. The root's own key is skipped
+        // before the cap is tested, the first incoming key is copied and
+        // carries `BytesUsed` past `LINKSETDATA_MAX` with `BytesFree` clamped
+        // at 0, and the keys after it are never visited — the clear drops
+        // them, which is section 5 item 17's loss. The store is far too big to
+        // record whole, so its column is carried by length and digest.
+        yield return ("merge-near-cap",
+        [
+            F("b", 1, 131_069, "x", ""),
+            S("over-limit"),
+            X("z0", "v", ""),
+            X("z1", "w", ""),
+            X("z2", "u", ""),
+            X("b0", "other", ""),
+            M(),
+            S("over-limit"),
+            W("new", "value", ""),
+            W("b0", "s", ""),
+            L("b0", ""),
+            L("z0", ""),
+        ]);
+
+        // The destination already over the cap, so the copy stops at the first
+        // candidate and every key of the source is lost to the clear.
+        yield return ("merge-over-limit",
+        [
+            F("b", 1, 131_069, "x", ""),
+            W("z", "v", ""),
+            S("over-limit"),
+            X("c0", "v", ""),
+            X("c1", "w", ""),
+            M(),
+            S("over-limit"),
+            R("c0", ""),
+            R("z", ""),
+        ]);
+
+        // The incoming store is a column document, loaded the way
+        // `SQLiteSimulationData.cs` 1958 loads one, and it carries the three
+        // shapes the copy distinguishes: a blank key, which 332–333 skips; a
+        // key the root already holds, which 336–337 skips; and a new key, which
+        // is copied and charged. The document's own account is 23 bytes, which
+        // is not the sum of its entries, and the pin reads it verbatim — the
+        // fallback at 94–105 recomputes only when `BytesUsed` is at or below 0.
+        yield return ("merge-seeded-column",
+        [
+            W("shared", "root", "pw"),
+            LC(
+                """
+                {"Data":{"":{"Password":"","Value":"blank"},"shared":{"Password":"child-pw","Value":"from-column"},"zeta":{"Password":"","Value":"nine"}},"BytesFree":131049,"BytesUsed":23}
+                """
+            ),
+            M(),
+            R("zeta", ""),
+            R("zeta", "anything"),
+            R("shared", "pw"),
+            R("shared", "child-pw"),
+            S("json"),
+        ]);
+
+        // The destination is a column document whose account does not match the
+        // sum of its entries: `a` costs 2 and `b` costs 35, and the document
+        // carries 72, which `DeserializeLinksetData` reads verbatim because
+        // `BytesUsed` is above 0 and the fallback at 94–105 is not reached. The
+        // merge then adds the one copied entry's 4, so the root answers 76 where
+        // an implementation that rebuilt its account from the entries it holds
+        // would answer 41. This is the only recorded state in which the two
+        // differ, and a column is a cell another server wrote.
+        yield return ("merge-loaded-root",
+        [
+            LR(
+                """
+                {"Data":{"a":{"Password":"","Value":"1"},"b":{"Password":"p","Value":"22"}},"BytesFree":131000,"BytesUsed":72}
+                """
+            ),
+            X("c", "333", ""),
+            M(),
+            S("over-limit"),
+            R("b", "p"),
+            R("b", ""),
+            S("json"),
+        ]);
+
+        // An empty source. `MergeLinksetData` itself has no `Count() > 0`
+        // guard — that is the caller's, at `SceneObjectGroup.cs` 4335 — so the
+        // loop runs zero times and the clear still resets an account that was
+        // already fresh. Running it twice records that the second is a no-op.
+        yield return ("merge-empty-child",
+        [
+            W("alpha", "one", ""),
+            S("merge"),
+            S("merge"),
+            R("alpha", ""),
+            S("json"),
+        ]);
+
+        // A column document carrying `BytesUsed` but no `BytesFree`, the shape
+        // the withdrawn D195 claimed the two sides read apart. They read it
+        // alike: the public parameterless constructor 30–35 sets
+        // `BytesFree = LINKSETDATA_MAX`, `DeserializeLinksetData` 77
+        // deserialises through it, and System.Text.Json leaves a property the
+        // document does not carry alone, so the pin answers the whole account
+        // free — the figure `payloads.rs`' `linkset_record` 803–806 answers —
+        // and `LinksetDataOverLimit` 307–312, `BytesFree <= 0`, is false on
+        // both sides. The `json` step records that the reloaded store
+        // re-serialises with the constructor's figure written out. A reader
+        // answering 0 for the missing property would diverge from this
+        // recording, which is why the entry was withdrawn rather than fixed.
+        yield return ("load-bytes-used-only",
+        [
+            LR(
+                """
+                {"Data":{"k":{"Password":"","Value":"v"}},"BytesUsed":2}
+                """
+            ),
+            S("over-limit"),
+            S("json"),
+        ]);
+
+        // A cell no writer produces and the pin still reads: an account of
+        // i32::MAX used with the whole account free, loaded verbatim because
+        // `BytesUsed` is present. The next write passes the over-limit test
+        // and charges its 6 bytes onto that figure. Both sides then wrap the
+        // way C# unchecked `int` does — the pin's `BytesUsed += delta` and
+        // `LINKSETDATA_MAX - BytesUsed` at 385–391, with no
+        // `CheckForOverflowUnderflow` anywhere in the pin — and clamp
+        // `BytesFree` at 0, so the wrapped figures are recorded rather than
+        // argued: a plain `+` in the port would panic in a debug build where
+        // the pin silently wraps, and no earlier case reached past
+        // `LINKSETDATA_MAX` into the wrap.
+        yield return ("write-onto-corrupted-account",
+        [
+            LR(
+                """
+                {"Data":{"k":{"Password":"","Value":"v"}},"BytesFree":131072,"BytesUsed":2147483647}
+                """
+            ),
+            S("over-limit"),
+            W("z", "value", ""),
+            S("over-limit"),
+            S("json"),
+        ]);
     }
 
     static Step W(string key, string value, string pass) => new()
@@ -435,11 +637,53 @@ static class Program
         Pass = pass,
     };
 
+    /// <summary>One write into the incoming store the merge takes from.</summary>
+    static Step X(string key, string value, string pass) => new()
+    {
+        Op = "write-child",
+        Key = key,
+        Value = value,
+        Pass = pass,
+    };
+
+    /// <summary>
+    /// Replace the incoming store with what <c>DeserializeLinksetData</c> 69–115
+    /// makes of a column text — the path <c>SQLiteSimulationData.cs</c> 1958
+    /// takes, and the only one that can put a blank key into a store, because
+    /// <c>AddOrUpdateLinksetDataKey</c> refuses one at 134–135. That is why the
+    /// comment above the merge's own guard at 331–333 says "Shouldn't happen but
+    /// we wont add invalid kvps".
+    /// </summary>
+    static Step LC(string text) => new() { Op = "load-child", Text = text };
+
+    /// <summary>
+    /// <c>m_rootPart.LinksetData.MergeLinksetData(linkPart.LinksetData)</c>,
+    /// the call <c>SceneObjectGroup.LinkPartsToGroup</c> 4345 makes.
+    /// </summary>
+    static Step M() => new() { Op = "merge" };
+
+    /// <summary>
+    /// Replace the destination root with what
+    /// <c>DeserializeLinksetData</c> 69–115 makes of a column text — the same
+    /// path <c>SQLiteSimulationData.cs</c> 1958 takes for the incoming store.
+    /// The account a document carries is read verbatim, and the fallback at
+    /// 94–105 recomputes it only when <c>BytesUsed</c> is at or below 0, so a
+    /// column whose account does not match the sum of its entries loads with
+    /// the account it has. That is the only state in which "the merge added the
+    /// copied costs to the account" and "the merge rebuilt the account from the
+    /// entries it now holds" answer differently, so one case needs it.
+    /// </summary>
+    static Step LR(string text) => new() { Op = "load", Text = text };
+
     // ---------------------------------------------------------------- the run
 
     static List<SortedDictionary<string, object>> Run(List<Step> steps)
     {
+        // The destination root, and the incoming store `MergeLinksetData` takes
+        // from. A case that never merges leaves the second one empty, so the
+        // extra store changes nothing a Q600 case recorded.
         var store = new LinksetData();
+        var incoming = new LinksetData();
         var log = new List<SortedDictionary<string, object>>();
         foreach (Step step in steps)
         {
@@ -447,6 +691,18 @@ static class Program
             {
                 case "write":
                     log.Add(Accounted("write", store, store.AddOrUpdateLinksetDataKey(step.Key, step.Value, step.Pass)));
+                    break;
+                case "write-child":
+                    log.Add(Accounted("write-child", incoming, incoming.AddOrUpdateLinksetDataKey(step.Key, step.Value, step.Pass)));
+                    break;
+                case "load-child":
+                    log.Add(Load("load-child", ref incoming, step));
+                    break;
+                case "load":
+                    log.Add(Load("load", ref store, step));
+                    break;
+                case "merge":
+                    log.Add(Merge(store, incoming));
                     break;
                 case "read":
                 {
@@ -565,6 +821,140 @@ static class Program
             ["bytes_free"] = store.BytesFree,
         };
     }
+
+    // ------------------------------------------------------- the merge (Q667)
+
+    /// <summary>
+    /// Replace the incoming store with what <c>DeserializeLinksetData</c>
+    /// 69–115 makes of a column text, and record what it made: the account the
+    /// document carried, read verbatim and not recomputed, and its keys.
+    /// </summary>
+    static SortedDictionary<string, object> Load(string op, ref LinksetData store, Step step)
+    {
+        LinksetData loaded = LinksetData.DeserializeLinksetData(step.Text);
+        if (loaded?.Data == null)
+        {
+            // The pin answers null here, and a null store throws on its first
+            // read. No recorded case reaches this branch and the Rust replay
+            // panics on one, so the store is reset only to keep the run going.
+            store = new LinksetData();
+            return new SortedDictionary<string, object>
+            {
+                ["op"] = op,
+                ["failed"] = true,
+            };
+        }
+        store = loaded;
+        return new SortedDictionary<string, object>
+        {
+            ["op"] = op,
+            ["bytes_used"] = store.BytesUsed,
+            ["bytes_free"] = store.BytesFree,
+            ["count"] = store.Data.Count,
+            ["keys"] = store.Data.Keys.ToList(),
+        };
+    }
+
+    /// <summary>
+    /// <c>store.MergeLinksetData(incoming)</c>, the call
+    /// <c>SceneObjectGroup.LinkPartsToGroup</c> 4345 makes, and both roots
+    /// afterwards.
+    ///
+    /// Every figure the row names is kept on its own side rather than summed:
+    /// the surviving keys, the byte account and the entry count of the root and
+    /// of the incoming store; the column each would write, with its length and
+    /// its SHA-256 over the UTF-8 bytes; and what the pin's own
+    /// <c>DeserializeLinksetData</c> makes of each column, which is the state of
+    /// both sides after a restart. The columns are recorded in the ordinal key
+    /// order Ferroan holds, so the comparison is byte for byte.
+    ///
+    /// <c>root_before</c> and <c>child_before</c> repeat what the steps above
+    /// already logged, and are here so this one step carries the figures the
+    /// merge started from. <c>source_order</c> is the one key list
+    /// <c>normalise</c> in the Rust tests does not sort: it is the order the
+    /// pin's <c>SortedList</c> actually walked, and a case whose cultural and
+    /// ordinal orders differ would copy different keys at a cap.
+    /// </summary>
+    static SortedDictionary<string, object> Merge(LinksetData store, LinksetData incoming)
+    {
+        var sourceOrder = incoming.Data.Keys.ToList();
+        var rootBefore = Roots(store);
+        var childBefore = Roots(incoming);
+        store.MergeLinksetData(incoming);
+        string rootColumn = Ordinal(store);
+        string childColumn = Ordinal(incoming);
+        return new SortedDictionary<string, object>
+        {
+            ["op"] = "merge",
+            ["source_order"] = sourceOrder,
+            ["root_before"] = rootBefore,
+            ["child_before"] = childBefore,
+            ["root"] = Roots(store),
+            ["child"] = Roots(incoming),
+            ["root_column"] = Record(rootColumn),
+            ["root_column_length"] = rootColumn?.Length ?? -1,
+            ["root_column_sha256"] = Digest(rootColumn),
+            ["child_column"] = Record(childColumn),
+            ["child_column_length"] = childColumn?.Length ?? -1,
+            ["child_column_sha256"] = Digest(childColumn),
+            ["root_reload"] = Restored(rootColumn),
+            ["child_reload"] = Restored(childColumn),
+        };
+    }
+
+    /// <summary>One root's surviving keys, byte account and entry count.</summary>
+    static SortedDictionary<string, object> Roots(LinksetData store) => new()
+    {
+        ["keys"] = store.Data.Keys.ToList(),
+        ["bytes_used"] = store.BytesUsed,
+        ["bytes_free"] = store.BytesFree,
+        ["count"] = store.Data.Count,
+    };
+
+    /// <summary>
+    /// A column text, or null when it is too long to put in the fixture. Its
+    /// length and its digest are recorded beside it either way, so a 131 KiB
+    /// near-cap column is still compared byte for byte — through the digest —
+    /// without the fixture carrying 131 KiB.
+    /// </summary>
+    static string Record(string text) =>
+        text != null && text.Length <= ColumnRecordLimit ? text : null;
+
+    /// <summary>
+    /// What the pin's own later read makes of a column text: the store after a
+    /// restart, with its keys in ordinal order, its account and its entry
+    /// count. Null for a null column, and <c>failed</c> for a document the
+    /// deserialiser could not build a store from.
+    /// </summary>
+    static SortedDictionary<string, object> Restored(string text)
+    {
+        if (text == null)
+        {
+            return null;
+        }
+        LinksetData back = LinksetData.DeserializeLinksetData(text);
+        if (back?.Data == null)
+        {
+            return new SortedDictionary<string, object> { ["failed"] = true };
+        }
+        return new SortedDictionary<string, object>
+        {
+            ["bytes_used"] = back.BytesUsed,
+            ["bytes_free"] = back.BytesFree,
+            ["count"] = back.Data.Count,
+            ["keys"] = back.Data.Keys.OrderBy(key => key, StringComparer.Ordinal).ToList(),
+        };
+    }
+
+    /// <summary>
+    /// The SHA-256 of a column text over its UTF-8 bytes, lowercase hex, or
+    /// null for a null column. Both sides hash the same bytes: .NET's string is
+    /// UTF-16 and Rust's is UTF-8, and encoding either gives one byte sequence.
+    /// </summary>
+    static string Digest(string text) =>
+        text == null
+            ? null
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     /// <summary>
     /// What the pin's own later read sees of a serialized document:
