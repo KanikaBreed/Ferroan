@@ -1909,9 +1909,7 @@ impl StoredScene {
         // miss today; on a corrupt one it answers the missing part as `None`
         // — the pin's null host — instead of panicking the frame thread, as
         // `local_id_of_uuid` and `part_scale` beside it do.
-        let Some(group) = self.groups.get(entry.group) else {
-            return None;
-        };
+        let group = self.groups.get(entry.group)?;
         let root = group.parts.first()?;
         Some(root.flags & PHYSICS != 0)
     }
