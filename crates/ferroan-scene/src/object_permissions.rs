@@ -51,6 +51,10 @@
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b. Parcel flags and group powers
 // follow ParcelManager.cs and GroupManager.cs at libopenmetaverse
 // a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+//
+// CanControlPrimMedia, CanInteractWithPrimMedia, GenericPrimMediaPermission
+// and IsGroupMember at Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 
 //! Scene permission decisions for building and inventory operations.
 
@@ -164,6 +168,29 @@ impl ActionPermissions<'_> {
                     },
                 )
         })
+    }
+
+    /// The object-level half of `CanControlPrimMedia` (`PermissionsModule.cs`
+    /// 2569–2599 at Pin10): `GetObjectPermissions(agentID, sog, false)` with
+    /// the Modify bit. The lock is never stripped here — the pin passes
+    /// `denyOnLocked` false — and an administrator answers the pin's
+    /// `IsAdministrator` arm through `privileged`, as every other gate does.
+    /// The entry and face halves the pin runs first live in
+    /// [`crate::media_write`], which asks this only for a stored entry.
+    pub fn can_control_media(&self, target: &ActionTarget<'_>) -> bool {
+        self.object_mask(target, false, self.administrator, false) & PERM_MODIFY != 0
+    }
+
+    /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs`
+    /// 530–546 at Pin10) as `GenericPrimMediaPermission` (2641–2646) asks
+    /// it: with a powers argument of 0 the pin's second clause
+    /// `(gmd.GroupPowers & 0) == 0` is true for any membership data, so any
+    /// membership in the group answers. The frame wires `membership` from
+    /// the agent's login groups the way `CanRezObject` and the edit gates
+    /// read it, and the pin's `GroupsModule` membership cache is the same
+    /// login-time data.
+    pub fn is_group_member(&self, group: Uuid) -> bool {
+        self.member_powers(group, false).is_some()
     }
 
     /// An unresolved object is passed as None. The scene's null/deleted guards

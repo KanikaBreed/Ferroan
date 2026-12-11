@@ -257,6 +257,20 @@ fn face_is_nulled(face: usize, limit: usize, flags: &[bool]) -> bool {
     face < limit && !flags.get(face).copied().unwrap_or(false)
 }
 
+/// The reply writes `<undef />` for a face when the stored entry is null — 299
+/// keeps the array's own nulls and `ObjectMediaResponse.Serialize` writes them
+/// as `new OSD()` — or when `face_is_nulled` calls the face null (307–314).
+/// The reply and the floor below classify through this one predicate, so the
+/// two cannot drift.
+fn face_writes_undef(
+    face: usize,
+    entry: Option<&ferroan_scene::MediaFace>,
+    limit: usize,
+    flags: &[bool],
+) -> bool {
+    entry.is_none() || face_is_nulled(face, limit, flags)
+}
+
 /// A lower bound on the serialised face list, so a stored list too long to fit
 /// is refused before any of it is copied into LLSD and serialised. The bound
 /// counts the leaves the filter will produce — a face `face_is_nulled` calls
@@ -293,10 +307,16 @@ fn face_list_floor(facts: &MediaFacts) -> usize {
     let mut nulls = 0usize;
     let mut text = 0usize;
     for (face, entry) in entries.iter().enumerate() {
-        if face_is_nulled(face, limit, &facts.flags) {
+        if face_writes_undef(face, entry.as_ref(), limit, &facts.flags) {
             nulls += 1;
             continue;
         }
+        // `face_writes_undef` only answers false for a stored entry. Skipping
+        // instead of panicking keeps the floor a lower bound even if that ever
+        // stopped holding: the serialised backstop still refuses.
+        let Some(entry) = entry else {
+            continue;
+        };
         text += entry.current_url.as_ref().map_or(0, String::len);
         text += entry.home_url.as_ref().map_or(0, String::len);
         if let Some(list) = entry.whitelist.as_ref() {
@@ -318,11 +338,14 @@ fn response(prim: uuid::Uuid, facts: &MediaFacts) -> Llsd {
             .iter()
             .enumerate()
             .map(|(face, entry)| {
-                // 307–314, through the same predicate the floor counts with.
-                if face_is_nulled(face, limit, &facts.flags) {
-                    Llsd::Undef
-                } else {
-                    Llsd::Map(media_face_osd(entry))
+                // 299 and 307–314: a stored null or an unflagged face is
+                // `<undef />` and a flagged entry is its map — the same
+                // classification `face_writes_undef` gives and the floor
+                // counts with, written as a match so no face unwraps.
+                match entry {
+                    None => Llsd::Undef,
+                    Some(entry) if face_is_nulled(face, limit, &facts.flags) => Llsd::Undef,
+                    Some(entry) => Llsd::Map(media_face_osd(entry)),
                 }
             })
             .collect(),
@@ -639,7 +662,7 @@ mod tests {
         let mut part = blank_part();
         let uuid = part.uuid;
         part.media_url = "https://stored.example/v".to_owned();
-        part.shape.media_entries = Some(vec![face_from(&serde_json::json!({})); 4000]);
+        part.shape.media_entries = Some(vec![Some(face_from(&serde_json::json!({}))); 4000]);
         let frame = Arc::new(
             TerrainFrame::with_objects(
                 None,
@@ -843,6 +866,7 @@ mod tests {
             .entries
             .as_ref()
             .and_then(|entries| entries.first())
+            .and_then(|entry| entry.as_ref())
             .expect("the row carries one face");
         let encoded = to_xml_spaced(&Llsd::Map(media_face_osd(face)));
         let encoded = std::str::from_utf8(&encoded).expect("the encoder writes UTF-8");
@@ -864,7 +888,7 @@ mod tests {
     /// version's own length and not a constant that refuses every part.
     #[test]
     fn the_floor_charges_the_version_string_too() {
-        let facts = |media_url: &str, entries: Option<Vec<MediaFace>>| MediaFacts {
+        let facts = |media_url: &str, entries: Option<Vec<Option<MediaFace>>>| MediaFacts {
             sides: 0,
             entries,
             flags: vec![],
@@ -897,7 +921,7 @@ mod tests {
         assert_eq!(
             face_list_floor(&facts(
                 &"x".repeat(MAX_LLSD),
-                Some(vec![face.clone(), face])
+                Some(vec![Some(face.clone()), Some(face)])
             )),
             MAX_LLSD + 2 * MIN_FACE_BYTES,
             "two whole faces and the version"
@@ -1158,11 +1182,24 @@ mod tests {
         assert_eq!(row["label"].as_str().unwrap(), "part-copy");
         assert!(!row["copy_media_null"].as_bool().unwrap());
         assert!(row["entries_distinct_objects"].as_bool().unwrap());
-        let recorded = |key: &str| -> Vec<MediaFace> {
-            row[key].as_array().unwrap().iter().map(face_from).collect()
+        let recorded = |key: &str| -> Vec<Option<MediaFace>> {
+            row[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    // The pin's null entry, read as the null it is: the
+                    // reader never stores one, a media write does.
+                    if item.is_null() {
+                        None
+                    } else {
+                        Some(face_from(item))
+                    }
+                })
+                .collect()
         };
-        // The pin keeps a null entry null through the copy; Ferroan's reader
-        // turns one into a default face, so the two lists read alike.
+        // The pin keeps a null entry null through the copy, and both recorded
+        // lists carry it as JSON null.
         assert!(row["source_faces"].as_array().unwrap()[1].is_null());
         assert!(row["copy_faces"].as_array().unwrap()[1].is_null());
         let source = recorded("source_faces");
@@ -1173,10 +1210,14 @@ mod tests {
         part.shape.media_entries = Some(source.clone());
         let mut dupe = part.clone();
         assert_eq!(dupe.shape.media_entries.as_ref().unwrap(), &source);
-        dupe.shape.media_entries.as_mut().unwrap()[0].current_url =
-            Some("https://edited.example/".to_owned());
+        dupe.shape.media_entries.as_mut().unwrap()[0]
+            .as_mut()
+            .unwrap()
+            .current_url = Some("https://edited.example/".to_owned());
         assert_eq!(
             part.shape.media_entries.as_ref().unwrap()[0]
+                .as_ref()
+                .unwrap()
                 .current_url
                 .as_deref(),
             Some(row["source_url_after_copy_edit"].as_str().unwrap())
@@ -1192,7 +1233,18 @@ mod tests {
         part.media_url = row["url"].as_str().unwrap().to_owned();
         part.shape.media_entries = row["input_entries"]
             .as_array()
-            .map(|items| items.iter().map(face_from).collect());
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        if item.is_null() {
+                            None
+                        } else {
+                            Some(face_from(item))
+                        }
+                    })
+                    .collect()
+            });
         let mut textures = TextureEntry::new(Uuid::nil());
         for (face, flagged) in row["media_flags_read_back"]
             .as_array()
@@ -1223,7 +1275,18 @@ mod tests {
             sides: row["sides"].as_i64().unwrap() as i32,
             entries: row["input_entries"]
                 .as_array()
-                .map(|items| items.iter().map(face_from).collect()),
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| {
+                            if item.is_null() {
+                                None
+                            } else {
+                                Some(face_from(item))
+                            }
+                        })
+                        .collect()
+                }),
             flags: row["media_flags_read_back"]
                 .as_array()
                 .unwrap()
@@ -1262,9 +1325,10 @@ mod tests {
         }
     }
 
-    // `get`, not `index`: a null entry in the recorded list is JSON null, and
-    // every field of it reads as the default, which is what `parse_media` gives
-    // an `<undef />` entry too.
+    // `get`, not `index`: a recorded field can be JSON null — the pin's
+    // `Describe` writes a null `CurrentURL` or `HomeURL` as null — and every
+    // one of them reads as the default. A null *entry* never reaches these:
+    // `facts_from` and `part_from` read it as the pin's null it is.
     fn flag(value: &Value, key: &str) -> bool {
         value.get(key).and_then(Value::as_bool).unwrap_or(false)
     }

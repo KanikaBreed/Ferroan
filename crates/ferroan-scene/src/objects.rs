@@ -323,7 +323,12 @@ pub struct ObjectShape {
     pub last_attach_point: u8,
     pub texture: Vec<u8>,
     pub extra_params: Vec<u8>,
-    pub media_entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// The face list, with the `Option` each entry carries: the object reader
+    /// never produces a null (`parse_media`), but a media update or a
+    /// `SetMediaEntry` stores one, and the reply and the column writer render
+    /// it as `<undef />` (`MoapModule.cs` 311 and `PrimitiveBaseShape.cs`
+    /// 1605 at Pin10).
+    pub media_entries: Option<Vec<Option<crate::payloads::MediaFace>>>,
     pub materials: Option<crate::payloads::RenderMaterials>,
 }
 
@@ -3387,7 +3392,7 @@ mod tests {
         );
     }
 
-    fn expect_media(got: &Option<Vec<crate::payloads::MediaFace>>, value: &Value) {
+    fn expect_media(got: &Option<Vec<Option<crate::payloads::MediaFace>>>, value: &Value) {
         let Some(faces) = got else {
             assert!(value.is_null(), "media_entries");
             return;
@@ -3395,6 +3400,11 @@ mod tests {
         let items = value.as_array().unwrap_or_else(|| panic!("media_entries"));
         assert_eq!(items.len(), faces.len(), "media_entries");
         for (index, (face, item)) in faces.iter().zip(items).enumerate() {
+            // The stored column the reader built: every entry is a face. A
+            // null here would be a reader change, not a fixture.
+            let Some(face) = face else {
+                panic!("media[{index}] is null");
+            };
             let mut obj = item.as_object().unwrap().clone();
             let path = format!("media[{index}]");
             expect_bool(

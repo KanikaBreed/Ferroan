@@ -826,8 +826,14 @@ pub struct MediaFacts {
     /// and reaches both ends, so the bound is measured rather than argued and
     /// `region.object-media-llsd` needs no separate id for it.
     pub sides: i32,
-    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null list.
-    pub entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null
+    /// list. An entry is the pin's `MediaEntry`, and `None` inside the list is
+    /// its null entry: the object reader never stores one, but a media update
+    /// or a `SetMediaEntry` does. The get's reply writes `<undef />` for every
+    /// face that is not a stored entry with its `MediaFlags` on: 299 keeps the
+    /// array's own nulls and 311 nulls the unflagged faces, so a null entry
+    /// answers `<undef />` whatever its flag says.
+    pub entries: Option<Vec<Option<crate::payloads::MediaFace>>>,
     /// `TextureEntry.GetFace(face).MediaFlags` for every face below `sides`
     /// (`MoapModule.cs` 307–314), in face order.
     pub flags: Vec<bool>,
@@ -1973,6 +1979,28 @@ impl StoredScene {
         Some(view.part.flags & PHYSICS != 0)
     }
 
+    /// The local id a media read or write resolves its uuid to: the admitted
+    /// rows first, then the runtime parts, a removed part answering `None`
+    /// like a missing one. `GetSceneObjectPart` (351, 471, and the script
+    /// doors' callers) finds every part in the region, and the get's missing
+    /// part (286–292) is the same answer the update and the navigate give
+    /// their bad request for.
+    pub(crate) fn media_local_id(&self, uuid: Uuid) -> Option<u32> {
+        if let Some(local_id) = self.by_uuid.get(&uuid) {
+            let local_id = *local_id;
+            if self.hidden(local_id) {
+                return None;
+            }
+            return Some(local_id);
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .values()
+            .find(|prim| prim.part.uuid == uuid)
+            .map(|prim| prim.part.local_id)
+    }
+
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part
     /// (`MoapModule.cs` 284–333 at Pin10): the side count, the stored media
     /// list, the `MediaFlags` bit of every face below that count, and the
@@ -1985,24 +2013,7 @@ impl StoredScene {
     /// region per request. [docs/found/Q608.md](../../../docs/found/Q608.md)
     /// records the difference and the one stored shape where it shows.
     pub(crate) fn media_facts(&self, uuid: Uuid) -> Option<MediaFacts> {
-        let local_id = match self.by_uuid.get(&uuid) {
-            Some(local_id) => {
-                let local_id = *local_id;
-                if self.hidden(local_id) {
-                    return None;
-                }
-                local_id
-            }
-            None => {
-                let runtime = self.runtime();
-                runtime
-                    .parts
-                    .values()
-                    .find(|prim| prim.part.uuid == uuid)?
-                    .part
-                    .local_id
-            }
-        };
+        let local_id = self.media_local_id(uuid)?;
         // The reply cap bounds the reply, not this read: a stored list whose
         // entry count alone cannot fit it — every entry writes at least one
         // nulled face, [`MEDIA_MIN_FACE_BYTES`], into the face list — is
@@ -2051,13 +2062,20 @@ impl StoredScene {
         })
     }
 
-    /// One live part by local id, from the runtime layer first and then from
-    /// the admitted groups.
+    /// One live part by local id, from the runtime layer first — the runtime
+    /// set, then the posed overlay an admitted part's edits land in, the same
+    /// two layers [`Self::view`] reads — and then from the admitted groups.
+    /// A read on the frame thread sees every edit the frame has applied (D6),
+    /// so a media write to an admitted part shows up here the way it shows up
+    /// in `view`.
     fn live_part(&self, local_id: u32) -> Option<ObjectPart> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
                 return Some(prim.part.clone());
+            }
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return Some((*posed.part).clone());
             }
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
@@ -2066,13 +2084,17 @@ impl StoredScene {
 
     /// The stored media list length of one live part, read by reference so a
     /// get can bound the list before [`Self::live_part`] copies it. The
-    /// runtime layer is checked first, as `live_part` checks it; `None` is a
-    /// part neither layer holds and `Some(0)` a part with no stored list.
+    /// runtime layers are checked first, in the order `live_part` checks
+    /// them; `None` is a part no layer holds and `Some(0)` a part with no
+    /// stored list.
     fn live_media_count(&self, local_id: u32) -> Option<usize> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
                 return Some(prim.part.shape.media_entries.as_ref().map_or(0, Vec::len));
+            }
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return Some(posed.part.shape.media_entries.as_ref().map_or(0, Vec::len));
             }
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
@@ -2444,7 +2466,7 @@ impl StoredScene {
     }
 
     /// Mesh-flags entry on the root after `edited` has taken this extra write.
-    fn root_mesh_flags(&self, local_id: u32, edited: &ObjectPart) -> bool {
+    pub(crate) fn root_mesh_flags(&self, local_id: u32, edited: &ObjectPart) -> bool {
         let root_id = self.root_local(local_id).unwrap_or(local_id);
         if root_id == local_id {
             return crate::xml::shape_update_entries(&edited.shape.extra_params).0;
@@ -2959,6 +2981,70 @@ impl StoredScene {
         }
         self.stamp_changed(&mut runtime, root, window);
         effect
+    }
+
+    /// One prim media write — an UPDATE, a navigate or a script-driven set —
+    /// applied the way [`Self::apply_appearance`] applies an appearance edit:
+    /// the live part is cloned, `mutate` runs the pin's write against the
+    /// clone, and a clone the write changed replaces the live part with its
+    /// revised update block. A write that changed nothing — a refusal before
+    /// its first face, or the `SetMediaEntry` no-op a null entry on a
+    /// listless prim takes — leaves the part alone.
+    ///
+    /// A refused write that had already changed something keeps those
+    /// changes: the pin mutates the live part in place and an exception cut
+    /// short keeps whatever was written before it (docs/found/Q609.md), so
+    /// the clone writes back and the change stamps the cache clock like any
+    /// other edit. The one difference is the save: the pin's own `HasGroupChanged`
+    /// never runs for a write that threw, and its in-memory partial state is
+    /// lost at a region restart, while Ferroan's persists. The viewer offer
+    /// is the frame's to make, and it offers only on success — the pin's
+    /// schedule never runs for a throw either.
+    ///
+    /// `None` is the pin's missing part: a part that left between the
+    /// caller's resolve and this write, or one the hidden set already holds.
+    pub(crate) fn apply_media(
+        &self,
+        local_id: u32,
+        mutate: impl FnOnce(&mut ObjectPart) -> crate::media_write::MediaRun,
+    ) -> Option<crate::media_write::MediaRun> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let run = mutate(&mut part);
+        if !run.wrote {
+            return Some(run);
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            // The part left between the resolve and this write; the pin's
+            // request would have missed it too.
+            return None;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        Some(run)
     }
 
     /// Flags, extra physics columns, a permission-mask edit, or a transfer.
@@ -4221,11 +4307,11 @@ mod media_read_tests {
         let mut long = crate::xml::blank_part();
         long.uuid = Uuid::from_u128(0x6081);
         long.owner_id = Uuid::from_u128(0x210);
-        long.shape.media_entries = Some(vec![face(); over]);
+        long.shape.media_entries = Some(vec![Some(face()); over]);
         let mut short = crate::xml::blank_part();
         short.uuid = Uuid::from_u128(0x6082);
         short.owner_id = Uuid::from_u128(0x210);
-        short.shape.media_entries = Some(vec![face(); under]);
+        short.shape.media_entries = Some(vec![Some(face()); under]);
 
         let mut next = 10u32;
         let scene = StoredScene::admit(
