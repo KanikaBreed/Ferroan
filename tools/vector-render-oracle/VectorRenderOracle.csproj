@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.VectorRenderOracle</RootNamespace>
+    <AssemblyName>VectorRenderOracle</AssemblyName>
+    <Description>The draw-command parameters and the pre-encode bitmap from the pinned VectorRenderModule.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- One root for the build and the revision check, as tools/skywater-oracle
+         explains at length: the xtask runner passes the prepared clone under
+         .scratch/oracle-sources as -p:FerroanRef, so an equality guard against
+         the pin would refuse the build the runner sets up. The root is carried
+         into the assembly as metadata and Program.cs binds all three — the
+         metadata root, the pin docs/REFERENCES.md records, and that checkout's
+         own HEAD — so a manual `dotnet run` cannot write a fixture under a pin
+         it was not built at. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="Set FerroanRef (or FERROAN_REF) to an absolute path naming the reference checkouts root." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing VectorRenderModule.cs." />
+  </Target>
+
+  <ItemGroup>
+    <!-- VectorRenderModule, and with it SkiaSharp and CoreJ2K, which that
+         project references itself (OpenSim.Region.CoreModules.csproj 41-42). -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- OpenSim.Region.CoreModules.csproj 42 names the managed SkiaSharp and
+         CoreJ2K.Skia but no native asset, so libSkiaSharp.so is not copied
+         beside the build and SKFontStyle's type initializer throws
+         DllNotFoundException. The pin's own projects add the same package for
+         the same reason: OpenSim.Server.RegionServer.csproj 93 and
+         Tests/OpenSim.Tests.Common.csproj 17, both at 4.157.0, the version the
+         managed package above resolves to. The oracle runs on Linux only
+         (.github/workflows/live.yml), so the Linux asset is the one named. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.157.0" />
+  </ItemGroup>
+</Project>
