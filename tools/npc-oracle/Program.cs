@@ -759,10 +759,13 @@ static class NpcOracle
     /// `Velocity` are zero, and OpenMetaverse's `Normalize` leaves a zero
     /// vector alone, so the chain falls through to the pin's fallback
     /// constant at 2366 — then `RotateToLookAt`'s formula at 2298–2315.
-    /// The chain reads no doubled world state, so it is computed here over
-    /// the pin's own OpenMetaverse types and recorded, which is what makes
-    /// the scene tests' expected look and rotation reproducible from this
-    /// command.
+    /// The pinned `ScenePresence.cs` is not compiled here — the oracle
+    /// mirrors the scene framework, as it does everywhere else — so this
+    /// is a transcription of the chain, the fallback constant at 2366
+    /// included: a probe of the chain, not a capture of pinned code. The
+    /// region ports the same chain at `arrival_look` (QR21). Computing it
+    /// here over the same OpenMetaverse types is what makes the scene
+    /// tests' expected look and rotation reproducible from this command.
     /// </summary>
     static void AppendArrivalVerdicts(CreateRun run)
     {

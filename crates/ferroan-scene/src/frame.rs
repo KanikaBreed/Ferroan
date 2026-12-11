@@ -13262,8 +13262,9 @@ mod tests {
         assert_eq!(avatar.pose.position, [130.0, 130.0, 25.0]);
         // The arrival's turn to the pin's fallback look: the pin's look chain
         // (`ScenePresence.cs` 2357–2367) and `RotateToLookAt` formula
-        // (2298–2315) over the pin's OpenMetaverse.Types 1.2.9 record
-        // (0, 0, 0.021197397, 0.9997753) — the values
+        // (2298–2315), transcribed into the oracle and run over the pin's
+        // OpenMetaverse.Types 1.2.9 — a probe of the chain, not a capture of
+        // pinned code — give (0, 0, 0.021197397, 0.9997753), the values
         // `fixtures/npc/create.txt` carries as `arrival_rotation`, which
         // `cargo xtask npc-oracle generate` reproduces and the comparison
         // test checks the doors' output against. The tolerance is the f32
@@ -14185,10 +14186,13 @@ mod tests {
                 [128.0, 128.0, 25.0],
                 "{s}: the create's position is kept"
             );
-            // The arrival's look and turn, recorded by the oracle from the
-            // pin's look chain (`ScenePresence.cs` 2357–2367) and
-            // `RotateToLookAt` formula (2298–2315) over the pin's
-            // OpenMetaverse types — `cargo xtask npc-oracle generate`.
+            // The arrival's look and turn: the fixture's own, which the
+            // oracle re-derives by running a transcription of the pin's look
+            // chain (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`
+            // formula (2298–2315) over the OpenMetaverse types — a probe of
+            // the chain, not a capture of pinned code; the same fallback
+            // chain is already ported in-tree at `arrival_look` (QR21).
+            // `cargo xtask npc-oracle generate`.
             let look: Vec<f32> = text(s, "arrival_look")
                 .split(", ")
                 .map(|part| part.parse().unwrap())
@@ -14199,7 +14203,7 @@ mod tests {
                         .iter()
                         .zip(NPC_LOOK_AT)
                         .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the seat's look is the recorded arrival look"
+                "{s}: the seat's look is the fixture's arrival look"
             );
             let rot: Vec<f32> = text(s, "arrival_rotation")
                 .split(", ")
@@ -14213,7 +14217,7 @@ mod tests {
                         .iter()
                         .zip(&rot)
                         .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the arrival's turn matches the recorded rotation"
+                "{s}: the arrival's turn matches the fixture's rotation"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
@@ -14318,10 +14322,13 @@ mod tests {
                 [128.0, 128.0, 25.0],
                 "{s}: the create's position is kept"
             );
-            // The arrival's look and turn, recorded by the oracle from the
-            // pin's look chain (`ScenePresence.cs` 2357–2367) and
-            // `RotateToLookAt` formula (2298–2315) over the pin's
-            // OpenMetaverse types — `cargo xtask npc-oracle generate`.
+            // The arrival's look and turn: the fixture's own, which the
+            // oracle re-derives by running a transcription of the pin's look
+            // chain (`ScenePresence.cs` 2357–2367) and `RotateToLookAt`
+            // formula (2298–2315) over the OpenMetaverse types — a probe of
+            // the chain, not a capture of pinned code; the same fallback
+            // chain is already ported in-tree at `arrival_look` (QR21).
+            // `cargo xtask npc-oracle generate`.
             let look: Vec<f32> = text(s, "arrival_look")
                 .split(", ")
                 .map(|part| part.parse().unwrap())
@@ -14332,7 +14339,7 @@ mod tests {
                         .iter()
                         .zip(NPC_LOOK_AT)
                         .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the seat's look is the recorded arrival look"
+                "{s}: the seat's look is the fixture's arrival look"
             );
             let rot: Vec<f32> = text(s, "arrival_rotation")
                 .split(", ")
@@ -14346,7 +14353,7 @@ mod tests {
                         .iter()
                         .zip(&rot)
                         .all(|(a, b)| (a - b).abs() < 1e-5),
-                "{s}: the arrival's turn matches the recorded rotation"
+                "{s}: the arrival's turn matches the fixture's rotation"
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),

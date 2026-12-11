@@ -67,9 +67,10 @@ what each decided. The create scenarios hold the seat's identity (presence type,
 root after the arrival, the name), the stored owner, sense flag, born instant
 and active group, the group title stored after the arrival, the appearance copy
 the circuit data carries, the arrival's `ground false`, the attachments rez, the
-arrival's look and rotation (`arrival_look` and `arrival_rotation` — the pin's
-look chain computed over the same OpenMetaverse types the header names, which
-is what makes the scene tests' expected turn reproducible from the oracle
+arrival's look and rotation (`arrival_look` and `arrival_rotation` — a
+transcription of the pin's look chain computed over the same OpenMetaverse
+types the header names, a probe rather than a capture, which is what makes
+the scene tests' expected turn reproducible from the oracle
 command), the local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
 answer, the refusal log line's presence name and the untouched seat; the
 appearance scenarios record the delete–rez–send order, the replaced look and the
