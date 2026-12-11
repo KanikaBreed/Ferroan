@@ -6,12 +6,13 @@ Records what the pinned `VectorRenderModule` does with a draw list and its extra
 
 `Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs` at the pin `docs/REFERENCES.md` names for `OpenSim-Tranquillity` (Pin10, `7dbaf74dd6`), compiled against `OpenSim.Region.CoreModules.csproj`, which brings SkiaSharp and CoreJ2K with it.
 
-Four things come from the pin's own code and nothing is reproduced for them:
+Five things come from the pin's own code and nothing is reproduced for them:
 
 - the clamped size and `IsReuseable`, through the public `ConvertData` (135–138), which is `Draw` (290–489);
 - the background colour, through the private static `ParseColor` (190–203) by reflection, which is what `Draw`'s `bgcolor` branch (388–395) resolves to as well;
 - the raw integer read, through the private `parseIntParam` (491–506) by reflection, over the spellings the parameter strings reach;
-- the colour-name table, by reading the private static `s_namedColors` (213–216) the module builds at run time from `SKColors`.
+- the colour-name table, by reading the private static `s_namedColors` (213–216) the module builds at run time from `SKColors`;
+- the decode of each of the nine files under `fixtures/vector-render/formats`, through `SKImage.FromEncodedData` (1020), which is the call `ImageHttpRequest` (994–1028) makes of the response body.
 
 ## What is reproduced, and why
 
@@ -28,6 +29,24 @@ The **alpha clamp** (363–384) is the one piece with no pin code to call: it ha
 The pin resolves a font by *family name* — `m_fontName` at 99, read from `[VectorRender] font_name` at 227, then `SKTypeface.FromFamilyName` at 583 — and its default is `Arial`, which is not installed on the build host. The manager's answer of 10 December 2026 is that both sides use **DejaVu Sans**, and that the pin's side is set through that configuration key rather than by writing the field. So every module the oracle builds is constructed by `Initialise` (222–244) over an INI source whose `[VectorRender]` section names the family, which is the read at 227 running. `Initialise` also builds the outbound URL filter at 233 from the same source; with no `[Network]` section that filter takes the shipped default blacklist (`OutboundUrlFilter.cs` 137–139) and looks no host up, because the exception list is empty and its refresh therefore never fires.
 
 The family the module holds afterwards is recorded as `font.module_family` beside `font.family`, the file fontconfig resolves for the family, and that file's SHA-256 and size. **The read-back is what makes the recording carry the proof**: a module that never ran `Initialise`, or an INI whose section or key did not match, still holds `Arial` from 99, and the Rust replay compares the two rather than trusting the fixture. The Rust side names the same file. This applies the maintainer's decision of 27 November 2026, which requires that both sides name one font file.
+
+## The format inputs
+
+`fixtures/vector-render/formats` holds nine small files and the oracle decodes
+every one of them through the pin's own `SKImage.FromEncodedData`, recording the
+size, `SKColorType`, `SKAlphaType`, the row length and the rows as base64, or
+`null`. Six are a 2x2 opaque pixel in the six formats [D182](../../docs/DECISIONS.md)
+enables, written by `image` 0.25.10's own encoders; three are controls, a PNG cut
+in half, a text file and a hand-built baseline TIFF.
+
+This section is what keeps the Rust side's format test from being a round trip.
+The six inputs are the crate under test's own encoder's output, so a test over
+them alone compares `image` with `image`; the recording is the comparison. It
+also records the two things a raw byte comparison would have to assume: Skia
+holds `Bgra8888`, and it reports `Opaque` for GIF and JPEG, whose decoders carry
+no alpha channel, and `Premul` for the other four. Every alpha in the recording
+is 255, so premultiplied equals straight and the Rust side converts the order
+channel by channel against an exact comparison.
 
 ## Regenerate
 
