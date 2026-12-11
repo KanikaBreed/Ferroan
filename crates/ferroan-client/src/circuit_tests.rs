@@ -3830,9 +3830,10 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
         .handle(&io, peer(), &expect, &packet, bytes.len())
         .await
         .unwrap();
-    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(calls.len(), 1, "the mismatch posted nothing");
-    drop(calls);
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+    }
 
     // The format's bound: the template's one-byte length prefix (`Variable
     // 1`) truncates the name on the wire, so an oversized sender still
@@ -3889,16 +3890,17 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
         )
         .await
         .unwrap();
-    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(calls.len(), 3);
-    match &calls[2] {
-        SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
-            assert_eq!(*local_id, 7);
-            assert_eq!(*seconds, 45);
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 3);
+        match &calls[2] {
+            SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
+                assert_eq!(*local_id, 7);
+                assert_eq!(*seconds, 45);
+            }
+            other => panic!("expected a clean-time post, got {other:?}"),
         }
-        other => panic!("expected a clean-time post, got {other:?}"),
     }
-    drop(calls);
 
     let mut foreign_clean = ferroan_protocol::msgs::ParcelSetOtherCleanTime::default();
     foreign_clean.agent_data.agent_id = expect.agent_id;

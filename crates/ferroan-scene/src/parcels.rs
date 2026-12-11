@@ -444,9 +444,12 @@ impl ParcelMap {
         if x < 0 || y < 0 || x >= size_x || y >= size_y {
             return false;
         }
-        let cell = usize::try_from(y / 4).expect("the bound above keeps y non-negative")
-            * self.width
-            + usize::try_from(x / 4).expect("the bound above keeps x non-negative");
+        // The bounds above keep both coordinates non-negative, so neither
+        // conversion can fail; the fallible form is what the lints allow.
+        let (Ok(row), Ok(col)) = (usize::try_from(y / 4), usize::try_from(x / 4)) else {
+            return false;
+        };
+        let cell = row * self.width + col;
         self.cells
             .get(cell)
             .is_some_and(|id| *id == u32::try_from(local_id).unwrap_or(u32::MAX))

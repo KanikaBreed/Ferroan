@@ -185,7 +185,10 @@ pub enum AvatarPacket {
     /// feed the way `CreateUpdate` rides the asset one, because a post-edit
     /// re-send has no other route to a seated viewer and the arrival path
     /// only ever sends the circuit's staged copy.
-    ParcelOverlay { sequence_id: i32, data: [u8; 1024] },
+    ParcelOverlay {
+        sequence_id: i32,
+        data: Box<[u8; 1024]>,
+    },
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

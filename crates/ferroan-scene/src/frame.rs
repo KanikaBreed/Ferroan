@@ -7399,7 +7399,7 @@ impl Scene {
                 &agent,
                 AvatarPacket::ParcelOverlay {
                     sequence_id: chunk.sequence_id,
-                    data: chunk.data,
+                    data: Box::new(chunk.data),
                 },
             );
         }
@@ -17209,9 +17209,11 @@ mod tests {
         );
     }
 
+    type ParcelRecords = Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>>;
+
     /// The parcel elements per recipient: what `record_parcels` keeps, with
     /// the agent too, because the per-presence sends differ by it.
-    fn record_parcels_by_agent(scene: &mut Scene) -> Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>> {
+    fn record_parcels_by_agent(scene: &mut Scene) -> ParcelRecords {
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = Arc::clone(&sent);
         scene.parcel_out = Some(Arc::new(move |agent, element| {
@@ -17255,7 +17257,7 @@ mod tests {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
             .filter_map(|packet| match packet {
-                AvatarPacket::ParcelOverlay { sequence_id, data } => Some((sequence_id, data)),
+                AvatarPacket::ParcelOverlay { sequence_id, data } => Some((sequence_id, *data)),
                 _ => None,
             })
             .collect()
