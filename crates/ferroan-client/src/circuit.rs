@@ -99,11 +99,11 @@ use ferroan_protocol::msgs::{
     EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
-    start_ping_check,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
+    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -417,6 +417,12 @@ pub enum SceneCall {
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
     ObjectDescription(Vec<(u32, String)>),
+    /// `ObjectSaleInfo`. One post carries every block in packet order: the
+    /// addressed local id, the sale type and the price. The frame decides per
+    /// block; the circuit reads no AgentData, because the pin's handler reads
+    /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
+    /// before the handler.
+    ObjectSaleInfo(Vec<(u32, u8, i32)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -457,6 +463,10 @@ pub enum SceneCall {
         request_session: Uuid,
         transaction_id: Uuid,
     },
+    /// `RequestPayPrice`: the packet's `ObjectData.ObjectID`, the part's
+    /// full id. The frame answers with the root part's pay price, or
+    /// nothing. One post, no answer.
+    RequestPayPrice { object_id: Uuid },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -1328,6 +1338,12 @@ impl State {
                 // `SendMoneyBalance` writes a reliable zero-coded reply
                 // (2320–2338), as the template says.
                 AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
+                // `SendPayPrice` writes the reply on the task category
+                // (2339–2371). The packet class defaults the reliable flag
+                // on and the template leaves it unencoded, so the default
+                // `encode_payload` gives — reliable, plain coding — is the
+                // wire's, as the capture records.
+                AvatarPacket::PayPriceReply(packet) => encode_payload(packet)?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -2361,6 +2377,19 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDescription(edits));
             }
+        } else if packet.id == ObjectSaleInfo::ID {
+            // HandleObjectSaleInfo (LLClientView.cs 11443–11457) invokes the
+            // module once per block with the client's own agent and session,
+            // never the packet's; NeedValidateIDs already dropped a mismatched
+            // packet before the handler ran.
+            if let Ok(request) = packet.decode::<ObjectSaleInfo>() {
+                let blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.local_id, block.sale_type, block.sale_price))
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectSaleInfo(blocks));
+            }
         } else if packet.id == ObjectDeselect::ID {
             // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectDeselect>() {
@@ -2600,6 +2629,20 @@ impl State {
                         request_agent: request.agent_data.agent_id,
                         request_session: request.agent_data.session_id,
                         transaction_id: request.money_data.transaction_id,
+                    },
+                );
+            }
+        } else if packet.id == RequestPayPrice::ID {
+            // `HandleRequestPayPrice` (LLClientView.cs 11437–11441) reads
+            // only `ObjectData.ObjectID` and fires the event with it. The
+            // packet carries no agent ids and sets no `NeedValidateIDs`
+            // (libopenmetaverse `_Packets_.cs` 28597–28608), so
+            // `valid_packet_ids` above does not touch it either.
+            if let Ok(request) = packet.decode::<RequestPayPrice>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestPayPrice {
+                        object_id: request.object_data.object_id,
                     },
                 );
             }
@@ -5284,6 +5327,7 @@ mod tests {
                 | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
+                | SceneCall::ObjectSaleInfo(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
@@ -5293,6 +5337,7 @@ mod tests {
                 | SceneCall::ObjectDelink(_)
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
+                | SceneCall::RequestPayPrice { .. }
                 | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

@@ -108,6 +108,7 @@ pub mod linkset_store;
 mod merge;
 pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
@@ -185,10 +186,13 @@ pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarEstateWrite,
-    OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource,
-    OarTerrain, SimulatorRegion, load_oar, load_oar_settings, load_oar_terrain,
-    load_oar_terrain_baked, load_oar_with, parse_load_oar,
+    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry,
+    OarEstateWrite, OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome,
+    OarSource, OarTerrain, SaveError, SaveMember, SaveOarOptions, SaveOarParse, SaveObject,
+    SaveRegion, SaveReport, ScenesGroup, SimulatorRegion, create_control_file, land_data_path,
+    load_oar, load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
+    member_plan, object_filename, object_path, parse_load_oar, parse_save_oar, save_oar,
+    save_oar_to_file,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
