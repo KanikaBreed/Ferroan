@@ -36,7 +36,7 @@
 //     (CreateDefaultParcel)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! SQLite backup of one region's prims and its default parcel.
 //!
@@ -1111,17 +1111,9 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist")
     }
 
-    async fn open_copy(name: &str) -> (std::path::PathBuf, ferroan_db::Pool) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-persist-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("store.db");
+    async fn open_copy(name: &str) -> (ferroan_testkit::TempDir, ferroan_db::Pool) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-persist-{name}"));
+        let path = dir.path().join("store.db");
         std::fs::copy(fixture_dir().join("seeded.db"), &path).unwrap();
         let connection = format!("Data Source={};Version=3", path.display());
         let pool =
@@ -1146,7 +1138,7 @@ mod tests {
         stamp_backup_copy(group, || BACKUP_COPY_TICKS);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
-        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
@@ -1164,7 +1156,6 @@ mod tests {
         assert_eq!(reloaded[0].parts[1].pseudo_crc, stamped);
         let dump = column_dump(&pool).await.unwrap();
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(dump, expected);
     }
 
@@ -1187,7 +1178,7 @@ mod tests {
         assert_eq!(step, 2);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
-        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
@@ -1200,7 +1191,6 @@ mod tests {
                 .unwrap();
         let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             reloaded[0].parts[0].pseudo_crc,
             Some(backup_copy_crc(first))
@@ -1214,7 +1204,7 @@ mod tests {
 
     #[tokio::test]
     async fn sopanims_stays_null_and_a_departed_part_remains() {
-        let (dir, pool) = open_copy("rows").await;
+        let (_dir, pool) = open_copy("rows").await;
         let region = Uuid::parse_str(REGION).unwrap();
         let sqlite = pool.sqlite().unwrap();
         let before: Option<Vec<u8>> = sqlx::query_scalar("SELECT sopanims FROM prims LIMIT 1")
@@ -1263,7 +1253,6 @@ mod tests {
             .unwrap();
         assert_eq!(root_left, 1);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn forced_policy() -> BackupPolicy {
@@ -1338,7 +1327,7 @@ mod tests {
         assert!(scene.take_pending_deletes().is_empty());
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(prepared.batch.delete.is_empty());
-        let stored = reopen_batch(&dir, &prepared.batch).await;
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].parts.len(), 2);
         assert!(
@@ -1347,7 +1336,6 @@ mod tests {
                 .iter()
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1381,7 +1369,7 @@ mod tests {
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(!prepared.batch.delete.contains(&uuid));
         assert_eq!(prepared.batch.save[0].parts[0].name, "edited root");
-        let stored = reopen_batch(&dir, &prepared.batch).await;
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].parts.len(), 2);
         assert!(
@@ -1396,6 +1384,105 @@ mod tests {
                 .iter()
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Q573: a `SetInertiaData` override survives a full backup cycle. The
+    /// set itself does not dirty the group (the pin's probe recorded
+    /// `HasGroupChanged` false for every case), so a legitimate edit drags
+    /// the value into the backup: the parsed one and the exact cell text the
+    /// pin's `ToXml2` recorded. The set addresses a child, and the backup
+    /// still carries it on the root's row, as the group-level C# method
+    /// stores it on `RootPart`. A negative-mass clear from the root nulls the
+    /// stored override; the writer then spells the column empty and the
+    /// reload reads it back as no value at all.
+    #[tokio::test]
+    async fn an_inertia_override_round_trips_and_a_clear_empties_the_column() {
+        let (dir, pool) = open_copy("inertia").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let scene = admit_loaded(groups);
+        let root = scene.groups[0].parts[0].local_id;
+        let child = scene.groups[0].parts[1].local_id;
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let le = |hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let le3 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+            ]
+        };
+        let le4 = |values: &serde_json::Value| {
+            let array = values.as_array().unwrap();
+            [
+                le(array[0].as_str().unwrap()),
+                le(array[1].as_str().unwrap()),
+                le(array[2].as_str().unwrap()),
+                le(array[3].as_str().unwrap()),
+            ]
+        };
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .unwrap();
+        let data = crate::PhysicsInertia {
+            mass: le(row["input"]["mass"].as_str().unwrap()),
+            center: le3(&row["input"]["center"]),
+            inertia: le3(&row["input"]["inertia"]),
+            rotation: le4(&row["input"]["aux"]),
+        };
+        // The set addresses a child: the group-level C# method stores on the
+        // root's row, so the backup has to carry it there.
+        assert!(scene.set_inertia_data(child, &data).is_some());
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "the set does not dirty"
+        );
+        // A legitimate edit carries the override into the backup.
+        assert!(scene.set_text(root, None, Some("edited".to_owned())));
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let part = &stored[0].parts[0];
+        assert_eq!(part.phys_inertia, Some(data.clone()), "the parsed value");
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            row["store_cell"].as_str(),
+            "the cell text is the recorded ToXml2"
+        );
+        // A clear: negative mass nulls the stored override.
+        let cleared = crate::PhysicsInertia {
+            mass: -1.0,
+            ..data.clone()
+        };
+        assert!(scene.set_inertia_data(root, &cleared).is_some());
+        assert!(scene.set_text(root, None, Some("edited again".to_owned())));
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let part = &stored[0].parts[0];
+        assert_eq!(part.phys_inertia, None, "the cleared override");
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            Some(""),
+            "the writer spells a null column empty"
+        );
     }
 }

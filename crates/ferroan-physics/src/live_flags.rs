@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Live physical, phantom and volume-detect toggles.
 //!
@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(born_view.velocity, born.velocity);
 
         world.heartbeat();
-        assert!(world.set_physical(box_index, false));
+        assert!(world.set_physical(box_index, false).applied);
         let held_view = world.view(box_index).expect("static view");
         let held_id = world.handle(box_index).expect("static id");
         assert_ne!(held_id, born_id);
@@ -222,7 +222,7 @@ mod tests {
         near("static-v", held_view.velocity, held.velocity, VELOCITY_MPS);
 
         world.heartbeat();
-        assert!(world.set_physical(box_index, true));
+        assert!(world.set_physical(box_index, true).applied);
         let dynamic_view = world.view(box_index).expect("dynamic view");
         let dynamic_id = world.handle(box_index).expect("dynamic id");
         assert_ne!(dynamic_id, held_id);
@@ -352,10 +352,10 @@ mod tests {
             .expect("spin box");
         assert!(world.set_orientation(0, born.rotation));
         assert!(world.set_angular_velocity(0, born.angular));
-        assert!(world.set_physical(0, false));
+        assert!(world.set_physical(0, false).applied);
         let (rotation, _) = world.backend_spin(0).expect("static backend");
         near4("static-q", rotation, held.rotation);
-        assert!(world.set_physical(0, true));
+        assert!(world.set_physical(0, true).applied);
         let (rotation, angular) = world.backend_spin(0).expect("dynamic backend");
         near4("dynamic-q", rotation, dynamic.rotation);
         near("dynamic-w", angular, dynamic.angular, 0.0);

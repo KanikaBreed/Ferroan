@@ -32,7 +32,7 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 858321883f5487a5d192d36ea9d7b90fa468310c
 // Ferroan changes: bounded event bytes/count and concurrent poll count.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The ordinary, newly registered agent queue. Re-registration markers and
 //! crossing queue reuse remain with the crossing task. C# may advance/reset

@@ -36,5 +36,6 @@ workspace = true
 [dev-dependencies]
 ferroan-capture = { path = "../ferroan-capture" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-testkit = { path = "../ferroan-testkit" }
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["test-util"] }

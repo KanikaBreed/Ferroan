@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // JSON for one matched-native `drop`. The heartbeat stays 1/11 s. PhysicsStepRate is 45.
 // The scene, the host and the sample text come from the P3.57 recorder.

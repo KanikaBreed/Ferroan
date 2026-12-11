@@ -39,7 +39,7 @@
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One script's event queue.
 //!
@@ -53,6 +53,14 @@
 //! those four kinds. This queue still accepts them past 64, and it refuses
 //! every further post once [`EVENT_RETAIN`] events are waiting, so a producer
 //! that never takes cannot grow the vector. `llMinEventDelay` is a later row.
+//!
+//! P4.6 (Q240) gives the queue its first production user: a held region
+//! session's [`PostedQueue`] rides these admission rules for the events the
+//! session delivers — a fired timer's `TIMER` and a listen event with its four
+//! arguments — and [`EventQueue::remove_timer`] ports the pin's
+//! `RemovePendingTimerEvent` (`RuntimeState.cs` 574-590 at Pin10
+//! 7dbaf74dd6), the removal every `llSetTimerEvent` request and every timer
+//! arm makes first.
 
 use std::collections::VecDeque;
 
@@ -169,6 +177,190 @@ impl EventQueue {
         self.items.push_back(event);
         true
     }
+
+    /// Remove the oldest queued `timer` event, if one waits. Pin9
+    /// `RemovePendingTimerEvent` (`RuntimeState.cs` 574-590): the queue find
+    /// removes the first event whose type is `TIMER`, and nothing is reported
+    /// when no timer waits. `SetTimer` calls it on every request and
+    /// `TrackTimer` calls it on every arm, so a fired timer that still waits
+    /// in the queue is dropped when a later request re-arms or stops
+    /// (`PhloxExecutionScheduler.cs` 1248, 3449). The return is the removed
+    /// event's position from the front, for a queue that keeps a payload
+    /// beside each kind.
+    pub fn remove_timer(&mut self) -> Option<usize> {
+        let at = self
+            .items
+            .iter()
+            .position(|event| *event == Posted::Timer)?;
+        self.items.remove(at);
+        Some(at)
+    }
+}
+
+/// The four arguments one posted listen event carries: the channel, the
+/// speaker's name, the speaker's key and the message, as the region's chat
+/// delivery posts them to every matching script (`PostListenEvent`'s four
+/// arguments, the LSL `listen()` handler's parameters).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenPost {
+    /// The chat channel the line arrived on.
+    pub channel: i32,
+    /// The speaker's name, at most [`POST_NAME_BYTES`] bytes.
+    pub name: Vec<u8>,
+    /// The speaker's key, 16 bytes.
+    pub key: [u8; 16],
+    /// The message, at most [`POST_MESSAGE_BYTES`] bytes.
+    pub message: Vec<u8>,
+}
+
+/// The cap on a posted listen event's name bytes. This is Ferroan's own bound
+/// on outside input, not a port: the pin bounds nothing on the listen path.
+/// `PhloxListenManager.DeliverChat` takes the speaker's name as a string
+/// (`PhloxListenManager.cs` 485) and `PostListenEvent` puts it in the event as
+/// `name ?? string.Empty` (751-769, the argument at 765), and that file carries
+/// no byte cap of any kind. The number is the pin's chat name field, which is
+/// the viewer's wire form of a name and not this event's argument:
+/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes it with
+/// `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends one
+/// byte of that on the terminator (`Util.cs` 2993, in the overload declared at
+/// 2991), so the field's own content is 254. Reusing 255 keeps one bound under
+/// the one id that reports both this route and that field (`script.chat-name`,
+/// the wire field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
+/// whose own `name_field` already cuts to `max_with_nul - 1`); a name the pin's
+/// listen path would pass whole is refused past 255 bytes here.
+pub const POST_NAME_BYTES: usize = 255;
+
+/// The cap on a posted listen event's message bytes. As with the name, this is
+/// Ferroan's own bound and not the pin's: `PostListenEvent` passes the message
+/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767), and `CapChatBytes`
+/// is an outbound cap — `llSay` cuts the script's own message with it
+/// (`LSLSystemAPI.cs` 1541, the constant at 1563 and the cut at 1570) — not a
+/// cap on what a script hears. 1,024 is that number reused as an outside-input
+/// bound, the same value `script.chat-bytes` reports.
+pub const POST_MESSAGE_BYTES: usize = 1024;
+
+/// One event posted to a held session's queue: a fired timer's `TIMER`, or a
+/// listen event with its four arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionPost {
+    /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
+    /// 1591-1596), with no arguments.
+    Timer,
+    /// A listen event, with the arguments its `listen()` handler reads.
+    Listen(ListenPost),
+}
+
+impl SessionPost {
+    /// The admission kind Phlox queues this event under: `timer` is an
+    /// overflow kind, a listen event an ordinary one.
+    fn posted(&self) -> Posted {
+        match self {
+            Self::Timer => Posted::Timer,
+            Self::Listen(_) => Posted::Ordinary,
+        }
+    }
+}
+
+/// The front of a [`PostedQueue`], by reference: what one drive is handed to
+/// deliver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostRef<'a> {
+    /// A fired timer's `TIMER`, with no arguments.
+    Timer,
+    /// A listen event, with its four arguments.
+    Listen(&'a ListenPost),
+}
+
+/// One held session's posted-event queue: the kinds ride [`EventQueue`], the
+/// one owner of the pin's `RuntimeState.EventQueue` admission rules
+/// ([`EVENT_QUEUE_DEPTH`], [`EVENT_RETAIN`], the `script.event-queue` and
+/// `script.event-retain` readouts), and a listen event's arguments ride a
+/// parallel deque kept in lockstep, so every operation moves both or neither:
+/// a `Timer` kind's slot holds no payload and a `Listen` kind's holds its
+/// arguments.
+///
+/// This is the queue a fired timer's `TIMER` waits in while its script sleeps
+/// and a listen event waits in while its script is busy (P4.6). Delivery
+/// takes the front, as that queue runs.
+#[derive(Debug, Default)]
+pub struct PostedQueue {
+    kinds: EventQueue,
+    payloads: VecDeque<Option<ListenPost>>,
+}
+
+impl PostedQueue {
+    /// An empty queue.
+    pub fn new() -> Self {
+        Self {
+            kinds: EventQueue::new(),
+            payloads: VecDeque::new(),
+        }
+    }
+
+    /// How many events are waiting.
+    pub fn len(&self) -> usize {
+        self.payloads.len()
+    }
+
+    /// No event is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.payloads.is_empty()
+    }
+
+    /// The front event, without taking it.
+    pub fn front(&self) -> Option<PostRef<'_>> {
+        match self.payloads.front() {
+            Some(None) => Some(PostRef::Timer),
+            Some(Some(listen)) => Some(PostRef::Listen(listen)),
+            None => None,
+        }
+    }
+
+    /// Queue `event`. False when the admission rules drop it, which
+    /// [`EventQueue::push`] reports through its own limit id.
+    pub fn push(&mut self, event: SessionPost) -> bool {
+        if !self.kinds.push(event.posted()) {
+            return false;
+        }
+        let payload = match event {
+            SessionPost::Timer => None,
+            SessionPost::Listen(listen) => Some(listen),
+        };
+        self.payloads.push_back(payload);
+        true
+    }
+
+    /// Take the oldest event, with its arguments. The kind and the payload
+    /// move together, so one pop takes both.
+    pub fn pop(&mut self) -> Option<SessionPost> {
+        self.kinds.pop()?;
+        match self.payloads.pop_front()? {
+            None => Some(SessionPost::Timer),
+            Some(listen) => Some(SessionPost::Listen(listen)),
+        }
+    }
+
+    /// Remove the oldest queued timer event, if one waits (pin9
+    /// `RemovePendingTimerEvent`). False when no timer waits.
+    pub fn remove_timer(&mut self) -> bool {
+        match self.kinds.remove_timer() {
+            Some(at) => {
+                self.payloads.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The waiting kinds' names, front first, for the recorded queue phrase:
+    /// `TIMER` for a fired timer's event and `LISTEN` for a listen event, as
+    /// the harness's `QueueText` spells the event types.
+    pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.payloads.iter().map(|payload| match payload {
+            None => "TIMER",
+            Some(_) => "LISTEN",
+        })
+    }
 }
 
 #[cfg(test)]
@@ -255,17 +447,12 @@ mod tests {
     /// did, and the queue left behind must be the one Phlox left.
     #[test]
     fn the_flood_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let service = include_str!("../../../fixtures/script-oracle/service.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`flood.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/flood.sha256");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
-        assert_eq!(
-            sha256(format!("{defaults}{text}{reset}{permissions}{service}").as_bytes()),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
         let kind = |name: &str| match name {
             "TOUCH_START" => Posted::Ordinary,
             "TIMER" => Posted::Timer,
@@ -383,17 +570,12 @@ mod tests {
     /// produce and nothing unclassified is left.
     #[test]
     fn the_reset_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let service = include_str!("../../../fixtures/script-oracle/service.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`reset.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/reset.sha256");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{permissions}{service}").as_bytes()),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         // The recording: pin and engine lines, the four script hashes, then the
         // sections. Every line inside a section is kept, tagged with its section,
@@ -581,17 +763,14 @@ mod tests {
     /// unclassified is left and a changed recording cannot slip through unreviewed.
     #[test]
     fn the_service_call_lane_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let text = include_str!("../../../fixtures/script-oracle/service.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`service.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here; the
+        // directory walk in tests/script_oracle_digests.rs covers the file's
+        // existence and this assertion its content.
+        let digest = include_str!("../../../fixtures/script-oracle/service.sha256");
         let lsl = include_str!("../../../fixtures/script-oracle/service.lsl");
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{permissions}{text}").as_bytes()),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         // The recording: pin, engine, mode, threads, timeout lines, the script hashes, then
         // the sections. Every line inside a section is kept, tagged with its section, for
@@ -822,6 +1001,12 @@ mod tests {
                     }
                 }
                 RegionNote::Fault(message) => notes.push(format!("FAULT:{message}")),
+                // The ran trace is not this test's subject and the region's
+                // own delivery ignores it (P4.6); a kill closes the session,
+                // so it reports as the fault it is and `assert_no_faults`
+                // catches it.
+                RegionNote::Ran(_) => {}
+                RegionNote::Killed { message } => notes.push(format!("FAULT:{message}")),
             }
         })
     }
@@ -831,6 +1016,25 @@ mod tests {
         let notes = Arc::new(Mutex::new(Vec::new()));
         let sink = note_sink(Arc::clone(&notes));
         (sink, notes)
+    }
+
+    /// One region-start test asset id, apart from every test item id, as
+    /// `thread.rs`'s test module builds it. The engine does not read it.
+    fn asset(id: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0000 + id)
+    }
+
+    /// The routing a lane test hands the script thread: no stored choice, on
+    /// a region with the shipped ini's layout (Phlox the default, both
+    /// engines loaded, no saved state), as `thread.rs`'s test module builds
+    /// it. The sources carry no `//YEngine:` header, so a compile failure
+    /// stays an ordinary error.
+    fn test_routing() -> crate::routing::StartRouting {
+        crate::routing::StartRouting {
+            object: uuid::Uuid::nil(),
+            flags: 0,
+            layout: crate::routing::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
     }
 
     /// Wait until `pred` holds, or fail after the note wait.
@@ -901,6 +1105,7 @@ mod tests {
         thread
             .region_start(
                 uuid::Uuid::from_u128(500),
+                asset(500),
                 b"default {\
                    state_entry() {\
                        llRequestUsername(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
@@ -909,6 +1114,7 @@ mod tests {
                 CHANGED_REGION_START,
                 true,
                 sink,
+                test_routing(),
             )
             .expect("the start opens");
         lane_poll("the fault to reach the sink", || {
@@ -1052,7 +1258,15 @@ mod tests {
         let item = uuid::Uuid::from_u128(300);
         let script = stand_in(recorded);
         let start = thread
-            .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)
+            .region_start(
+                item,
+                asset(item.as_u128()),
+                script.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .expect("the parked start opens");
         assert!(start.lane_parked, "the parked call did not park the script");
         lane_poll("the parked call to reach the gate", || {
@@ -1226,16 +1440,30 @@ mod tests {
         let item = uuid::Uuid::from_u128(301);
         let script = stand_in(recorded);
         thread
-            .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)
+            .region_start(
+                item,
+                asset(item.as_u128()),
+                script.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .expect("the deadline-first start opens");
         lane_poll("the first call to reach the gate", || {
             first_gate.enter_count() > 0
         });
 
         // The deadline passes while the gate holds the call: the sweep answers the
-        // script with the failure value ("") and it parks in its second call.
+        // script with the failure value ("") and it parks in its second call. The
+        // posted-return count is read around the sweep, as the recording reads the
+        // pin's return queue around its: the deadline pass posts the call's
+        // failure value once, and the count is what shows the worker-first
+        // section's zero is measured against a counter this run has proved live.
+        let before_sweep = thread.lane_stats().expect("the stats read").sweep_posts;
         cell.store(35_000, Ordering::SeqCst);
-        thread.lane_step().expect("the lane steps");
+        let after_sweep = thread.lane_step().expect("the lane steps");
+        let sweep_posted = after_sweep.sweep_posts - before_sweep;
         lane_poll("T1 [] and the second call", || {
             let notes = notes.lock().expect("lane notes");
             notes.iter().any(|s| s == "T1 []") && second_gate.enter_count() > 0
@@ -1316,6 +1544,13 @@ mod tests {
                     assert_eq!(answers, 2, "the answer count");
                     matched.push(format!("deadline-first|{line}"));
                 }
+                line if line.starts_with("sweep returns ") => {
+                    let observed = line
+                        .strip_prefix("sweep returns ")
+                        .expect("the recorded count");
+                    assert_eq!(observed, sweep_posted.to_string(), "deadline-first {line}");
+                    matched.push(format!("deadline-first|{line}"));
+                }
                 other => panic!("unhandled deadline-first line: {other}"),
             }
         }
@@ -1385,7 +1620,15 @@ mod tests {
             let sink = note_sink(Arc::clone(&notes));
             let item = uuid::Uuid::from_u128(400 + index as u128);
             thread
-                .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)
+                .region_start(
+                    item,
+                    asset(item.as_u128()),
+                    script.as_bytes(),
+                    CHANGED_REGION_START,
+                    true,
+                    sink,
+                    test_routing(),
+                )
                 .expect("an async start opens");
         }
 
@@ -1513,5 +1756,109 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    fn listen(tag: u8) -> SessionPost {
+        SessionPost::Listen(ListenPost {
+            channel: 7,
+            name: format!("name-{tag}").into_bytes(),
+            key: [tag; 16],
+            message: format!("t:{tag}").into_bytes(),
+        })
+    }
+
+    /// The posted queue keeps arrival order with its arguments, takes the
+    /// front, and reports the recorded phrase.
+    #[test]
+    fn the_posted_queue_keeps_order_and_arguments() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.is_empty());
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Timer),
+            "the front is not the oldest event"
+        );
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "LISTEN"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Timer),
+            "the pop is not the front"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(listen(b'a')),
+            "the listen event lost its arguments"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// `RemovePendingTimerEvent`: a later request drops the queued timer and
+    /// leaves the events behind it, arguments and all.
+    #[test]
+    fn remove_timer_takes_the_oldest_timer_only() {
+        let mut queue = PostedQueue::new();
+        assert!(!queue.remove_timer(), "an empty queue removed a timer");
+        assert!(queue.push(listen(b'b')));
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'c')));
+        assert!(queue.remove_timer(), "the queued timer was not removed");
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["LISTEN", "LISTEN"],
+            "the removal took an event that is not the queued timer"
+        );
+        assert!(!queue.remove_timer(), "a second removal took a listen");
+        assert_eq!(
+            queue.pop(),
+            Some(listen(b'b')),
+            "the removal disturbed the event order or the arguments"
+        );
+        assert_eq!(queue.kind_names().collect::<Vec<_>>(), ["LISTEN"]);
+        assert_eq!(
+            queue.pop(),
+            Some(listen(b'c')),
+            "the event behind the removed timer is gone"
+        );
+    }
+
+    /// The session queue admits under the pin's `RuntimeState.EventQueue`
+    /// rules through the one owner: a listen event is ordinary and stops at
+    /// the depth, a timer passes the depth, and everything stops at the
+    /// retention cap.
+    #[test]
+    fn the_posted_queue_admits_under_the_pin_rules() {
+        let mut queue = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(listen(at as u8)), "listen {at} was refused");
+        }
+        assert!(
+            !queue.push(listen(EVENT_QUEUE_DEPTH as u8)),
+            "an ordinary event past the depth was admitted"
+        );
+        assert!(
+            queue.push(SessionPost::Timer),
+            "a timer past the depth was dropped"
+        );
+        // The fill is timers: a timer passes the depth, and the queue holds
+        // them up to the retention cap (the one-queued-timer fact keeps a
+        // real run's timer count at one; this is the queue's own bound).
+        while queue.len() < EVENT_RETAIN {
+            assert!(queue.push(SessionPost::Timer));
+        }
+        assert_eq!(queue.len(), EVENT_RETAIN);
+        assert!(
+            !queue.push(SessionPost::Timer),
+            "a post past the retention cap was admitted"
+        );
+        assert!(queue.pop().is_some());
+        assert!(queue.push(SessionPost::Timer));
     }
 }

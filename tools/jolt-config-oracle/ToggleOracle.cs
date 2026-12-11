@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // A live uncut toggle. Physical off and on recreates the body. Phantom and
 // volume detect keep the body id and only change its layer. Phantom falls

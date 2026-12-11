@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Every packet fixture from the OpenMetaverse oracle round-trips through the
 //! typed message structs and the Tranquillity framing rules.

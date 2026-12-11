@@ -1,72 +1,25 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
-// through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records five runs:
+// through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with
+// DoWork pumped by hand.
 //
-//   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
-//                    the script ran, what it said, the chat each viewer got from
-//                    the pin's ChatModule, and the datagram the pin's
-//                    LLClientView.SendChatMessage makes of each of those calls.
-//   flood.txt        A script asleep in state_entry, then 70 posts (touch_start
-//                    mixed with timer and on_rez): which posts were queued, which
-//                    were dropped, and the queue the script is left with.
-//   reset.txt        P4.19g's four runs on a hand-driven engine clock (Clock
-//                    .SetSourceForTesting): a state change posts state_exit then
-//                    state_entry and clears the queue and the listens, a timer is
-//                    re-armed only when the new state has timer(), a reset does
-//                    not keep globals, and the sixth reset in one clock second
-//                    sleeps 5 s. reset.lsl holds the four scripts, each after a
-//                    "// == <name> ==" marker line. Every run's event list is the
-//                    completed events in order; a timer handler is captured as it
-//                    runs, inside the pass that woke it (EventTap's post hook).
-//   permissions.txt  P4.19h's permission grants: llTakeControls called with the
-//                    mask empty, denied with the pin's text on DEBUG_CHANNEL;
-//                    then the owner answers the pin's llRequestPermissions
-//                    question with the bit asked for and the call proceeds,
-//                    leaving the Control record the take writes.
-//   service.txt      P4.19n's service-call lane, also on the frozen engine clock
-//                    and the code-default deferral mode auto: one parked call
-//                    held at a gate the run controls, a single delivery when the
-//                    worker and the deadline both finish, FailureValue when the
-//                    deadline wins and the late answer is dropped, and the async
-//                    lane's cap of 6 in flight (MAX_ASYNC_WORKERS). service.lsl
-//                    holds the scripts behind the same marker lines.
+// Every recording is one recording set: a RecordingSet subclass in its own
+// file under Sets/, found by reflection (RecordingSet.Discover) and run in
+// ordinal order of its name. No list here names them. A set called <name>
+// writes <name>.txt (the recording), the input files it lists (its script, a
+// case list), and <name>.sha256, the SHA-256 of <name>.txt alone, so two sets
+// never share a digest line. Each set's file says what its run records.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt
-// and service.txt joined in that order.
-// --yengine stands YEngine up first, as a region running both engines does; the
-// files must not change.
-
-using System.Collections;
-using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
-using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Runtime.ExceptionServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading;
-using InWorldz.Phlox.Glue;
-using InWorldz.Phlox.Tests;
-using InWorldz.Phlox.Types;
-using InWorldz.Phlox.VM;
-using Nini.Config;
-using OpenMetaverse;
-using Phlox.ScriptEngine;
-using OpenSim.Framework;
-using OpenSim.Region.ClientStack.LindenUDP;
-using OpenSim.Region.CoreModules.Avatar.Chat;
-using OpenSim.Region.Framework.Scenes;
-using OpenSim.Services.Interfaces;
-using OpenSim.Tests.Common;
-using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
+// The runs execute under the server's culture, en-US (Culture.cs 84), which
+// llToUpper and llToLower read. --yengine stands YEngine up first, as a region
+// running both engines does; the files must not change. verify also fails on a
+// file in the directory that no set writes, other than README.md.
 
 namespace Ferroan.ScriptOracle;
 
-internal static class Program
+internal static partial class Program
 {
     // The fields the Rust compare places its prim and viewers with.
     private static readonly UUID Source = new("00000000-0000-0000-0000-000000001111");
@@ -77,134 +30,9 @@ internal static class Program
     private static readonly Vector3 PrimAt = new(12.5f, 40f, 23f);
     private static readonly Vector3 NearAt = new(12.5f, 50f, 23f);
     private static readonly Vector3 FarAt = new(100f, 200f, 23f);
-    // Where the owner stands for the permission run: the granter of the grant.
-    private static readonly Vector3 GranterAt = new(12.5f, 46f, 23f);
 
-    private const string FloodScript =
-        "default\n{\n    state_entry()\n    {\n        llSleep(600.0);\n    }\n"
-        + "    touch_start(integer n)\n    {\n    }\n"
-        + "    timer()\n    {\n    }\n"
-        + "    on_rez(integer p)\n    {\n    }\n}\n";
-
-    // P4.19h: the same gated call twice. state_entry reads the empty mask, calls
-    // llTakeControls (denied), and asks the owner for PERMISSION_TAKE_CONTROLS;
-    // run_time_permissions calls llTakeControls again, with the bit set.
-    private const string PermissionsScript =
-        "default\n{\n    state_entry()\n    {\n"
-        + "        llSay(0, \"mask \" + (string)llGetPermissions());\n"
-        + "        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n"
-        + "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);\n"
-        + "    }\n"
-        + "    run_time_permissions(integer mask)\n    {\n"
-        + "        llSay(0, \"grant \" + (string)mask);\n"
-        + "        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n"
-        + "    }\n}\n";
-
-    // The flood: 70 posts while the script sleeps. 63 touch_start and one
-    // timer fill the queue to 64. The next touch_start meets a queue of
-    // exactly 64; then on_rez, touch_start and timer go on past it.
-    private static readonly (SupportedEventList.Events Type, int Count)[] FloodPosts =
-    {
-        (SupportedEventList.Events.TOUCH_START, 30),
-        (SupportedEventList.Events.TIMER, 1),
-        (SupportedEventList.Events.TOUCH_START, 33),
-        (SupportedEventList.Events.TOUCH_START, 1),
-        (SupportedEventList.Events.ON_REZ, 1),
-        (SupportedEventList.Events.TOUCH_START, 2),
-        (SupportedEventList.Events.TIMER, 1),
-        (SupportedEventList.Events.TOUCH_START, 1),
-    };
-
-    // ── Reset and state change (P4.19g) ───────────────────────────────────────
-
-    // The four scripts the reset run drives, in order. Each is compiled on its own;
-    // reset.lsl holds them one after another behind a "// == <name> ==" marker line.
-    private static readonly (string Name, string Source)[] ResetScripts =
-    {
-        ("state-change",
-            "default {\n"
-            + "    state_entry() {\n"
-            + "        llListen(7, \"\", NULL_KEY, \"\");\n"
-            + "        llSay(0, \"entry\");\n"
-            + "        llSleep(30.0);\n"
-            + "    }\n"
-            + "    touch_start(integer n) {\n"
-            + "        llSay(0, \"touched\");\n"
-            + "        state quiet;\n"
-            + "    }\n"
-            + "    state_exit() {\n"
-            + "        llSay(0, \"exit\");\n"
-            + "    }\n"
-            + "}\n"
-            + "state quiet {\n"
-            + "    state_entry() {\n"
-            + "        llSay(0, \"quiet\");\n"
-            + "    }\n"
-            + "}\n"),
-        ("timer",
-            "default {\n"
-            + "    state_entry() {\n"
-            + "        llListen(7, \"\", NULL_KEY, \"\");\n"
-            + "        llSetTimerEvent(0.2);\n"
-            + "        llSay(0, \"entry\");\n"
-            + "    }\n"
-            + "    timer() {\n"
-            + "        llSay(0, \"tick\");\n"
-            + "    }\n"
-            + "    listen(integer c, string n, key k, string m) {\n"
-            + "        if (m == \"d:keep\") state withtimer;\n"
-            + "        else if (m == \"d:drop\") state notimer;\n"
-            + "    }\n"
-            + "}\n"
-            + "state withtimer {\n"
-            + "    state_entry() {\n"
-            + "        llListen(7, \"\", NULL_KEY, \"\");\n"
-            + "        llSay(0, \"withtimer\");\n"
-            + "    }\n"
-            + "    timer() {\n"
-            + "        llSay(0, \"tick\");\n"
-            + "    }\n"
-            + "    listen(integer c, string n, key k, string m) {\n"
-            + "        if (m == \"d:drop\") state notimer;\n"
-            + "    }\n"
-            + "}\n"
-            + "state notimer {\n"
-            + "    state_entry() {\n"
-            + "        llSay(0, \"notimer\");\n"
-            + "    }\n"
-            + "}\n"),
-        ("globals-reset",
-            "integer gCount;\n"
-            + "default {\n"
-            + "    state_entry() {\n"
-            + "        llSay(0, \"entry g \" + (string)gCount);\n"
-            + "        llListen(7, \"\", NULL_KEY, \"\");\n"
-            + "    }\n"
-            + "    listen(integer c, string n, key k, string m) {\n"
-            + "        if (m == \"d:set\") {\n"
-            + "            gCount = 42;\n"
-            + "            llSay(0, \"set 42\");\n"
-            + "        } else if (m == \"d:go\") {\n"
-            + "            llSay(0, \"busy\");\n"
-            + "            llSleep(1.0);\n"
-            + "            llResetScript();\n"
-            + "        }\n"
-            + "    }\n"
-            + "    touch_start(integer n) {\n"
-            + "        llSay(0, \"touched\");\n"
-            + "    }\n"
-            + "}\n"),
-        ("reset-storm",
-            "default {\n"
-            + "    state_entry() {\n"
-            + "        llSay(0, \"entry\");\n"
-            + "        llListen(7, \"\", NULL_KEY, \"\");\n"
-            + "    }\n"
-            + "    listen(integer c, string n, key k, string m) {\n"
-            + "        if (m == \"d:reset\") llResetScript();\n"
-            + "    }\n"
-            + "}\n"),
-    };
+    // The culture the server runs under, the one Culture.cs sets.
+    private static readonly CultureInfo ServerCulture = new("en-US", false);
 
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
@@ -220,57 +48,56 @@ internal static class Program
         string action = rest[0];
         string directory = Path.GetFullPath(rest[1]);
         string revision = rest[3];
-        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        // The server's culture: Culture.cs 84 and 99-107 set
+        // CultureInfo("en-US", false) on the thread and as
+        // DefaultThreadCurrentCulture, and llToUpper and llToLower read it
+        // (LSLSystemAPI.cs 15569-15570, no Invariant). The plan's row says
+        // the harness culture is en-US (PHASE4-FUNCTIONS-PURE.md, question 5).
+        CultureInfo.DefaultThreadCurrentCulture = ServerCulture;
+        CultureInfo.CurrentCulture = ServerCulture;
         // SceneHelpers loads the simulator service assemblies relative to the working directory.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-        string defaults;
-        string flood;
-        string reset;
-        string permissions;
-        string service;
+        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        List<RecordingSet> sets;
+        var files = new List<(string Name, byte[] Bytes)>();
         try
         {
-            defaults = RunDefault(revision, yengine);
-            flood = RunFlood(revision, yengine);
-            reset = RunReset(revision, yengine);
-            permissions = RunPermissions(revision, yengine);
-            service = RunServiceCall(revision, yengine);
+            sets = RecordingSet.Discover();
+            foreach (RecordingSet set in sets)
+            {
+                byte[] recording = utf8.GetBytes(set.Record(revision, yengine));
+                files.Add((set.Name + ".txt", recording));
+                foreach (var (name, text) in set.Inputs) files.Add((name, utf8.GetBytes(text)));
+                files.Add((set.Name + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
+            }
         }
         catch (Exception e)
         {
             Console.Error.WriteLine("script oracle: " + e);
             return 1;
         }
-
-        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        byte[] defaultBytes = utf8.GetBytes(defaults);
-        byte[] floodBytes = utf8.GetBytes(flood);
-        byte[] resetBytes = utf8.GetBytes(reset);
-        byte[] permissionsBytes = utf8.GetBytes(permissions);
-        byte[] serviceBytes = utf8.GetBytes(service);
-        string digest = Hex(SHA256.HashData(
-            defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(serviceBytes).ToArray())) + "\n";
-        var files = new (string Name, byte[] Bytes)[]
+        var written = new HashSet<string>(StringComparer.Ordinal) { "README.md" };
+        foreach (var (name, _) in files)
         {
-            ("default.txt", defaultBytes),
-            ("flood.txt", floodBytes),
-            ("flood.lsl", utf8.GetBytes(FloodScript)),
-            ("reset.txt", resetBytes),
-            ("reset.lsl", utf8.GetBytes(ResetLsl())),
-            ("permissions.txt", permissionsBytes),
-            ("permissions.lsl", utf8.GetBytes(PermissionsScript)),
-            ("service.txt", serviceBytes),
-            ("service.lsl", utf8.GetBytes(ServiceLsl())),
-            ("digest.txt", utf8.GetBytes(digest)),
-        };
+            if (!RecordingSet.IsFileName(name) || !written.Add(name))
+            {
+                Console.Error.WriteLine($"script oracle: {name} is not a usable file name or two sets write it");
+                return 1;
+            }
+        }
+        string[] strays = Directory.Exists(directory)
+            ? Directory.GetFiles(directory).Select(Path.GetFileName).Where(n => !written.Contains(n))
+                .OrderBy(n => n, StringComparer.Ordinal).ToArray()
+            : Array.Empty<string>();
 
         if (action == "generate")
         {
             Directory.CreateDirectory(directory);
             foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(directory, name), bytes);
-            Console.WriteLine($"script oracle: wrote {directory} ({digest.Trim()})");
+            foreach (string stray in strays)
+                Console.Error.WriteLine($"script oracle: {stray} is not written by any recording set; remove it");
+            Console.WriteLine($"script oracle: wrote {directory} ({sets.Count} recording sets)");
             return 0;
         }
         int failures = 0;
@@ -283,8 +110,13 @@ internal static class Program
                 failures++;
             }
         }
+        foreach (string stray in strays)
+        {
+            Console.Error.WriteLine($"script oracle: {stray} is not written by any recording set");
+            failures++;
+        }
         if (failures != 0) return 1;
-        Console.WriteLine($"script oracle: {directory} matches ({digest.Trim()})");
+        Console.WriteLine($"script oracle: {directory} matches ({sets.Count} recording sets)");
         return 0;
     }
 
@@ -317,64 +149,6 @@ internal static class Program
         }
     }
 
-    // ── The default script ────────────────────────────────────────────────────
-
-    private static string RunDefault(string revision, bool yengine)
-    {
-        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
-        RequireEngines(h, yengine);
-        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
-
-        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
-        {
-            Name = PrimName,
-            UUID = Source,
-            Scale = Vector3.One,
-        };
-        var group = new SceneObjectGroup(part);
-        h.Scene.AddNewSceneObject(group, false);
-        group.AbsolutePosition = PrimAt;
-
-        var near = Viewer(h, NearId, NearAt);
-        var far = Viewer(h, FarId, FarAt);
-        var nearChat = new List<ChatCall>();
-        var farChat = new List<ChatCall>();
-        near.OnReceivedChatMessage += (m, t, p, n, f, o, s, a) => { lock (nearChat) nearChat.Add(new ChatCall(m, t, p, n, f, o, s, a)); };
-        far.OnReceivedChatMessage += (m, t, p, n, f, o, s, a) => { lock (farChat) farChat.Add(new ChatCall(m, t, p, n, f, o, s, a)); };
-
-        string source = Constants.DefaultScriptText;
-        UUID item = h.RezScriptInto(part, source);
-        var tap = new EventTap(h, item);
-        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.Said.Count > 0, Cap))
-            throw new InvalidOperationException("the default script did not finish state_entry: " + h.Diagnose(item));
-        // A fixed window after it, so an event or a line that comes later is recorded too.
-        tap.PumpFor(TimeSpan.FromMilliseconds(500));
-        if (h.RunStateOf(item) != "Waiting")
-            throw new InvalidOperationException("the default script is " + h.RunStateOf(item));
-
-        var sb = new StringBuilder();
-        Line(sb, "pin " + revision);
-        Line(sb, "engine " + h.Engine.Name);
-        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
-        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
-        Line(sb, "viewer near " + NearId + " at " + V(NearAt));
-        Line(sb, "viewer far " + FarId + " at " + V(FarAt));
-        foreach (string e in tap.Log) Line(sb, "event " + e);
-        foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-        ChatCall[] nearCalls;
-        ChatCall[] farCalls;
-        lock (nearChat) nearCalls = nearChat.ToArray();
-        lock (farChat) farCalls = farChat.ToArray();
-        foreach (ChatCall c in nearCalls) Line(sb, "chat near " + c.Fields());
-        foreach (ChatCall c in farCalls) Line(sb, "chat far " + c.Fields());
-        // TestClient takes SendChatMessage's arguments before any bytes are made. Each call is handed to the pin's
-        // own LLClientView.SendChatMessage on a fresh circuit, and the datagram it puts on the socket is recorded.
-        foreach (ChatCall c in nearCalls) Line(sb, "packet near " + Hex(c.Datagram()));
-        foreach (ChatCall c in farCalls) Line(sb, "packet far " + Hex(c.Datagram()));
-        Line(sb, "queue " + tap.Queue().Count);
-        return sb.ToString();
-    }
-
     private static TestClient Viewer(SchedulerHarness h, UUID id, Vector3 at)
     {
         var sp = SceneHelpers.AddScenePresence(h.Scene, id);
@@ -384,1007 +158,13 @@ internal static class Program
         return (TestClient)sp.ControllingClient;
     }
 
-    /// <summary>One SendChatMessage call a viewer's TestClient received, with the arguments as passed.</summary>
-    private sealed record ChatCall(
-        string Message, byte Type, Vector3 From, string Name, UUID Source, UUID Owner, byte SourceType, byte Audible)
-    {
-        public string Fields()
-            => "type " + Type + " source " + SourceType + " audible " + Audible
-               + " from " + Source + " owner " + Owner + " at " + V(From)
-               + " name " + Hex(Encoding.UTF8.GetBytes(Name ?? string.Empty))
-               + " message " + Hex(Encoding.UTF8.GetBytes(Message ?? string.Empty));
-
-        /// <summary>
-        /// The datagram the pin's LLClientView.SendChatMessage sends for this call: the first reliable packet of a
-        /// fresh LLUDPClient, sent through LLUDPServer to a loopback socket and read back from it.
-        /// </summary>
-        public byte[] Datagram()
-        {
-            using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            var remote = (IPEndPoint)listener.Client.LocalEndPoint!;
-            using var serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            serverSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            var server = (LLUDPServer)RuntimeHelpers.GetUninitializedObject(typeof(LLUDPServer));
-            SetMember(server, "m_udpSocket", serverSocket);
-            var rates = new ThrottleRates(new IniConfigSource(new StringReader("")));
-            var parent = new TokenBucket(null, rates.Total, rates.Total);
-            var client = new LLUDPClient(server, rates, parent, 1, UUID.Zero, remote, 0, 0);
-            if (!client.IsConnected)
-                throw new InvalidOperationException("the capture circuit is not connected");
-            var view = (LLClientView)RuntimeHelpers.GetUninitializedObject(typeof(LLClientView));
-            SetMember(view, "m_udpServer", server);
-            SetMember(view, "m_udpClient", client);
-            view.SendChatMessage(Message, Type, From, Name, Source, Owner, SourceType, Audible);
-            listener.Client.ReceiveTimeout = 2000;
-            IPEndPoint from = new(IPAddress.Any, 0);
-            byte[] got = listener.Receive(ref from);
-            if (got.Length < 10 || got[0] != 0x40 || got[1] != 0 || got[2] != 0 || got[3] != 0 || got[4] != 1
-                || got[6] != 0xff || got[7] != 0xff || got[8] != 0 || got[9] != 139)
-                throw new InvalidOperationException(
-                    "the chat datagram is not the first reliable ChatFromSimulator "
-                    + Convert.ToHexString(got.AsSpan(0, Math.Min(10, got.Length))));
-            if (client.CurrentSequence != 1)
-                throw new InvalidOperationException("the capture circuit is at sequence " + client.CurrentSequence);
-            listener.Client.ReceiveTimeout = 200;
-            try
-            {
-                listener.Receive(ref from);
-                throw new InvalidOperationException("SendChatMessage sent more than one datagram");
-            }
-            catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut)
-            {
-            }
-            return got;
-        }
-    }
-
-    private static void SetMember(object target, string name, object value)
-    {
-        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
-        {
-            FieldInfo field = cursor.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (field != null)
-            {
-                field.SetValue(target, value);
-                return;
-            }
-        }
-        throw new InvalidOperationException(name + " was not found");
-    }
-
-    // ── The flood ─────────────────────────────────────────────────────────────
-
-    private static string RunFlood(string revision, bool yengine)
-    {
-        using var h = new SchedulerHarness(withYEngine: yengine);
-        RequireEngines(h, yengine);
-        UUID item = h.RezScript(FloodScript);
-        var tap = new EventTap(h, item);
-        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Sleeping", Cap))
-            throw new InvalidOperationException("the flood script did not reach llSleep: " + h.Diagnose(item));
-        if (tap.Queue().Count != 0)
-            throw new InvalidOperationException("the flood script's queue is not empty before the flood");
-
-        var exe = h.Engine.GetType().GetField("m_ExeScheduler", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(h.Engine)!;
-        var post = exe.GetType().GetMethod("PostEvent")!;
-        var posts = new List<(SupportedEventList.Events Type, PostedEvent Evt, Ref<bool> Completed)>();
-        foreach (var (type, count) in FloodPosts)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                var done = new Ref<bool>();
-                var evt = new PostedEvent
-                {
-                    EventType = type,
-                    Args = type switch
-                    {
-                        SupportedEventList.Events.TOUCH_START => new object[] { 1 },
-                        SupportedEventList.Events.ON_REZ => new object[] { 0 },
-                        _ => Array.Empty<object>(),
-                    },
-                    Completed = () => done.Value = true,
-                };
-                posts.Add((type, evt, done));
-                post.Invoke(exe, new object[] { item, evt });
-            }
-        }
-        // One pass of the execution scheduler takes the posts in; the script sleeps through it.
-        tap.ExePass();
-        if (h.RunStateOf(item) != "Sleeping")
-            throw new InvalidOperationException("the flood script woke: " + h.RunStateOf(item));
-        var exePending = exe.GetType().GetProperty("PendingEventCount", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        if ((int)exePending.GetValue(exe)! != 0)
-            throw new InvalidOperationException("posts are still pending after the pass");
-
-        List<PostedEvent> queue = tap.Queue();
-        var sb = new StringBuilder();
-        Line(sb, "pin " + revision);
-        Line(sb, "engine " + h.Engine.Name);
-        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(FloodScript))));
-        Line(sb, "busy " + h.RunStateOf(item));
-        int dropped = 0;
-        for (int i = 0; i < posts.Count; i++)
-        {
-            var (type, evt, completed) = posts[i];
-            bool queued = queue.Any(q => ReferenceEquals(q, evt));
-            if (queued == completed.Value)
-                throw new InvalidOperationException($"post {i + 1} is {(queued ? "queued and completed" : "neither queued nor completed")}");
-            if (!queued) dropped++;
-            Line(sb, $"post {i + 1} {type} {(queued ? "queued" : "dropped")}");
-        }
-        Line(sb, "posted " + posts.Count);
-        Line(sb, "dropped " + dropped);
-        Line(sb, "queued " + queue.Count);
-        foreach (var evt in queue)
-        {
-            int index = posts.FindIndex(p => ReferenceEquals(p.Evt, evt));
-            if (index < 0) throw new InvalidOperationException("the queue holds an event the flood did not post: " + evt.EventType);
-            Line(sb, $"queue {index + 1} {evt.EventType}");
-        }
-        return sb.ToString();
-    }
-
-    // ── Reset and state change (P4.19g) ───────────────────────────────────────
-
-    /// <summary>One section of the reset run: the engine it ran on and its recorded lines.</summary>
-    private sealed record Section(string Engine, string Body);
-
-    /// <summary>
-    /// P4.19g's recording. The engine clock is the pin's test seam (Clock.SetSourceForTesting), frozen and
-    /// moved by hand, so a sleep, a timer wake and the reset throttle's one-second period are exact and the
-    /// run is reproducible. Each section is its own harness, as the default and flood runs are, and the
-    /// chat throttle is off so that only the reset throttle can put a script to sleep. Every section asserts
-    /// the behavior the row names before it records what the engine did.
-    /// </summary>
-    private static string RunReset(string revision, bool yengine)
-    {
-        bool frozen = true;
-        ulong now = (ulong)Environment.TickCount64;
-        InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => frozen ? now : (ulong)Environment.TickCount64);
-        try
-        {
-            Section[] sections =
-            {
-                RunStateChange(yengine, ref now),
-                RunTimer(yengine, ref now),
-                RunGlobalsReset(yengine, ref now),
-                RunResetStorm(yengine, ref now),
-            };
-            string engine = sections[0].Engine;
-            foreach (Section section in sections)
-                Require(section.Engine == engine, "the reset sections ran on different engines");
-            Require(engine == "InWorldz.Phlox", "the reset run engine is " + engine);
-
-            var sb = new StringBuilder();
-            Line(sb, "pin " + revision);
-            Line(sb, "engine " + engine);
-            foreach (var (name, source) in ResetScripts)
-                Line(sb, "script " + name + " " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
-            foreach (Section section in sections) sb.Append(section.Body);
-            return sb.ToString();
-        }
-        finally
-        {
-            InWorldz.Phlox.Util.Clock.SetSourceForTesting(null);
-        }
-    }
-
-    /// <summary>reset.lsl: the four scripts, each behind a "// == &lt;name> ==" marker line.</summary>
-    private static string ResetLsl()
-    {
-        var sb = new StringBuilder();
-        foreach (var (name, source) in ResetScripts)
-        {
-            Line(sb, "// == " + name + " ==");
-            sb.Append(source);
-        }
-        return sb.ToString();
-    }
-
-    /// <summary>
-    /// The state change (PhloxExecutionScheduler.OnStateChange): state_exit then state_entry, the event
-    /// queue cleared with the touches waiting on it, and the listens released. Three touch_start posts
-    /// queue while the script sleeps in state_entry; the first one to wake changes the state, and the
-    /// other two are cleared with the queue instead of running.
-    /// </summary>
-    private static Section RunStateChange(bool yengine, ref ulong now)
-    {
-        using var h = ResetHarness(yengine);
-        UUID item = h.RezScript(ResetScripts[0].Source);
-        var tap = new EventTap(h, item);
-        var exe = ExeScheduler(h);
-        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Sleeping", Cap))
-            throw new InvalidOperationException("the state-change script never slept: " + h.Diagnose(item));
-        int armed = h.Engine.ListenManager.ListenCount;
-        Require(armed == 1, "the state-change script has " + armed + " listens after state_entry");
-        for (int i = 0; i < 3; i++)
-            exe.PostEvent(item, new PostedEvent
-            {
-                EventType = SupportedEventList.Events.TOUCH_START,
-                Args = new object[] { 1 },
-            });
-        if (!tap.PumpUntil(() => tap.Queue().Count == 3, Cap))
-            throw new InvalidOperationException("the three touches never queued: " + h.Diagnose(item));
-
-        now += 30_000;   // the llSleep(30.0) wake
-        if (!tap.PumpUntil(() => CountSaid(h, "quiet") == 1 && h.RunStateOf(item) == "Waiting", Cap))
-            throw new InvalidOperationException("the state change never finished: " + h.Diagnose(item));
-
-        Require(h.Engine.ListenManager.ListenCount == 0, "listens survived the state change");
-        Require(tap.Queue().Count == 0, "the event queue survived the state change");
-        string[] said = ScriptLines(h);
-        Require(said.SequenceEqual(new[] { "entry", "touched", "exit", "quiet" }),
-            "the state change said [" + string.Join(",", said) + "]");
-        string[] log = tap.Log.ToArray();
-        Require(log[0] == "STATE_ENTRY ran", "the first event was not state_entry: " + string.Join(",", log));
-        int exit = Array.FindIndex(log, e => e == "STATE_EXIT ran");
-        int entry = Array.FindLastIndex(log, e => e == "STATE_ENTRY ran");
-        Require(exit >= 0 && entry > exit, "state_exit did not run before state_entry: " + string.Join(",", log));
-        Require(log.Count(e => e == "TOUCH_START dropped") == 2 && log.Count(e => e == "TOUCH_START ran") == 1,
-            "the cleared touches are not two dropped and one ran: " + string.Join(",", log));
-
-        var sb = new StringBuilder();
-        Line(sb, "section state-change");
-        Line(sb, "listens armed " + armed);
-        Line(sb, "queued 3");
-        for (int i = 1; i <= 3; i++) Line(sb, "queue " + i + " TOUCH_START");
-        foreach (string e in log) Line(sb, "event " + e);
-        foreach (string s in said) Line(sb, "said " + s);
-        Line(sb, "listens after 0");
-        Line(sb, "queue after 0");
-        return new Section(h.Engine.Name, sb.ToString());
-    }
-
-    /// <summary>
-    /// The timer across a state change (PhloxExecutionScheduler.FindEventHandler and CheckAndResetTimer):
-    /// an armed timer carries into a new state that has timer() and is not re-armed into one that has
-    /// none. The engine clock is moved by hand, so one 250 ms step is exactly one 0.2 s tick. Each tick's
-    /// handler is captured as it runs, inside the pass that woke it, and its place in the event trace on
-    /// each side of the two state changes is required before the section is recorded.
-    /// </summary>
-    private static Section RunTimer(bool yengine, ref ulong now)
-    {
-        using var h = ResetHarness(yengine);
-        UUID item = h.RezScript(ResetScripts[1].Source);
-        var tap = new EventTap(h, item);
-        var exe = ExeScheduler(h);
-        if (!tap.PumpUntil(() => CountSaid(h, "entry") == 1 && h.RunStateOf(item) == "Waiting", Cap))
-            throw new InvalidOperationException("the timer script never started: " + h.Diagnose(item));
-        int armed = TimerHandles(exe);
-        Require(armed == 1, "the armed timer has " + armed + " handles");
-
-        now += 250;
-        if (!tap.PumpUntil(() => CountSaid(h, "tick") >= 1, Cap))
-            throw new InvalidOperationException("the armed timer never ticked: " + h.Diagnose(item));
-        Require(CountSaid(h, "tick") == 1, "one 250 ms step ticked " + CountSaid(h, "tick") + " times");
-
-        Drive(h, "d:keep");
-        if (!tap.PumpUntil(() => CountSaid(h, "withtimer") == 1, Cap))
-            throw new InvalidOperationException("the state with timer() never ran: " + h.Diagnose(item));
-        int kept = TimerHandles(exe);
-        Require(kept == 1, "the timer was not re-armed into the state that has timer(): " + kept + " handles");
-        now += 250;
-        if (!tap.PumpUntil(() => CountSaid(h, "tick") >= 2, Cap))
-            throw new InvalidOperationException("the carried timer never ticked in the state that has timer()");
-        Require(CountSaid(h, "tick") == 2, "the carried timer ticked " + CountSaid(h, "tick") + " times in one step");
-
-        Drive(h, "d:drop");
-        if (!tap.PumpUntil(() => CountSaid(h, "notimer") == 1, Cap))
-            throw new InvalidOperationException("the state without timer() never ran: " + h.Diagnose(item));
-        int dropped = TimerHandles(exe);
-        Require(dropped == 0, "the timer survived into the state without timer(): " + dropped + " handles");
-        now += 1000;
-        tap.PumpFor(TimeSpan.FromMilliseconds(300));
-        Require(CountSaid(h, "tick") == 2, "the dropped timer ticked " + CountSaid(h, "tick") + " times in total");
-
-        // The event trace carries each timer handler where it ran: the first tick before
-        // the listen that changes to the state that keeps it, and the carried tick
-        // between that state's state_entry and the listen that changes to the state
-        // that drops it. A timer wake posts its event inside a DoWork pass and the
-        // same pass delivers it (CheckSleepingScripts, ProcessEventQueue), so the tap
-        // wraps the handler's Completed as it is posted (EventTap's post hook); the
-        // position below is the completion order the scheduler really ran.
-        string[] log = tap.Log.ToArray();
-        var tickAt = new List<int>();
-        for (int i = 0; i < log.Length; i++)
-            if (log[i] == "TIMER ran") tickAt.Add(i);
-        Require(tickAt.Count == 2 && !log.Contains("TIMER dropped"),
-            "the timer trace is not two ran timer handlers: " + string.Join(",", log));
-        int keepListen = Array.FindIndex(log, e => e == "LISTEN ran");
-        Require(keepListen >= 0 && tickAt[0] < keepListen,
-            "the first tick did not run before the state change that keeps the timer: " + string.Join(",", log));
-        int withEntry = -1;
-        for (int i = tickAt[0] + 1; i < log.Length; i++)
-            if (log[i] == "STATE_ENTRY ran") { withEntry = i; break; }
-        int dropListen = -1;
-        for (int i = withEntry + 1; i < log.Length; i++)
-            if (log[i] == "LISTEN ran") { dropListen = i; break; }
-        Require(withEntry >= 0 && dropListen >= 0 && tickAt[1] > withEntry && tickAt[1] < dropListen,
-            "the carried tick did not run between the state that has timer() and the next listen: "
-            + string.Join(",", log));
-
-        var sb = new StringBuilder();
-        Line(sb, "section timer");
-        Line(sb, "timers armed " + armed);
-        Line(sb, "ticks after arm 1");
-        Line(sb, "timers kept " + kept);
-        Line(sb, "ticks after keep 2");
-        Line(sb, "timers dropped " + dropped);
-        Line(sb, "ticks after drop 2");
-        foreach (string e in tap.Log) Line(sb, "event " + e);
-        return new Section(h.Engine.Name, sb.ToString());
-    }
-
-    /// <summary>
-    /// The reset (LSLSystemAPI.OnScriptReset and PhloxExecutionScheduler.ResetNow): a global does not
-    /// survive llResetScript, and the events waiting on the queue are cleared with it. The script sleeps
-    /// in a handler, two touches queue behind the sleep, and the handler's llResetScript clears them and
-    /// starts the state again with the global back at its default.
-    /// </summary>
-    private static Section RunGlobalsReset(bool yengine, ref ulong now)
-    {
-        using var h = ResetHarness(yengine);
-        UUID item = h.RezScript(ResetScripts[2].Source);
-        var tap = new EventTap(h, item);
-        var exe = ExeScheduler(h);
-        if (!tap.PumpUntil(() => CountSaid(h, "entry g 0") == 1 && h.RunStateOf(item) == "Waiting", Cap))
-            throw new InvalidOperationException("the globals script never started: " + h.Diagnose(item));
-
-        Drive(h, "d:set");
-        if (!tap.PumpUntil(() => CountSaid(h, "set 42") == 1, Cap))
-            throw new InvalidOperationException("the global was never set: " + h.Diagnose(item));
-
-        Drive(h, "d:go");
-        if (!tap.PumpUntil(() => CountSaid(h, "busy") == 1 && h.RunStateOf(item) == "Sleeping", Cap))
-            throw new InvalidOperationException("the busy handler never slept: " + h.Diagnose(item));
-        var signalled = new bool[2];
-        for (int i = 0; i < 2; i++)
-        {
-            int slot = i;
-            exe.PostEvent(item, new PostedEvent
-            {
-                EventType = SupportedEventList.Events.TOUCH_START,
-                Args = new object[] { 1 },
-                Completed = () => Volatile.Write(ref signalled[slot], true),
-            });
-        }
-        if (!tap.PumpUntil(() => tap.Queue().Count == 2, Cap))
-            throw new InvalidOperationException("the two touches never queued: " + h.Diagnose(item));
-
-        now += 1000;   // the llSleep(1.0) wake, into the llResetScript
-        if (!tap.PumpUntil(() => CountSaid(h, "entry g 0") == 2
-                && Volatile.Read(ref signalled[0]) && Volatile.Read(ref signalled[1]), Cap))
-            throw new InvalidOperationException("the reset never finished: " + h.Diagnose(item));
-
-        Require(CountSaid(h, "touched") == 0, "a queued touch ran after the reset");
-        Require(ResetSleeps(h, item) == 0, "one reset was throttled");
-        string[] said = ScriptLines(h);
-        Require(said.SequenceEqual(new[] { "entry g 0", "set 42", "busy", "entry g 0" }),
-            "the reset said [" + string.Join(",", said) + "]");
-
-        var sb = new StringBuilder();
-        Line(sb, "section globals-reset");
-        Line(sb, "said entry g 0");
-        Line(sb, "said set 42");
-        Line(sb, "said busy");
-        Line(sb, "queued 2");
-        Line(sb, "queue 1 TOUCH_START");
-        Line(sb, "queue 2 TOUCH_START");
-        Line(sb, "cleared 2");
-        Line(sb, "said entry g 0");
-        Line(sb, "touched 0");
-        Line(sb, "reset-sleeps 0");
-        foreach (string e in tap.Log) Line(sb, "event " + e);
-        return new Section(h.Engine.Name, sb.ToString());
-    }
-
-    /// <summary>
-    /// The reset throttle (LSLSystemAPI.ThrottleScriptResets): more than 5 resets in one second of the
-    /// engine clock and the sixth sleeps 5 s before its fresh state_entry, with one warning on the debug
-    /// channel. The clock is frozen for the whole storm, so all six resets fall in one second, and is then
-    /// moved by hand to show the sleep lasts the full 5 s.
-    /// </summary>
-    private static Section RunResetStorm(bool yengine, ref ulong now)
-    {
-        using var h = ResetHarness(yengine);
-        UUID item = h.RezScript(ResetScripts[3].Source);
-        var tap = new EventTap(h, item);
-        if (!tap.PumpUntil(() => CountSaid(h, "entry") == 1 && h.RunStateOf(item) == "Waiting", Cap))
-            throw new InvalidOperationException("the storm script never started: " + h.Diagnose(item));
-        Require(ResetSleeps(h, item) == 0, "the storm script slept before the storm");
-
-        for (int i = 1; i <= 5; i++)
-        {
-            Drive(h, "d:reset");
-            if (!tap.PumpUntil(() => CountSaid(h, "entry") == i + 1, Cap))
-                throw new InvalidOperationException(
-                    "reset " + i + " never ran a fresh state_entry: " + h.Diagnose(item));
-        }
-
-        Drive(h, "d:reset");   // the sixth in the same frozen second
-        if (!tap.PumpUntil(() => ResetSleeps(h, item) > 0 || h.RunStateOf(item) == "Sleeping", Cap))
-            throw new InvalidOperationException("the sixth reset was not throttled: " + h.Diagnose(item));
-        var state = (RuntimeState)h.StateOf(item);
-        ulong wake = state.NextWakeup - InWorldz.Phlox.Util.Clock.Now;
-        Require(ResetSleeps(h, item) == 1, "reset sleeps: " + ResetSleeps(h, item));
-        Require(wake == 5000, "the throttle wake is " + wake + " ms, not 5000");
-        Require(h.RunStateOf(item) == "Sleeping", "the throttled script is " + h.RunStateOf(item));
-        int warnings = h.SaidOn.Count(s => s.Channel == 0x7FFFFFFF && s.Message.Contains("too frequently"));
-        Require(warnings == 1, "the storm warned " + warnings + " times, not once");
-        int entries = CountSaid(h, "entry");
-        Require(entries == 6, "the sixth reset ran state_entry before its sleep: " + entries + " entries");
-
-        now += 4999;
-        tap.PumpFor(TimeSpan.FromMilliseconds(300));
-        Require(h.RunStateOf(item) == "Sleeping", "the script woke before the 5 s were up");
-        Require(CountSaid(h, "entry") == 6, "state_entry ran before the 5 s were up");
-        now += 1;
-        if (!tap.PumpUntil(() => CountSaid(h, "entry") == 7, Cap))
-            throw new InvalidOperationException("the script never woke from the throttle: " + h.Diagnose(item));
-
-        var sb = new StringBuilder();
-        Line(sb, "section reset-storm");
-        Line(sb, "reset-sleeps before 0");
-        Line(sb, "resets 6");
-        Line(sb, "throttled-at 6");
-        Line(sb, "reset-sleeps 1");
-        Line(sb, "runstate Sleeping");
-        Line(sb, "wake 5000");
-        Line(sb, "warned " + (warnings == 1 ? "yes" : "no"));
-        Line(sb, "warned-count " + warnings);
-        Line(sb, "entries 6");
-        Line(sb, "entries after wake 7");
-        return new Section(h.Engine.Name, sb.ToString());
-    }
-
-    // ── The permission grants ─────────────────────────────────────────────────
-
-    /// <summary>
-    /// P4.19h: the same gated call twice. With the mask empty the pin refuses
-    /// llTakeControls and shouts its text on DEBUG_CHANNEL (ShoutError,
-    /// LSLSystemAPI.cs). The script then asks its owner for
-    /// PERMISSION_TAKE_CONTROLS; the pin hooks the owner's client and sends the
-    /// question (SendScriptQuestion, which the TestClient records), the owner
-    /// answers with exactly what was asked (FireScriptAnswer, the viewer's
-    /// ScriptAnswerYes path), and the pin grants the bit and posts
-    /// run_time_permissions. The second llTakeControls proceeds and leaves the
-    /// Control record (RuntimeState.MiscAttr.Control) the take writes. The
-    /// granter line carries the granter the engine noted for the answer
-    /// (NoteItemGrant notes it in the script's state), not the recorder's input
-    /// constant, so the recording is evidence the pin attributed the grant to
-    /// the owner that answered.
-    /// </summary>
-    private static string RunPermissions(string revision, bool yengine)
-    {
-        using var h = new SchedulerHarness(withYEngine: yengine);
-        RequireEngines(h, yengine);
-
-        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
-        {
-            Name = PrimName,
-            UUID = Source,
-            Scale = Vector3.One,
-        };
-        var group = new SceneObjectGroup(part);
-        h.Scene.AddNewSceneObject(group, false);
-        group.AbsolutePosition = PrimAt;
-
-        // The owner answers as a resident, so the grant has a granter the scene knows.
-        var granter = Viewer(h, Owner, GranterAt);
-
-        UUID item = h.RezScriptInto(part, PermissionsScript);
-        var tap = new EventTap(h, item);
-        if (!tap.PumpUntil(
-                () => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && Questions(granter).Count > 0, Cap))
-            throw new InvalidOperationException("the permission script did not finish state_entry: " + h.Diagnose(item));
-
-        List<(UUID TaskID, UUID ItemID, int Question)> asked = Questions(granter);
-        if (asked.Count != 1)
-            throw new InvalidOperationException("the pin asked " + asked.Count + " questions, not one");
-        (UUID taskID, UUID itemID, int question) = asked[0];
-        if (taskID != Source || question != global::Phlox.ScriptEngine.SlConst.PERMISSION_TAKE_CONTROLS)
-            throw new InvalidOperationException(
-                "the question is not the prim's TAKE_CONTROLS request: " + taskID + " " + question);
-
-        // The viewer allows exactly what the pin asked.
-        granter.FireScriptAnswer(taskID, itemID, question);
-        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.RUN_TIME_PERMISSIONS), Cap))
-            throw new InvalidOperationException("run_time_permissions did not run: " + h.Diagnose(item));
-        // A fixed window after it, as the default run takes, so nothing later is left out.
-        tap.PumpFor(TimeSpan.FromMilliseconds(500));
-        if (h.RunStateOf(item) != "Waiting")
-            throw new InvalidOperationException("the permission script is " + h.RunStateOf(item));
-
-        // The Control record the proceeded call writes: controls, accept, pass_on.
-        object state = h.StateOf(item) ?? throw new InvalidOperationException("the script has no state");
-        var misc = (IDictionary)state.GetType().GetField("MiscAttributes")!.GetValue(state)!;
-        int control = (int)RuntimeState.MiscAttr.Control;
-        if (!misc.Contains(control))
-            throw new InvalidOperationException("the granted call left no Control record");
-        var record = (object[])misc[control]!;
-        if (record.Length != 3)
-            throw new InvalidOperationException("the Control record holds " + record.Length + " values, not three");
-
-        // The granter the engine noted for the answer: PermsChange stores the
-        // answering client's agent id on the item (LSLSystemAPI.cs 3317), and
-        // GrantChanged notes the grant in the script's state through
-        // NoteItemGrant (LSLSystemAPI.cs 1285). The granter line below carries
-        // this observed value, not the recorder's input constant, so the
-        // recording is evidence the pin attributed the grant to the owner that
-        // answered; were the engine to attribute it elsewhere, the line would
-        // record that and the match test's granter assertion would go red.
-        object noted = state.GetType().GetField("PermsGranter")?.GetValue(state);
-        string notedGranter = noted as string;
-        if (string.IsNullOrEmpty(notedGranter))
-            throw new InvalidOperationException("the engine noted no granter for the grant");
-
-        var sb = new StringBuilder();
-        Line(sb, "pin " + revision);
-        Line(sb, "engine " + h.Engine.Name);
-        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PermissionsScript))));
-        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
-        Line(sb, "granter " + notedGranter + " at " + V(GranterAt));
-        foreach (string e in tap.Log) Line(sb, "event " + e);
-        foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-        Line(sb, "question " + taskID + " " + question);
-        Line(sb, "answer " + question);
-        Line(sb, "controls " + record[0] + " " + record[1] + " " + record[2]);
-        Line(sb, "queue " + tap.Queue().Count);
-        return sb.ToString();
-    }
-
-    /// <summary>The permission questions the pin sent to this viewer, as recorded.</summary>
-    private static List<(UUID TaskID, UUID ItemID, int Question)> Questions(TestClient client)
-    {
-        lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
-    }
-
-    // ── The service-call lane (P4.19n) ────────────────────────────────────────
-
-    // The users the service run asks about, at fixed ids so the recording is reproducible. The
-    // parked and deadline-first sections ask for the first two; the async-cap section for the eight.
-    private static readonly UUID ServiceFirst = new("5a5a5a5a-0000-4000-8000-00000000a270");
-    private static readonly UUID ServiceSecond = new("5a5a5a5a-0000-4000-8000-00000000b270");
-    private static readonly UUID[] ServiceLane =
-    {
-        new("5a5a5a5a-0000-4000-8000-00000000c270"),
-        new("5a5a5a5a-0000-4000-8000-00000000d270"),
-        new("5a5a5a5a-0000-4000-8000-00000000e270"),
-        new("5a5a5a5a-0000-4000-8000-00000000f270"),
-        new("5a5a5a5a-0000-4000-8000-00000000a271"),
-        new("5a5a5a5a-0000-4000-8000-00000000b271"),
-        new("5a5a5a5a-0000-4000-8000-00000000c271"),
-        new("5a5a5a5a-0000-4000-8000-00000000d271"),
-    };
-
-    // The scripts the service run drives. service.lsl holds them one after another behind a
-    // "// == <name> ==" marker line; the recording hashes each body.
-    private static string ParkedScript()
-        => "default {\n"
-           + "    state_entry() {\n"
-           + "        llSay(0, \"ask\");\n"
-           + "        string n = iwGetAgentData(\"" + ServiceFirst + "\", DATA_NAME);\n"
-           + "        llSay(0, \"got [\" + n + \"]\");\n"
-           + "        llSay(0, \"done\");\n"
-           + "    }\n"
-           + "}\n";
-
-    private static string DeadlineFirstScript()
-        => "default {\n"
-           + "    state_entry() {\n"
-           + "        string a = iwGetAgentData(\"" + ServiceFirst + "\", DATA_NAME);\n"
-           + "        llSay(0, \"T1 [\" + a + \"]\");\n"
-           + "        string b = iwGetAgentData(\"" + ServiceSecond + "\", DATA_NAME);\n"
-           + "        llSay(0, \"T2 [\" + b + \"]\");\n"
-           + "        llSay(0, \"done\");\n"
-           + "    }\n"
-           + "}\n";
-
-    private static string AsyncScript(int i)
-        => "key gQuery = NULL_KEY;\n"
-           + "default {\n"
-           + "    state_entry() {\n"
-           + "        gQuery = llRequestUsername(\"" + ServiceLane[i] + "\");\n"
-           + "        if (gQuery != NULL_KEY) llSay(0, \"ask " + i + " key\");\n"
-           + "        else llSay(0, \"ask " + i + " null\");\n"
-           + "    }\n"
-           + "    dataserver(key query_id, string data) {\n"
-           + "        if (query_id == gQuery) llSay(0, \"ds " + i + " \" + data);\n"
-           + "    }\n"
-           + "}\n";
-
-    private static (string Name, string Source)[] ServiceScriptList()
-    {
-        var list = new List<(string Name, string Source)>
-        {
-            ("parked", ParkedScript()),
-            ("deadline-first", DeadlineFirstScript()),
-        };
-        for (int i = 0; i < ServiceLane.Length; i++)
-            list.Add(("async-" + i, AsyncScript(i)));
-        return list.ToArray();
-    }
-
-    /// <summary>service.lsl: the service scripts, each behind a "// == &lt;name> ==" marker line.</summary>
-    private static string ServiceLsl()
-    {
-        var sb = new StringBuilder();
-        foreach (var (name, source) in ServiceScriptList())
-        {
-            Line(sb, "// == " + name + " ==");
-            sb.Append(source);
-        }
-        return sb.ToString();
-    }
-
-    /// <summary>
-    /// The lane's code defaults as the first harness read them: the deferral mode, the thread cap and
-    /// the call timeout. The row's mode is the code default `auto`; the file carries what the engine
-    /// reported, not what the plan says.
-    /// </summary>
-    private sealed record LaneDefaults(string Mode, int Threads, int TimeoutMs);
-
-    /// <summary>
-    /// P4.19n's recording. The engine clock is the pin's test seam (Clock.SetSourceForTesting), frozen
-    /// and moved by hand as the reset run's is, so every call deadline is exact. The deferral mode is
-    /// the code default `auto` (PhloxEngine.cs 328: the shipped ini leaves the line commented,
-    /// RegionServerDefaults.ini 2590). The calls are held at gates the run controls, through a stub in
-    /// front of the test scene's user-account service - the pin's own test seam (ServiceCallDeferralTests
-    /// .ServiceGate and InstallAccountDelay, MPL-2.0, not copied) - so the values the scripts receive
-    /// are the real ones and only the latency is injected. Three runs, four sections: the parked call
-    /// and the single delivery when the worker and the deadline both finish (one harness), the
-    /// FailureValue when the deadline wins and the late answer dropped (a second), and the async
-    /// lane's cap of 6 in flight, MAX_ASYNC_WORKERS (a third). Each section asserts the behavior the
-    /// row names before it records what the engine did.
-    /// </summary>
-    private static string RunServiceCall(string revision, bool yengine)
-    {
-        bool frozen = true;
-        ulong now = (ulong)Environment.TickCount64;
-        InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => frozen ? now : (ulong)Environment.TickCount64);
-        try
-        {
-            (Section Parked, Section WorkerFirst, LaneDefaults Knobs) delivery =
-                RunParkedAndDelivery(yengine, ref now);
-            Section deadlineFirst = RunDeadlineFirst(yengine, ref now);
-            Section asyncCap = RunAsyncCap(yengine, ref now);
-            Section[] sections = { delivery.Parked, delivery.WorkerFirst, deadlineFirst, asyncCap };
-            string engine = sections[0].Engine;
-            foreach (Section section in sections)
-                Require(section.Engine == engine, "the service sections ran on different engines");
-            Require(engine == "InWorldz.Phlox", "the service run engine is " + engine);
-
-            var sb = new StringBuilder();
-            Line(sb, "pin " + revision);
-            Line(sb, "engine " + engine);
-            Line(sb, "mode " + delivery.Knobs.Mode);
-            Line(sb, "threads " + delivery.Knobs.Threads);
-            Line(sb, "timeout " + delivery.Knobs.TimeoutMs);
-            foreach (var (name, source) in ServiceScriptList())
-                Line(sb, "script " + name + " " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
-            foreach (Section section in sections) sb.Append(section.Body);
-            return sb.ToString();
-        }
-        finally
-        {
-            InWorldz.Phlox.Util.Clock.SetSourceForTesting(null);
-        }
-    }
-
-    /// <summary>
-    /// One parked call and the single delivery when the worker and the deadline both finish. The
-    /// call is held at the gate: the script parks in Syscall (SyscallShim.Defer 1125-1150), the lane
-    /// holds the call with its deadline (PhloxExecutionScheduler.DeferServiceCall 1122-1129) and a
-    /// service thread runs it. The gate opens before the deadline: the worker answers once and the
-    /// script resumes with the name (ProcessSyscallReturns 3033-3078). The clock then moves past the
-    /// call's deadline: the sweep finds the call finished and drops it without delivering again -
-    /// both finish, and the script still gets exactly one delivery (ProcessServiceDeadlines 1199-1217).
-    /// </summary>
-    private static (Section Parked, Section WorkerFirst, LaneDefaults Knobs) RunParkedAndDelivery(
-        bool yengine, ref ulong now)
-    {
-        using var h = ServiceHarness(yengine);
-        var exe = ExeScheduler(h);
-        RequireAuto(h);
-        var knobs = new LaneDefaults(
-            h.Engine.ServiceCallDeferral.ToString().ToLowerInvariant(),
-            exe.ServiceCallThreads, exe.ServiceCallTimeoutMs);
-
-        using var gate = new Gate();
-        UserAccountHelpers.CreateUserWithInventory(h.Scene, "First", "User", ServiceFirst, "pw");
-        InstallAccountGate(h, id => id == ServiceFirst ? gate : null);
-
-        UUID item = h.RezScript(ParkedScript());
-        if (!h.PumpUntil(() => gate.Entered > 0, Cap))
-            throw new InvalidOperationException("the parked call never reached the service: " + h.Diagnose(item));
-
-        // The call is parked: the script is in Syscall, the lane holds one call with its deadline
-        // still ahead, one service thread runs it, and the gate holds it.
-        Require(h.RunStateOf(item) == "Syscall", "the parked script is " + h.RunStateOf(item));
-        List<DeferredServiceCall> outstanding = OutstandingServiceCalls(exe);
-        Require(outstanding.Count == 1, "the lane holds " + outstanding.Count + " calls, not one");
-        Require(outstanding[0].FunctionName == "iwGetAgentData", "the parked call is " + outstanding[0].FunctionName);
-        ulong delta = outstanding[0].Deadline - InWorldz.Phlox.Util.Clock.Now;
-        Require(delta == (ulong)exe.ServiceCallTimeoutMs,
-            "the parked call's deadline is " + delta + " ms out, not " + exe.ServiceCallTimeoutMs);
-        Require(exe.ServiceThreadCount == 1, "the lane has " + exe.ServiceThreadCount + " threads, not one");
-        Require(gate.Entered == 1, gate.Entered + " calls reached the gate, not one");
-
-        var parkedBody = new StringBuilder();
-        Line(parkedBody, "section parked");
-        Line(parkedBody, "call " + outstanding[0].FunctionName);
-        Line(parkedBody, "runstate Syscall");
-        Line(parkedBody, "outstanding " + outstanding.Count);
-        Line(parkedBody, "deadline-delta " + delta);
-        Line(parkedBody, "service-threads " + exe.ServiceThreadCount);
-        Line(parkedBody, "entered " + gate.Entered);
-        foreach (string s in ScriptLines(h)) Line(parkedBody, "said " + s);
-
-        // The gate opens before the deadline: the worker answers once, and the script resumes with
-        // the name the real service gave.
-        gate.Open();
-        if (!h.PumpUntil(() => h.RunStateOf(item) == "Waiting" && CountSaid(h, "done") == 1, Cap))
-            throw new InvalidOperationException("the parked call never delivered: " + h.Diagnose(item));
-        Require(ScriptLines(h).SequenceEqual(new[] { "ask", "got [First User]", "done" }),
-            "the worker-first run said [" + string.Join(",", ScriptLines(h)) + "]");
-
-        // Both finish: the clock moves past the call's deadline. The sweep finds the call finished
-        // and drops it without delivering again - one delivery, not two. The transcript alone cannot
-        // show a return the sweep posted for the finished call: the script is no longer parked, so
-        // the sequence guard would drop it and no say changes. The sweep therefore runs on its own
-        // here and the scheduler's return queue is read around it, before any drain can take a
-        // posted return away: a deadline pass that posted again leaves its return there. The window
-        // that proves no second delivery then is a fixed window: a window that proves something did
-        // NOT happen.
-        now += (ulong)exe.ServiceCallTimeoutMs;
-        int returnsBefore = SyscallReturnQueueCount(exe);
-        RunDeadlineSweep(exe);
-        int posted = SyscallReturnQueueCount(exe) - returnsBefore;
-        Require(posted == 0, "the deadline pass posted " + posted + " return(s) for the finished call");
-        h.PumpExeFor(TimeSpan.FromMilliseconds(300));
-        Require(OutstandingServiceCalls(exe).Count == 0, "the finished call survived the deadline pass");
-        Require(ScriptLines(h).SequenceEqual(new[] { "ask", "got [First User]", "done" }),
-            "the deadline pass delivered a second time: [" + string.Join(",", ScriptLines(h)) + "]");
-        Require(h.RunStateOf(item) == "Waiting", "the script is " + h.RunStateOf(item) + " after the deadline pass");
-
-        var workerBody = new StringBuilder();
-        Line(workerBody, "section worker-first");
-        foreach (string s in ScriptLines(h)) Line(workerBody, "said " + s);
-        Line(workerBody, "deliveries " + CountSaid(h, "got [First User]"));
-        Line(workerBody, "runstate Waiting");
-        Line(workerBody, "sweep returns " + posted);
-        Line(workerBody, "outstanding after deadline 0");
-        Line(workerBody, "deliveries after deadline " + CountSaid(h, "got [First User]"));
-        return (new Section(h.Engine.Name, parkedBody.ToString()),
-            new Section(h.Engine.Name, workerBody.ToString()), knobs);
-    }
-
-    /// <summary>
-    /// The FailureValue when the deadline wins, and the late answer dropped. The first call is held
-    /// past its deadline: the sweep answers the script with the function's failure value
-    /// (ProcessServiceDeadlines 1199-1217 posts the FailureValue) and the script parks in its second
-    /// call. The first answer then arrives while the script waits on the second; its sequence number
-    /// no longer matches and the lane drops it (RunServiceCall 1176-1197, ProcessSyscallReturns
-    /// 3048-3050), so the second call still gets its own name and the late answer never lands in a
-    /// later syscall.
-    /// </summary>
-    private static Section RunDeadlineFirst(bool yengine, ref ulong now)
-    {
-        using var h = ServiceHarness(yengine);
-        var exe = ExeScheduler(h);
-        RequireAuto(h);
-
-        using var firstGate = new Gate();
-        using var secondGate = new Gate();
-        UserAccountHelpers.CreateUserWithInventory(h.Scene, "First", "User", ServiceFirst, "pw");
-        UserAccountHelpers.CreateUserWithInventory(h.Scene, "Second", "User", ServiceSecond, "pw");
-        InstallAccountGate(h, id => id == ServiceFirst ? firstGate : id == ServiceSecond ? secondGate : null);
-
-        UUID item = h.RezScript(DeadlineFirstScript());
-        if (!h.PumpUntil(() => firstGate.Entered > 0, Cap))
-            throw new InvalidOperationException("the first call never reached the service: " + h.Diagnose(item));
-        Require(h.RunStateOf(item) == "Syscall", "the first call's script is " + h.RunStateOf(item));
-
-        // The deadline passes while the gate holds the call: the script resumes with the failure
-        // value ("", the iwGetAgentData failure value at SyscallShim.cs 5846) and parks in its
-        // second call.
-        now += (ulong)exe.ServiceCallTimeoutMs;
-        if (!h.PumpUntil(() => CountSaid(h, "T1 []") == 1 && secondGate.Entered > 0, Cap))
-            throw new InvalidOperationException("the deadline never answered the call: " + h.Diagnose(item));
-        Require(h.RunStateOf(item) == "Syscall",
-            "the script is " + h.RunStateOf(item) + " parked in its second call");
-        Require(firstGate.Inside == 1, "the first call left the gate before the run opened it");
-
-        // The late answer now arrives while the script waits on its second call. The run waits for
-        // its thread to be idle again - a thread is idle only after its call's answer was handled -
-        // and then requires the script still parked and the transcript one line long: the late
-        // answer was dropped, not delivered and not leaked into the second call.
-        firstGate.Open();
-        if (!h.PumpUntil(() => firstGate.Inside == 0 && IdleServiceThreads(h) > 0, Cap))
-            throw new InvalidOperationException("the late answer was never handled");
-        h.PumpExeFor(TimeSpan.FromMilliseconds(300));
-        Require(h.RunStateOf(item) == "Syscall", "the late answer resumed the script");
-        Require(ScriptLines(h).SequenceEqual(new[] { "T1 []" }),
-            "the late answer landed: [" + string.Join(",", ScriptLines(h)) + "]");
-        string runstateWhenLate = h.RunStateOf(item);
-
-        secondGate.Open();
-        if (!h.PumpUntil(() => CountSaid(h, "done") == 1 && h.RunStateOf(item) == "Waiting", Cap))
-            throw new InvalidOperationException("the second call never delivered: " + h.Diagnose(item));
-        Require(ScriptLines(h).SequenceEqual(new[] { "T1 []", "T2 [Second User]", "done" }),
-            "the deadline-first run said [" + string.Join(",", ScriptLines(h)) + "]");
-
-        var sb = new StringBuilder();
-        Line(sb, "section deadline-first");
-        foreach (string s in ScriptLines(h)) Line(sb, "said " + s);
-        Line(sb, "late-handled yes");
-        Line(sb, "runstate when late " + runstateWhenLate);
-        Line(sb, "answers " + ScriptLines(h).Count(s => s.StartsWith("T")));
-        return new Section(h.Engine.Name, sb.ToString());
-    }
-
-    /// <summary>
-    /// The async lane's cap of 6 in flight, MAX_ASYNC_WORKERS (PhloxExecutionScheduler.cs 209,
-    /// PerformAsyncCall/EnsureAsyncWorker/DrainAsyncQueue 3480-3514). Eight llRequestUsername calls -
-    /// each a long-running syscall RunAsync hands to the lane - are posted by eight scripts, each
-    /// parked in its own call. The lane starts at most 6 workers and queues the other 2; the gate
-    /// holds all 8 bodies, so the cap is seen while the calls are outstanding, whatever the machine's
-    /// speed. The gate then opens: every queued call runs, every script answers with its own user's
-    /// name, and the workers drain.
-    /// </summary>
-    private static Section RunAsyncCap(bool yengine, ref ulong now)
-    {
-        using var h = ServiceHarness(yengine);
-        var exe = ExeScheduler(h);
-        RequireAuto(h);
-
-        using var gate = new Gate();
-        InstallAccountGate(h, id => Array.IndexOf(ServiceLane, id) >= 0 ? gate : null);
-        var items = new UUID[ServiceLane.Length];
-        for (int i = 0; i < ServiceLane.Length; i++)
-        {
-            UserAccountHelpers.CreateUserWithInventory(h.Scene, "Lane", "User" + i, ServiceLane[i], "pw");
-            items[i] = h.RezScript(AsyncScript(i));
-        }
-
-        // The lane saturates: 6 workers, each holding one call at the gate, 2 calls queued, all 8
-        // scripts parked. The 6 and the 2 are the pin's cap (MAX_ASYNC_WORKERS) and the overflow it
-        // leaves; a different cap fails here instead of recording a new number quietly.
-        if (!h.PumpUntil(() => items.All(it => h.RunStateOf(it) == "Syscall")
-                && AsyncWorkerCount(exe) == 6
-                && AsyncQueueCount(exe) == 2
-                && gate.Entered == 6, Cap))
-            throw new InvalidOperationException(
-                "the async lane never saturated at its cap: workers " + AsyncWorkerCount(exe)
-                + ", queued " + AsyncQueueCount(exe) + ", entered " + gate.Entered);
-
-        var sb = new StringBuilder();
-        Line(sb, "section async-cap");
-        Line(sb, "workers " + AsyncWorkerCount(exe));
-        Line(sb, "queued " + AsyncQueueCount(exe));
-        Line(sb, "parked " + items.Length);
-        Line(sb, "entered " + gate.Entered);
-
-        gate.Open();
-        if (!h.PumpUntil(() => items.All(it => h.RunStateOf(it) == "Sleeping"), Cap))
-            throw new InvalidOperationException("the async calls never all answered: " + Describe(items, h));
-        // Every return carries the body's 100 ms delay (LSLSystemAPI.llRequestUsername's SysReturn);
-        // the frozen clock moves by exactly that much, once, for all eight.
-        now += 100;
-        for (int i = 0; i < items.Length; i++)
-        {
-            int index = i;
-            if (!h.PumpUntil(() => CountSaid(h, "ask " + index + " key") == 1
-                    && CountSaid(h, "ds " + index + " Lane User" + index) == 1, Cap))
-                throw new InvalidOperationException(
-                    "call " + index + " never answered with its own name: [" + string.Join(",", ScriptLines(h)) + "]");
-        }
-        if (!h.PumpUntil(() => AsyncWorkerCount(exe) == 0 && AsyncQueueCount(exe) == 0, Cap))
-            throw new InvalidOperationException("the async workers never drained");
-        for (int i = 0; i < items.Length; i++)
-            Line(sb, "ask " + i + " key");
-        for (int i = 0; i < items.Length; i++)
-            Line(sb, "ds " + i + " Lane User" + i);
-        Line(sb, "workers after " + AsyncWorkerCount(exe));
-        Line(sb, "queued after " + AsyncQueueCount(exe));
-        return new Section(h.Engine.Name, sb.ToString());
-    }
-
-    private static string Describe(UUID[] items, SchedulerHarness h)
-        => string.Join(",", items.Select(it => h.RunStateOf(it))) + " said [" + string.Join(",", ScriptLines(h)) + "]";
-
-    /// <summary>
-    /// A harness for the service run: the chat throttle off, as the reset run's, so no frozen-clock
-    /// rate window can refuse a recorded line.
-    /// </summary>
-    private static SchedulerHarness ServiceHarness(bool yengine)
-    {
-        var h = new SchedulerHarness(
-            cfg => cfg.Configs["InWorldz.Phlox"].Set("ChatThrottle", "false"), withYEngine: yengine);
-        RequireEngines(h, yengine);
-        return h;
-    }
-
-    private static void RequireAuto(SchedulerHarness h)
-        => Require(h.Engine.ServiceCallDeferral == ServiceCallDeferralMode.Auto,
-            "the deferral mode is " + h.Engine.ServiceCallDeferral + ", not the code default auto");
-
-    private static List<DeferredServiceCall> OutstandingServiceCalls(PhloxExecutionScheduler exe)
-        => (List<DeferredServiceCall>)PrivateField(exe, "m_OutstandingServiceCalls")!;
-
-    /// <summary>The scheduler's queue of posted syscall returns (PhloxExecutionScheduler
-    /// m_SyscallReturns), read under the pin's own lock.</summary>
-    private static int SyscallReturnQueueCount(PhloxExecutionScheduler exe)
-    {
-        object returns = PrivateField(exe, "m_SyscallReturns")!;
-        lock (returns) return ((System.Collections.ICollection)returns).Count;
-    }
-
-    /// <summary>
-    /// Runs the pin's deadline sweep on its own (PhloxExecutionScheduler.ProcessServiceDeadlines,
-    /// private), so the caller can read the return queue around it before DoWork's drain takes a
-    /// posted return away.
-    /// </summary>
-    private static void RunDeadlineSweep(PhloxExecutionScheduler exe)
-    {
-        MethodInfo sweep = exe.GetType().GetMethod("ProcessServiceDeadlines",
-            BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("the pin's scheduler has no ProcessServiceDeadlines");
-        sweep.Invoke(exe, null);
-    }
-
-    private static int AsyncWorkerCount(PhloxExecutionScheduler exe)
-        => (int)PrivateField(exe, "m_AsyncWorkers")!;
-
-    private static int AsyncQueueCount(PhloxExecutionScheduler exe)
-        => ((System.Collections.Concurrent.ConcurrentQueue<SyscallShim.LongRunSyscallDelegate>)
-            PrivateField(exe, "m_AsyncQueue")!).Count;
-
-    /// <summary>Service threads waiting for work: a thread is idle again only after its call's
-    /// answer was handled.</summary>
-    private static int IdleServiceThreads(SchedulerHarness h)
-        => (int)PrivateField(ExeScheduler(h), "m_ServiceThreadsIdle")!;
-
-    private static object PrivateField(object target, string name)
-    {
-        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
-        {
-            FieldInfo field = cursor.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (field != null) return field.GetValue(target)!;
-        }
-        throw new InvalidOperationException(name + " was not found");
-    }
-
-    /// <summary>
-    /// Puts a gating stub in front of the test scene's user-account service: the real service runs
-    /// behind it, so the values the scripts receive are real and only the latency is injected. A
-    /// GetUserAccount whose id maps to a gate is held at that gate until the run opens it; a lookup
-    /// the account cache can answer is never held, as the remote connector's is not. The seam follows
-    /// the pin's own tests (Tests/InWorldz.Phlox.Tests/ServiceCallDeferralTests.cs,
-    /// InstallAccountDelay and InstallAccountGate, MPL-2.0, not copied).
-    /// </summary>
-    private static void InstallAccountGate(SchedulerHarness h, Func<UUID, Gate> gateForId)
-    {
-        var inner = h.Scene.UserAccountService;
-        var cache = h.Scene.RequestModuleInterface<IUserAccountCacheModule>();
-        var proxy = GateProxy<IUserAccountService>.Wrap(inner, (m, a) =>
-        {
-            if (m.Name != nameof(IUserAccountService.GetUserAccount)) return null;
-            if (a.Length != 2 || a[1] is not UUID id) return null;
-            bool cached = false;
-            if (cache != null) cache.Get(id, out cached);
-            return cached ? null : gateForId(id);
-        });
-        typeof(Scene).GetField("m_UserAccountService", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(h.Scene, proxy);
-    }
-
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// A harness for the reset run: the chat throttle off, so that only the reset throttle can put a
-    /// script to sleep, and no per-script listen-event cap, so the few driving lines are never refused
-    /// whatever the frozen clock does to a rate window.
+    /// A harness for the runs driven by lines of chat (P4.19g's reset and P4.19d's sensors): the chat
+    /// throttle off, so that only the run's own throttle can put a script to sleep, and no per-script
+    /// listen-event cap, so the driving lines are never refused whatever the clock or a rate window
+    /// does.
     /// </summary>
     private static SchedulerHarness ResetHarness(bool yengine)
     {
@@ -1415,14 +195,42 @@ internal static class Program
     {
         var handles = exe.GetType().GetField("m_TimerHandles", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(exe);
-        return ((System.Collections.ICollection)handles).Count;
+        return ((ICollection)handles).Count;
+    }
+
+    /// <summary>The min-delay wakes the scheduler has armed, one per script at most (TrackMinDelayWake).</summary>
+    private static int MinDelayWakes(PhloxExecutionScheduler exe)
+    {
+        var handles = exe.GetType().GetField("m_MinDelayHandles", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(exe);
+        return ((ICollection)handles).Count;
+    }
+
+    /// <summary>
+    /// Waits for the engine's per-prim delivery lanes to empty. The object events
+    /// the scene raises (a grab, a changed event) reach the scheduler through a
+    /// thread pool work item per prim (PhloxEngine.PostObjectEvent), counted in
+    /// ObjectPostsInFlight - the seam the engine exposes so a test does not read
+    /// a queue while a post is still on its way. A pump that ran a handler before
+    /// the lane had posted it would run it before the tap wrapped its Completed,
+    /// so every stimulus is followed by this wait.
+    /// </summary>
+    private static void LanesDrained(PhloxEngine engine)
+    {
+        var until = DateTime.UtcNow + Cap;
+        while (engine.ObjectPostsInFlight > 0)
+        {
+            if (DateTime.UtcNow >= until)
+                throw new InvalidOperationException("script oracle min-delay run: an object event is still in flight after the wait");
+            Thread.Sleep(1);
+        }
     }
 
     private static int ResetSleeps(SchedulerHarness h, UUID item) => h.ApiFor(item).ResetSleepCount;
 
     private static void Require(bool ok, string problem)
     {
-        if (!ok) throw new InvalidOperationException("script oracle reset run: " + problem);
+        if (!ok) throw new InvalidOperationException("script oracle run: " + problem);
     }
 
     private static void RequireEngines(SchedulerHarness h, bool yengine)
@@ -1440,285 +248,181 @@ internal static class Program
 
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
 
-    private sealed class Ref<T> { public T Value; }
-}
+    // ── Exact float text (P4.F1.3 onward) ─────────────────────────────────────
 
-/// <summary>
-/// Pumps the harness's two schedulers by hand and sees every event posted to one script. After the loader's DoWork
-/// (which posts a fresh script's state_entry, PhloxExecutionScheduler.FinishedLoading) and before the execution
-/// scheduler's, the pending posts are read and each one's Completed is wrapped. The scheduler calls Completed once,
-/// when the handler finished (the event is then the script's RunningEvent, TransitionToWait) or when the event was
-/// dropped. After every pass the running event is checked against what was seen, so an event that bypassed the tap
-/// stops the run.
-/// <para>
-/// Reading the pending list between passes is not enough on its own: a timer wake posts its event inside an
-/// execution-scheduler pass (CheckSleepingScripts) and ProcessEventQueue delivers it in that same pass, so the
-/// handler would run unseen. The tap therefore also wraps the scheduler's work-arrived callback, which PostEvent
-/// calls once the post is in the pending list, and taps there too. An event is wrapped the moment it is posted,
-/// whether the post came from between passes or from inside one; the passes themselves are untouched.
-/// </para>
-/// </summary>
-internal sealed class EventTap
-{
-    private readonly SchedulerHarness m_h;
-    private readonly UUID m_item;
-    private readonly object m_loader;
-    private readonly object m_exe;
-    private readonly MethodInfo m_loaderWork;
-    private readonly MethodInfo m_exeWork;
-    private readonly FieldInfo m_pending;
-    private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
-    private readonly List<(SupportedEventList.Events Type, bool Ran)> m_done = new();
+    // (string)(float) says six decimals, so an answer one ulp off the pin's
+    // reads the same. The float rows' scripts say their answers through these
+    // two functions instead: F writes a float as its sign, its 24-bit
+    // significand and its power of two ("+10485760p-21" is 5.0), as +0 or -0,
+    // as +inf or -inf, or as nan; V writes a vector as three of those. Every
+    // step is exact on both engines: halving a value at or above 2 and
+    // doubling one below 1 lose no bit, and the significand is an integer
+    // below 2^24. The sign of a zero is read with llAtan2(0.0, f), which is pi
+    // for -0 and 0 for +0, because a negative zero compares equal to zero.
+    private const string ExactText =
+        "string F(float f)\n{\n"
+        + "    if (f != f) return \"nan\";\n"
+        + "    string s = \"+\";\n"
+        + "    if (f < 0.0)\n    {\n        s = \"-\";\n        f = -f;\n    }\n"
+        + "    else if (f == 0.0)\n    {\n"
+        + "        if (llAtan2(0.0, f) > 1.0) s = \"-\";\n"
+        + "        return s + \"0\";\n    }\n"
+        + "    if (f - f != 0.0) return s + \"inf\";\n"
+        + "    integer e = 0;\n"
+        + "    while (f >= 2.0)\n    {\n        f = f / 2.0;\n        e = e + 1;\n    }\n"
+        + "    while (f < 1.0)\n    {\n        f = f * 2.0;\n        e = e - 1;\n    }\n"
+        + "    return s + (string)((integer)(f * 8388608.0)) + \"p\" + (string)(e - 23);\n}\n\n"
+        + "string V(vector v)\n{\n"
+        + "    return \"<\" + F(v.x) + \",\" + F(v.y) + \",\" + F(v.z) + \">\";\n}\n\n";
 
-    public EventTap(SchedulerHarness h, UUID item)
+    /// <summary>A said-case script: <see cref="ExactText"/>, then one llSay line per case, in list order.</summary>
+    private static string ExactScript((string Name, string Expr)[] cases)
     {
-        m_h = h;
-        m_item = item;
-        m_loader = Field(h.Engine, "m_ScriptLoader");
-        m_exe = Field(h.Engine, "m_ExeScheduler");
-        m_loaderWork = m_loader.GetType().GetMethod("DoWork")!;
-        m_exeWork = m_exe.GetType().GetMethod("DoWork")!;
-        m_pending = m_exe.GetType().GetField("m_PendingEvents", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        HookPostedEvents();
+        var sb = new StringBuilder(ExactText);
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr) in cases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + ").Append(expr).Append(");\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
     }
 
-    /// <summary>
-    /// Wraps the execution scheduler's work-arrived callback so <see cref="Tap" /> also runs the moment
-    /// <c>PostEvent</c> has put a post in the pending list. A timer wake posts its event inside a pass
-    /// (CheckSleepingScripts) and the same pass delivers it, so between-pass sampling would never see it;
-    /// with the hook the timer's Completed is wrapped as it is posted, and the scheduler calls it when
-    /// the handler finished or the event was dropped. The hook only observes: the original callback runs
-    /// first and the passes are untouched.
-    /// </summary>
-    private void HookPostedEvents()
+    /// <summary>The case name and expression of every said line, tab separated.</summary>
+    private static string CasesText((string Name, string Expr)[] cases)
     {
-        FieldInfo field = m_exe.GetType().GetField("m_WorkArrived", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        WorkArrivedDelegate original = (WorkArrivedDelegate)field.GetValue(m_exe) ?? (() => { });
-        WorkArrivedDelegate hooked = () =>
+        var sb = new StringBuilder();
+        foreach (var (name, expr) in cases)
         {
-            original();
-            Tap();
+            sb.Append(name).Append('\t').Append(expr).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    // ── The said-case run (P4.F1.2, P4.F1.3 onward) ───────────────────────────
+
+    /// <summary>
+    /// One run of a said-case script: rez <paramref name="source"/> in a prim with the pin's ChatModule, pump until
+    /// it said <paramref name="count"/> lines and waits, and record every line. <paramref name="what"/> names the
+    /// script in the errors.
+    /// </summary>
+    private static string RunSaidCases(string revision, bool yengine, string what, string source, int count)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
         };
-        field.SetValue(m_exe, hooked);
-    }
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
 
-    /// <summary>Completed events in order: the type, and "ran" or "dropped".</summary>
-    public IEnumerable<string> Log
-    {
-        get { lock (m_done) return m_done.Select(d => d.Type + (d.Ran ? " ran" : " dropped")).ToArray(); }
-    }
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= count && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the " + what + " script did not say every case: " + h.Diagnose(item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the " + what + " script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != count)
+            throw new InvalidOperationException($"the {what} script said {h.SaidOn.Count} lines, not {count}");
 
-    public bool Finished(SupportedEventList.Events type)
-    {
-        lock (m_done) return m_done.Any(d => d.Type == type);
-    }
-
-    public bool PumpUntil(Func<bool> done, TimeSpan cap)
-    {
-        var until = DateTime.UtcNow + cap;
-        while (!done())
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        foreach (var (channel, message) in h.SaidOn)
         {
-            if (DateTime.UtcNow >= until) return false;
-            if (!PumpOnce()) Thread.Sleep(1);
+            if (channel != 0)
+                throw new InvalidOperationException("the " + what + " script said on channel " + channel);
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         }
-        return true;
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
     }
 
-    public void PumpFor(TimeSpan how)
-    {
-        var until = DateTime.UtcNow + how;
-        while (DateTime.UtcNow < until)
-            if (!PumpOnce()) Thread.Sleep(1);
-    }
+    // ── The lone-surrogate death run and the loader's own view (P4.F2.6) ───────
 
-    /// <summary>One DoWork of the execution scheduler alone.</summary>
-    public void ExePass()
-    {
-        m_exeWork.Invoke(m_exe, null);
-        CheckRunning();
-    }
-
-    private bool PumpOnce()
-    {
-        object l = m_loaderWork.Invoke(m_loader, null);
-        Tap();
-        object e = m_exeWork.Invoke(m_exe, null);
-        CheckRunning();
-        return Pending(l) || Pending(e);
-    }
-
-    private void Tap()
-    {
-        object queue = m_pending.GetValue(m_exe)!;
-        lock (queue)
-        {
-            foreach (object pe in (IEnumerable)queue)
-            {
-                var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
-                var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
-                if (item != m_item || !m_seen.Add(evt)) continue;
-                Action earlier = evt.Completed;
-                evt.Completed = () =>
-                {
-                    bool ran = ReferenceEquals(RunningEvent(), evt);
-                    lock (m_done) m_done.Add((evt.EventType, ran));
-                    earlier?.Invoke();
-                };
-            }
-        }
-    }
-
-    private void CheckRunning()
-    {
-        PostedEvent running = RunningEvent();
-        if (running != null && !m_seen.Contains(running))
-            throw new InvalidOperationException("an event ran that the tap did not see: " + running.EventType);
-    }
-
-    private object State()
-    {
-        object interp = m_h.InterpreterFor(m_item);
-        return interp?.GetType().GetProperty("ScriptState")?.GetValue(interp);
-    }
-
-    private PostedEvent RunningEvent()
-    {
-        object state = State();
-        return state == null ? null : (PostedEvent)state.GetType().GetField("RunningEvent")!.GetValue(state);
-    }
-
-    /// <summary>The script's own queue (RuntimeState.EventQueue), front first.</summary>
-    public List<PostedEvent> Queue()
-    {
-        object state = State() ?? throw new InvalidOperationException("no interpreter");
-        object lockObj = state.GetType().GetField("EventQueueLock")!.GetValue(state)!;
-        var queue = (IEnumerable)state.GetType().GetField("EventQueue")!.GetValue(state)!;
-        lock (lockObj) return queue.Cast<PostedEvent>().ToList();
-    }
-
-    private static object Field(object o, string name)
-        => o.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(o)!;
-
-    private static bool Pending(object status)
-        => (bool)(status.GetType().GetField("WorkIsPending")?.GetValue(status)
-                  ?? status.GetType().GetProperty("WorkIsPending")?.GetValue(status)
-                  ?? false);
-}
-
-/// <summary>
-/// A service call the run holds open: the stub blocks on it until the run opens it, so a call is
-/// outstanding for exactly as long as the run says and no assertion rests on how long a wait happened
-/// to last. The wait is capped (<see cref="SafetyCapSeconds"/>) so a scheduler that ran the call
-/// somewhere the run cannot see fails the run instead of hanging it. The seam follows the pin's own
-/// tests (Tests/InWorldz.Phlox.Tests/ServiceCallDeferralTests.cs, ServiceGate, MPL-2.0, not copied).
-/// </summary>
-internal sealed class Gate : IDisposable
-{
-    public const int SafetyCapSeconds = 60;
-    private readonly ManualResetEventSlim m_open = new(false);
-    private int m_entered;
-    private int m_inside;
-    private int m_busy;
-
-    /// <summary>How many calls have reached the gate.</summary>
-    public int Entered => Volatile.Read(ref m_entered);
-
-    /// <summary>How many calls are waiting at the gate right now.</summary>
-    public int Inside => Volatile.Read(ref m_inside);
+    // SlConst.cs 77: the error channel ShoutError speaks on.
+    private const int DebugChannel = 2147483647;
 
     /// <summary>
-    /// How many gated calls the proxy holds right now: one waiting at the gate or one past it
-    /// and running the real call. Pass() leaves the count before the real call runs, so the
-    /// drain waits on this, not on Inside.
+    /// One lone-surrogate script (P4.F2.6). It dies in the JSON call; the
+    /// recording holds the marker say, the stopped state, the terminated reason
+    /// and the shout TerminateWithError makes
+    /// (PhloxExecutionScheduler.cs 3452-3476, LSLSystemAPI.cs 658-662).
     /// </summary>
-    public int Busy => Volatile.Read(ref m_busy);
-
-    internal void Enter() => Interlocked.Increment(ref m_busy);
-
-    internal void Leave() => Interlocked.Decrement(ref m_busy);
-
-    internal void Pass()
+    private static string RunJsonDies(string revision, bool yengine, string script, UUID asset, UUID rezzedItem)
     {
-        Interlocked.Increment(ref m_inside);
-        try
-        {
-            Interlocked.Increment(ref m_entered);
-            if (!m_open.Wait(TimeSpan.FromSeconds(SafetyCapSeconds)))
-                throw new TimeoutException("the gate was never opened within its safety cap");
-        }
-        finally
-        {
-            Interlocked.Decrement(ref m_inside);
-        }
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID itemId = h.RezScript(script, asset, rezzedItem);
+        if (!h.PumpUntil(() => h.RunStateOf(itemId) == "Killed", Cap))
+            throw new InvalidOperationException(
+                "the lone-surrogate script did not die: " + h.Diagnose(itemId) + DiagnoseLoader(h.Loader, itemId));
+        h.PumpFor(TimeSpan.FromMilliseconds(200));
+        if (h.RunStateOf(itemId) != "Killed")
+            throw new InvalidOperationException("the lone-surrogate script woke: " + h.RunStateOf(itemId));
+        string status = h.StatusOf(itemId);
+        int at = status.IndexOf("terminated=", StringComparison.Ordinal);
+        if (at < 0) throw new InvalidOperationException("the status has no terminated reason: " + status);
+        string reason = status.Substring(at + "terminated=".Length);
+        if (reason == "-") throw new InvalidOperationException("the script died without a reason");
+        var markers = h.SaidOn.Where(s => s.Channel != DebugChannel).ToArray();
+        var errors = h.SaidOn.Where(s => s.Channel == DebugChannel).ToArray();
+        if (errors.Length != 1)
+            throw new InvalidOperationException("expected one error shout, found " + errors.Length);
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        Line(sb, "asset " + asset);
+        Line(sb, "item " + itemId);
+        foreach (var (_, message) in markers) Line(sb, "say " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "state Killed");
+        Line(sb, "terminated " + reason);
+        Line(sb, "error " + Hex(Encoding.UTF8.GetBytes(errors[0].Message)));
+        return sb.ToString();
     }
 
-    public void Open() => m_open.Set();
+    /// <summary>Whether the script left its first event: waiting, or stopped for good.</summary>
+    private static bool Settled(SchedulerHarness h, UUID item)
+    {
+        string state = h.RunStateOf(item);
+        return state == "Waiting" || state == "Killed";
+    }
 
     /// <summary>
-    /// Opens the gate and lets every call the proxy holds finish before the run's harness is
-    /// torn down: a run that fails between the gate and its end would otherwise dispose the
-    /// scene while a lane thread is waiting at the gate or still running a gated call. The
-    /// wait is bounded by the same safety cap as Pass()'s; a cap that expires is reported on
-    /// stderr rather than thrown, because Dispose runs while the run's own failure is still
-    /// unwinding and a throw here would replace that failure's message.
+    /// The loader's own view of one item, past what the harness's Diagnose shows: whether a load
+    /// was posted for it, where its compile job sits, and the compile outcome the editor would get
+    /// (WaitForCompileErrors answers null when Phlox has no load of the item). Read-only reflection
+    /// over the pin's internals.
     /// </summary>
-    public void Dispose()
+    private static string DiagnoseLoader(object loader, UUID item)
     {
-        m_open.Set();
-        var waited = TimeSpan.Zero;
-        var step = TimeSpan.FromMilliseconds(10);
-        while (Busy > 0 && waited < TimeSpan.FromSeconds(SafetyCapSeconds))
-        {
-            Thread.Sleep(step);
-            waited += step;
-        }
-        if (Busy > 0)
-        {
-            Console.Error.WriteLine(
-                "script oracle: the gate's drain waited its " + SafetyCapSeconds +
-                " s safety cap; " + Busy + " gated call(s) may still be running when the harness goes down.");
-        }
-    }
-}
-
-/// <summary>
-/// Wraps a service interface and holds chosen calls at a gate: the real service runs behind the stub,
-/// so the values are real and only the latency is injected. As the pin's DelayProxy (ServiceCallDeferralTests.cs).
-/// </summary>
-internal class GateProxy<T> : DispatchProxy where T : class
-{
-    private T m_inner;
-    private Func<MethodInfo, object[], Gate> m_gateFor;
-
-    public static T Wrap(T inner, Func<MethodInfo, object[], Gate> gateFor)
-    {
-        T proxy = Create<T, GateProxy<T>>();
-        var dp = (GateProxy<T>)(object)proxy;
-        dp.m_inner = inner;
-        dp.m_gateFor = gateFor;
-        return proxy;
+        var type = loader.GetType();
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var sb = new StringBuilder(" loader:");
+        var latest = type.GetField("m_LatestSerial", flags)?.GetValue(loader) as System.Collections.IDictionary;
+        sb.Append($" posted={(latest is not null && latest.Contains(item))}");
+        sb.Append($" compilesOutstanding={type.GetField("m_CompilesOutstanding", flags)?.GetValue(loader)}");
+        sb.Append($" inFlight={(type.GetField("m_InFlight", flags)?.GetValue(loader) as ICollection)?.Count ?? -1}");
+        sb.Append($" deferredByPrim={(type.GetField("m_DeferredByPrim", flags)?.GetValue(loader) as ICollection)?.Count ?? -1}");
+        var wfce = type.GetMethod("WaitForCompileErrors", flags);
+        object? outcome = wfce?.Invoke(loader, new object[] { item, TimeSpan.FromSeconds(3) });
+        sb.Append(outcome is null
+            ? " outcome=null"
+            : outcome is System.Collections.Generic.List<string> errors
+                ? $" outcome=[{string.Join("; ", errors)}]"
+                : $" outcome={outcome}");
+        return sb.ToString();
     }
 
-    protected override object Invoke(MethodInfo method, object[] args)
-    {
-        Gate gate = m_gateFor(method, args);
-        // The gate is held across the whole call - the wait at the gate and the real call
-        // after it - so Gate.Dispose can wait for every gated call to be done before the
-        // harness goes down.
-        if (gate != null) gate.Enter();
-        try
-        {
-            if (gate != null) gate.Pass();
-            return method.Invoke(m_inner, args);
-        }
-        catch (TargetInvocationException e)
-        {
-            ExceptionDispatchInfo.Capture(e.InnerException).Throw();
-            throw;
-        }
-        finally
-        {
-            if (gate != null) gate.Leave();
-        }
-    }
+    private sealed class Ref<T> { public T Value; }
 }

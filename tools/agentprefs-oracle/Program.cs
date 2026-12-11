@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One IAgentPreferencesData call, or the POST /agentprefs sequence.
 // stdout of a store call is one JSON object. The connection string stays in the environment.

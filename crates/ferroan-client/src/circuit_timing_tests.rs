@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Deterministic clock regressions for pinned LLUDPServer/LLUDPClient timing.
 //! Source paths, revision and original licence are recorded in circuit.rs.

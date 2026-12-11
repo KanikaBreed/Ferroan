@@ -247,7 +247,7 @@ A pay-avatar or pay-object `MoneyTransferRequest` reaches `MoneyTransferAction` 
 | World-map tiles | Part 2, P5.55 to P5.59 | P5.18f is the estate command that asks for a new tile. The drawing stays there. |
 | Money server | P1.15 | The shipped free module, the upload price, and the currency endpoints are this file. The stock money module stays here. The real-money region connector stays P1.15. |
 | Region instant-message sender | P4.30 | P5.32 to P5.34 do not list it. P5.35 (a recipient outside the region), P5.26b (the group invite message), P5.27c (dialog 210), P5.28b (notices to members outside this process) and P5.23h (group chat to a member on another region) depend on it. |
-| Script give, land, money, groups | P4.S6, P4.S7, P4.S9, P4.S14, P4.S15, P4.S19 | Callers, once those rows start. `llInstantMessage` (P4.F3.5) is a chat call, not one of these. |
+| Script give, land, money, groups | The P4.G6, P4.G7, P4.G9, P4.G14, P4.G15 and P4.G19 rows of [the stage-2 plan](PHASE4-FUNCTIONS-STAGE2.md), split from P4.S6, P4.S7, P4.S9, P4.S14, P4.S15 and P4.S19 | Callers, once those rows start. `llInstantMessage` (P4.F3.5) is a chat call, not one of these. |
 | Take and delete, including the trash folder | P2.8d1, P2.8d2 | A land return uses that path. P5.8 and P5.8b do not add a deleter. |
 | Hide by `SeeAVs`, and the edit denial that goes with it | P2.3e, P2.3g | The flag is stored and echoed here. The hide is those rows. |
 
@@ -391,45 +391,45 @@ Ids P5.1 to P5.39, with letter suffixes where a row was split. No queue ids. The
 
 ## 5. Questions for the maintainer
 
-Each one is open unless the line says it was decided. A recommendation is the reading of the pin. It is not a decision.
+Every one is decided. Items 1, 3, 20 and 21 were decided by the maintainer on 27 November 2026. Items 2 and 4 to 19 were decided on 10 December 2026, each accepting the recommendation its line states; each of those lines now carries that decision, and its recommendation text is unchanged. A recommendation is the reading of the pin. An accepted one is a decision.
 
 1. **What does the first Ferroan region ship for money? Decided by the maintainer on 27 November 2026.** The stock region loads `BetaGridLikeMoneyModule`: balance 0, free actions succeed, a priced object buy is refused, a priced land buy is marked paid with no ledger, and naming any other module registers nothing. This slice ships that observable behaviour. The stock money module stays here. `DTLNSLMoneyModule`, the money server, and the real-money region connector stay P1.15. This slice does not add another money provider.
 
-2. **Which groups connector does the Ferroan region run?** Local is the in-process front, with SQLite `os_groups` (`SQLiteGroupsData`, `groups.db`). Remote posts to the Robust service. The builder is decided (27 November 2026): P1.10 owns `GroupsService` and `GroupRules`. P5.23b builds the Local front and the SQLite writes and calls that class through the groups rules contract, `IGroupsServicesConnector`. The region rows P5.23d, P5.23e, P5.23f and P5.23i call the same contract. This plan does not start a second `GroupRules`. Remote proofs use a C# Robust and name P1.10. They do not build the Robust front. Which of Local and Remote a region loads stays open. The recommendation is Local for a standalone, because that is the connector that writes `groups.db`.
+2. **Which groups connector does the Ferroan region run?** Local is the in-process front, with SQLite `os_groups` (`SQLiteGroupsData`, `groups.db`). Remote posts to the Robust service. The builder is decided (27 November 2026): P1.10 owns `GroupsService` and `GroupRules`. P5.23b builds the Local front and the SQLite writes and calls that class through the groups rules contract, `IGroupsServicesConnector`. The region rows P5.23d, P5.23e, P5.23f and P5.23i call the same contract. This plan does not start a second `GroupRules`. Remote proofs use a C# Robust and name P1.10. They do not build the Robust front. Which of Local and Remote a region loads was open until 10 December 2026. The recommendation is Local for a standalone, because that is the connector that writes `groups.db`. Decided by the maintainer on 10 December 2026: the recommendation.
 
 3. **Hypergrid groups. Decided by the maintainer on 27 November 2026.** Hypergrid groups are in this slice. The connector's name is `Groups HG Service Connector`. The shipped region does not load it until `ServicesConnectorModule` names it. The arrival path is P5.23j (`Addons/OpenSim.Addons.Groups/Hypergrid/GroupsServiceHGConnectorModule.cs` 162–179). On movement completion the connector fetches the visitor's stored messages and forwards them, and that fetch consumes them. The proof is a two-grid setup against C#. The path is shared with P1.14 and with Phase 6's offline-IM delivery (P6.31). This plan owns it.
 
-4. **Does region-side group chat ship on?** This plan owns `Groups Messaging Module V2` (P5.23c, P5.23g, P5.23h). The shipped region leaves `MessagingModule` unset, so the module does not start. Recommendation: match that default. The rows are the module, turned on when the key names it. Notices stay on P5.28 either way. P1.10's group-chat check with Ferrobot runs against a C# region and does not wait on these rows.
+4. **Does region-side group chat ship on?** This plan owns `Groups Messaging Module V2` (P5.23c, P5.23g, P5.23h). The shipped region leaves `MessagingModule` unset, so the module does not start. Recommendation: match that default. The rows are the module, turned on when the key names it. Notices stay on P5.28 either way. P1.10's group-chat check with Ferrobot runs against a C# region and does not wait on these rows. Decided by the maintainer on 10 December 2026: the recommendation.
 
-5. **Do the estate console commands ship with the region?** They are registered by the estate module the scope names, and the commands that complete save and resend the handshake. Recommendation: include them (P5.18c). A short command, and a bad number, throw (TB219). What Ferroan prints is question 19.
+5. **Do the estate console commands ship with the region?** They are registered by the estate module the scope names, and the commands that complete save and resend the handshake. Recommendation: include them (P5.18c). A short command, and a bad number, throw (TB219). What Ferroan prints is question 19. Decided by the maintainer on 10 December 2026: the recommendation.
 
-6. **Does a priced buy wait on a money module that debits?** The shipped module does not debit. With no module, a land buy does not complete and an object buy sends no alert. Recommendation: match those two results. Do not add a ledger in this slice.
+6. **Does a priced buy wait on a money module that debits?** The shipped module does not debit. With no module, a land buy does not complete and an object buy sends no alert. Recommendation: match those two results. Do not add a ledger in this slice. Decided by the maintainer on 10 December 2026: the recommendation.
 
-7. **Do instant-message inventory offers wait on P4.30?** The copy into a local inventory does not. Delivery to a recipient outside the region does. The group invite message is a different packet and does wait, including for a local invitee (P5.26b). The stored invite is P5.26. Recommendation: P5.32 to P5.34 proceed. P5.35 waits on P4.30 and does not grow a second sender.
+7. **Do instant-message inventory offers wait on P4.30?** The copy into a local inventory does not. Delivery to a recipient outside the region does. The group invite message is a different packet and does wait, including for a local invitee (P5.26b). The stored invite is P5.26. Recommendation: P5.32 to P5.34 proceed. P5.35 waits on P4.30 and does not grow a second sender. Decided by the maintainer on 10 December 2026: the recommendation.
 
-8. **Does parcel-edit persistence wait on the Phase 2 writers?** D39 leaves the ordinary-path write as the default parcel, and P2.0e4.w1 is the non-default parcel and its access list. Recommendation: do not override D39. Call those writers. Protocol rows close on the packet and the in-memory land. P5.1c, P5.4d, P5.13g and P5.16e are the reopens, and this checklist is not complete until they close.
+8. **Does parcel-edit persistence wait on the Phase 2 writers?** D39 leaves the ordinary-path write as the default parcel, and P2.0e4.w1 is the non-default parcel and its access list. Recommendation: do not override D39. Call those writers. Protocol rows close on the packet and the in-memory land. P5.1c, P5.4d, P5.13g and P5.16e are the reopens, and this checklist is not complete until they close. Decided by the maintainer on 10 December 2026: the recommendation.
 
-9. **Do script land, money and give calls move into this phase?** They are P4.S6, P4.S7, P4.S9, P4.S14, P4.S15 and P4.S19. Recommendation: leave the function bodies there. This file is the region behaviour they call. `osSetRegionWaterHeight` reaches `ChangeWaterHeight` (P5.18b). P4.F3.5 is `llInstantMessage` and is not one of these callers.
+9. **Do script land, money and give calls move into this phase?** They are P4.S6, P4.S7, P4.S9, P4.S14, P4.S15 and P4.S19. Recommendation: leave the function bodies there. This file is the region behaviour they call. `osSetRegionWaterHeight` reaches `ChangeWaterHeight` (P5.18b). P4.F3.5 is `llInstantMessage` and is not one of these callers. Decided by the maintainer on 10 December 2026: the recommendation.
 
-10. **TB217.** A buy of a missing local id, or a buy from an agent who is not a live root, throws before `Unable to buy now. The object was not found.` Recommendation: send that alert and do not throw. A throw is not a result a viewer depends on. The other refusal texts stay as Pin9 sends them.
+10. **TB217.** A buy of a missing local id, or a buy from an agent who is not a live root, throws before `Unable to buy now. The object was not found.` Recommendation: send that alert and do not throw. A throw is not a result a viewer depends on. The other refusal texts stay as Pin9 sends them. Decided by the maintainer on 10 December 2026: the recommendation.
 
-11. **`CanEditParcelProperties` ignores `allowManager`.** The helper takes the flag and passes false (`PermissionsModule.cs` 1405–1410). `LandSetSale` (`LandObject.cs` 566) passes true. So do freeze and eject (`LandManagementModule.cs` 2565 and 2608; eject still admits an administrator), object owners (1722), select (`LandObject.cs` 1745) and the environment (`EnvironmentModule.cs` 571). The helper discards the argument. Recommendation: compare an estate manager, a parcel owner and an ordinary visitor on the sale edit, and reproduce the ignored argument. Viewers already see that refusal. It is TB233. The comparison is the evidence. The choice stays open.
+11. **`CanEditParcelProperties` ignores `allowManager`.** The helper takes the flag and passes false (`PermissionsModule.cs` 1405–1410). `LandSetSale` (`LandObject.cs` 566) passes true. So do freeze and eject (`LandManagementModule.cs` 2565 and 2608; eject still admits an administrator), object owners (1722), select (`LandObject.cs` 1745) and the environment (`EnvironmentModule.cs` 571). The helper discards the argument. Recommendation: compare an estate manager, a parcel owner and an ordinary visitor on the sale edit, and reproduce the ignored argument. Viewers already see that refusal. It is TB233. The comparison is the evidence. The choice was open until 10 December 2026. Decided by the maintainer on 10 December 2026: the recommendation.
 
-12. **Console water against the viewer water path.** The viewer clamps water to 0..100 and calls `SetWaterLevel` when physics is on and the height changed (`EstateManagementModule.cs` 67–68, 728–748). `ChangeWaterHeight` (2313) uses that path, and `osSetRegionWaterHeight` calls it. The console command saves the number it was given and resends the handshake (`EstateManagementCommands.cs` 166–186). Recommendation: reproduce both paths. P3.58 remains the owner of what physics does with the water level afterwards.
+12. **Console water against the viewer water path.** The viewer clamps water to 0..100 and calls `SetWaterLevel` when physics is on and the height changed (`EstateManagementModule.cs` 67–68, 728–748). `ChangeWaterHeight` (2313) uses that path, and `osSetRegionWaterHeight` calls it. The console command saves the number it was given and resends the handshake (`EstateManagementCommands.cs` 166–186). Recommendation: reproduce both paths. P3.58 remains the owner of what physics does with the water level afterwards. Decided by the maintainer on 10 December 2026: the recommendation.
 
-13. **Do land-stat reports reach a requester who is not an estate manager?** The reports do, on the pin. TB236 is that sentence. Recommendation: send the report to an estate manager (P5.21) and do not send it to anyone else. No viewer protocol requires the wider send.
+13. **Do land-stat reports reach a requester who is not an estate manager?** The reports do, on the pin. TB236 is that sentence. Recommendation: send the report to an estate manager (P5.21) and do not send it to anyone else. No viewer protocol requires the wider send. Decided by the maintainer on 10 December 2026: the recommendation.
 
-14. **Does returning an object on group land require `ReturnNonGroup` as well as the group bit?** `CanReturnObjects` (`PermissionsModule.cs` 1752–1770) applies `ReturnGroupOwned`, then `ReturnGroupSet`, then `ReturnNonGroup`, so a group-owned or group-set object also needs `ReturnNonGroup`. That is TB222. Recommendation: return a group-owned object when `ReturnGroupOwned` is set, and a group-set object when `ReturnGroupSet` is set, without also requiring `ReturnNonGroup`. P5.8 and P5.30 follow this answer.
+14. **Does returning an object on group land require `ReturnNonGroup` as well as the group bit?** `CanReturnObjects` (`PermissionsModule.cs` 1752–1770) applies `ReturnGroupOwned`, then `ReturnGroupSet`, then `ReturnNonGroup`, so a group-owned or group-set object also needs `ReturnNonGroup`. That is TB222. Recommendation: return a group-owned object when `ReturnGroupOwned` is set, and a group-set object when `ReturnGroupSet` is set, without also requiring `ReturnNonGroup`. P5.8 and P5.30 follow this answer. Decided by the maintainer on 10 December 2026: the recommendation.
 
-15. **TB221, beside question 10.** `JoinGroupRequest` (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 1213–1218) reads `MembershipFee` on a group record that may be null. A stock region has a money module, so a missing group throws before `AddAgentToGroup`. Recommendation: send a refusal and `JoinGroupReply` false, and do not throw.
+15. **TB221, beside question 10.** `JoinGroupRequest` (`Addons/OpenSim.Addons.Groups/GroupsModule.cs` 1213–1218) reads `MembershipFee` on a group record that may be null. A stock region has a money module, so a missing group throws before `AddAgentToGroup`. Recommendation: send a refusal and `JoinGroupReply` false, and do not throw. Decided by the maintainer on 10 December 2026: the recommendation.
 
-16. **Does Ferroan serve `/estate`, and with which token?** A stock region serves it, and a neighbouring region posts the five methods to it. The handler's default token is a fixed value in the published source (TB235). A stock C# region posts that default unless `[Estates] Token` is set (`EstateModule.cs` 71–83). Recommendation: serve the five methods, because that is the stock path, and accept the token the operator configures. Do not ship the published default. Refusing that default means the C# regions in a shared estate must set `[Estates] Token` too.
+16. **Does Ferroan serve `/estate`, and with which token?** A stock region serves it, and a neighbouring region posts the five methods to it. The handler's default token is a fixed value in the published source (TB235). A stock C# region posts that default unless `[Estates] Token` is set (`EstateModule.cs` 71–83). Recommendation: serve the five methods, because that is the stock path, and accept the token the operator configures. Do not ship the published default. Refusing that default means the C# regions in a shared estate must set `[Estates] Token` too. Decided by the maintainer on 10 December 2026: the recommendation.
 
-17. **A priced pass, and no money module.** `LandManagementModule.cs` 633–668 adds the access entry whenever the cost is 0 or no money module is registered. Recommendation: keep that grant, matching the pin. P5.5 follows this answer.
+17. **A priced pass, and no money module.** `LandManagementModule.cs` 633–668 adds the access entry whenever the cost is 0 or no money module is registered. Recommendation: keep that grant, matching the pin. P5.5 follows this answer. Decided by the maintainer on 10 December 2026: the recommendation.
 
-18. **Are group bans in this slice?** `GroupAPIv1` is on by default, and the invite refusal reads the ban list. Recommendation: include them (P5.27b). The cap, `BAN` and `GETBANS` are then part of the Remote forms as well. If the answer is no, P5.27b waits and P5.26's banned-invitee case waits with it.
+18. **Are group bans in this slice?** `GroupAPIv1` is on by default, and the invite refusal reads the ban list. Recommendation: include them (P5.27b). The cap, `BAN` and `GETBANS` are then part of the Remote forms as well. If the answer is no, P5.27b waits and P5.26's banned-invitee case waits with it. Decided by the maintainer on 10 December 2026: the recommendation.
 
-19. **What does Ferroan print for a short estate console command?** Pin9 throws (`EstateManagementCommands.cs` 89–94, 129–133, 167–170, 189–195), and `int.Parse` or `double.Parse` on a bad argument throws the same way (TB219). That throw is the observed outcome. A Rust console has no `IndexOutOfRangeException` to show. Recommendation: print the command's usage line and leave the console running. P5.18c records the throw and closes on the commands that complete either way.
+19. **What does Ferroan print for a short estate console command?** Pin9 throws (`EstateManagementCommands.cs` 89–94, 129–133, 167–170, 189–195), and `int.Parse` or `double.Parse` on a bad argument throws the same way (TB219). That throw is the observed outcome. A Rust console has no `IndexOutOfRangeException` to show. Recommendation: print the command's usage line and leave the console running. P5.18c records the throw and closes on the commands that complete either way. Decided by the maintainer on 10 December 2026: the recommendation.
 
 20. **Who owns `GroupRules`. Decided by the maintainer on 27 November 2026.** P1.10 owns the shared `GroupsService` and `GroupRules`. `GroupsServiceLocalConnectorModule` (66) and `GroupsServiceRobustConnector` (67) both construct that class. P5.23b builds the Local front and the SQLite `os_groups` writes and calls the class through the groups rules contract. That contract is `IGroupsServicesConnector` (`Addons/OpenSim.Addons.Groups/IGroupsServicesConnector.cs`). The region rows P5.23d, P5.23e, P5.23f and P5.23i call the methods on it for roles, membership, notices, bans and `FindGroups`. P1.10 keeps the Robust front and its MySQL and PostgreSQL stores. This plan does not start a second `GroupRules`.
 
@@ -487,3 +487,70 @@ Not filed:
 - The remote groups connector attaches its shared key only when `SecretKey` is set, and the shipped configuration leaves that key empty. TB134 already records the redirect case. This plan does not restate it.
 
 Already filed, and not reopened here: TB152 (parcel properties read deny bits from `GetRegionFlags`, which never sets them), TB162 (a stored physics disable overridden at Jolt startup), TB213 (estate bans dropped on load while `DenyAnonymous` is set; D145, Q227, unmerged), TB134 (the groups key on redirect), TB128 and TB204.
+
+## Open questions (added by Q582)
+
+10 December 2026. Q582 gave each of the 98 rows of section 4 a queue id from Q600 up in
+[WORK_QUEUE.md](../../WORK_QUEUE.md) and a row in [TASKS.md](../../TASKS.md). The
+questions below are what that pass found. None of them changes a row's scope, and none
+blocks the queue: every row is queued as this plan writes it.
+The maintainer decided questions 1 to 5 on 10 December 2026 and each of those
+carries the decision. Question 6 is a record Q582 left unchanged and carries no
+mark, because it states no question. The heading keeps its name because [WORK_QUEUE.md](../../WORK_QUEUE.md)
+and [Q582](../found/Q582.md) cite it.
+
+1. **The line numbers in this plan are Pin9; the TASKS.md rows are now Pin10.** Section 1 of this plan states that its line numbers are the file as it is at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. [REFERENCES.md](../REFERENCES.md) names Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` for everything but the Jolt oracles, and Q582 was asked to put the C# files and lines at Pin10 on each row. Measured across the 101 distinct files the two Phase 5 plans cite: 89 are byte-identical at the two pins, so their numbers are already Pin10 numbers, and 12 differ. Of the 130 cited ranges in those 12, 75 move. Q582 re-based every moved number through a line mapping and then checked that the Pin10 line holds the same text as the Pin9 line the plan cited; 115 of 115 moves agree, so the cited code is unchanged and only its line number moved. The per-file deltas and the full method are in [Q582](../found/Q582.md). **Question:** should this plan and [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) be re-based to Pin10 as well, or stay at Pin9 as they declare? Q582 left both plans at Pin9 and re-based only the TASKS.md rows, so a reader who compares a row with its plan sees two different numbers for the same citation. Decided by the maintainer on 10 December 2026: the recommendation. Both plans stay at Pin9 as they
+declare, and the TASKS.md rows stay at Pin10, which is what Q582 did.
+
+2. **P1.10 has no queue id of its own.** P5.23b (Q747) and P5.23d (Q748) depend on P1.10,
+which [TASKS.md](../../TASKS.md) records as `TODO (split into P1.10a to P1.10f)` and
+[WORK_QUEUE.md](../../WORK_QUEUE.md) carries as `Q33 | P1.10: Groups V2 | SPLIT into
+Q33a to Q33f (issue #73)`. The queue id those two rows name is therefore the split
+parent, not the part that does the work. **Question:** should P5.23b and P5.23d depend on
+the specific Q33 part, or stay on the parent the way the rest of this queue names a split
+parent? Decided by the maintainer on 10 December 2026: P5.23b and P5.23d stay on the parent. This question
+states no recommendation; the answer recorded is what the queue files already carry: `WORK_QUEUE.md` Q747
+reads `READY after Q33 and Q745`, and the P5.23b row names `P1.10 (Q33)`.
+
+3. **P5.13 depends on "P2.0e", a parent id rather than a row.** It resolves to Q14
+(`P2.0e: terrain from the C# region store`, DONE), so the dependency is satisfiable
+today. **Question:** none needed unless the manager wants the parent replaced by the part;
+recorded because a parent dependency can read DONE while the part the row actually needs
+is still open. P5.66 names P2.0e4.6a, P2.0e4.6b and P2.0e4.7, which resolve to their own
+rows and need no such note. Decided by the maintainer on 10 December 2026: the recommendation. None is made: P2.0e resolves to
+Q14, which is DONE, so the dependency is satisfiable today and the parent is not replaced by a
+part.
+
+4. **The four store reopens.** Section 6 says of P5.1c, P5.4d, P5.13g and P5.16e: "Those
+waits change when a row can be called finished in a running grid. They do not remove the
+protocol work, and do not move the writers into Phase 5." Three of the four rows say in
+their own text that the checklist is not complete until they close. **Question:** do those
+rows close on a Pin9 reopen as written, or does the manager want a running-grid criterion
+before they are DONE? That decides whether the Phase 5 checklist can be complete while
+four rows are still open. Decided by the maintainer on 10 December 2026: those rows close on a Pin9
+reopen as written, and the Phase 5 checklist is not complete while the four are still open. This question
+states no recommendation; the answer recorded is the reading section 6 and the three rows' own text support.
+
+5. **Rows that measure largest, if a further split is wanted.** By the lines of C# each
+row cites and the number of distinct outcomes its "Closes on" list names, the largest are
+P5.23e (Q751, 320 cited lines), P5.21 (Q742, 274), P5.1a (Q647, 212), P5.11 (Q701, 190),
+P5.18c (Q727, 175 and nine closures), P5.32 (Q625, 174 and nine closures), P5.23d (Q748,
+170) and P5.27 (Q761, 163 across five files). Section 1 of this plan says a row that
+overruns "is split with a letter suffix before the next one starts" and that "the
+suffixes stay inside P5.1 to P5.39". The suffixes are not all free. The P5.23 stem has b
+to j taken, leaving only a and k to z, and the P5.18 stem has a to q taken, leaving r to
+z; for P5.23e and P5.23d the numeric form Q581 used for P1.14a (P5.23e1, P5.23e2) reads
+better than a letter that restarts the stem. P5.21, P5.11 and P5.32 carry no suffix and
+have P5.21a, P5.11a and P5.32a free; P5.27 has P5.27a free but P5.27b and P5.27c taken;
+P5.1a's stem has a to c taken, so it would need P5.1a1. **Question:** split any of these eight,
+and under which id? Q582 split none, because section 6 sizes the whole slice at 1.3 to 1.6
+days a row and already counts the terrain formats across P5.18m to P5.18p with P5.18i as
+the set, the Xfer download beside the upload, and the Local groups front across P5.23b,
+P5.23d, P5.23e and P5.23f as the splits. Decided by the maintainer on 10 December 2026: the recommendation. None of the eight is split
+further, and no new row id is taken.
+
+6. **One escaped pipe in a cell.** P5.28's evidence writes the notice body as
+`subject\|message`, so the row cannot be read by splitting the line on `|` without
+handling the escape. Q582's tooling splits on unescaped pipes and the row is correct as
+committed; recorded because a future regeneration that splits on every pipe will shift
+P5.28's columns by one.

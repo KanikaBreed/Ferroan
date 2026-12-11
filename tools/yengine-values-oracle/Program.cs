@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls the pinned SendArrays and RecvArrays. The C# source is not copied.
 // XMRInstAbstract is abstract, so the concrete instance is emitted at runtime

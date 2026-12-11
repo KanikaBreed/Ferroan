@@ -27,7 +27,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (4996–5525)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 using System.Reflection;
 using System.Security.Cryptography;

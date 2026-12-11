@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Refuses a `JOLTC_LIB_DIR` bypass and checks the SHA constants in this file
 //! against `prebuilt.txt` beside the `oxijolt-sys` package this build has.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pin9 edits of the stored two-part linkset. Each published datagram is
 //! re-encoded before any identifier is replaced. Terse files are the 44-byte

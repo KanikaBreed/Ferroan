@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The bytes and the texts come from `tools/yengine-values-oracle` on the
 //! pinned `SendArrays` and `RecvArrays`. A row whose text starts with

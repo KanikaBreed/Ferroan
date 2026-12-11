@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Trip the POST-body, datagram and fetch-folder limits on a Ferroan region
 //! and require the log line, the counter and the diagnostic dump.

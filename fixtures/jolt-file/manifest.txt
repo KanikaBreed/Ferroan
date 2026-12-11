@@ -46,7 +46,9 @@ sweep
 cells
 crossing
 vehicle
+vehicle-step
 console
+sensor
 physics-enabled
 sculpt
 targets

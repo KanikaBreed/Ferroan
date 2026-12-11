@@ -27,7 +27,7 @@
 //   libopenmetaverse @ the Tranquillity pin
 //   c70fee205f64ee8672a8d607cef6a733931da951
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Safe `BitPack`. The zero-byte fast path keeps `bit_pos`, matching
 //! `PackBitsFromByte` when `inbyte == 0`.

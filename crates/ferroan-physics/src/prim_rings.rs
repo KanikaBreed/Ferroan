@@ -34,7 +34,7 @@
 //   ExtrudeLinear 2196, ExtrudeCircular 2207, Scale 2398)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // The mesher remains available under BSD-3-Clause and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
@@ -52,7 +52,7 @@
 use ferroan_diag::{Kind, PHYSICS_PRIM_POINTS, refuse};
 
 /// Vertices, triangles and the ring angles of one extrusion share this cap.
-const PRIM_POINTS: usize = 65_536;
+pub(crate) const PRIM_POINTS: usize = 65_536;
 
 /// `ProfileShape` lives in the low three bits of `ProfileCurve`.
 const PROFILE_SHAPE_MASK: u8 = 0x07;
@@ -3232,9 +3232,11 @@ mod tests {
             .unwrap_or(0)
     }
 
+    // The hull cook refuses `physics.prim-points` as well (Q391), so this
+    // count is shared beyond this module's tests: take the crate-wide
+    // limit-test lock instead of a module-local one.
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::terrain::test_refusal_lock()
     }
 
     /// The production angle domain: the side counts the LOD switch picks

@@ -37,7 +37,7 @@
 // posted returns guarded by ProcessSyscallReturns. The C# sources are not
 // copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The service-call lane (P4.21).
 //!

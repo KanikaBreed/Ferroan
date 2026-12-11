@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.OsslGateOracle</RootNamespace>
+    <AssemblyName>OsslGateOracle</AssemblyName>
+    <Description>The pinned OsslGate.cs verdicts for the Ferroan OSSL gate (P4.16).</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The pin's OsslGate.cs and VMException.cs are compiled from the checkout
+         named by FerroanRef; they are not copied into this repository. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/Phlox.ScriptEngine/OsslGate.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Phlox.ScriptEngine/OsslGate.cs." />
+  </Target>
+
+  <ItemGroup>
+    <!-- This tool's own sources. -->
+    <Compile Include="Program.cs" />
+    <Compile Include="Stubs.cs" />
+    <!-- The pinned decision code, compiled from the checkout and not copied.
+         OsslGate.cs is BSD-3-Clause (OpenSimulator) adapted by Legion Builds;
+         VMException.cs is Apache-2.0 (Phlox). Both stay under their original
+         licences in the reference tree. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/Phlox.ScriptEngine/OsslGate.cs" Link="Pin/OsslGate.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/InWorldz.Phlox/VM/VMException.cs" Link="Pin/VMException.cs" />
+    <!-- The shipped OSSL include, embedded at build time from the pin so the
+         oracle reads the real file without a runtime path. It stays in the
+         reference tree; only its bytes enter this assembly. -->
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/osslDefaultEnable.ini">
+      <Link>osslDefaultEnable.ini</Link>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pinned Nini and the OpenMetaverse build Tranquillity ships
+         (Directory.Build.props 1.2.9). UUID.TryParse and Vector3 are the
+         pinned parser, not a reimplementation. -->
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.Types" Version="1.2.9" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>

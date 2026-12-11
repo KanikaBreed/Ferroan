@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The revisions the oracles that compile this file require. They are read
 // from the table in docs/REFERENCES.md, so a pin move changes one file and the

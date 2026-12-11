@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned JoltScene.DispatchContacts (JoltScene.cs 3253-3416) and the
 // collision sound gate (SceneObjectPart.cs 3036-3062). Prim actors are

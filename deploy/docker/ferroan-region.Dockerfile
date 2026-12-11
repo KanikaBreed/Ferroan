@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # Compiler tag is rust-toolchain.toml's channel. The toolchain file is not
 # copied: it would download clippy and rustfmt, which this build does not run.
 FROM rust:1.100.0-bookworm AS build
