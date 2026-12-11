@@ -114,9 +114,13 @@ static class Program
         // 255 is outside AssetType's -2..59 like 280, but its low byte has the
         // high bit set, so narrowing the service's unvalidated int to a sbyte
         // before the element writes it gives -1 and not 24. 280's low byte is
-        // 24, which is why it cannot show the difference: a port that wrote the
-        // element's Type unsigned, or that skipped the cast, answers the same
-        // bytes for 280 and different ones for nothing else in the recording.
+        // 24, which is why it cannot show the difference between the two
+        // narrowings. A port that wrote the element's Type unsigned still
+        // answers 24 for 280 and differs only here, where the signed narrowing
+        // gives -1 and the unsigned one gives 255. A port that skipped the cast
+        // altogether differs at both, writing 280 for 280 as well, and the
+        // pre-existing given-out-of-range-type already kills that one; this
+        // case is what the unsigned mutant is measured against.
         // The comment over integer_element used to claim a negative was
         // unreachable on this path; this case is what makes that claim checkable.
         new("given-negative-type") { ItemType = 255 },
