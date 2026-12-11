@@ -32,6 +32,7 @@ internal sealed class EventTap
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
     private readonly List<(SupportedEventList.Events Type, bool Ran, DetectVariables[] Detects)> m_done = new();
+    private readonly List<PostedEvent> m_order = new();
     private readonly List<string> m_sawLog = new();
     private int m_hookCalls;
     private readonly List<int> m_changedMasks = new();
@@ -130,6 +131,12 @@ internal sealed class EventTap
         lock (m_done) return m_done.Any(d => d.Type == type);
     }
 
+    /// <summary>The events the tap saw, in the order they arrived.</summary>
+    public IReadOnlyList<PostedEvent> Seen()
+    {
+        lock (m_order) return m_order.ToArray();
+    }
+
     public bool PumpUntil(Func<bool> done, TimeSpan cap)
     {
         var until = DateTime.UtcNow + cap;
@@ -146,6 +153,50 @@ internal sealed class EventTap
         var until = DateTime.UtcNow + how;
         while (DateTime.UtcNow < until)
             if (!PumpOnce()) Thread.Sleep(1);
+    }
+
+    /// <summary><see cref="PumpUntil"/> over a group of taps on one engine; false on the cap.</summary>
+    public bool PumpGroupUntil(IReadOnlyList<EventTap> group, Func<bool> done, TimeSpan cap)
+    {
+        var until = DateTime.UtcNow + cap;
+        while (!done())
+        {
+            if (DateTime.UtcNow >= until) return false;
+            if (!GroupPassOnce(group)) Thread.Sleep(1);
+        }
+        return true;
+    }
+
+    /// <summary><see cref="PumpFor"/> over a group of taps on one engine.</summary>
+    public void PumpGroupFor(IReadOnlyList<EventTap> group, TimeSpan how)
+    {
+        var until = DateTime.UtcNow + how;
+        while (DateTime.UtcNow < until)
+            if (!GroupPassOnce(group)) Thread.Sleep(1);
+    }
+
+    /// <summary>
+    /// One pass of a group of taps on one engine: the loader's DoWork once, every tap in the
+    /// group wraps the pending events of its own item, the engine's object posts are waited
+    /// for (<see cref="Program.LanesDrained"/>) and every tap wraps again, then the execution
+    /// scheduler's DoWork once and every tap checks its item's running event. A tap that
+    /// pumped alone would let the other items' events run unwrapped: the scheduler would run
+    /// an event the tap never saw, and the tap would miss it. The wait is what makes the
+    /// second wrap enough: an object post reaches the scheduler's queue from the thread pool
+    /// (PhloxEngine.PostObjectEvent and DrainPrimLane), and ObjectPostsInFlight counts the
+    /// posts not yet delivered, so at zero every posted event is on the queue and no post can
+    /// land between the wrap and the pass that runs it. Bounded: a post that never lands stops
+    /// the run at the wait's cap.
+    /// </summary>
+    private bool GroupPassOnce(IReadOnlyList<EventTap> group)
+    {
+        object l = m_loaderWork.Invoke(m_loader, null);
+        foreach (EventTap tap in group) tap.Tap();
+        Program.LanesDrained(m_h.Engine);
+        foreach (EventTap tap in group) tap.Tap();
+        object e = m_exeWork.Invoke(m_exe, null);
+        foreach (EventTap tap in group) tap.CheckRunning();
+        return Pending(l) || Pending(e);
     }
 
     /// <summary>One DoWork of the execution scheduler alone.</summary>
@@ -174,6 +225,7 @@ internal sealed class EventTap
                 var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
                 var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
                 if (item != m_item || !m_seen.Add(evt)) continue;
+                lock (m_order) m_order.Add(evt);
                 if (evt.EventType == SupportedEventList.Events.CHANGED && evt.Args is { Length: > 0 })
                 {
                     int mask = Convert.ToInt32(evt.Args[0], CultureInfo.InvariantCulture);
@@ -198,7 +250,15 @@ internal sealed class EventTap
     private void CheckRunning()
     {
         PostedEvent running = RunningEvent();
-        if (running != null && !m_seen.Contains(running))
+        if (running == null) return;
+        // m_seen is written under the pending queue's lock (Tap), so read it under
+        // the same lock: a post can arrive on another thread — a link message's
+        // post runs on the prim's pool lane, and the work-arrived hook taps there —
+        // so an unlocked Contains would be an unsynchronised read against a write.
+        object queue = m_pending.GetValue(m_exe)!;
+        bool seen;
+        lock (queue) seen = m_seen.Contains(running);
+        if (!seen)
             throw new InvalidOperationException("an event ran that the tap did not see: " + running.EventType);
     }
 

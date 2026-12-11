@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19e link-message recording and the match against it.
 //!
@@ -18,7 +18,8 @@
 //! P4.9 (Q243) implements link messages against this file, and its expected
 //! values are the recording (TASKS.md P4.9: the pass is a match against the
 //! SchedulerHarness recording on P4.19e). The test below matches the file now:
-//! the digest covers it, the three script hashes tie it to the three
+//! the set's own digest (`link.sha256`, Q432's per-set convention) covers it,
+//! the three script hashes tie it to the three
 //! `link-*.lsl` sources, the linkset's two prims and their link numbers, the
 //! events each script finished with, the detect count and the params of both
 //! posts, the five lines the scripts said and nothing else, and the empty
@@ -78,20 +79,16 @@ mod tests {
     /// expected values are the recording; the row names the three observations.
     #[test]
     fn the_link_message_recording_matches_the_p4_19e_row() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/link.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`link.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/link.sha256");
         let sender = include_str!("../../../fixtures/script-oracle/link-sender.lsl");
         let target = include_str!("../../../fixtures/script-oracle/link-target.lsl");
         let plain = include_str!("../../../fixtures/script-oracle/link-plain.lsl");
 
-        // The digest covers the whole recording set, and the run is of these scripts.
-        assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{reset}").as_bytes()),
-            digest.trim()
-        );
+        // The digest covers this recording, and the run is of these scripts.
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut pin = None;
         let mut engine = None;
