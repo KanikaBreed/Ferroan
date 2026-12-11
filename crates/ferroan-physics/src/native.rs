@@ -20215,7 +20215,9 @@ mod tests {
     /// module-side mechanism, which the port's owner logic closes through the
     /// laws and the held-key test below — and the state lines close the
     /// port's half: the press does not lift, the fall continues under
-    /// gravity, and the landing does not re-jump.
+    /// gravity, the landing does not re-jump, and the rest sits at the
+    /// seat the recording's own geometry gives — the course row under the
+    /// avatar plus the descriptor's stand half — not above it.
     const JUMP_AIR_BEAT: usize = 6;
 
     fn jump_air_spec() -> AvatarSpec<'static> {
@@ -20240,8 +20242,12 @@ mod tests {
 
     #[test]
     fn avatar_jump_air_matches_the_recording() {
-        let replay = run_avatar_channel(jump_air_spec());
-        let rec = AvatarRecording::parse(jump_air_spec().fixture);
+        let spec = jump_air_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        // The course row under the avatar's y, taken before the spec moves
+        // into the replay.
+        let avatar_row = spec.y as usize;
+        let replay = run_avatar_channel(spec);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The pin's latch lifecycle, from the recording's own bits: clear
         // before the press, latched on the press's heartbeat, released by
@@ -20267,25 +20273,39 @@ mod tests {
         // assertion states the intent independently of those.
         assert!(vz < 0.0, "the press did not launch it: vz {vz}");
         // And the landing did not re-jump: the run ends supported and at
-        // rest, at the seat the fall gives, not above it. The seat is the
-        // recording's own landing height — its first supported state — so
-        // the bound stays on the capture instead of a law the crate under
-        // test computes; the port's half closes in the replay's bit-for-bit
-        // state compare.
+        // rest, at the seat the fall gives, not above it.
         let last = rec.states.len() - 1;
         assert!(rec.states[last].supported, "it lands");
         let rest = f32::from_bits(rec.states[last].velocity[2]);
         assert!(rest.abs() < 0.5, "it rests: vz {rest}");
-        let landing = rec
-            .states
-            .iter()
-            .position(|s| s.supported)
-            .expect("the recording lands");
-        let seat_z = f32::from_bits(rec.states[last].position[2]);
-        let landing_z = f32::from_bits(rec.states[landing].position[2]);
+        // The seat is the recording's own geometry, outside the state lines:
+        // the course height under the avatar — the recorded terrain row at
+        // its y — plus the standing capsule half the recorded descriptor
+        // carries, half-height plus cap. That is the pin's own stand half:
+        // `JoltCharacter.StandHalfFor` 149-153, which the harness's
+        // `AvatarStandHalf` (`Harness.cs` 472) seats the avatar over — the
+        // scenario spawns it at the course plus 3 plus that half
+        // (`AvatarOracle.cs` 243). The compared z is the replay's own rest
+        // height, the port's answer: a port that leaves the avatar perched
+        // above its seat answers a higher z and turns this red, where a
+        // bound between two state lines of one fixture could not fail for
+        // any port.
+        let course = f32::from_bits(rec.rows[avatar_row]);
+        let stand_half = hex_field(&rec, "desc_half_height") + hex_field(&rec, "desc_radius");
+        let seat = course + stand_half;
+        let rest_z = replay.positions[replay.positions.len() - 1][2];
+        // The slack is the two compares' own, not a guess. On the pinned
+        // host the replay answers the recording's bits and the rest sits
+        // 8.9e-6 m above the exact seat — the solver's standing offset — so
+        // 1 mm carries a hundredfold margin; elsewhere D150 lets the sample
+        // position answer within 0.01 m of the recording's, so the worst
+        // case is that 0.01 plus the solver's offset, which the 0.02 the
+        // peak check already takes elsewhere covers.
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        let slack = if pinned { 1e-3 } else { 0.02 };
         assert!(
-            (seat_z - landing_z).abs() < 1e-3,
-            "it rests at its seat, not above it: z {seat_z} against the landing's {landing_z}"
+            (rest_z - seat).abs() < slack,
+            "it rests at its seat, not above it: z {rest_z} against the course seat {seat}"
         );
     }
 
