@@ -695,26 +695,31 @@ pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
 /// refusal at *that* number would make Ferroan reject an archive the pin
 /// accepts.
 ///
-/// 1,048,576 is above every byte-capped input the cell can receive, so no
-/// archive the pin accepts is refused here either. The largest is
-/// `region.environment-bytes` at 16,777,215. The smallest element a notation
-/// document can carry in the `frames` map is `'a':{'type':'x'}`, 16 bytes, and
-/// the map's own separator makes it 17, so at most 986,895 of them fit; the
-/// smallest element the pin stores is `'a':{'type':'sky'}` at 18 bytes, 19 with
-/// the separator, or 883,011. In a track list the smallest element the port
-/// counts is `{'key_keyframe':r0}`, 19 bytes, 20 with the array's separator, so
-/// at most 838,860 fit; the smallest the pin stores needs both keys
-/// (`{'key_keyframe':r0,'key_name':''}`) at 33 bytes, 34 with the separator, or
-/// 493,447. A list element carries no key, so the keyed form `'a':{...}` is not
-/// one and the pin refuses it for want of `key_name`. These are the figures the
-/// two `docs/LIMITS.md` rows state, and an earlier draft of this comment stated
-/// different ones: 18 bytes and 932,067 for the frame entry, and 30 bytes and
-/// 559,240 for a form that is not a track-list element at all. The other caps
-/// are smaller: `oar.settings-bytes` is
-/// 4 MiB, and `region.cap-body-bytes` is 8 MiB for the path a `Llsd` arrives on
-/// directly. `llsd.parsed-bytes` at 128 MiB is above this one, but no capped
-/// path feeds it a cell. What the bound does reach is a value with no byte count
-/// at all, which is the case a count bound exists for.
+/// 1,048,576 is **not** above every byte-capped input the cell can receive, and
+/// the first three drafts of this comment and of both `docs/LIMITS.md` rows said
+/// it was. The count is the document's, taken before any element is examined —
+/// `each_of_the_five_track_lists_is_refused_past_the_bound` builds its list of
+/// `Osd::Undef` to prove exactly that — so the cheapest thing the bound counts is
+/// the cheapest a notation document can carry, not the cheapest the port stores:
+/// `{}` in an array, 2 bytes, 3 with the array's separator; `'a':{}` in a map, 6
+/// bytes, 7 with the map's. A 16,777,215-byte cell therefore holds at most
+/// 5,592,405 counted track elements and 2,396,745 counted frame entries, an 8
+/// MiB cap body 2,796,203 and 1,198,372, and a 4 MiB OAR member 1,398,101 and
+/// 599,186, and the bound is below five of those six. A document dense in empty
+/// elements is therefore refused here where `ViewerDaycycle.cs` 227-269 parses
+/// it, skips every one of them for want of `key_name`, stores nothing and accepts
+/// it. The divergence is deliberate and both rows record it. Raising the bound
+/// above 5,592,405 would let one such document reach the `Vec::with_capacity` at
+/// 272 with the document's own count, about 179 MB of `TrackEntry` from a 16.7 MB
+/// input; counting only the elements the port stores would move the check inside
+/// the loop, after the allocation it exists to precede. The smallest element the
+/// port does store is `{'key_keyframe':r0,'key_name':''}`, 33 bytes, 34 with the
+/// separator, or 493,447 of them, and a document that dense is stored rather than
+/// refused. The other caps are smaller: `oar.settings-bytes` is 4 MiB, and
+/// `region.cap-body-bytes` is 8 MiB for the path a `Llsd` arrives on directly.
+/// `llsd.parsed-bytes` at 128 MiB is above all of these, but no capped path
+/// feeds it a cell. What the bound does reach is a value with no byte count at
+/// all, which is the case a count bound exists for.
 pub(crate) const MAX_CELL_ENTRIES: usize = 1_048_576;
 
 /// The most `track_altitudes` entries the cell reads. `ViewerEnvironment.cs`
@@ -1939,39 +1944,33 @@ mod tests {
                 // reproduce, so the assertion cannot be the pin's bits and
                 // claiming otherwise would be false.
                 //
-                // What stands here is a snapshot of a known gap and not a
-                // proof that the port matches the pin: `PORT` is the port's own
-                // output, recorded, so this fails on any `slerp` that moves one
-                // component — including one that moved closer to the pin — and
-                // closing the gap means editing `PORT`, the row's `want` and
-                // `PIN_ULPS` together. It is stronger than the assertion it
-                // replaced, which checked only that the largest component gap
-                // was 512 and so passed on any implementation keeping that one
-                // number while moving every other component, and weaker than
-                // the other eight rows, which compare the pin's bits.
+                // What stands here is a bound measured against the reference,
+                // not a snapshot of the port: the four recorded distances are
+                // the ulp gaps the port and the pin had when the 9000 pairs were
+                // measured, and the assertion is that no component is further
+                // from the pin's recorded answer than it was. A change that
+                // widens the gap fails; a change that narrows it passes, which
+                // is the point — the previous form asserted the port's own four
+                // output bits and so failed on an improvement too, locking a
+                // known deviation in place instead of measuring it. The port's
+                // answer at the measurement was
+                // [bf217dac, 3f466dc5, 39b82400, 3d117fd0].
                 //
-                // The two products are 0.135 whose difference is 3.5e-4, which
-                // is why one ulp of weight opens a gap this wide. Closing it
-                // needs the harness that produced the 9000 pairs committed
-                // under `tools/`, which `docs/found/Q569b.md` names as the open
-                // item.
-                const PORT: [u32; 4] = [0xbf21_7dac, 0x3f46_6dc5, 0x39b8_2400, 0x3d11_7fd0];
-                // The same four components against the pin's recorded answer,
-                // as ulp distances. These four are recorded constants and are
-                // not computed from anything: they sit beside `PORT` and the
-                // row's `want`, so editing either array without the other
-                // fails here, and the loop below derives each component's
-                // distance from `want` rather than from `PORT`.
+                // The distances are recorded constants and are computed from
+                // nothing: they were measured once, so editing the row's `want`
+                // without editing these fails here. The two products are 0.135
+                // whose difference is 3.5e-4, which is why one ulp of weight
+                // opens a 512-ulp gap in the Z component. Closing it needs the
+                // harness that produced the 9000 pairs committed under `tools/`,
+                // which `docs/found/Q569b.md` names as the open item.
                 const PIN_ULPS: [u64; 4] = [1, 0, 512, 4];
-                assert_eq!(got, PORT, "{label}: the port's recorded answer moved");
                 for (index, ((mine, theirs), ulps)) in
                     got.iter().zip(want.iter()).zip(PIN_ULPS).enumerate()
                 {
                     let delta = (*mine as i64 - *theirs as i64).unsigned_abs();
-                    assert_eq!(
-                        delta, ulps,
-                        "{label}: component {index} is {delta} ulps from the pin, \
-                         recorded {ulps}"
+                    assert!(
+                        delta <= ulps,
+                        "{label}: component {index} is {delta} ulps from the pin, past the recorded {ulps}"
                     );
                 }
                 continue;
