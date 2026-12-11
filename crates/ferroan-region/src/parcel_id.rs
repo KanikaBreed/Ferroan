@@ -1,0 +1,413 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from:
+//   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs (RemoteParcelRequest, 2212-2291)
+//   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs (Handle, 88-133)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The `RemoteParcelRequest` cap: resolve a viewer point to a `parcel_id`.
+//!
+//! `LandManagementModule.EventManagerOnRegisterCaps` registers the cap as a
+//! POST `SimpleOSDMapHandler` (`LandManagementModule.cs` 2085). The handler
+//! reads a `location` array and an optional `region_handle` OSDBinary or
+//! `region_id` OSDUUID, and answers `{"parcel_id": …}` through
+//! `LLSDxmlEncode2` (`LandManagementModule.cs` 2286-2290). A thrown exception,
+//! a body that is not an LLSD map, or a `location` array too short for its
+//! `olist[0]`/`olist[1]` reads answer HTTP 400; `SimpleOSDMapHandler.Handle`
+//! answers 404 to any other method.
+//!
+//! This is Q701a, the local branches. A `region_handle` equal to this region's
+//! handle, or a `region_id` equal to this region's id, resolves the clipped
+//! lookup at the point: the parcel's `LandData.FakeID` when one is there, or
+//! `Util.BuildFakeParcelID` for the missing-parcel synthetic id. The remote
+//! branches — `GetRegionByPosition`, `GetRegionByUUID`, `GetRegionByHandle` and
+//! `ILandService.GetLandData` — are Q701c, which waits on the land-service
+//! connector and the Phase 1 grid rows; until then a remote handle or id
+//! answers the zero id, which is what the C# answers when its grid lookup
+//! finds no region.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use ferroan_client::{CapAnswer, CapExchange, CapService};
+use ferroan_llsd::{Llsd, from_xml};
+use ferroan_scene::land_id::{build_fake_parcel_id, bytes_to_u64_big};
+use ferroan_scene::parcels::ParcelMap;
+use ferroan_scene::TerrainFrame;
+use uuid::Uuid;
+
+/// The cap name `EventManagerOnRegisterCaps` registers.
+const CAP_NAME: &str = "RemoteParcelRequest";
+/// `HttpResponse.DefaultContentType` (`OSHttpServer/HttpResponse.cs` 10).
+/// `RemoteParcelRequest` sets no content type, so every answer carries it.
+const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
+
+/// Resolves one region's `RemoteParcelRequest` cap.
+pub struct ParcelIdCaps {
+    /// The region frame, for its parcel map. `None` before the frame is up, or
+    /// for a region with no parcel map: the clipped lookup then finds nothing
+    /// and every local point answers the synthetic id.
+    frame: Option<Arc<TerrainFrame>>,
+    /// `RegionInfo.RegionHandle`, as `RegionConfig::handle` packs it.
+    region_handle: u64,
+    /// `RegionInfo.RegionID`, as `RegionConfig::id` carries it.
+    region_id: Uuid,
+}
+
+impl ParcelIdCaps {
+    pub fn new(frame: Option<Arc<TerrainFrame>>, region_handle: u64, region_id: Uuid) -> Self {
+        Self {
+            frame,
+            region_handle,
+            region_id,
+        }
+    }
+
+    pub fn service(self: &Arc<Self>) -> CapService {
+        let this = Arc::clone(self);
+        Arc::new(move |exchange| {
+            let this = Arc::clone(&this);
+            Box::pin(async move { this.handle(exchange) })
+        })
+    }
+
+    fn handle(&self, exchange: CapExchange) -> CapAnswer {
+        if exchange.name != CAP_NAME {
+            return CapAnswer::miss();
+        }
+        // SimpleOSDMapHandler.Handle answers 404 to a method other than POST.
+        if exchange.method != "POST" {
+            return status(StatusCode::NOT_FOUND, Vec::new());
+        }
+        // The body must deserialize to an OSDMap; a failure or a non-map
+        // answer is the handler's 400.
+        let Ok(parsed) = from_xml(&exchange.body) else {
+            return status(StatusCode::BAD_REQUEST, Vec::new());
+        };
+        if !matches!(parsed, Llsd::Map(_)) {
+            return status(StatusCode::BAD_REQUEST, Vec::new());
+        }
+        let map = self.frame.as_deref().and_then(TerrainFrame::parcels);
+        match resolve(map, self.region_handle, self.region_id, &parsed) {
+            Outcome::BadRequest => status(StatusCode::BAD_REQUEST, Vec::new()),
+            Outcome::Reply(parcel_id) => status(StatusCode::OK, parcel_id_reply(parcel_id)),
+        }
+    }
+}
+
+/// What a resolved request answers: a parcel id, or the cap's 400.
+enum Outcome {
+    Reply(Uuid),
+    BadRequest,
+}
+
+/// `RemoteParcelRequest`'s body, `LandManagementModule.cs` 2212-2291.
+fn resolve(map: Option<&ParcelMap>, region_handle: u64, region_id: Uuid, body: &Llsd) -> Outcome {
+    // A missing `location`, or one that is not an array, leaves the id zero:
+    // the C# `if (... tmp is OSDArray olist)` simply does not run.
+    let Llsd::Array(items) = body.get("location") else {
+        return Outcome::Reply(Uuid::nil());
+    };
+    // `olist[0]` and `olist[1]` throw IndexOutOfRange on a short array, which
+    // the handler's catch turns into a 400.
+    if items.len() < 2 {
+        return Outcome::BadRequest;
+    }
+    let x = items[0].as_f64() as u32;
+    let y = items[1].as_f64() as u32;
+
+    // region_handle is tried first; region_id only when it is not a binary.
+    if let Llsd::Binary(handle) = body.get("region_handle") {
+        let requested = bytes_to_u64_big(handle);
+        if requested == region_handle {
+            return Outcome::Reply(local(map, region_handle, x, y));
+        }
+        // A remote handle needs GetRegionByPosition, which is Q701c.
+        return Outcome::Reply(Uuid::nil());
+    }
+    if let Llsd::Uuid(requested) = body.get("region_id") {
+        if *requested == region_id {
+            return Outcome::Reply(local(map, region_handle, x, y));
+        }
+        // A remote id needs GetRegionByUUID, which is Q701c.
+        return Outcome::Reply(Uuid::nil());
+    }
+    // Neither region named: the C# leaves the id zero.
+    Outcome::Reply(Uuid::nil())
+}
+
+/// The local point: the parcel's fake id where the clipped lookup finds one,
+/// the synthetic id where it does not.
+fn local(map: Option<&ParcelMap>, region_handle: u64, x: u32, y: u32) -> Uuid {
+    let Some(map) = map else {
+        return build_fake_parcel_id(region_handle, x, y);
+    };
+    match map.at_metres_clipped(x as f32, y as f32) {
+        Some(parcel) => map
+            .parcel_fake_id(region_handle, parcel.local_id)
+            .unwrap_or_else(|| build_fake_parcel_id(region_handle, x, y)),
+        None => build_fake_parcel_id(region_handle, x, y),
+    }
+}
+
+/// `LLSDxmlEncode2`'s reply, `LandManagementModule.cs` 2286-2290 over
+/// `LLSDxmlEncode.AddElem(string, UUID)` (`LLSDxmlEncode.cs` 656-670): a map
+/// with one `parcel_id` key. The zero id is a self-closing `<uuid />`; the
+/// probe in `tools/parcel-id-oracle` confirms both forms byte for byte.
+fn parcel_id_reply(parcel_id: Uuid) -> Vec<u8> {
+    let mut out = String::with_capacity(72);
+    out.push_str("<llsd><map><key>parcel_id</key>");
+    if parcel_id.is_nil() {
+        out.push_str("<uuid />");
+    } else {
+        out.push_str("<uuid>");
+        out.push_str(&parcel_id.to_string());
+        out.push_str("</uuid>");
+    }
+    out.push_str("</map></llsd>");
+    out.into_bytes()
+}
+
+fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status,
+        content_type: DEFAULT_MIME.to_owned(),
+        body,
+        content_range: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_llsd::to_xml;
+    use ferroan_scene::parcels::test_parcel_cover;
+
+    // 0x0001000000010000 = (256*256 << 32) | (256*256), the handle the probe
+    // and tools/parcel-id-oracle use.
+    const HANDLE: u64 = 281474976776192;
+    const REGION: Uuid = uuid::uuid!("11111111-1111-1111-1111-111111111111");
+    const OTHER: Uuid = uuid::uuid!("22222222-2222-2222-2222-222222222222");
+
+    fn body_handle(x: f64, y: f64, handle: u64) -> Llsd {
+        let mut body = Llsd::new_map();
+        let mut loc = Llsd::new_array();
+        loc.push(Llsd::Real(x));
+        loc.push(Llsd::Real(y));
+        body.insert("location", loc);
+        body.insert(
+            "region_handle",
+            Llsd::Binary(handle.to_be_bytes().to_vec()),
+        );
+        body
+    }
+
+    fn body_region_id(x: f64, y: f64, region: Uuid) -> Llsd {
+        let mut body = Llsd::new_map();
+        let mut loc = Llsd::new_array();
+        loc.push(Llsd::Real(x));
+        loc.push(Llsd::Real(y));
+        body.insert("location", loc);
+        body.insert("region_id", Llsd::Uuid(region));
+        body
+    }
+
+    #[test]
+    fn reply_matches_the_pinned_llsdxmlencode2() {
+        // tools/parcel-id-oracle "reply" lines, runtime 10.0.15.
+        assert_eq!(
+            parcel_id_reply(build_fake_parcel_id(HANDLE, 4, 8)),
+            b"<llsd><map><key>parcel_id</key><uuid>00000100-0000-0100-0400-000008000000</uuid></map></llsd>"
+        );
+        assert_eq!(
+            parcel_id_reply(Uuid::nil()),
+            b"<llsd><map><key>parcel_id</key><uuid /></map></llsd>"
+        );
+    }
+
+    #[test]
+    fn a_local_handle_resolves_the_parcels_fake_id() {
+        // One parcel covers the whole 256 m region, so its last cell is (63,63)
+        // and its fake id packs 63*4 = 252 on each axis.
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        let body = body_handle(4.0, 8.0, HANDLE);
+        match resolve(Some(&map), HANDLE, REGION, &body) {
+            Outcome::Reply(id) => assert_eq!(
+                id,
+                build_fake_parcel_id(HANDLE, 252, 252),
+                "the clipped point finds parcel 1 and answers its fake id"
+            ),
+            Outcome::BadRequest => panic!("a local handle is not a bad request"),
+        }
+    }
+
+    #[test]
+    fn a_local_id_resolves_too() {
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        let body = body_region_id(4.0, 8.0, REGION);
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &body),
+            Outcome::Reply(id) if id == build_fake_parcel_id(HANDLE, 252, 252)
+        ));
+    }
+
+    #[test]
+    fn a_missing_parcel_answers_the_synthetic_id() {
+        // No parcel map: the clipped lookup finds nothing, so the point itself
+        // is packed into the synthetic id.
+        let body = body_handle(4.0, 8.0, HANDLE);
+        assert!(matches!(
+            resolve(None, HANDLE, REGION, &body),
+            Outcome::Reply(id) if id == build_fake_parcel_id(HANDLE, 4, 8)
+        ));
+    }
+
+    #[test]
+    fn a_remote_handle_or_id_answers_the_zero_id() {
+        // Q701c owns the grid lookups; until then a remote region is the C#
+        // grid-not-found case, the zero id.
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        let remote_handle = body_handle(4.0, 8.0, HANDLE ^ 0xdead);
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &remote_handle),
+            Outcome::Reply(id) if id.is_nil()
+        ));
+        let remote_id = body_region_id(4.0, 8.0, OTHER);
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &remote_id),
+            Outcome::Reply(id) if id.is_nil()
+        ));
+    }
+
+    #[test]
+    fn a_point_without_a_region_or_a_short_array() {
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        // No region_handle and no region_id: the C# leaves the id zero.
+        let mut bare = Llsd::new_map();
+        let mut loc = Llsd::new_array();
+        loc.push(Llsd::Real(4.0));
+        loc.push(Llsd::Real(8.0));
+        bare.insert("location", loc);
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &bare),
+            Outcome::Reply(id) if id.is_nil()
+        ));
+        // A location that is not an array leaves the id zero too.
+        let mut not_array = Llsd::new_map();
+        not_array.insert("location", Llsd::Real(4.0));
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &not_array),
+            Outcome::Reply(id) if id.is_nil()
+        ));
+        // A two-element floor: one element is the IndexOutOfRange 400.
+        let mut short = Llsd::new_map();
+        let mut loc = Llsd::new_array();
+        loc.push(Llsd::Real(4.0));
+        short.insert("location", loc);
+        assert!(matches!(
+            resolve(Some(&map), HANDLE, REGION, &short),
+            Outcome::BadRequest
+        ));
+    }
+
+    #[test]
+    fn clipped_lookup_differs_from_the_truncating_one() {
+        // x = 256 is one metre past a 256 m region. at_metres (the truncating
+        // GetLandObject) refuses it; at_metres_clipped rounds and clamps into
+        // the last cell, so the cap still finds the parcel.
+        let map = test_parcel_cover(Uuid::from_u128(7), 0);
+        assert!(map.at_metres(256.0, 0.0).is_none());
+        assert!(map.at_metres_clipped(256.0, 0.0).is_some());
+        // -1 clamps to the first cell rather than being refused.
+        assert!(map.at_metres(-1.0, 0.0).is_none());
+        assert!(map.at_metres_clipped(-1.0, 0.0).is_some());
+    }
+
+    fn caps(frame: Option<Arc<TerrainFrame>>) -> ParcelIdCaps {
+        ParcelIdCaps::new(frame, HANDLE, REGION)
+    }
+
+    fn exchange(method: &str, body: Vec<u8>) -> CapExchange {
+        CapExchange {
+            name: CAP_NAME.to_owned(),
+            path: "/CAPS/x0000/".to_owned(),
+            method: method.to_owned(),
+            query: String::new(),
+            range: None,
+            body,
+            agent_id: Uuid::from_u128(9),
+            peer: None,
+        }
+    }
+
+    #[test]
+    fn the_handler_answers_a_local_post_and_refuses_the_rest() {
+        // frame None: the map is absent, so a local point is the synthetic id.
+        let caps = caps(None);
+        let body = to_xml(&body_region_id(4.0, 8.0, REGION));
+        let answer = caps.handle(exchange("POST", body));
+        assert!(answer.handled);
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.content_type, DEFAULT_MIME);
+        assert_eq!(
+            answer.body,
+            parcel_id_reply(build_fake_parcel_id(HANDLE, 4, 8))
+        );
+
+        // A remote id answers the zero id with a self-closing uuid.
+        let answer = caps.handle(exchange("POST", to_xml(&body_region_id(4.0, 8.0, OTHER))));
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, parcel_id_reply(Uuid::nil()));
+
+        // Another method is the SimpleOSDMapHandler 404.
+        let answer = caps.handle(exchange("GET", to_xml(&body_region_id(4.0, 8.0, REGION))));
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+
+        // A body that is not an LLSD map is the 400.
+        let answer = caps.handle(exchange("POST", b"<llsd><array><integer>1</integer></array></llsd>".to_vec()));
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+
+        // Malformed LLSD is the 400.
+        let answer = caps.handle(exchange("POST", b"not llsd at all".to_vec()));
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+
+        // A location array of one is the IndexOutOfRange 400.
+        let mut short = Llsd::new_map();
+        let mut loc = Llsd::new_array();
+        loc.push(Llsd::Real(4.0));
+        short.insert("location", loc);
+        let answer = caps.handle(exchange("POST", to_xml(&short)));
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+
+        // Another cap's name is a miss, left to the next service.
+        let mut other = exchange("POST", to_xml(&body_region_id(4.0, 8.0, REGION)));
+        other.name = "FetchInventory2".to_owned();
+        assert!(!caps.handle(other).handled);
+    }
+}
