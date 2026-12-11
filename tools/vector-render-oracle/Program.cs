@@ -45,10 +45,15 @@ namespace Ferroan.VectorRenderOracle;
 /// that from being a round trip: the transcribed width and height are checked
 /// against the size the pin's own <c>ConvertData</c> returned
 /// (<c>parse_crosscheck</c>, and the recording fails when they disagree). The
-/// transcribed alpha is <em>not</em> read back out of anything: <c>DrawBitmap</c>
-/// builds the clear colour from it, so the bitmap's digest compares two
-/// rasterizers on one input rather than the transcription against the pin, and
-/// the clamp itself has no pin-side observable in this row.
+/// transcribed alpha is checked against the port's own twice over: the replay's
+/// walk test compares its parsed alpha and background colour with the recorded
+/// <c>harness</c> values for every case it walks, and <c>DrawBitmap</c> builds
+/// the clear colour from this transcription while the replay rebuilds its own
+/// from the port's, so the bitmap's digest agreeing is both that
+/// <c>SKCanvas.Clear</c> reproduces <c>tiny_skia</c>'s fill for whatever colour
+/// each side computed and that the two transcriptions of 363-384 agree. Neither
+/// is checked against the pin: the clamp has no pin-side observable in this
+/// row, the only carrier of the alpha being the J2K codestream at 469.
 /// </para>
 ///
 /// <para>

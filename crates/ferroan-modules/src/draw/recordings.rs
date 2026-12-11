@@ -23,10 +23,16 @@
 //! in the oracle, because `Draw`'s locals are not reachable, and the alpha
 //! clamp (363–384) is the one piece with no pin code to call at all. The
 //! transcribed width and height are checked against the size the pin returned
-//! for every case. The transcribed alpha is checked against nothing: the oracle
-//! builds the clear colour from it, so what the bitmap comparison below measures
-//! is that `tiny_skia::Pixmap::fill` reproduces the pin's `SKCanvas.Clear` on one
-//! input, and not that the clamp arithmetic at 363–384 is right.
+//! for every case. The transcribed alpha is checked against the port's own:
+//! the walk test below compares its parsed alpha and background colour with the
+//! recorded `harness` values for every case it walks, and the bitmap comparison
+//! rebuilds the clear colour from the port's parse rather than reading the
+//! recording's, so its digests agreeing is both that `tiny_skia::Pixmap::fill`
+//! reproduces the pin's `SKCanvas.Clear` for whatever colour each side computed
+//! and that the two transcriptions of 363–384 agree. What neither check settles
+//! is whether a transcription agrees with the pin: the clamp has no pin-side
+//! observable in this row, the only carrier of the alpha being the J2K
+//! codestream at 469, which nothing here decodes.
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
