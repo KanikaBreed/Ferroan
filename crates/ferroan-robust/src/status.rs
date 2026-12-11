@@ -26,8 +26,8 @@ use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
-    ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
-    MuteListHttp, PresenceHttp,
+    ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp, MuteListHttp,
+    PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -255,12 +255,12 @@ impl RobustMeters {
                     .map(ExperienceHttp::pool_occupancy),
             ),
             (
-            "grid",
-            self.pools.grid.as_ref().map(GridHttp::pool_occupancy),
-        ),
-        (
-            "groups",
-            self.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
+                "grid",
+                self.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+            ),
+            (
+                "groups",
+                self.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
             ),
         ] {
             match http {

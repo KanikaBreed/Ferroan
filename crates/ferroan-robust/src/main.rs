@@ -61,9 +61,9 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp,
-    InventoryHttp, MuteListHttp,
-    PresenceHttp, authorization_router, listen_address, network_port, open_authorization,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
+    MuteListHttp, PresenceHttp, authorization_router, listen_address, network_port,
+    open_authorization,
 };
 
 mod status;
