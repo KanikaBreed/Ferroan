@@ -187,6 +187,21 @@ fn read_capture() -> Result<(String, Vec<Step>), String> {
     let text = read_capped_file(&path)?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|error| format!("{} is not JSON: {error}", path.display()))?;
+    let pin = live::read_pin()?;
+    let steps_value = validate_capture(&value, &pin)?;
+    let mut steps = Vec::with_capacity(steps_value.len());
+    for (index, step) in steps_value.iter().enumerate() {
+        steps.push(parse_step(index + 1, step)?);
+    }
+    Ok((pin, steps))
+}
+
+/// The capture-level checks, split out of the file reader so the refusals take
+/// a parsed value and are testable: the capture must be the MySQL recording of
+/// the pin the harness builds, with at least one recorded step. Returns the
+/// steps for [`parse_step`].
+#[cfg(any(target_os = "linux", test))]
+fn validate_capture<'a>(value: &'a Value, expected_pin: &str) -> Result<&'a [Value], String> {
     let backend = value
         .get("backend")
         .and_then(Value::as_str)
@@ -200,24 +215,19 @@ fn read_capture() -> Result<(String, Vec<Step>), String> {
         .get("pin")
         .and_then(Value::as_str)
         .ok_or("the capture has no pin")?;
-    let pin = live::read_pin()?;
-    if recorded != pin {
+    if recorded != expected_pin {
         return Err(format!(
-            "the capture was recorded at {recorded}; the harness builds {pin}; regenerate it with cargo xtask experience service-generate"
+            "the capture was recorded at {recorded}; the harness builds {expected_pin}; regenerate it with cargo xtask experience service-generate"
         ));
     }
-    let steps_value = value
+    let steps = value
         .get("steps")
         .and_then(Value::as_array)
         .ok_or("the capture has no steps")?;
-    if steps_value.is_empty() {
+    if steps.is_empty() {
         return Err("the capture has no steps".to_string());
     }
-    let mut steps = Vec::with_capacity(steps_value.len());
-    for (index, step) in steps_value.iter().enumerate() {
-        steps.push(parse_step(index + 1, step)?);
-    }
-    Ok((pin, steps))
+    Ok(steps)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -593,6 +603,74 @@ mod tests {
                 step.index
             );
         }
+    }
+
+    /// The capture-level refusals, which `validate_capture` takes as a parsed
+    /// value so they need no file: a capture from another backend, another
+    /// pin or no steps stops the command. The pin refusal names both revisions
+    /// and the regenerate command, as `docs/LIVE.md` promises.
+    #[test]
+    fn validate_capture_refuses_the_wrong_backend_pin_or_steps() {
+        let harness_pin = "7".repeat(40);
+        let base = serde_json::json!({
+            "backend": "mysql",
+            "pin": harness_pin,
+            "steps": [
+                {
+                    "label": "step", "method": "POST", "target": "/experience",
+                    "body": "METHOD=getpermissions", "shard": false, "status": 200,
+                    "contentType": "application/xml", "reply": "3c3f"
+                }
+            ]
+        });
+        let steps = validate_capture(&base, &harness_pin).unwrap();
+        assert_eq!(steps.len(), 1);
+        for (key, value) in [
+            ("backend", serde_json::json!("sqlite")),
+            ("backend", serde_json::json!("")),
+            ("backend", serde_json::json!(7)),
+            ("pin", serde_json::json!("8".repeat(40))),
+            ("pin", serde_json::json!("")),
+            ("steps", serde_json::json!([])),
+            ("steps", serde_json::json!("mysql")),
+            ("steps", serde_json::json!(null)),
+        ] {
+            let mut bad = base.clone();
+            let rendered = format!("{key}={value}");
+            bad[key] = value;
+            assert!(
+                validate_capture(&bad, &harness_pin).is_err(),
+                "accepted {rendered}"
+            );
+        }
+        for key in ["backend", "pin", "steps"] {
+            let mut missing = base.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(
+                validate_capture(&missing, &harness_pin).is_err(),
+                "accepted a capture without {key}"
+            );
+        }
+        let mut wrong_pin = base.clone();
+        wrong_pin["pin"] = serde_json::json!("8".repeat(40));
+        let error = validate_capture(&wrong_pin, &harness_pin).unwrap_err();
+        assert!(
+            error.contains(&"8".repeat(40))
+                && error.contains(&harness_pin)
+                && error.contains("service-generate"),
+            "{error}"
+        );
+        let mut wrong_backend = base.clone();
+        wrong_backend["backend"] = serde_json::json!("sqlite");
+        let error = validate_capture(&wrong_backend, &harness_pin).unwrap_err();
+        assert!(
+            error.contains("sqlite") && error.contains("MySQL only"),
+            "{error}"
+        );
+        let mut empty_steps = base.clone();
+        empty_steps["steps"] = serde_json::json!([]);
+        let error = validate_capture(&empty_steps, &harness_pin).unwrap_err();
+        assert!(error.contains("no steps"), "{error}");
     }
 
     #[test]
