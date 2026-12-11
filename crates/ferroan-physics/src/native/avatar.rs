@@ -647,6 +647,21 @@ impl RegionScene {
             .and_then(|entry| entry.last_extended)
     }
 
+    /// Test read-out: the movement intent the record holds for this character
+    /// and the two flags that went with it (5550-5554), or `None` when the
+    /// scene holds no such character. Q574's guard recording compares the three
+    /// fields `SetCharacterMovement` (3954-3966) writes against this, so a
+    /// refusal is met by what the port really stored and not by a second copy
+    /// of the check inside the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_desired(&self, handle: u32) -> Option<([f32; 3], bool, bool)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| (entry.desired, entry.jump_requested, entry.flying))
+    }
+
     /// The drain's readout (4079) for every character, in step order.
     pub(crate) fn character_states(&self) -> Result<Vec<SceneCharacterState>, NativeError> {
         let _guard = system_lock();
