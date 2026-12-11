@@ -61,10 +61,12 @@ fn every_recording_set_matches_its_digest() {
     // raising the floor - the directory held twenty-four against the floor's
     // twenty-three - Q268's `permrestore` raised it to twenty-five, Q572's
     // `damage` joined without raising it and Q567's `local-time` with this
-    // merge, so the floor is twenty-seven. The count is the directory's own
-    // and not a remembered one: the floor main carried was nineteen against
-    // the twenty its own tree holds. A set is only ever added, so fewer means
-    // a digest went missing.
+    // merge, so the floor is twenty-seven. Q590's `hash-lone-surrogate`
+    // joined after that and without raising it - the directory holds the
+    // floor plus every set since. The count is the directory's own and not a
+    // remembered one: the floor main carried was nineteen against the twenty
+    // its own tree holds. A set is only ever added, so fewer means a digest
+    // went missing.
     assert!(sets >= 27, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
