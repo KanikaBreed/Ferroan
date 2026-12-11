@@ -189,7 +189,7 @@ fn parcel_region(
 /// parameters, so a call site that swaps them compiles, and every viewer would
 /// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
 /// agent bound with nothing red. `RegionType` is the region section's own key,
-/// which the handshake already carries as its product name (`config.rs` 482),
+/// which the handshake already carries as its product name (`config.rs` 489),
 /// and `RegionName` is the section name.
 fn region_info_model_for(
     config: &RegionConfig,

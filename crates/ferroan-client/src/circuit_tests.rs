@@ -726,7 +726,7 @@ async fn a_fed_sim_stats_is_the_pinned_datagram() {
 /// ThrottleOutPacketType.Task)` (6676). The frame builds the packet and leaves
 /// the session nil, because `ViewerLink` holds no session and the scene never
 /// sees one; the circuit's `RegionInfo` arm is what puts it back, from the
-/// field `UseCircuitCode` seats (`circuit.rs` 1462-1463).
+/// field `UseCircuitCode` seats (`circuit.rs` 1526-1527).
 ///
 /// Delete that stamp, or the whole arm, and the suite stays green while every
 /// viewer receives a nil `SessionID`. This test opens the circuit for real,
