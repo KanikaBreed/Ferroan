@@ -149,6 +149,11 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, written
     /// on the task category (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendPayPrice` (Q615): the money module's pay price reply, written
+    /// on the task category (`LLClientView.cs` 2339–2371). The packet class
+    /// defaults the reliable flag on and the template leaves it unencoded,
+    /// so the circuit writes it reliable and not zero-coded.
+    PayPriceReply(ferroan_protocol::msgs::PayPriceReply),
     /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
     /// region-settings state for one client, built by
     /// [`crate::region_info::RegionInfoModel::packet`]. C# writes it with
