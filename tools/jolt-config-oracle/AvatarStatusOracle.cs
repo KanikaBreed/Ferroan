@@ -489,7 +489,11 @@ static class AvatarStatusOracle
         }
     }
 
-    /// <summary>The run reported the avatars in this order.</summary>
+    /// <summary>
+    /// The handler printed the avatars in this order. Checked against the
+    /// recorded text, not against the run's own insertion list, so a handler
+    /// that reported another order fails the case that wrote this claim.
+    /// </summary>
     sealed record Order(params string[] Names) : Claim
     {
         internal override void Check(string body, string caseName)
@@ -620,7 +624,7 @@ static class AvatarStatusOracle
                         break;
                     case NoCast when Backend.AvatarGroundLog.Count == 0:
                         break;
-                    case Order order when Names().SequenceEqual(order.Names):
+                    case Order order when Reported().SequenceEqual(order.Names):
                         break;
                     default:
                         throw new InvalidOperationException(
@@ -631,14 +635,45 @@ static class AvatarStatusOracle
         }
 
         string Describe()
-            => $"cast log has {Backend.AvatarGroundLog.Count} line(s) and the run reported "
-               + $"{string.Join(", ", Names())}";
+            => $"cast log has {Backend.AvatarGroundLog.Count} line(s), the run added "
+               + $"{string.Join(", ", Names())} and the handler printed "
+               + $"{string.Join(", ", Reported())}";
 
+        /// <summary>
+        /// The names this run added, in insertion order. Bookkeeping, and the
+        /// list every claim in a case is written from, so an `Order` claim
+        /// compared against it could never disagree with the report.
+        /// </summary>
         List<string> Names()
         {
             var names = new List<string>();
             foreach ((uint key, object character, Avatar avatar) in Entries)
                 names.Add(avatar.Name);
+            return names;
+        }
+
+        /// <summary>
+        /// The names the pinned handler printed, in the order it printed them:
+        /// one per `  id=` line, between the opening quote and the `' pos=(`
+        /// that follows the name. The boundary is that suffix and not the next
+        /// quote, so an apostrophe inside a name cannot misplace it. This is the
+        /// order the port has to keep, and reading it back out of the recorded
+        /// text is the only way an `Order` claim can fail.
+        /// </summary>
+        List<string> Reported()
+        {
+            var names = new List<string>();
+            foreach (string line in Body.Split('\n'))
+            {
+                if (!line.StartsWith("  id=", StringComparison.Ordinal))
+                    continue;
+                int open = line.IndexOf('\'');
+                int close = line.IndexOf("' pos=(", StringComparison.Ordinal);
+                if (open < 0 || close <= open)
+                    throw new InvalidOperationException(
+                        $"case {Name}: an id line carries no quoted name: {line}");
+                names.Add(line[(open + 1)..close]);
+            }
             return names;
         }
 
