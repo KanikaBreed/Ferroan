@@ -1800,7 +1800,12 @@ mod tests {
 
     /// The write lands the stored row, the pin's `Save()` (628): the cap's
     /// 200 comes after the worker has stored, so the readback below sees the
-    /// write. The fixture store carries the settings writer's own region.
+    /// write. The map carries all ten keys of the walk, in the source's
+    /// order, and every value is the opposite of the store's materialised
+    /// default — so each of `apply_row`'s ten assignments (region_info.rs)
+    /// is load-bearing here, and the fixture's `cap full` and `handler` rows
+    /// carry the walk's side of each key. The fixture store carries the
+    /// settings writer's own region.
     #[tokio::test]
     async fn the_write_lands_the_row() {
         let (dir, connection) = scratch_store("cap-row");
@@ -1811,10 +1816,14 @@ mod tests {
         .await;
         let map = map_of(&[
             ("block_terraform", Llsd::Boolean(true)),
+            ("block_fly", Llsd::Boolean(true)),
+            ("allow_damage", Llsd::Boolean(true)),
             ("allow_land_resell", Llsd::Boolean(false)),
             ("agent_limit", Llsd::Integer(77)),
             ("prim_bonus", Llsd::Real(2.5)),
             ("sim_access", Llsd::Integer(20)),
+            ("restrict_pushobject", Llsd::Boolean(true)),
+            ("allow_parcel_changes", Llsd::Boolean(false)),
             ("block_parcel_search", Llsd::Boolean(true)),
         ]);
         let answer = rig
@@ -1829,10 +1838,14 @@ mod tests {
             panic!("the store has a row");
         };
         assert!(row.block_terraform);
+        assert!(row.block_fly);
+        assert!(row.allow_damage);
         assert!(!row.allow_land_resell);
         assert_eq!(row.agent_limit, 77);
         assert_eq!(row.object_bonus, 2.5);
         assert_eq!(row.maturity, 1);
+        assert!(row.restrict_pushing);
+        assert!(!row.allow_land_join_divide);
         assert!(row.block_show_in_search);
         drop(dir);
     }
