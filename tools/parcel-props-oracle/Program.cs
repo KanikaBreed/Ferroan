@@ -332,6 +332,14 @@ static class Program
             Update: new Update(Category: (byte)ParcelCategory.Adult,
                 ParcelFlags: (uint)ParcelFlags.ShowDirectory | (uint)ParcelFlags.AllowPublish
                     | (uint)ParcelFlags.MaturePublish | (1u << 23))),
+        // The category cast at LLClientView.cs 10913 lands in an sbyte-backed
+        // enum, so a wire byte of 128 or more stores negative; the record's
+        // (sbyte) cast is that stored value, sign-extended as the pin's LLSD
+        // path (6784) sends it.
+        new("findplaces-category-byte-stores-negative", Actor: "admin", UserLevel: 200, Flags: BaseFlags,
+            Update: new Update(Category: 200,
+                ParcelFlags: (uint)ParcelFlags.ShowDirectory | (uint)ParcelFlags.AllowPublish
+                    | (uint)ParcelFlags.MaturePublish | (1u << 23))),
     ];
 
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
@@ -539,6 +547,9 @@ static class Program
         groupId = land.GroupID.ToString(),
         isGroupOwned = land.IsGroupOwned,
         flags = land.Flags,
+        // ParcelCategory's backing is sbyte (OpenMetaverse 1.2.9), so (sbyte)
+        // is the stored value and (int) sign-extends it as the pin's LLSD path
+        // (LLClientView.cs 6784) sends it.
         category = (int)(sbyte)land.Category,
         salePrice = land.SalePrice,
         authBuyerId = land.AuthBuyerID.ToString(),

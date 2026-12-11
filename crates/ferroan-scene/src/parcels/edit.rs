@@ -285,10 +285,13 @@ pub fn update_land_properties(
         }
     }
 
-    // FindPlaces (601-609).
+    // FindPlaces (601-609). The category lands in an `sbyte`-backed enum
+    // (`LLClientView.cs` 10913, OpenMetaverse 1.2.9) under the pin's unchecked
+    // build, so a byte of 128 or more stores negative — the same sign the land
+    // load's `as i8` read gives back (parcels.rs).
     if can_edit(ctx, current, powers::FIND_PLACES, false) {
         edited = true;
-        next.category = i32::from(args.category);
+        next.category = i32::from(args.category as i8);
         allowed_delta |= flags::SHOW_DIRECTORY
             | flags::ALLOW_PUBLISH
             | flags::MATURE_PUBLISH
@@ -926,7 +929,7 @@ mod tests {
     fn every_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 42,
+            fixture.cases.len() >= 43,
             "the fixture carries {} cases",
             fixture.cases.len()
         );
