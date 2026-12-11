@@ -3348,6 +3348,12 @@ pub(crate) const PURE_OK_STR: c_int = 1;
 pub(crate) const PURE_THROW: c_int = 2;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const PURE_INTERNAL: c_int = 3;
+/// The pin's `ShoutError` speaks the `Script error: ` text in `err` on
+/// DEBUG_CHANNEL and the call answers the empty string; the script goes on.
+pub(crate) const PURE_SHOUT: c_int = 4;
+/// The pin's `TerminateWithError` stops the script; `err` carries the .NET
+/// message the kill shout names, and the shim marks the fault as a kill.
+pub(crate) const PURE_KILL: c_int = 5;
 
 /// What one call produced.
 pub(crate) enum Outcome {
@@ -3358,6 +3364,14 @@ pub(crate) enum Outcome {
     /// own throw text and this module stays the only writer of the
     /// caller's buffers.
     Throw(Cow<'static, str>),
+    /// The pin shouts and answers empty, the script going on; the
+    /// `Script error: ` text [`ferroan_pure_call`] writes to `err` rides
+    /// in the variant, as in [`Self::Throw`] (Q353).
+    Shout(Cow<'static, str>),
+    /// The pin's `TerminateWithError` stops the script; the .NET message
+    /// [`ferroan_pure_call`] writes to `err` rides in the variant, as in
+    /// [`Self::Throw`] (Q353).
+    Kill(Cow<'static, str>),
 }
 
 /// The string blocks [`ferroan_pure_call`] has handed the shim and the shim
@@ -3491,6 +3505,14 @@ pub unsafe extern "C" fn ferroan_pure_call(
         Ok(Outcome::Throw(text)) => {
             write_err(err, err_cap, &text);
             PURE_THROW
+        }
+        Ok(Outcome::Shout(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_SHOUT
+        }
+        Ok(Outcome::Kill(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_KILL
         }
         Err(status) => status,
     }
