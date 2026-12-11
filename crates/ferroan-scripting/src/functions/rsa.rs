@@ -1265,9 +1265,13 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
     /// `sign_glued_after_end`, `sign_glued_one_after_end`,
     /// `sign_glued_block_then_valid`, `sign_encrypted_plus_key`,
     /// `sign_key_plus_encrypted`, `sign_two_encrypted` and
-    /// `sign_encrypted_only`, with their verify twins - and
-    /// `docs/found/Q344.md` records the runtime source and the probe behind
-    /// each. The two non-ASCII glued-character expectations are probe-only:
+    /// `sign_encrypted_only`. The first eight are recorded on the verify
+    /// side too; the two encrypted-alone shapes are sign-side only, because
+    /// every import refusal answers 0 through `llVerifyRSA`'s catch, so a
+    /// twin there would record the same 0 the side's existing refusals
+    /// already record. `docs/found/Q344.md` records the runtime source and
+    /// the probe behind each. The two non-ASCII glued-character expectations
+    /// are probe-only:
     /// the runtime counts UTF-16 code units after the end marker, and the
     /// recording keeps its cases ASCII.
     #[test]
