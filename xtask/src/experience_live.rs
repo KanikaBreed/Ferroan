@@ -376,22 +376,32 @@ fn scrub(text: &str) -> String {
 
 #[cfg(any(target_os = "linux", test))]
 fn read_capped_file(path: &Path) -> Result<String, String> {
-    use std::io::Read;
-    let mut file = fs::File::open(path)
+    let file = fs::File::open(path)
         .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let bytes = read_capped(file, CAPTURE_LIMIT, path)?;
+    String::from_utf8(bytes).map_err(|error| format!("{} is not utf-8: {error}", path.display()))
+}
+
+/// Read a whole reader under a byte cap: at most `limit + 1` bytes are read,
+/// and a reader holding more than `limit` fails with the `capture.file-bytes`
+/// limit id. The cap is a parameter so the oversize refusal runs in the tests
+/// on a small file; [`read_capped_file`] passes [`CAPTURE_LIMIT`].
+#[cfg(any(target_os = "linux", test))]
+fn read_capped(reader: impl std::io::Read, limit: u64, what: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let mut bytes = Vec::new();
-    file.by_ref()
-        .take(CAPTURE_LIMIT.saturating_add(1))
+    reader
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    if bytes.len() as u64 > CAPTURE_LIMIT {
+        .map_err(|error| format!("could not read {}: {error}", what.display()))?;
+    if bytes.len() as u64 > limit {
         return Err(format!(
-            "{} exceeds {} ({CAPTURE_LIMIT} bytes)",
-            path.display(),
+            "{} exceeds {} ({limit} bytes)",
+            what.display(),
             ferroan_diag::CAPTURE_FILE_BYTES
         ));
     }
-    String::from_utf8(bytes).map_err(|error| format!("{} is not utf-8: {error}", path.display()))
+    Ok(bytes)
 }
 
 /// The MySQL container this run owns. Its drop removes it, and the database
@@ -671,6 +681,33 @@ mod tests {
         empty_steps["steps"] = serde_json::json!([]);
         let error = validate_capture(&empty_steps, &harness_pin).unwrap_err();
         assert!(error.contains("no steps"), "{error}");
+    }
+
+    /// The capture file's byte cap: the same read path the committed capture
+    /// takes, on a small file with a small cap. A file one byte over the cap
+    /// fails the run with the `capture.file-bytes` limit id, and the cap the
+    /// production path passes is the 64 MiB `docs/LIMITS.md` documents.
+    #[test]
+    fn the_capture_cap_refuses_an_oversize_file_with_its_limit_id() {
+        assert_eq!(
+            CAPTURE_LIMIT,
+            64 * 1024 * 1024,
+            "docs/LIMITS.md capture.file-bytes says 64 MiB"
+        );
+        let dir = crate::repo_root()
+            .join(".scratch")
+            .join(format!("experience-cap-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("capture.json");
+        fs::write(&path, b"0123456789").unwrap();
+        let at_cap = read_capped(fs::File::open(&path).unwrap(), 10, &path).unwrap();
+        assert_eq!(at_cap, b"0123456789");
+        let error = read_capped(fs::File::open(&path).unwrap(), 9, &path).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::CAPTURE_FILE_BYTES) && error.contains("9 bytes"),
+            "{error}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
