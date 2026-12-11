@@ -67,6 +67,11 @@
 //     OSDBinary and OSDArray overrides)
 //   at OpenSim-NGC/libopenmetaverse
 //    a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// The coercion behavior itself is measured, not read: the pin links the
+// NuGet UtopiaSkye.OpenMetaverse.StructuredData 1.2.9 (its
+// Directory.Build.props), and that assembly's OSDString overrides differ
+// from the source copy above. fixtures/region-write/cases.txt records
+// every row the coercions answer, generated from the pin's own assemblies.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -465,11 +470,11 @@ enum CoercionThrow {
 }
 
 /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides the
-/// variants carry. The measured table is `.scratch/tmp/omprobe/conv-out.txt`;
-/// every row below is one of its lines. The pin's `OSDUTF8` variant has no
-/// ferroan form and coerces identically to `String` here (the two cases
-/// differ only in casing comparison, and both reject the empty string,
-/// `"0"` and `"false"`).
+/// variants carry. Every row is measured in fixtures/region-write/cases.txt
+/// (`coerce bool` lines), taken from the assemblies the pin links. The
+/// pin's `OSDUTF8` variant has no ferroan form and coerces identically to
+/// `String` here (the two cases differ only in casing comparison, and both
+/// reject the empty string, `"0"` and `"false"`).
 fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
@@ -491,18 +496,19 @@ fn osd_bool(value: &Llsd) -> bool {
     }
 }
 
-/// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides. The
-/// measured table is `.scratch/tmp/omprobe/conv-out.txt`. The pin's
-/// `OSDLong` has no ferroan form — `Llsd::Integer` is 32-bit — so its
-/// unchecked `(int)value` wrap (1224) is unreachable here; a body carrying
-/// a 64-bit integer is a divergence of the parsers, recorded in
+/// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides. Every
+/// row is measured in fixtures/region-write/cases.txt (`coerce int`
+/// lines). The pin's `OSDLong` has no ferroan form — `Llsd::Integer` is
+/// 32-bit — so its unchecked `(int)value` wrap (1224; fixture rows
+/// `Long:max` and `Long:min`) is unreachable here; a body carrying a
+/// 64-bit integer is a divergence of the parsers, recorded in
 /// docs/found/Q616.md.
 fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
     match value {
         Llsd::Boolean(flag) => Ok(i32::from(*flag)),
         Llsd::Integer(number) => Ok(*number),
-        // OSDReal's override (1257-1266): NaN is 0, the bounds clamp, and
-        // the rest is `Math.Round` — ties to even, which the measurement
+        // OSDReal's override (1258-1267): NaN is 0, the bounds clamp, and
+        // the rest is `Math.Round` — ties to even, which the fixture
         // confirms (2.5 → 2, 3.5 → 4, -2.5 → -2, -3.5 → -4).
         Llsd::Real(number) => {
             if number.is_nan() {
@@ -515,11 +521,14 @@ fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
                 Ok(number.round_ties_even() as i32)
             }
         }
-        // OSDString's override (1481-1488): `Double.TryParse` under the
+        // OSDString's override (1481-1487): `Double.TryParse` under the
         // current culture with `Float | AllowThousands`, then
         // `(int)Math.Floor` — floor, not the Real path's rounding — and the
-        // .NET 10 saturating cast. A failed parse is 0, and a parsed NaN
-        // floors to NaN, which casts to 0 (measured: `NaN` → 0).
+        // .NET 10 saturating cast. The source copy at a3596616 shows the
+        // two-argument default form here, which the fixture refutes:
+        // `1,000` parses under these styles and the `Infinity` words answer
+        // 0. A failed parse is 0, and a parsed NaN floors to NaN, which
+        // casts to 0.
         Llsd::String(text) => {
             Ok(parse_double_en_us(text).map_or(0, |parsed| parsed.floor() as i32))
         }
@@ -548,22 +557,22 @@ fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
         }
         // OSDDate's override (1601-1604) through
         // `Utils.DateTimeToUnixTime`: `(int)(uint)(time - epoch).TotalSeconds`.
-        // The measurement (`.scratch/tmp/dateprobe`) shows .NET 10 clamps a
-        // negative double to 0 and saturates past `uint::MAX` to it, and
-        // the `(int)` of that wraps — exactly Rust's saturating `as u32`
-        // followed by a wrapping `as i32`. Ferroan holds the tick count, so
-        // the seconds are the ticks over ten million.
+        // The fixture's Date rows show .NET 10 clamps a negative double to
+        // 0 and saturates past `uint::MAX` to it, and the `(int)` of that
+        // wraps — exactly Rust's saturating `as u32` followed by a wrapping
+        // `as i32`. Ferroan holds the tick count, so the seconds are the
+        // ticks over ten million.
         Llsd::Date(ticks) => Ok((*ticks as f64 / 1e7) as u32 as i32),
         // UUID, Map, Uri and Undef fall to the default (183-184).
         _ => Ok(0),
     }
 }
 
-/// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides. The
-/// measured table is `.scratch/tmp/omprobe/conv-out.txt`. No clamping and
-/// no NaN handling: the Real variant passes through, the String variant
-/// parses or answers 0, and Date, Binary, Map, UUID, Uri and Undef fall to
-/// the default.
+/// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides. Every row
+/// is measured in fixtures/region-write/cases.txt (`coerce real` lines).
+/// No clamping and no NaN handling: the Real variant passes through, the
+/// String variant parses or answers 0, and Date, Binary, Map, UUID, Uri
+/// and Undef fall to the default.
 fn osd_f64(value: &Llsd) -> f64 {
     match value {
         Llsd::Boolean(flag) => {
@@ -581,19 +590,22 @@ fn osd_f64(value: &Llsd) -> f64 {
 }
 
 /// `Double.TryParse` with `NumberStyles.Float | NumberStyles.AllowThousands`
-/// under the en-US culture, measured by `.scratch/tmp/tpprobe` (tp-out.txt
-/// and tp-out2.txt) against .NET 10. The pin's coercion calls the
-/// two-argument form, which is those styles under the *current* culture;
-/// Ferroan parses en-US always and records the difference in
-/// docs/found/Q616.md.
+/// under the en-US culture, as the pin's String coercions measure: the
+/// `coerce int String` and `coerce real String` rows of
+/// fixtures/region-write/cases.txt, generated from the assemblies the pin
+/// links. The pin's coercion runs under the *current* culture; Ferroan
+/// parses en-US always and records the difference in docs/found/Q616.md.
 ///
-/// The grammar the measurement pins: surrounding Unicode whitespace trims;
-/// one leading sign; the words `nan` and `infinity` in any case (and no
-/// others — `inf` does not parse); one `e`/`E` exponent whose tail is an
-/// optional sign and digits to the end; a mantissa of ASCII digits with at
-/// most one dot; and group commas skipped only in the integer part and only
-/// after a digit, so `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,`
-/// do not parse. At least one digit is required.
+/// The grammar the measurement pins: surrounding whitespace trims; one
+/// leading sign; the word `nan` in any case, signed or unsigned, parses to
+/// NaN; the `infinity` words and `inf` do **not** parse under these styles
+/// — the fixture answers 0 for every one of them, although .NET's default
+/// styles take the words; one `e`/`E` exponent whose tail is an optional
+/// sign and digits to the end, an overflowing mantissa like `1e400` parsing
+/// to infinity; a mantissa of ASCII digits with at most one dot; and group
+/// commas skipped only in the integer part and only after a digit, so
+/// `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,` do not parse. At
+/// least one digit is required.
 fn parse_double_en_us(text: &str) -> Option<f64> {
     let text = text.trim();
     let (negative, rest) = match text.strip_prefix('-') {
@@ -602,13 +614,6 @@ fn parse_double_en_us(text: &str) -> Option<f64> {
     };
     if rest.eq_ignore_ascii_case("nan") {
         return Some(f64::NAN);
-    }
-    if rest.eq_ignore_ascii_case("infinity") {
-        return Some(if negative {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        });
     }
     let (mantissa, exponent) = match rest.find(['e', 'E']) {
         Some(index) => {
@@ -671,8 +676,8 @@ fn parse_double_en_us(text: &str) -> Option<f64> {
 }
 
 /// `Maturity` from the level (558-563 and 610-617): 13 and below is 0, 21
-/// and below is 1, above that 2. The measured table is
-/// `.scratch/tmp/omprobe/conv-out.txt` ("SetRegionInfobyCap clamp/bucket").
+/// and below is 1, above that 2. The fixture measures both walks: the
+/// `cap bucket-sim_access-*` and `handler mature_*` lines.
 fn bucket_maturity(level: i32) -> i32 {
     if level <= 13 {
         0
@@ -797,8 +802,9 @@ mod tests {
     use ferroan_llsd::{Map, to_binary, to_notation, to_xml};
     use ferroan_scene::{ObjectStoreKind, Presence};
 
-    /// The capacity the clamp tables measure against (conv-out.txt: "capacity
-    /// 100").
+    /// The capacity the clamp tables measure against (the fixture's world
+    /// sets `AgentCapacity` to 100, and every `cap clamp-*` row clamps to
+    /// it).
     const CAPACITY: i32 = 100;
     /// The test agent: present, and the estate owner of the test region.
     const AGENT: u128 = 9;
@@ -935,10 +941,11 @@ mod tests {
         Rig { caps, frame }
     }
 
-    /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides, row by
-    /// row against `.scratch/tmp/omprobe/conv-out.txt`, the measurement
-    /// taken from OpenMetaverse.StructuredData 1.2.9 and cross-checked
-    /// against the source above. Every row is one line of that file.
+    /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides, row
+    /// by row against the `coerce bool` lines of
+    /// fixtures/region-write/cases.txt, measured from the
+    /// OpenMetaverse.StructuredData 1.2.9 the pin links. Every row here is
+    /// one fixture line.
     #[test]
     fn the_bool_table_matches_the_pin() {
         let mut one_entry = Map::new();
@@ -986,10 +993,11 @@ mod tests {
         }
     }
 
-    /// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides, row by
-    /// row against conv-out.txt. The pin's `OSDLong` rows (the unchecked
-    /// `(int)value` wrap at 1224) have no ferroan form and are unreachable;
-    /// `Llsd::Integer` is 32-bit.
+    /// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides, row
+    /// by row against the `coerce int` lines of
+    /// fixtures/region-write/cases.txt. The pin's `OSDLong` rows (the
+    /// unchecked `(int)value` wrap at 1224) have no ferroan form and are
+    /// unreachable; `Llsd::Integer` is 32-bit.
     #[test]
     fn the_integer_table_matches_the_pin() {
         let cases: Vec<(&str, Llsd, Result<i32, CoercionThrow>)> = vec![
@@ -997,7 +1005,7 @@ mod tests {
             ("Boolean:0", Llsd::Boolean(false), Ok(0)),
             ("Integer:42", Llsd::Integer(42), Ok(42)),
             ("Integer:-7", Llsd::Integer(-7), Ok(-7)),
-            // The Real path rounds, ties to even (OSDReal 1257-1266), with
+            // The Real path rounds, ties to even (OSDReal 1258-1267), with
             // NaN at 0 and the bounds clamped before the rounding.
             ("Real:2.5", Llsd::Real(2.5), Ok(2)),
             ("Real:-2.5", Llsd::Real(-2.5), Ok(-2)),
@@ -1008,7 +1016,7 @@ mod tests {
             ("Real:1e300", Llsd::Real(1e300), Ok(i32::MAX)),
             ("Real:-1e300", Llsd::Real(-1e300), Ok(i32::MIN)),
             // The String path floors instead of rounding (OSDString
-            // 1481-1488): 3.5 floors to 3 where the Real path rounds to 4.
+            // 1481-1487): 3.5 floors to 3 where the Real path rounds to 4.
             ("String:3.5", Llsd::String("3.5".to_owned()), Ok(3)),
             ("String:-3.2", Llsd::String("-3.2".to_owned()), Ok(-4)),
             // The binary form: the big-endian first four bytes (OSDBinary
@@ -1104,11 +1112,12 @@ mod tests {
         }
     }
 
-    /// The String rows of the integer table, against the `int=` column of
-    /// `.scratch/tmp/tpprobe/tp-out.txt` and tp-out2.txt: `Double.TryParse`
+    /// The String rows of the integer table, against the `coerce int
+    /// String:*` rows of fixtures/region-write/cases.txt: `Double.TryParse`
     /// then `(int)Math.Floor`, the .NET 10 saturating cast, and a failed
     /// parse at 0. The floor is not the Real path's rounding: 3.5 floors to
-    /// 3 and 2.5 to 2.
+    /// 3 and 2.5 to 2. Rows beyond the fixture's set (`5.`, `.5`, `+5`,
+    /// `1e300`, `1e-2`, …) follow the same rules.
     #[test]
     fn the_string_integer_table_matches_the_pin() {
         let cases: Vec<(&str, i32)> = vec![
@@ -1123,9 +1132,19 @@ mod tests {
             ("1,00", 100),
             ("1,000,", 1000),
             ("1,,00", 100),
+            // The words: `nan` parses — and floors to 0 like every NaN —
+            // while the `infinity` words and `inf` do not parse under these
+            // styles and answer 0. The fixture refutes the default-style
+            // reading, under which the infinity words would saturate.
             ("NaN", 0),
-            ("Infinity", i32::MAX),
-            ("-Infinity", i32::MIN),
+            ("-NaN", 0),
+            ("+NaN", 0),
+            ("nAn", 0),
+            ("Infinity", 0),
+            ("-Infinity", 0),
+            ("infinity", 0),
+            ("Infinity ", 0),
+            ("inf", 0),
             ("5.", 5),
             (".5", 0),
             ("+5", 5),
@@ -1154,8 +1173,9 @@ mod tests {
     }
 
     /// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides, row by
-    /// row against conv-out.txt. No clamping and no NaN handling: the Real
-    /// variant passes through and the default is 0.
+    /// row against the `coerce real` lines of
+    /// fixtures/region-write/cases.txt. No clamping and no NaN handling:
+    /// the Real variant passes through and the default is 0.
     #[test]
     fn the_real_table_matches_the_pin() {
         let cases: Vec<(&str, Llsd, f64)> = vec![
@@ -1170,8 +1190,35 @@ mod tests {
             ("String:abc", Llsd::String("abc".to_owned()), 0.0),
             ("String:", Llsd::String(String::new()), 0.0),
             ("String:1e3", Llsd::String("1e3".to_owned()), 1000.0),
+            // The fixture's word and overflow rows: the `nan` words parse
+            // to NaN, the `infinity` words and `inf` do not parse and
+            // answer 0, an overflowing mantissa parses to infinity, and
+            // the group comma parses under these styles.
+            ("String:NaN", Llsd::String("NaN".to_owned()), f64::NAN),
+            ("String:-NaN", Llsd::String("-NaN".to_owned()), f64::NAN),
+            ("String:nan", Llsd::String("nan".to_owned()), f64::NAN),
+            ("String:Infinity", Llsd::String("Infinity".to_owned()), 0.0),
+            (
+                "String:-Infinity",
+                Llsd::String("-Infinity".to_owned()),
+                0.0,
+            ),
+            ("String:inf", Llsd::String("inf".to_owned()), 0.0),
+            (
+                "String:1e400",
+                Llsd::String("1e400".to_owned()),
+                f64::INFINITY,
+            ),
+            ("String:1,000", Llsd::String("1,000".to_owned()), 1000.0),
+            (
+                "String: +1,234.50 ",
+                Llsd::String(" +1,234.50 ".to_owned()),
+                1234.5,
+            ),
+            ("Real:NaN", Llsd::Real(f64::NAN), f64::NAN),
+            ("Real:Infinity", Llsd::Real(f64::INFINITY), f64::INFINITY),
             // The default family (425-427): Date, Binary, Map, UUID, Uri and
-            // Undef all answer 0, NaN and Infinity included.
+            // Undef all answer 0 (fixture rows).
             ("Date", Llsd::Date(864_000_000_000), 0.0),
             ("Binary", Llsd::Binary(vec![1, 2, 3, 4]), 0.0),
             ("Map", Llsd::Map(Map::new()), 0.0),
@@ -1180,15 +1227,22 @@ mod tests {
             ("Undef", Llsd::Undef, 0.0),
         ];
         for (label, value, expected) in cases {
-            assert_eq!(osd_f64(&value), expected, "{label}");
+            let actual = osd_f64(&value);
+            if expected.is_nan() {
+                assert!(actual.is_nan(), "{label}");
+            } else {
+                assert_eq!(actual, expected, "{label}");
+            }
         }
     }
 
-    /// `Double.TryParse` under `Float | AllowThousands`, the grammar
-    /// `.scratch/tmp/tpprobe` measured against .NET 10 (tp-out.txt and
-    /// tp-out2.txt). The parses first, then the words, then the rejects —
-    /// including the two non-ASCII digit families the measurement shows do
-    /// not parse, and `inf`, which is not a word .NET accepts.
+    /// The grammar behind [`parse_double_en_us`]: the fixture's
+    /// `coerce int/real String:*` parses first, then the words the fixture
+    /// measures, then the rejects — including the two non-ASCII digit
+    /// families and the words `inf` and the `infinity` forms, which do not
+    /// parse under the override's styles. The rejects and some parses
+    /// extend the same grammar past the fixture's set (a grammar probe
+    /// measured under the same styles; not committed).
     #[test]
     fn the_string_parse_table_matches_try_parse() {
         let parses: Vec<(&str, f64)> = vec![
@@ -1218,12 +1272,16 @@ mod tests {
         for (text, expected) in parses {
             assert_eq!(parse_double_en_us(text), Some(expected), "{text:?}");
         }
-        // The words, any case, and nothing else.
+        // The `nan` word, any case and sign, parses to NaN; the `infinity`
+        // words do not parse under these styles, where .NET's default
+        // styles would take them (the fixture answers 0 for every form).
         assert!(parse_double_en_us("NaN").is_some_and(|value| value.is_nan()));
-        assert_eq!(parse_double_en_us("Infinity"), Some(f64::INFINITY));
-        assert_eq!(parse_double_en_us("infinity"), Some(f64::INFINITY));
-        assert_eq!(parse_double_en_us("iNfInItY"), Some(f64::INFINITY));
-        assert_eq!(parse_double_en_us("-Infinity"), Some(f64::NEG_INFINITY));
+        assert!(parse_double_en_us("-NaN").is_some_and(|value| value.is_nan()));
+        assert!(parse_double_en_us("nan").is_some_and(|value| value.is_nan()));
+        assert_eq!(parse_double_en_us("Infinity"), None);
+        assert_eq!(parse_double_en_us("infinity"), None);
+        assert_eq!(parse_double_en_us("iNfInItY"), None);
+        assert_eq!(parse_double_en_us("-Infinity"), None);
         assert_eq!(parse_double_en_us("1e400"), Some(f64::INFINITY));
         assert_eq!(parse_double_en_us("-0"), Some(-0.0));
         let rejects = [
@@ -1264,15 +1322,16 @@ mod tests {
         }
     }
 
-    /// The Date form through `(int)(uint)TotalSeconds`, against
-    /// `.scratch/tmp/dateprobe`: .NET 10 clamps a negative double to 0,
-    /// saturates past `uint::MAX` to it, and the `(int)` of that wraps —
-    /// which is Rust's saturating `as u32` followed by a wrapping `as i32`,
-    /// value for value.
+    /// The Date form through `(int)(uint)TotalSeconds`, against the
+    /// fixture's `coerce int Date:*` rows: .NET 10 clamps a negative double
+    /// to 0, saturates past `uint::MAX` to it, and the `(int)` of that
+    /// wraps — which is Rust's saturating `as u32` followed by a wrapping
+    /// `as i32`, value for value. The rows beyond the fixture's set follow
+    /// the same saturations.
     #[test]
-    fn the_date_integer_follows_the_probe() {
+    fn the_date_integer_follows_the_fixture() {
         let cases: Vec<(&str, i64, i32)> = vec![
-            // The probe's anchor: 1970-01-02 is 86400 seconds.
+            // The fixture's anchor: 1970-01-02 is 86400 seconds.
             ("1970-01-02", 864_000_000_000, 86400),
             ("epoch", 0, 0),
             ("half a second truncates", 5_000_000, 0),
@@ -1315,13 +1374,37 @@ mod tests {
         );
 
         // The notation and binary headers, spaced exactly as the pin's sniff
-        // compares them ordinally.
+        // compares them ordinally. The notation framing without the newline
+        // is the pin's own serializer's (fixtures/region-write's
+        // "sniff-header notation-framed" line: `<? llsd/notation ?>{'a':`),
+        // and both forms parse as the pin's sniff parses them.
         let mut notation = b"<? llsd/notation ?>\n".to_vec();
         notation.extend_from_slice(to_notation(&value).as_bytes());
         assert!(matches!(parse_body(&notation), Some(Llsd::Map(_))));
+        let notation = to_notation(&value);
+        let mut pinned = b"<? llsd/notation ?>".to_vec();
+        pinned.extend_from_slice(notation.as_bytes());
+        assert!(
+            matches!(parse_body(&pinned), Some(Llsd::Map(_))),
+            "the pin's own notation framing parses"
+        );
         let mut binary = b"<? llsd/binary ?>\n".to_vec();
         binary.extend_from_slice(&to_binary(&value));
         assert!(matches!(parse_body(&binary), Some(Llsd::Map(_))));
+
+        // The spaced llsd/xml prologue: the pin's XML reader refuses the
+        // malformed processing instruction, its catch-all answers
+        // `new OSD()` (Unknown, fixtures/region-write's
+        // "sniff llsd-xml-prolog" line), and the handler's cast to OSDMap
+        // answers 400. A body behind that prologue is never parsed by the
+        // pin, so ferroan answers the same 400.
+        let mut prolog = b"<? llsd/xml?>\n".to_vec();
+        prolog.extend_from_slice(&to_xml(&value));
+        assert_eq!(
+            parse_body(&prolog),
+            None,
+            "the pin's xml prologue answers Unknown, which the cast refuses"
+        );
 
         // The unspaced binary header does not match the pin's own spaced
         // sniff and falls to the JSON branch: 400 here, as the pin's LitJson
@@ -1342,7 +1425,8 @@ mod tests {
     }
 
     /// `SetRegionInfobyCap` (571-631) on a full map: every key lands, in the
-    /// source's order, with the clamp and the bucket applied.
+    /// source's order, with the clamp and the bucket applied. The fixture's
+    /// `cap full` row records the same walk.
     #[test]
     fn the_cap_write_keeps_the_pins_key_order() {
         let map = map_of(&[
@@ -1385,11 +1469,12 @@ mod tests {
         assert!(!outcome.threw);
     }
 
-    /// The clamp and bucket tables, verbatim from conv-out.txt ("verbatim
-    /// logic, capacity 100"), plus the capacity's own effect: the clamp ranks
+    /// The clamp and bucket tables against the fixture's `cap
+    /// clamp-agent_limit-*` and `cap bucket-sim_access-*` rows (the world's
+    /// capacity is 100), plus the capacity's own effect: the clamp ranks
     /// against `RegionInfo.AgentCapacity`, not the settings' current limit.
     #[test]
-    fn the_clamp_and_bucket_tables_match_the_probe() {
+    fn the_clamp_and_bucket_tables_match_the_fixture() {
         let limits: Vec<(i32, i32)> = vec![
             (i32::MIN, CAPACITY),
             (-5, CAPACITY),
@@ -1442,7 +1527,9 @@ mod tests {
 
     /// A coercion that throws stops the key walk where the pin's exception
     /// escapes: the keys before the throw stay assigned, the keys after are
-    /// never reached, and the job moves the model only (597, 609).
+    /// never reached, and the job moves the model only (597, 609). The
+    /// fixture's `cap partial-throw` and `cap throw-*` rows record the same
+    /// stops, snapshot by snapshot.
     #[test]
     fn a_throwing_binary_stops_the_later_keys() {
         let map = map_of(&[
@@ -1495,7 +1582,8 @@ mod tests {
     /// parameters: every assigned field is `Some`, the double negation of
     /// `blockLandResell` cancels, the clamp and the bucket apply, and
     /// `block_show_in_search` — which the handler never assigns — stays
-    /// `None`.
+    /// `None`. The fixture's `handler *` rows record the same assignments,
+    /// including the float widening at `object_bonus_0.1`.
     #[test]
     fn write_from_message_maps_the_nine() {
         let message = SetRegionInfoMessage {
