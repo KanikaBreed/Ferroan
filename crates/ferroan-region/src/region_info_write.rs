@@ -2030,15 +2030,21 @@ mod tests {
             kind: ObjectStoreKind::Sqlite,
         };
         let rig = rig(Some(store)).await;
-        // The first body: `block_terraform` assigns, the binary
-        // `agent_limit` throws (`OSDBinary.AsInteger`'s `value[3]` read,
-        // StructuredData.cs 1727-1730) and `allow_damage` behind it is
-        // never reached. The fixture's `cap partial-throw` rows carry the
-        // half-write this models.
+        // The first body is the fixture's `cap partial-throw` map, and the
+        // walk's own order decides which keys it can put behind the throw:
+        // `block_terraform` (746) assigns, the binary `agent_limit` (758)
+        // throws (`OSDBinary.AsInteger`'s `value[3]` read, StructuredData.cs
+        // 1727-1730) and `prim_bonus`, `sim_access` and `restrict_pushobject`
+        // — the three the walk reaches after it — are never reached, which
+        // `a_throwing_binary_stops_the_later_keys` asserts on this same map.
+        // `allow_damage` is walked at 752, before the throw, so it is not a
+        // key this body can leave behind one; the second body names it.
         let first = map_of(&[
             ("block_terraform", Llsd::Boolean(true)),
             ("agent_limit", Llsd::Binary(vec![1, 2])),
-            ("allow_damage", Llsd::Boolean(false)),
+            ("prim_bonus", Llsd::Real(2.0)),
+            ("sim_access", Llsd::Integer(20)),
+            ("restrict_pushobject", Llsd::Boolean(true)),
         ]);
         let answer = rig
             .caps
