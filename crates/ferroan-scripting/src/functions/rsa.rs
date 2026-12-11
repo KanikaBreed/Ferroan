@@ -58,10 +58,13 @@
 //!
 //! The PEM the pin reads is not strict RFC 7468 text: `ImportFromPem` locates
 //! the block by its markers and leaves the body's layout alone, so the scan in
-//! this module locates it the same way. The layouts that reads - a one-line
-//! body, any column width, indentation, text around the block - and the ones it
-//! refuses are measured on .NET 10.0.15 in `docs/found/Q344.md`, and the
-//! recording's PEM-layout cases pin the pin's own answers for them.
+//! this module locates it the same way - a begin marker behind the one
+//! whitespace character the runtime's scan allows, an end marker the input
+//! ends at or a single character or whitespace follows, and an encrypted block
+//! counted toward the count. The layouts that reads - a one-line body, any
+//! column width, indentation, text around the block - and the ones it refuses
+//! are measured on .NET 10.0.15 in `docs/found/Q344.md`, and the recording's
+//! PEM-layout cases and marker-round cases pin the pin's own answers for them.
 //!
 //! # Bounds
 //!
@@ -316,36 +319,52 @@ struct PemBlock<'a> {
     body: &'a str,
 }
 
+/// The four whitespace characters the runtime's scan allows around a marker:
+/// the `" \t\n\r"` of `PemEncoding`'s encoders, checked before a begin marker
+/// and after an end marker alike.
+const PEM_WHITESPACE: &[u8] = b" \t\n\r";
+
 /// The blocks `text` holds, in the order their begin markers sit.
 ///
 /// `RSA.ImportFromPem` (20763, 20790) does not read PEM the way a strict
 /// RFC 7468 reader does. It locates begin markers the way `PemEncoding.Find`
 /// does - a marker is `-----BEGIN <label>-----`, recognised only at the start
-/// of the input or when its line holds nothing but whitespace before it, with
-/// the label running to the next `-----` - pairs each with the exact
-/// `-----END <label>-----` that follows it, which need not start a line, and
-/// takes everything between the two markers as the body. The body may hold
-/// any line width, any indentation and any amount of the four characters
-/// [`decode_base64`] strips: what a block means is decided after this scan,
-/// by the base64 decode and the label, not here. An unclosed begin marker and
-/// a begin marker whose end marker never arrives hold no block. The scan over
-/// ~60 layout variants on .NET 10.0.15 is in `docs/found/Q344.md`.
+/// of the input or when the one character before it is a space, a tab, a CR
+/// or an LF, with the label running to the next `-----` - pairs each with the
+/// exact `-----END <label>-----` that follows it, which need not start a
+/// line, and takes everything between the two markers as the body. The end
+/// marker must then end the input, hold exactly one further character
+/// whatever that character is - the runtime's bound admits a single glued
+/// character - or be followed by one of the four whitespace characters above;
+/// a block that fails it is not a block, and the scan carries on from the
+/// failed block's own end marker, so a valid block behind it still stands.
+/// The body may hold any line width, any indentation and any amount of the
+/// four characters [`decode_base64`] strips: what a block means is decided
+/// after this scan, by the base64 decode and the label, not here. An unclosed
+/// begin marker and a begin marker whose end marker never arrives hold no
+/// block. The rules are the runtime's own - `PemEncoding.TryFindCore` of
+/// dotnet/runtime `release/10.0`, quoted in `docs/found/Q344.md` - and the
+/// scan over ~60 layout variants on .NET 10.0.15 is recorded there with the
+/// recording's marker-round cases carrying the pin's answers for the three
+/// marker rules.
 fn pem_blocks(text: &str) -> Vec<PemBlock<'_>> {
     let mut blocks = Vec::new();
     let mut from = 0;
     while let Some(at) = text[from..].find(PEM_BEGIN) {
         let begin = from + at;
-        // Advance past this marker's prefix so a begin marker inside the
-        // block's own body is found as another marker, which is what makes
-        // two blocks in one argument two candidates.
+        // Advance past this marker's prefix, which is where the runtime
+        // resumes when the character before a marker is not whitespace. A
+        // marker inside a block's own body is then found as another marker;
+        // the runtime reaches the same marker by resuming at the first hyphen
+        // of the body instead, and a body that decodes as base64 holds no
+        // hyphen at all, so the two agree on what is found.
         from = begin + PEM_BEGIN.len();
-        // A marker counts only at the start of the input or behind nothing
-        // but whitespace on its own line.
-        let line_start = text[..begin].rfind('\n').map_or(0, |i| i + 1);
-        if !text[line_start..begin]
-            .bytes()
-            .all(|b| matches!(b, b' ' | b'\t' | b'\r'))
-        {
+        // A marker counts only at the start of the input or when the one
+        // character before it is whitespace - not merely when the rest of its
+        // line is: text and a space before the marker on one line is the
+        // shape the runtime reads and this port used to refuse.
+        let bytes = text.as_bytes();
+        if begin > 0 && !PEM_WHITESPACE.contains(&bytes[begin - 1]) {
             continue;
         }
         // The label runs to the next dashes; a marker those never close holds
@@ -366,10 +385,31 @@ fn pem_blocks(text: &str) -> Vec<PemBlock<'_>> {
             if text[label_at_end..].starts_with(label)
                 && text[label_at_end + label.len()..].starts_with(PEM_DASHES)
             {
-                blocks.push(PemBlock {
-                    label,
-                    body: &text[body_at..end],
-                });
+                // The end marker must end the input, hold exactly one further
+                // character whatever it is, or be followed by whitespace. The
+                // runtime counts UTF-16 code units here - `ImportFromPem`
+                // reads a `ReadOnlySpan<char>` - so one non-ASCII character
+                // still holds, its bytes being a single unit. A block that
+                // fails is not a block and the scan carries on past it, from
+                // the next begin marker the same way it carries on past every
+                // other marker, which is what makes a glued `|v2` behind an
+                // end marker refuse that block and leave a valid one behind
+                // it standing.
+                let marker_end = label_at_end + label.len() + PEM_DASHES.len();
+                let mut units = text[marker_end..].encode_utf16();
+                let holds = match (units.next(), units.next()) {
+                    (None, _) => true,
+                    (Some(_), None) => true,
+                    // The four whitespace characters as UTF-16 code units:
+                    // space, tab, CR and LF.
+                    (Some(first), Some(_)) => matches!(first, 0x20 | 0x09 | 0x0D | 0x0A),
+                };
+                if holds {
+                    blocks.push(PemBlock {
+                        label,
+                        body: &text[body_at..end],
+                    });
+                }
                 break;
             }
             search = label_at_end;
@@ -378,11 +418,18 @@ fn pem_blocks(text: &str) -> Vec<PemBlock<'_>> {
     blocks
 }
 
+/// The label the runtime knows as the encrypted PKCS#8 block. Its import
+/// callback answers no action for it, and `PemKeyHelpers.ImportPem` counts it
+/// separately: beside an importable block - in either order - or a second
+/// time, it throws the ambiguous-key exception, and alone it throws the
+/// encrypted-key one. [`single_candidate`] therefore refuses an argument that
+/// holds one at all.
+const ENCRYPTED_PRIVATE_KEY: &str = "ENCRYPTED PRIVATE KEY";
+
 /// The four labels a block must carry to count as a key candidate at all.
-/// `ENCRYPTED PRIVATE KEY` is a label the runtime knows and refuses on its
-/// own; it is not among the four, so an encrypted block beside a real one
-/// leaves the real one standing here. That combination is unprobed on .NET
-/// and `docs/found/Q344.md` records it as an open question.
+/// `ENCRYPTED PRIVATE KEY` is not among them; [`ENCRYPTED_PRIVATE_KEY`] is
+/// the label the count refuses on, and the runtime source that settles it is
+/// quoted in `docs/found/Q344.md`.
 fn is_key_label(label: &str) -> bool {
     matches!(
         label,
@@ -390,26 +437,45 @@ fn is_key_label(label: &str) -> bool {
     )
 }
 
-/// The one block `text` offers as a key, or `None` when it offers none or
-/// more than one.
+/// The one block `text` offers as a key, or `None` when the argument holds no
+/// key, more than one, or an encrypted block.
 ///
-/// A block counts toward the count when its label is one of the four above
-/// and its body base64-decodes. Whether the DER inside is a key is not asked
-/// here, and both halves of that are measured: an empty-body block beside a
-/// real one was measured to raise "The input contains multiple keys", while a
-/// block whose body is not base64 at all leaves a real block beside it
-/// importing. The count is the runtime's; the parse below is where a wrong
-/// format is refused.
+/// A block counts toward the count when its label is one of the four above or
+/// [`ENCRYPTED_PRIVATE_KEY`], and its body base64-decodes. Whether the DER
+/// inside is a key is not asked here, and both halves of that are measured:
+/// an empty-body block beside a real one raises "The input contains multiple
+/// keys", while a block whose body is not base64 at all leaves a real block
+/// beside it importing. The count is `PemKeyHelpers.ImportPem`'s, which the
+/// runtime source and the recording's encrypted-count cases carry: an
+/// importable block beside another importable one, beside or behind an
+/// encrypted one in either order, or two encrypted blocks, all throw the
+/// ambiguous-key exception, and an encrypted block alone throws the
+/// encrypted-key one - every one of them the empty string or the zero the
+/// caller's catch answers. The parse below is where a wrong format is
+/// refused.
 fn single_candidate(text: &str) -> Option<PemBlock<'_>> {
     let mut found: Option<PemBlock<'_>> = None;
+    let mut encrypted = false;
     for block in pem_blocks(text) {
-        if !is_key_label(block.label) || decode_base64(block.body.as_bytes()).is_none() {
+        if decode_base64(block.body.as_bytes()).is_none() {
             continue;
         }
-        if found.is_some() {
-            return None;
+        if is_key_label(block.label) {
+            if found.is_some() || encrypted {
+                return None;
+            }
+            found = Some(block);
+        } else if block.label == ENCRYPTED_PRIVATE_KEY {
+            if found.is_some() || encrypted {
+                return None;
+            }
+            encrypted = true;
         }
-        found = Some(block);
+    }
+    if encrypted {
+        // The encrypted block alone: the runtime's encrypted-key throw, which
+        // the caller's catch turns into the zero it turns every refusal into.
+        return None;
     }
     found
 }
@@ -421,14 +487,15 @@ fn single_candidate(text: &str) -> Option<PemBlock<'_>> {
 /// `ImportFromPem` reads — measured on .NET 10.0.15 over the recording's own
 /// pair, and pinned by the recording's four `*_pkcs1_*` cases and the unit
 /// test `the_pkcs1_labels_parse_and_answer_what_the_pin_answers`; an encrypted
-/// PKCS#8 is not among them and answers `None`, as the pin's does.
+/// PKCS#8 is not among them, and [`single_candidate`] refuses an argument
+/// holding one - beside a key or alone - as the pin's `ImportPem` does.
 ///
 /// The block is located the way the pin locates it - [`pem_blocks`] and
 /// [`single_candidate`] - and then the label decides the DER format, as it did
 /// under the strict readers this replaced: `PRIVATE KEY` is PKCS#8,
 /// `RSA PRIVATE KEY` PKCS#1, and a layout the strict readers refused (a
-/// one-line body, a 76-column wrap, an indented body, text after the end
-/// marker) is one the pin reads, and so is this.
+/// one-line body, a 76-column wrap, an indented body, trailing text behind the
+/// end marker's whitespace) is one the pin reads, and so is this.
 ///
 /// The two are separate because `RsaPrivateKey` is 344 bytes here and
 /// `RsaPublicKey` 96, and an enum holding both is 344 on every call whether the
@@ -1148,12 +1215,13 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
             "unknown label"
         );
 
-        // Text on the begin marker's own line is not the whitespace the scan
-        // allows before it. A marker whose own closing dash run never comes
-        // reads a label that runs on to the end marker's dashes and absorbs
-        // the body, so what it holds is no key label; the extra-dashes marker
-        // closes at its own first dash run and leaves the rest to a body that
-        // is not base64.
+        // Text glued to the begin marker's own line is not the one whitespace
+        // character the scan allows before it - text and a space on the same
+        // line is, and the marker-rule test below carries both halves. A
+        // marker whose own closing dash run never comes reads a label that
+        // runs on to the end marker's dashes and absorbs the body, so what it
+        // holds is no key label; the extra-dashes marker closes at its own
+        // first dash run and leaves the rest to a body that is not base64.
         let same_line = format!("text before{one_line}");
         assert!(
             import_private(same_line.as_bytes()).is_none(),
@@ -1186,6 +1254,124 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
                 "a {other:?} in the body refuses"
             );
         }
+    }
+
+    /// The marker and count rules of the independent review of 11 December:
+    /// the one character allowed before a begin marker, what the end marker
+    /// may be followed by, and the encrypted block's place in the count. Every
+    /// expectation here is one the .NET 10.0.15 probe measured for the
+    /// matching recorded case - `sign_prefixed_marker`,
+    /// `sign_cr_before_marker`, `sign_glued_before_marker`,
+    /// `sign_glued_after_end`, `sign_glued_one_after_end`,
+    /// `sign_glued_block_then_valid`, `sign_encrypted_plus_key`,
+    /// `sign_key_plus_encrypted`, `sign_two_encrypted` and
+    /// `sign_encrypted_only`, with their verify twins - and
+    /// `docs/found/Q344.md` records the runtime source and the probe behind
+    /// each. The two non-ASCII glued-character expectations are probe-only:
+    /// the runtime counts UTF-16 code units after the end marker, and the
+    /// recording keeps its cases ASCII.
+    #[test]
+    fn the_marker_rules_and_the_encrypted_count_are_the_runtime_s() {
+        let lines: Vec<&str> = WIDE_KEY_PEM.lines().collect();
+        let body = lines[1..lines.len() - 1].concat();
+        let one_line =
+            format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        let tight = one_line
+            .strip_suffix('\n')
+            .expect("the one-line layout ends in a newline")
+            .to_string();
+        let encrypted = one_line.replace("PRIVATE KEY", "ENCRYPTED PRIVATE KEY");
+        assert!(
+            encrypted.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+                && encrypted.ends_with("-----END ENCRYPTED PRIVATE KEY-----\n"),
+            "the relabelled block is not the encrypted shape"
+        );
+
+        // The one character before the marker: whitespace imports, text
+        // glued to the marker refuses. The runtime checks the single code
+        // unit before the marker against " \t\n\r", so a space, a tab, a CR
+        // and an LF all import and anything else does not.
+        for lead in ["key: ", "  key: ", " ", "\r", "\t", "\n", "text\n"] {
+            assert!(
+                import_private(format!("{lead}{one_line}").as_bytes()).is_some(),
+                "a {lead:?} before the marker imports"
+            );
+        }
+        for lead in ["key:", "text before", "x"] {
+            assert!(
+                import_private(format!("{lead}{one_line}").as_bytes()).is_none(),
+                "glued {lead:?} before the marker refuses"
+            );
+        }
+
+        // After the end marker: the input ends, exactly one further code unit
+        // remains whatever it is, or whitespace follows. A refused block is no
+        // block and the scan carries on past it, so the valid twin behind it
+        // still stands.
+        assert!(
+            import_private(tight.as_bytes()).is_some(),
+            "no trailing newline"
+        );
+        assert!(
+            import_private(format!("{tight}|").as_bytes()).is_some(),
+            "one glued character imports"
+        );
+        assert!(
+            import_private(format!("{tight}é").as_bytes()).is_some(),
+            "one glued non-ASCII character imports: the runtime counts UTF-16 code units"
+        );
+        assert!(
+            import_private(format!("{tight}|v2").as_bytes()).is_none(),
+            "two glued characters refuse"
+        );
+        assert!(
+            import_private(format!("{tight}é2").as_bytes()).is_none(),
+            "two glued code units refuse"
+        );
+        assert!(
+            import_private(format!("{tight}|v2\n{one_line}").as_bytes()).is_some(),
+            "the scan carries on past a refused block"
+        );
+        assert!(
+            import_private(format!("{one_line}|v2").as_bytes()).is_some(),
+            "text behind the end marker's newline imports"
+        );
+
+        // The encrypted count: an encrypted block with a base64 body counts
+        // beside a key in either order, twice over, and alone; one whose body
+        // is not base64 does not count.
+        assert!(
+            import_private(format!("{encrypted}{one_line}").as_bytes()).is_none(),
+            "an encrypted block beside a key refuses"
+        );
+        assert!(
+            import_private(format!("{one_line}{encrypted}").as_bytes()).is_none(),
+            "a key beside an encrypted block refuses"
+        );
+        assert!(
+            import_public(format!("{encrypted}{one_line}").as_bytes()).is_none(),
+            "the pair refuses on the public import too"
+        );
+        assert!(
+            import_private(format!("{encrypted}{encrypted}").as_bytes()).is_none(),
+            "two encrypted blocks refuse"
+        );
+        assert!(
+            import_private(encrypted.as_bytes()).is_none(),
+            "an encrypted block alone refuses"
+        );
+        let empty_encrypted =
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        assert!(
+            import_private(format!("{empty_encrypted}{one_line}").as_bytes()).is_none(),
+            "an empty encrypted body counts, as an empty body always does"
+        );
+        let junk_encrypted =
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\n####\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        assert!(
+            import_private(format!("{junk_encrypted}{one_line}").as_bytes()).is_some(),
+            "an encrypted block whose body is not base64 does not count"
+        );
     }
 
     /// `SHA224` verifies nowhere: `llSignRSA`'s switch does not name it, and
