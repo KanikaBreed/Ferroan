@@ -383,7 +383,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q391 | P3.3e: Native scene, hull and mesh cooks | DONE (#532) |
 | Q392 | P3.3f: Native scene, contacts | DONE (#539) |
 | Q393 | P3.3g: Native scene, forces and step listeners | READY after Q389 |
-| Q394 | P3.3h: Native scene, character | READY after Q389 |
+| Q394 | P3.3h: Native scene, character | DONE (#612) |
 | Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` |  DONE (#390) |
 | Q105 | P3.1: Bind `oxijolt-sys` | DONE (#323) |
 | Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (#326) |
@@ -441,7 +441,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q142 | P3.12: Linkset of uncut boxes | DONE (#560) |
 | Q143 | P3.12b: Cells in a compound | DONE (#573) |
 | Q144 | P3.18b: Linkset struck child | READY after Q186 and Q142 |
-| Q145 | P3.13b: Walk and run | READY after Q109a and Q115 and Q112 and Q394 |
+| Q145 | P3.13b: Walk and run | DONE (#625) |
 | Q146 | P3.13c: Fly | READY after Q145 |
 | Q147 | P3.14a: Fall, land, jump | READY after Q145 and Q114 |
 | Q148 | P3.14b: Stairs, slope and a loose object | READY after Q147 and Q113 |
@@ -889,7 +889,10 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q698 | P5.77b: Remote-admin access list, estate reload and map refresh | READY after Q617, Q618, Q619, Q620, Q675 and Q688 |
 | Q699 | P5.78: Sim stats packet | READY after Q116, Q254 and Q627 |
 | Q700 | P5.79: Monitor and managed-stat values | READY after Q12 and Q699 |
-| Q701 | P5.11: Remote parcel request and parcel info | READY after Q60 |
+| Q701 | P5.11: Remote parcel request and parcel info | SPLIT into Q701a to Q701c |
+| Q701a | P5.11a: the cap `parcel_id` resolution | IN PROGRESS (feat/q701a-parcel-id-cap) |
+| Q701b | P5.11b: the `ParcelInfoReply` packet and the 30 s cache (open question 4: keep the maturity byte's three sources distinct) | READY after Q701a |
+| Q701c | P5.11c: the remote parcel branches | READY after Q701b, the land-service connector and Q29c |
 | Q702 | P5.4d: Parcel store, other parcels | READY after Q224, Q649 and Q651 |
 | Q703 | P5.12a: Land console | READY after Q649 |
 | Q704 | P5.12d: Ban-line config | READY after Q653 |

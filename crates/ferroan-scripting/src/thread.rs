@@ -3671,6 +3671,41 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The Q342 review's FIX: a scheduled script calls the nine base64 and
+    /// URL functions the same way a default script does. Before the fix the
+    /// names were nil in the scheduled environment and the first call
+    /// faulted; the deprecated XOR binding also needed a sleep-recording
+    /// context valid there, so its 300 ms write lands in the session's own
+    /// record instead of past it. The values are the Phlox recording's
+    /// (fixtures/script-oracle/base64.txt) and the functions.rs unit tests.
+    #[test]
+    fn a_scheduled_script_calls_the_base64_and_url_functions() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"\
+print(ll.StringToBase64(\"abc\"))
+print(ll.Base64ToString(\"YWJjZGVm\"))
+print(ll.IntegerToBase64(1))
+print(tostring(ll.Base64ToInteger(\"AB==\")))
+print(ll.XorBase64Strings(\"YWJj\", \"YWJk\"))
+print(ll.XorBase64StringsCorrect(\"YWJj\", \"YWJk\"))
+print(ll.XorBase64(\"YWJj\", \"YWJk\"))
+print(ll.EscapeURL(\"a b\"))
+print(ll.UnescapeURL(\"%FF%41\"))
+";
+        let mut slice = thread.begin_script(1, source, 0.001, 0.005).unwrap();
+        let mut steps = 0;
+        while slice.status == 1 && steps < 16 {
+            slice = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(slice.status, 0, "{}", slice.printed);
+        assert_eq!(
+            slice.printed,
+            "YWJj\nabcdef\nAAAAAQ==\n1048576\nAAAH\nAAAH\nAAAH\na%20b\n%FFA"
+        );
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn an_oversize_quanta_is_refused_before_it_is_queued() {
         let thread = ScriptThread::start().unwrap();
@@ -3762,6 +3797,55 @@ mod tests {
                 },
             ],
             "the region-start script called the string bindings"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The region-start environment carries the nine base64 and URL
+    /// bindings too (`populate_start` reaches `register_pure`, whose
+    /// generated entries carry the nine), so a script that
+    /// starts with a region calls them the way a default script does —
+    /// the review's carry-up note. The deprecated XOR binding's sleep
+    /// write belongs to a run's record: the region-start context is a
+    /// StartRecord, which keeps no sleep, so the write checks the
+    /// context's kind tag and records nothing there; the binding still
+    /// answers with the pin's values, both recorded in
+    /// `fixtures/script-oracle/base64.txt` (`sleep.two`'s `AAAH` and
+    /// `esc.words`' `a%20b`), and the run reaches its end.
+    #[test]
+    fn a_region_start_script_calls_the_xor_base64_binding() {
+        const REGION_START_XOR: &[u8] = b"default {\
+            state_entry() {\
+                llSay(0, llXorBase64Strings(\"YWJj\", \"YWJk\"));\
+                llSay(0, llEscapeURL(\"a b\"));\
+            }\
+        }";
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                item(342),
+                asset(342),
+                REGION_START_XOR,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+            )
+            .unwrap();
+        assert!(start.finished, "the region start ran to its end");
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"AAAH".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"a%20b".to_vec(),
+                },
+            ],
+            "the region-start script called the base64 and URL bindings"
         );
         thread.stop().unwrap();
     }
