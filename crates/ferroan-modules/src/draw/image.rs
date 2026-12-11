@@ -92,25 +92,16 @@ pub enum ImageError {
     /// size, and reports `modules.image-dimension`.
     #[error("the decoded image is {observed} pixels on an edge, past the {configured} pixel limit")]
     TooLarge { configured: u32, observed: u32 },
-    /// The body is not one of the formats the pin's decoder reads, or the
-    /// decoder refused it. The pin answers `null` from `FromEncodedData` and
-    /// draws the error box; Ferroan returns this instead of a null, and the
-    /// caller draws the same box.
+    /// The body is not one of the formats the pin's decoder reads, the decoder
+    /// refused it, or the decoder produced a size its own header does not
+    /// describe. The pin answers `null` from `FromEncodedData` and draws the
+    /// error box; Ferroan returns this instead of a null, and the caller draws
+    /// the same box. The last of the three is unreachable for the six enabled
+    /// formats — see the guard in `decode` — and is answered by this variant
+    /// rather than by one of its own, because no committed input reaches it and
+    /// a public error path nothing can produce is not a readout.
     #[error("the fetched bytes are not an image the decoder reads")]
     NotAnImage,
-    /// The decoder produced a different size than the header the bound was
-    /// checked against. Ferroan refuses rather than reporting one size and
-    /// holding pixels of another; the pin answers whatever its decoder made.
-    #[error(
-        "the header claims {probed_width}x{probed_height} and the decoder produced \
-         {decoded_width}x{decoded_height}"
-    )]
-    Mismatched {
-        probed_width: u32,
-        probed_height: u32,
-        decoded_width: u32,
-        decoded_height: u32,
-    },
 }
 
 /// The pixels `SKImage.FromEncodedData` at 1020 would have returned, and the
@@ -278,13 +269,19 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
     // pixels would hand a blit a `row_bytes` that does not describe its own
     // buffer. With this guard `row_bytes() * height() == data().len()` holds
     // for every value this function can return, including a zero edge.
+    //
+    // No input in the repository reaches it, and five crafted ones were tried
+    // to find one: an ICO directory entry saying 256x256 over a 2x2 PNG and
+    // the same saying 1x1, a BMP header four wide over two-pixel rows, and a
+    // BMP with a negative height. The first two are refused by `image` 0.25's
+    // own ICO decoder, which compares the entry with the embedded PNG and
+    // answers "Entry(256, 256) and PNG(2, 2) dimensions do not match!"; the
+    // third fails on the rows; the fourth decodes at the header's size because
+    // the BMP decoder takes the height's absolute value. The guard stays
+    // because the bound is the header's and the pixels are the decoder's, and
+    // a future `image` is free to change which of the two wins.
     if decoded.width() != width || decoded.height() != height {
-        return Err(ImageError::Mismatched {
-            probed_width: width,
-            probed_height: height,
-            decoded_width: decoded.width(),
-            decoded_height: decoded.height(),
-        });
+        return Err(ImageError::NotAnImage);
     }
     let rgba = decoded.to_rgba8();
     Ok(Decoded {
