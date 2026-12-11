@@ -96,7 +96,7 @@ pub const MAX_REPORTED_AVATARS: usize = 256;
 /// `ground_body` is `BodyId.Value` (`IPhysicsBackend.cs` 50). The pin's
 /// `IsValid` is a property over it, `Value != 0` (53), not a stored field, so
 /// this type derives it in `ground_body_is_valid` and no caller can hand the
-/// diagnostic a handle whose validity disagrees with the handle; the pin prints
+/// diagnostic a validity that disagrees with the handle; the pin prints
 /// `groundBody` from the two together (831). `feet_offset` is
 /// `JoltCharacter.FeetOffset` (91), the capsule-centre-to-visual-feet gap the
 /// constructor stores (58 and 104) and the scene layer adds to the seat at
