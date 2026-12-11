@@ -28,6 +28,7 @@ ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-format = { path = "../ferroan-format" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 md-5 = "0.10.6"
 tracing = "0.1"
 uuid = "1.27.0"

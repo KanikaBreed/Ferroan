@@ -93,6 +93,7 @@
 mod dotnet_tables;
 mod formatstrings;
 mod lists;
+mod local_time;
 mod net;
 mod omv;
 // The merge of origin/main into this branch met the two `functions` modules:
@@ -126,6 +127,10 @@ pub use lists::{
     IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
     iw_list_remove_elements, iw_match_list, iw_reverse_list,
 };
+
+// The three local-time bodies of P4.G27.11 (Q567), re-exported for the
+// generated dispatch as every binding row's body is.
+pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 
 use std::collections::HashSet;
 
