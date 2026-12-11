@@ -284,13 +284,24 @@ fn hex_decode(text: &str) -> Vec<u8> {
 /// cell indices.
 fn heightmap(pattern: &str, width: i32, height: i32) -> Vec<f32> {
     let fields: Vec<&str> = pattern.split(':').collect();
+    // Every field is read through this one, so a pattern that carries too few of
+    // them names the pattern and the slot it wanted. A `cells` list shorter than
+    // `width * height` indexes at `1 + y * width + x`, and a `block` with its
+    // bounds missing indexes at 3 to 6; indexing the list directly would answer
+    // "index out of bounds: the len is N but the index is M" for both and leave a
+    // reader to work out which pattern and which field.
+    let field = |slot: usize| -> &str {
+        *fields
+            .get(slot)
+            .unwrap_or_else(|| panic!("pattern {pattern:?} carries no field {slot}"))
+    };
     let value = |slot: usize| -> f64 {
-        fields[slot]
+        field(slot)
             .parse()
             .unwrap_or_else(|error| panic!("pattern {pattern:?} field {slot}: {error}"))
     };
     let whole = |slot: usize| -> i32 {
-        fields[slot]
+        field(slot)
             .parse()
             .unwrap_or_else(|error| panic!("pattern {pattern:?} field {slot}: {error}"))
     };
