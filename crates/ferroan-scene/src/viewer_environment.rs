@@ -2759,15 +2759,20 @@ mod tests {
             let counts = [
                 cycle.water_track.len(),
                 cycle.sky_track0.len(),
-                cycle.sky_tracks[0].as_deref().map_or(0, <[TrackEntry]>::len),
-                cycle.sky_tracks[1].as_deref().map_or(0, <[TrackEntry]>::len),
-                cycle.sky_tracks[2].as_deref().map_or(0, <[TrackEntry]>::len),
+                cycle.sky_tracks[0]
+                    .as_deref()
+                    .map_or(0, <[TrackEntry]>::len),
+                cycle.sky_tracks[1]
+                    .as_deref()
+                    .map_or(0, <[TrackEntry]>::len),
+                cycle.sky_tracks[2]
+                    .as_deref()
+                    .map_or(0, <[TrackEntry]>::len),
             ];
             for (index, count) in counts.iter().enumerate() {
                 if index == hot && index < 2 {
                     assert_eq!(
-                        *count,
-                        MAX_CELL_ENTRIES,
+                        *count, MAX_CELL_ENTRIES,
                         "slot {index} stored exactly the bound's worth"
                     );
                 } else {
@@ -2902,7 +2907,11 @@ mod tests {
     /// want of `key_name` at `ViewerDaycycle.cs` 239 and 241, storing nothing.
     fn skipped_tracks_document(hot: usize) -> Vec<(String, Osd)> {
         let mut slots: Vec<Osd> = (0..5).map(|_| Osd::Array(Vec::new())).collect();
-        slots[hot] = Osd::Array((0..past_the_bound()).map(|_| Osd::Map(Vec::new())).collect());
+        slots[hot] = Osd::Array(
+            (0..past_the_bound())
+                .map(|_| Osd::Map(Vec::new()))
+                .collect(),
+        );
         vec![("tracks".to_owned(), Osd::Array(slots))]
     }
 
@@ -2945,14 +2954,17 @@ mod tests {
                 "slot {hot} stored no sky keyframe"
             );
             assert!(
-                cycle.sky_tracks.iter().all(|slot| slot
-                    .as_deref()
-                    .is_none_or(<[TrackEntry]>::is_empty)),
+                cycle
+                    .sky_tracks
+                    .iter()
+                    .all(|slot| slot.as_deref().is_none_or(<[TrackEntry]>::is_empty)),
                 "slot {hot} stored no altitude keyframe"
             );
             if hot >= 2 {
                 assert!(
-                    cycle.sky_tracks[hot - 2].as_deref().is_some_and(<[TrackEntry]>::is_empty),
+                    cycle.sky_tracks[hot - 2]
+                        .as_deref()
+                        .is_some_and(<[TrackEntry]>::is_empty),
                     "slot {hot} holds the empty list 282 assigns"
                 );
             }
@@ -2967,10 +2979,7 @@ mod tests {
                 let value = if index % 2 == 0 {
                     Osd::Map(Vec::new())
                 } else {
-                    Osd::Map(vec![(
-                        "type".to_owned(),
-                        Osd::String("ground".to_owned()),
-                    )])
+                    Osd::Map(vec![("type".to_owned(), Osd::String("ground".to_owned()))])
                 };
                 (format!("f{index}"), value)
             })
