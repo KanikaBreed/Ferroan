@@ -277,6 +277,21 @@ fn parse_step(index: usize, value: &Value) -> Result<Step, String> {
     })
 }
 
+/// The capture stores .NET's `ContentType.ToString()`, which joins the type
+/// and its parameters with `"; "`. The wire header may omit that space (the
+/// `put method` step answers `text/html;charset=UTF-8`). Whitespace around
+/// `;` carries no meaning in a content type, so both sides are normalized
+/// before the comparison; every other character still has to match.
+#[cfg(any(target_os = "linux", test))]
+fn canonical_content_type(value: &str) -> String {
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Compare one live reply with the recorded one. Every field the capture
 /// records is compared, and the bodies are compared as bytes.
 #[cfg(any(target_os = "linux", test))]
@@ -287,7 +302,7 @@ fn compare_step(step: &Step, status: u16, content_type: &str, body: &str) -> Res
             step.index, step.label, step.status, status
         ));
     }
-    if content_type != step.content_type {
+    if canonical_content_type(content_type) != canonical_content_type(&step.content_type) {
         return Err(format!(
             "step {} ({}) content type: the capture says {:?}, the live service answered {:?}",
             step.index, step.label, step.content_type, content_type
@@ -628,6 +643,41 @@ mod tests {
         assert!(error.contains("content type"), "{error}");
         let error = compare_step(&step, 200, "application/xml", "<b/>").unwrap_err();
         assert!(error.contains("body differs"), "{error}");
+    }
+
+    /// The `put method` step recorded .NET's `text/html; charset=UTF-8`
+    /// while the wire header carries no space after the `;`.
+    #[test]
+    fn compare_step_ignores_whitespace_around_the_content_type_semicolon() {
+        let step = Step {
+            index: 76,
+            label: "put method".to_string(),
+            method: "PUT".to_string(),
+            target: "/experience".to_string(),
+            body: Some("METHOD=getagentexperiences".to_string()),
+            shard: false,
+            status: 200,
+            content_type: "text/html; charset=UTF-8".to_string(),
+            reply: Vec::new(),
+        };
+        assert!(compare_step(&step, 200, "text/html;charset=UTF-8", "").is_ok());
+        assert!(compare_step(&step, 200, "text/html;charset=UTF-16", "").is_err());
+        let error = compare_step(&step, 200, "text/html", "").unwrap_err();
+        assert!(error.contains("content type"), "{error}");
+    }
+
+    #[test]
+    fn canonical_content_type_joins_parameters_with_one_space() {
+        assert_eq!(
+            canonical_content_type("text/html;charset=UTF-8"),
+            "text/html; charset=UTF-8"
+        );
+        assert_eq!(
+            canonical_content_type("  text/html ;  charset=UTF-8 "),
+            "text/html; charset=UTF-8"
+        );
+        assert_eq!(canonical_content_type("application/xml"), "application/xml");
+        assert_eq!(canonical_content_type("text/plain;"), "text/plain");
     }
 
     #[test]
