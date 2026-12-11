@@ -30,6 +30,16 @@ const LSL: &str = include_str!("../../../fixtures/script-oracle/random.lsl");
 const SLUA: &str = include_str!("../../../fixtures/script-oracle/random.slua");
 const THROW_LSL: &str = include_str!("../../../fixtures/script-oracle/random-throw.lsl");
 
+/// The revision the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+/// The verdicts a wrong revision produces can be the same words, so the line
+/// is compared rather than skipped: D157 puts every recording but the Jolt
+/// oracles at this revision, and a fixture regenerated at another one has to
+/// fail here instead of being accepted.
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The engine the recording was run on, under the name the recording carries.
+const ENGINE: &str = "InWorldz.Phlox";
+
 /// The LSL-mode check: this row's five functions, read back through the
 /// engine's list entry type. The recording's type words come from the same
 /// numbering (1 int, 2 float, 4 key), so "2 4 1 1 2" is what Phlox's llFrand,
@@ -122,7 +132,13 @@ fn parse(text: &str) -> Recording {
     for line in text.lines() {
         let words: Vec<&str> = line.split(' ').collect();
         match words.as_slice() {
-            ["pin", _] | ["engine", _] => {}
+            ["pin", pin] => {
+                assert_eq!(*pin, PIN, "random.txt is not the recording at the pin")
+            }
+            ["engine", engine] => assert_eq!(
+                *engine, ENGINE,
+                "random.txt was not recorded on the pinned Phlox engine"
+            ),
             ["script", hash] => rec.script = (*hash).to_owned(),
             ["slua", hash] => rec.slua = (*hash).to_owned(),
             ["verdict", rest @ ..] => rec.verdicts.push(rest.join(" ")),
