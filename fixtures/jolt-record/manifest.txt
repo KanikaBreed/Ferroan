@@ -34,6 +34,7 @@ linkset
 linkset-cyl
 prim-cells
 linkset-cells
+toggle-cells
 cut-ray
 convex
 materials
@@ -54,4 +55,5 @@ avatar-fly-buoyancy
 avatar-fly-buoyancy-0
 sit-ray
 inertia
+fast-body
 shape-type

@@ -60,6 +60,25 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly Dictionary<uint, uint> SensorStates = new();
     internal readonly List<string> SensorLog = new();
 
+    // Off unless the avatar-status diagnostic is recording the per-avatar
+    // terrain cast (JoltScene.cs 826). Each avatar the handler casts for
+    // consumes the next script: a hit answers its point, a null entry answers
+    // a miss and leaves the handler's terrainZ NaN. AvatarGroundLog keeps the
+    // cast and its answer in the order the handler made them, as the replay
+    // compares them. A cast stays unexpected when this is clear.
+    internal bool RecordAvatarGround;
+    internal readonly List<RayHit?> AvatarGroundScripts = new();
+    internal readonly List<string> AvatarGroundLog = new();
+    internal int AvatarGroundCasts;
+
+    // Off unless the avatar-status diagnostic builds one character per
+    // reported avatar: `_avatars` is keyed by the handle CreateCharacter
+    // answers (JoltScene.cs 1097-1098), so a backend answering the same handle
+    // every time would collapse the avatars into one entry. The character
+    // compile leaves this clear and keeps its one-character rule.
+    internal bool RecordManyCharacters;
+    uint _nextCharacter = 1;
+
     // Off for the character compile. An analytic case sets this and records the
     // dimensions CookPrimShape passes. A vertex array is still unexpected.
     internal bool RecordAnalytic;
@@ -114,12 +133,17 @@ sealed class RecordingBackend : IPhysicsBackend
 
     public CharacterId CreateCharacter(in CharacterDesc desc)
     {
-        if (CreatedOnce)
+        if (CreatedOnce && !RecordManyCharacters)
             throw new InvalidOperationException("the character compile created a second character");
         CreatedOnce = true;
         Created = desc;
         MarkerUserData = desc.UserData;
-        return new CharacterId(1);
+        // The avatar-status recording builds one character per reported avatar
+        // and keys `_avatars` by the handle this answers (JoltScene.cs
+        // 1097-1098), so it asks for a distinct handle each time. Every other
+        // capture leaves RecordManyCharacters clear and keeps the one-character
+        // rule and the handle 1 it was written against.
+        return new CharacterId(RecordManyCharacters ? _nextCharacter++ : 1);
     }
 
     public void SetCharacterMovement(CharacterId character, Vector3 desiredVelocity, bool jump, bool flying)
@@ -582,7 +606,30 @@ sealed class RecordingBackend : IPhysicsBackend
     public bool RayCast(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, out RayHit hit)
     {
         hit = default;
-        return Unexpected<bool>();
+        if (!RecordAvatarGround)
+            return Unexpected<bool>();
+        // The avatar-status diagnostic casts one ray per avatar it is not NaN
+        // about (JoltScene.cs 825-827), so the log counts the casts and the
+        // script answers them in order. A cast past the last script is a miss,
+        // which is what an unscripted ray answers: the handler leaves its
+        // terrainZ NaN rather than throwing, and the recording says so.
+        int index = AvatarGroundCasts++;
+        AvatarGroundLog.Add("cast " + index.ToString(CultureInfo.InvariantCulture)
+            + " filter " + ((uint)filter).ToString(CultureInfo.InvariantCulture)
+            + " origin " + SensorHex(origin.X) + " " + SensorHex(origin.Y) + " " + SensorHex(origin.Z)
+            + " direction " + SensorHex(direction.X) + " " + SensorHex(direction.Y) + " " + SensorHex(direction.Z)
+            + " max " + SensorHex(maxDistance));
+        if (index >= AvatarGroundScripts.Count || AvatarGroundScripts[index] is not RayHit answer)
+        {
+            AvatarGroundLog.Add("answer miss");
+            return false;
+        }
+        hit = answer;
+        AvatarGroundLog.Add("answer hit point " + SensorHex(answer.Point.X) + " " + SensorHex(answer.Point.Y)
+            + " " + SensorHex(answer.Point.Z) + " body " + answer.Body.Value.ToString(CultureInfo.InvariantCulture)
+            + " userdata " + answer.UserData.ToString(CultureInfo.InvariantCulture)
+            + " distance " + SensorHex(answer.Distance));
+        return true;
     }
     public int RayCastAll(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, Span<RayHit> hits)
     {

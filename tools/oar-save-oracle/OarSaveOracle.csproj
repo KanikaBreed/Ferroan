@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.OarSaveOracle</RootNamespace>
+    <AssemblyName>OarSaveOracle</AssemblyName>
+    <Description>Pin10 save oar: the control file, the member layout and the member names ArchiveWriteRequest writes.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property.
+
+         The xtask runner does not pass the operator's root: it checks the pins
+         out under <repo>/.scratch/oracle-sources (xtask/src/oracle_reference.rs)
+         and passes that prepared clone as -p:FerroanRef, so an equality guard
+         against FERROAN_REF would refuse the very build the runner sets up
+         (tools/oar-settings-oracle explains the same choice at length). The
+         binding that guard would have given is therefore carried into the
+         assembly as metadata and Program.cs checks all three itself: the
+         metadata root, the pin docs/REFERENCES.md records for
+         OpenSim-Tranquillity, and that checkout's own HEAD. On the
+         `cargo xtask oar-save` path the three agree; on a manual `dotnet run`
+         with FERROAN_REF naming another checkout the run fails instead of
+         writing fixtures/oar-save under a revision it was not built at. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <!-- A relative root can name a different tree during the build and the
+         capture, so it is refused before anything is compiled. -->
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="Set FerroanRef (or FERROAN_REF) to an absolute path naming the reference checkouts root." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Tests.Common." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Archiver/ArchiverModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing ArchiverModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveWriteRequest.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing ArchiveWriteRequest.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Serialization/ArchiveConstants.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing ArchiveConstants.cs." />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The same assembly OpenSim.Region.CoreModules compiles against. -->
+    <Reference Include="NDesk.Options">
+      <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/NDesk.Options.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+  </ItemGroup>
+</Project>
