@@ -16,17 +16,18 @@
 //! draws with SkiaSharp, which [D8](../../../docs/DECISIONS.md) does not allow
 //! here, so the drawing is rebuilt on the crates
 //! [section 5 item 1](../../../docs/plans/PHASE5-REGION-FEATURES.md) accepted:
-//! `tiny-skia` for the rasterizer, a font crate for the glyphs, the J2K
+//! `tiny-skia` for the rasterizer, `ab_glyph` for the glyphs, the J2K
 //! crate for the codestream, and `image` for the body a URL image fetch returns. The accepted tolerances are the ones that plan
 //! records: the comparison is the pre-encode bitmap from a compiled C# call,
 //! flat fills match channel for channel, other non-text pixels pass within 2
 //! per channel and fail above 2, and text pixels use the font tolerance
 //! decided on 27 November 2026. Both sides name one font file: the pin's side
 //! through the `[VectorRender] font_name` key, and this side's when Q603
-//! (P5.61a) adds the font crate, because this crate has no font dependency yet
-//! and `Cargo.lock` holds no font crate. The fixture records the family, the
-//! file the pin resolved for it and that file's SHA-256, and the replay checks
-//! the family and the digest rather than trusting either.
+//! (P5.61a) adds `ab_glyph`, the font crate [D182](../../../docs/DECISIONS.md)
+//! names, because this crate has no font dependency yet and `Cargo.lock`
+//! holds no font crate. The fixture records the family, the file the pin
+//! resolved for it and that file's SHA-256, and the replay checks the family
+//! and the digest rather than trusting either.
 //!
 //! Q602 (P5.61) lands the draw-command parameters and the bitmap they size and
 //! clear. The codestream parameters and the font setting are P5.61a (Q603), the
