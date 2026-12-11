@@ -1590,10 +1590,13 @@ mod replay {
                     // The pin stores before any hand-off, so a recording that
                     // shows one of these without an `addItem` ahead of it is not
                     // something the ordering guard can bless; `is_none_or` would
-                    // have. Eight of the 32 cases carry no `addItem` at all and
-                    // every one of them is a refusal carrying the alert alone or
-                    // the reads beside it, so requiring the store binds without
-                    // excluding a case the pin can produce.
+                    // have. Ten of the 34 cases carry no `addItem` at all: eight
+                    // are refusals recording an agent alert, with or without the
+                    // reads beside it, and the two whose bucket is shorter than
+                    // 17 bytes or empty record nothing at all, 163-164 returning
+                    // before the first read. Every one is a refusal, so requiring
+                    // the store binds without excluding a case the pin can
+                    // produce.
                     match store {
                         Some(stored) => {
                             assert!(stored < at, "{name}: {late} follows the store")

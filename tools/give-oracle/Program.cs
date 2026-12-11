@@ -126,6 +126,27 @@ static class Program
             ItemNext = (uint)(Mask.Move | Mask.Copy | Mask.Transfer),
             ItemEveryone = (uint)Mask.Copy,
         },
+        // 1339 reads the folded bits off `CurrentPermissions`, so `masks-folded`
+        // above — folded bits on `ItemBase` — never enters the branch at 1340.
+        // These two put them on an object's `ItemCurrent`: one with `Modify`, so
+        // `isRootMod` holds at 1344 and 1356-1360 puts the mod back on both
+        // masks, and one without, so it does not. Both carry `Modify` in
+        // `ItemNext` as well, because 1364's `ownerPerms &= nextPerms` and 1365's
+        // base one would otherwise clear the bit the restore at 1358-1359 just
+        // set and the sub-branch would be unobservable in either direction.
+        new("masks-folded-current")
+        {
+            ItemCurrent = FullPerm | (uint)(Mask.FoldedCopy | Mask.FoldedTransfer),
+            ItemNext = (uint)(Mask.Move | Mask.Copy | Mask.Transfer | Mask.Modify),
+            ItemEveryone = (uint)Mask.Copy,
+        },
+        new("masks-folded-current-no-mod")
+        {
+            ItemCurrent = (FullPerm & ~(uint)Mask.Modify)
+                          | (uint)(Mask.FoldedCopy | Mask.FoldedTransfer),
+            ItemNext = (uint)(Mask.Move | Mask.Copy | Mask.Transfer | Mask.Modify),
+            ItemEveryone = (uint)Mask.Copy,
+        },
         new("masks-legacy") { ItemNext = (uint)(Mask.Move | Mask.Modify) },
         new("masks-locked") { ItemNext = 0, ItemEveryone = (uint)Mask.Copy, ItemGroup = (uint)Mask.Move },
         new("masks-no-propagate") { Propagate = false },
