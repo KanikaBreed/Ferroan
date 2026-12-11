@@ -259,9 +259,10 @@ mod tests {
         let map = test_parcel_cover(Uuid::from_u128(7), 0);
         let body = body_handle(4.0, 8.0, HANDLE);
         match resolve(Some(&map), HANDLE, REGION, &body) {
+            // fixtures/parcel-id/cases.txt: handle 281474976776192, x=252, y=252.
             Outcome::Reply(id) => assert_eq!(
-                id,
-                build_fake_parcel_id(HANDLE, 252, 252),
+                id.to_string(),
+                "00000100-0000-0100-fc00-0000fc000000",
                 "the clipped point finds parcel 1 and answers its fake id"
             ),
             Outcome::BadRequest => panic!("a local handle is not a bad request"),
@@ -272,9 +273,10 @@ mod tests {
     fn a_local_id_resolves_too() {
         let map = test_parcel_cover(Uuid::from_u128(7), 0);
         let body = body_region_id(4.0, 8.0, REGION);
+        // fixtures/parcel-id/cases.txt: handle 281474976776192, x=252, y=252.
         assert!(matches!(
             resolve(Some(&map), HANDLE, REGION, &body),
-            Outcome::Reply(id) if id == build_fake_parcel_id(HANDLE, 252, 252)
+            Outcome::Reply(id) if id.to_string() == "00000100-0000-0100-fc00-0000fc000000"
         ));
     }
 
@@ -283,9 +285,10 @@ mod tests {
         // No parcel map: the clipped lookup finds nothing, so the point itself
         // is packed into the synthetic id.
         let body = body_handle(4.0, 8.0, HANDLE);
+        // fixtures/parcel-id/cases.txt: handle 281474976776192, x=4, y=8.
         assert!(matches!(
             resolve(None, HANDLE, REGION, &body),
-            Outcome::Reply(id) if id == build_fake_parcel_id(HANDLE, 4, 8)
+            Outcome::Reply(id) if id.to_string() == "00000100-0000-0100-0400-000008000000"
         ));
     }
 
@@ -376,15 +379,20 @@ mod tests {
         assert!(answer.handled);
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(answer.content_type, DEFAULT_MIME);
+        // fixtures/parcel-id/cases.txt reply lines: handle 281474976776192,
+        // x=4, y=8; and the zero id as a self-closing uuid.
         assert_eq!(
             answer.body,
-            parcel_id_reply(build_fake_parcel_id(HANDLE, 4, 8))
+            b"<llsd><map><key>parcel_id</key><uuid>00000100-0000-0100-0400-000008000000</uuid></map></llsd>"
         );
 
         // A remote id answers the zero id with a self-closing uuid.
         let answer = caps.handle(exchange("POST", to_xml(&body_region_id(4.0, 8.0, OTHER))));
         assert_eq!(answer.status, StatusCode::OK);
-        assert_eq!(answer.body, parcel_id_reply(Uuid::nil()));
+        assert_eq!(
+            answer.body,
+            b"<llsd><map><key>parcel_id</key><uuid /></map></llsd>"
+        );
 
         // Another method is the SimpleOSDMapHandler 404.
         let answer = caps.handle(exchange("GET", to_xml(&body_region_id(4.0, 8.0, REGION))));
