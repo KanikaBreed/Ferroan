@@ -1554,7 +1554,7 @@ mod tests {
         // The group-side half of the writer the attach path drives (P2.13c). An
         // admitted group has no runtime part, so the registry carries the fact
         // and the stored part keeps its own `AttachedPos`.
-        scene.set_attachment(root_id, 0x12, [1.0, 2.0, 3.0]);
+        scene.set_attachment(root_id, 0x12);
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
         feed.offer_terse(1, root_id);
         let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
@@ -1627,19 +1627,24 @@ mod tests {
             position: Some([128.0, 128.0, 25.0]),
             sitting_on: None,
         };
+        // `in_view_roots` sorts, and `admit` hands the ids out in group order,
+        // so the expected list is sorted here too rather than in admission order.
+        let mut both = vec![kept, worn];
+        both.sort_unstable();
         feed.check_groups_in_view(&looker, 0, 16.0);
         assert_eq!(
             feed.in_view_roots(),
-            vec![kept, worn],
+            both,
             "unmarked: both groups are inside the range"
         );
-        objects.set_attachment(worn, 4, [0.0, 0.0, 0.0]);
+        objects.set_attachment(worn, 4);
         feed.check_groups_in_view(&looker, 0, 16.0);
         assert_eq!(
             feed.in_view_roots(),
             vec![kept],
             "worn: skipped, and no kill either"
         );
+        assert_ne!(kept, worn);
     }
 
     #[tokio::test]

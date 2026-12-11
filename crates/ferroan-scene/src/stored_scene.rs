@@ -3391,31 +3391,51 @@ impl StoredScene {
     }
 
     /// The group-side half of the attach writer: mark `root` an attachment at
-    /// `point`, the byte the `AttachmentPoint` setter stores in `Shape.State`
-    /// (`SceneObjectGroup.cs` 453–457), and — when the root is a live runtime
-    /// prim — write that same point into its one-byte `Shape.State` and
-    /// `last_attach_point` and set `AttachedPos`, the three fields the attach
-    /// path writes. An admitted root is immutable here, so the registry and the
-    /// presence list carry the fact and the pose lands with the rez or the
-    /// serialization path (P2.13e/f). `Scene::add_attachment` is the one caller,
-    /// and the bound is one id, `region.attachments` (38 per presence); P2.13c
-    /// adds the refusal. Clearing is [`Self::clear_attachment`]. (Q571a)
+    /// `point` and — when the root is a live runtime prim — write that same
+    /// point into its one-byte `Shape.State`. Those two are the
+    /// `AttachmentPoint` setter's whole body (`SceneObjectGroup.cs` 453–457),
+    /// and `Shape.State` is the byte `attachment_point` reads back as
+    /// `ParentGroup.AttachmentPoint`, the terse block's byte 4, so the flag and
+    /// the byte cannot disagree while both are written here.
+    ///
+    /// The attach's other field writes are **not** this part's: the parent,
+    /// `AttachedPos`, the group position, `AttachedAvatar` and the experience id
+    /// are `AttachToAgent`'s (`AttachmentsModule.cs` 1144–1150, P2.13c), and
+    /// `LastAttachPoint` is the *detach's* save (863), read by the attach
+    /// point-resolution chain at 637–668 (P2.13c/d). An admitted root is
+    /// immutable here, so the registry and the presence list carry the fact and
+    /// the pose lands with P2.13c.
+    ///
+    /// `Scene::add_attachment` is the one caller, and the bound is one id,
+    /// `region.attachments` (38 per presence); P2.13c adds the refusal. Nothing
+    /// prunes the registry when a root is deleted or its wearer logs out: no
+    /// production path seats a group until P2.13c, so the entry cannot outlive a
+    /// presence yet, and the two paths that will need it are P2.13c's detach and
+    /// P2.13f's logout derez. Recorded in `docs/found/Q571a.md`. Clearing is
+    /// [`Self::clear_attachment`]. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn set_attachment(&self, root: u32, point: u8, attached_pos: [f32; 3]) {
+    pub(crate) fn set_attachment(&self, root: u32, point: u8) {
         let mut runtime = self.runtime();
         runtime.attachments.insert(root, point);
         if let Some(prim) = runtime.parts.get_mut(&root) {
             prim.part.shape.state = point;
-            prim.part.shape.last_attach_point = point;
-            prim.part.attached_pos = attached_pos;
         }
     }
 
-    /// Lift an attachment mark. The detach and clear paths call it; the registry
-    /// is the group-side half of `ScenePresence.m_attachments`.
+    /// Lift an attachment mark and undo the point byte [`Self::set_attachment`]
+    /// wrote, as `AttachmentPoint = 0` does (`SceneObjectGroup.cs` 453–457) and
+    /// `ClearPartAttachmentData` (475–489) completes. The physics, inventory,
+    /// parcel and `AttachedPos` halves of a detach are P2.13d's, and
+    /// `ClearPartAttachmentData` zeroes every part's state byte where this
+    /// zeroes only the root's, matching what `set_attachment` wrote. The
+    /// registry is the group-side half of `ScenePresence.m_attachments`. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn clear_attachment(&self, root: u32) {
-        self.runtime().attachments.remove(&root);
+        let mut runtime = self.runtime();
+        runtime.attachments.remove(&root);
+        if let Some(prim) = runtime.parts.get_mut(&root) {
+            prim.part.shape.state = 0;
+        }
     }
 
     /// Posed root positions. Parcel counts use these instead of the startup
@@ -4230,7 +4250,7 @@ mod flag_tests {
         assert!(scene.viewer_cachable(root_id, later));
         assert!(!scene.describe(root_id).expect("facts").attachment);
 
-        scene.set_attachment(root_id, 4, [1.0, 2.0, 3.0]);
+        scene.set_attachment(root_id, 4);
 
         assert!(scene.is_attachment(root_id));
         assert!(
@@ -4287,7 +4307,7 @@ mod flag_tests {
             plain.offers
         );
 
-        scene.set_attachment(root_id, 4, [0.0, 0.0, 0.0]);
+        scene.set_attachment(root_id, 4);
         let worn = scene.apply_change(root_id, move_to(8.0), decision);
         assert!(worn.changed);
         assert!(
@@ -6146,6 +6166,53 @@ mod link_runtime_tests {
     /// branch does (Q571a). A group seated once it is a runtime prim reports
     /// `IsAttachment` through the facts the deletor refusal and the backup
     /// suppression read, and a member reports its root's.
+    /// The point byte a seated runtime root carries, and the lift that clears
+    /// it. `AttachmentPoint`'s setter writes `IsAttachment` and `Shape.State`
+    /// together (`SceneObjectGroup.cs` 453–457), and `attachment_point` reads
+    /// that byte back as `ParentGroup.AttachmentPoint` — the terse block's byte
+    /// 4 — for a member as well as for its root. The attach's other field writes
+    /// are P2.13c's (`AttachToAgent` 1144–1150) and `LastAttachPoint` is the
+    /// detach's save (863), so this test asserts those two do not move either.
+    #[test]
+    fn seating_a_runtime_root_writes_the_point_byte_and_lifting_it_clears_it() {
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        assert_eq!(scene.attachment_point(root_id), 0);
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+
+        scene.set_attachment(root_id, 4);
+        let root = scene.view(root_id).expect("root").part;
+        assert_eq!(root.shape.state, 4, "the setter's one-byte write");
+        assert_eq!(scene.attachment_point(root_id), 4);
+        assert_eq!(
+            scene.attachment_point(child_id),
+            4,
+            "a member reads its root's byte"
+        );
+        assert_eq!(
+            root.shape.last_attach_point, 0,
+            "the detach saves it (863), the attach does not"
+        );
+        assert_eq!(
+            root.attached_pos,
+            [0.0, 0.0, 0.0],
+            "AttachToAgent writes it (1147), which is P2.13c's"
+        );
+
+        scene.clear_attachment(root_id);
+        assert!(!scene.is_attachment(root_id));
+        assert!(!scene.is_attachment(child_id));
+        assert_eq!(scene.attachment_point(root_id), 0);
+        assert_eq!(scene.attachment_point(child_id), 0);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.shape.state,
+            0,
+            "the lift undoes the byte the setter wrote"
+        );
+    }
+
     #[test]
     fn the_runtime_branch_of_describe_reports_an_injected_attachment() {
         let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
@@ -6155,7 +6222,7 @@ mod link_runtime_tests {
             (Uuid::nil(), None)
         ));
         assert!(!scene.describe(root_id).expect("runtime facts").attachment);
-        scene.set_attachment(root_id, 4, [1.0, 2.0, 3.0]);
+        scene.set_attachment(root_id, 4);
         assert!(scene.is_attachment(root_id));
         assert!(
             scene.is_attachment(child_id),

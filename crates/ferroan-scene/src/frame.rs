@@ -7615,27 +7615,25 @@ impl Scene {
 
     /// `ScenePresence.AddAttachment` (5858) together with the group-side flag it
     /// writes: seat the group rooted at `local_id` on the presence `agent` wears,
-    /// at `point` and `attached_pos`. The C# attach path does this in two steps —
-    /// `AttachmentPoint` (which sets `IsAttachment` and `Shape.State`) then
-    /// `AddAttachment` (the list) — and this is the one place Ferroan writes both
-    /// halves, the registry the readers query and the presence list the module
-    /// reports. The bound is one id, `region.attachments` (38 per presence);
-    /// P2.13c adds the refusal, so this appends without one and is the list's
-    /// only writer. Returns the seated root uuid, or `None` when the presence or
-    /// the group is absent. (Q571a)
+    /// at `point`. The C# attach path does this in two steps — `AttachmentPoint`
+    /// (which sets `IsAttachment` and `Shape.State`, `SceneObjectGroup.cs`
+    /// 453–457) then `sp.AddAttachment` (the list, `AttachmentsModule.cs` 1152) —
+    /// and this is the one place Ferroan writes both halves, the registry the
+    /// readers query and the presence list the module reports. The attach's other
+    /// field writes are P2.13c's: the parent, `AttachedPos`, the group position,
+    /// `AttachedAvatar` and the experience id, `AttachToAgent` 1144–1150.
+    ///
+    /// The bound is one id, `region.attachments` (38 per presence); P2.13c adds
+    /// the refusal, so this appends without one and is the list's only writer.
+    /// Returns the seated root uuid, or `None` when the presence or the group is
+    /// absent, and then writes neither half. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
-    fn add_attachment(
-        &self,
-        agent: Uuid,
-        local_id: u32,
-        point: u8,
-        attached_pos: [f32; 3],
-    ) -> Option<Uuid> {
+    fn add_attachment(&self, agent: Uuid, local_id: u32, point: u8) -> Option<Uuid> {
         let avatar = self.presences.get(&agent)?;
         let (_, root) = self.objects.parts_of(local_id)?;
         let root_id = root.local_id;
         let uuid = root.uuid;
-        self.objects.set_attachment(root_id, point, attached_pos);
+        self.objects.set_attachment(root_id, point);
         avatar.attachments.add(PresenceAttachment {
             root_local_id: root_id,
             uuid,
@@ -7645,15 +7643,21 @@ impl Scene {
     }
 
     /// `ScenePresence.RemoveAttachment` (5991) and its group-side half: lift the
-    /// mark and the list entry. The `EndAttachmentPhysics` tail is P2.13c/d.
-    /// Returns whether the presence wore it. (Q571a)
+    /// mark and the list entry. The group mark is lifted only when this presence
+    /// held the entry — the registry is keyed by root alone, so clearing it for a
+    /// root another presence wore would leave the two halves disagreeing. The
+    /// `EndAttachmentPhysics` tail is P2.13c/d. Returns whether the presence wore
+    /// it. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
     fn remove_attachment(&self, agent: Uuid, root: u32) -> bool {
         let Some(avatar) = self.presences.get(&agent) else {
             return false;
         };
+        if !avatar.attachments.remove(root) {
+            return false;
+        }
         self.objects.clear_attachment(root);
-        avatar.attachments.remove(root)
+        true
     }
 
     /// `ScenePresence.ClearAttachments` (6002) and its group-side half: lift
@@ -21961,6 +21965,19 @@ mod tests {
         (scene, agent)
     }
 
+    /// A two-part group: the root and one member, so a reader that resolves a
+    /// member to its root is exercised on real ids rather than on an unknown
+    /// one. `admit` assigns the local ids and the member's parent.
+    fn cube_pair(uuid: u128, pcode: u8) -> crate::ObjectGroup {
+        let mut group = cube_group(uuid, pcode);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(uuid + 1000);
+        child.shape.pcode = pcode;
+        child.shape.scale = [1.0, 1.0, 1.0];
+        group.parts.push(child);
+        group
+    }
+
     fn cube_group(uuid: u128, pcode: u8) -> crate::ObjectGroup {
         let mut part = crate::xml::blank_part();
         part.uuid = Uuid::from_u128(uuid);
@@ -22035,9 +22052,11 @@ mod tests {
     /// and `clear_attachments` lift both.
     #[test]
     fn seating_a_group_writes_both_halves_and_lifting_them_clears_both() {
-        let (scene, agent) = attachment_scene(vec![cube_group(1, 9)]);
+        let (mut scene, agent) = attachment_scene(vec![cube_pair(1, 9)]);
         let root_id = scene.objects.groups[0].parts[0].local_id;
+        let member_id = scene.objects.groups[0].parts[1].local_id;
         let root_uuid = scene.objects.groups[0].parts[0].uuid;
+        assert_ne!(root_id, member_id, "the group has a real member");
         // `GotAttachmentsData` (88) starts false: nothing has arrived for this
         // presence, and P2.13f's receiver is the first writer.
         assert!(!scene.presences[&agent].got_attachments_data);
@@ -22045,7 +22064,7 @@ mod tests {
         assert!(!scene.objects.is_attachment(root_id));
 
         assert_eq!(
-            scene.add_attachment(agent, root_id, 4, [1.0, 2.0, 3.0]),
+            scene.add_attachment(agent, root_id, 4),
             Some(root_uuid),
             "the writer answers with the seated root uuid"
         );
@@ -22063,7 +22082,8 @@ mod tests {
         assert!(scene.objects.attachment_check_full(root_id));
         // A member of the group resolves to its root, the only part the C#
         // setter writes.
-        assert!(scene.objects.is_attachment(root_id + 1000));
+        assert!(scene.objects.is_attachment(member_id));
+        assert!(scene.objects.attachment_check_full(member_id));
 
         assert!(scene.remove_attachment(agent, root_id));
         assert!(!scene.objects.is_attachment(root_id));
@@ -22076,15 +22096,32 @@ mod tests {
         // `ScenePresence.AddAttachment` (5858) has no duplicate check either:
         // the refusal is `AttachObjectInternal`'s, at `AttachmentsModule.cs`
         // 684, which is P2.13c's.
-        scene
-            .add_attachment(agent, root_id, 4, [1.0, 2.0, 3.0])
-            .unwrap();
-        scene
-            .add_attachment(agent, root_id, 5, [1.0, 2.0, 3.0])
-            .unwrap();
+        scene.add_attachment(agent, root_id, 4).unwrap();
+        scene.add_attachment(agent, root_id, 5).unwrap();
         assert_eq!(scene.attachments_count(agent), 2);
         scene.clear_attachments(agent);
         assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+
+        // The group mark is lifted only by the presence that wore it. The
+        // registry is keyed by root alone, so a removal from a presence that
+        // holds no entry must leave the mark the wearer's readers depend on.
+        let other = Uuid::from_u128(8);
+        scene.presences.insert(
+            other,
+            Avatar::new(other, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        scene.add_attachment(agent, root_id, 4).unwrap();
+        assert!(
+            !scene.remove_attachment(other, root_id),
+            "the other presence wore nothing"
+        );
+        assert!(
+            scene.objects.is_attachment(root_id),
+            "its mark survives a removal from a presence that does not wear it"
+        );
+        assert_eq!(scene.attachments_count(other), 0);
+        assert!(scene.remove_attachment(agent, root_id));
         assert!(!scene.objects.is_attachment(root_id));
         // An absent presence answers as the C# null-presence paths do.
         let stranger = Uuid::from_u128(99);
@@ -22110,9 +22147,7 @@ mod tests {
         // PCode 0 is not Primitive, so the shape half of
         // `IsAttachmentCheckFull` (816–820) is false before and after.
         assert!(!scene.objects.attachment_check_full(root_id));
-        scene
-            .add_attachment(agent, root_id, 0, [1.0, 2.0, 3.0])
-            .unwrap();
+        scene.add_attachment(agent, root_id, 0).unwrap();
         assert!(scene.objects.is_attachment(root_id));
         assert!(
             scene.objects.attachment_check_full(root_id),
@@ -22133,10 +22168,10 @@ mod tests {
         let (scene, agent) = attachment_scene(vec![cube_group(1, 9)]);
         let root_id = scene.objects.groups[0].parts[0].local_id;
         let stranger = Uuid::from_u128(99);
-        assert_eq!(scene.add_attachment(stranger, root_id, 4, [0.0; 3]), None);
+        assert_eq!(scene.add_attachment(stranger, root_id, 4), None);
         assert_eq!(scene.attachments_count(stranger), 0);
         assert!(!scene.objects.is_attachment(root_id));
-        assert_eq!(scene.add_attachment(agent, 4242, 4, [0.0; 3]), None);
+        assert_eq!(scene.add_attachment(agent, 4242, 4), None);
         assert_eq!(scene.attachments_count(agent), 0);
         assert!(!scene.objects.is_attachment(root_id));
     }
