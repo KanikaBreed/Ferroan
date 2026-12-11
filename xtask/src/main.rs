@@ -159,7 +159,9 @@
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
-//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! `profiles cross sqlite` runs the profiles store against the pinned SQLite
+//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
 //! PostgreSQL. None of these starts a server or the live harness.
 //!
@@ -308,6 +310,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask profiles cross sqlite
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
@@ -697,6 +700,7 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
